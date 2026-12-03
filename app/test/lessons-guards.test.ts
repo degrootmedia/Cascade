@@ -40,7 +40,9 @@ describe("lesson: encoding damage (PowerShell rewrites)", () => {
 
 describe("lesson: new node type needs its equality case (2026-09-24)", () => {
   // Types intentionally relying on the "unknown compares equal" default.
-  const EXEMPT = new Set<string>([]);
+  // `group` (a collapsed frame) is added after reconciliation and has its own
+  // change signature (groupNodeCache in NodeGraphModal), so no rule is consulted.
+  const EXEMPT = new Set<string>(["group"]);
   it("every node type has a CANVAS_TYPE_EQUAL rule", () => {
     const missing = Object.keys(graphNodeTypes).filter((t) => !(t in CANVAS_TYPE_EQUAL) && !EXEMPT.has(t));
     expect(missing).toEqual([]);

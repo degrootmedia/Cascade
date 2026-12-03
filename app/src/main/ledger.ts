@@ -34,6 +34,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExpensePriceRule, LedgerEntry, LedgerGenMeta, LedgerView } from "../shared/ipc.js";
 import { sanitizeGenParams } from "../shared/ipc.js";
+import { replaceFile } from "./replace-file.js";
 
 /** Fallback video resolution labels when a video model's live form can't be
  *  read (mirrors the renderer fallback in boards.tsx). */
@@ -213,7 +214,7 @@ function saveProject(f: ProjectLedgerFile): void {
   const target = entryFilePath(f.productionId);
   const tmp = `${target}.${process.pid}.${Date.now().toString(36)}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(f, null, 2), "utf8");
-  fs.renameSync(tmp, target);
+  replaceFile(tmp, target);
   writeProjectCsv(f);
 }
 
@@ -224,7 +225,7 @@ function saveRules(): void {
   const target = ledgerJsonPath();
   const tmp = `${target}.${process.pid}.${Date.now().toString(36)}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(f, null, 2), "utf8");
-  fs.renameSync(tmp, target);
+  replaceFile(tmp, target);
 }
 
 /** Every per-production ledger on disk (newest read order isn't needed here). */
@@ -417,7 +418,7 @@ function writeProjectCsv(f: ProjectLedgerFile): void {
   const target = entryCsvPath(f.productionId);
   const tmp = `${target}.${process.pid}.${Date.now().toString(36)}.tmp`;
   fs.writeFileSync(tmp, body, "utf8");
-  fs.renameSync(tmp, target);
+  replaceFile(tmp, target);
 }
 
 /** Record one successful AI generation against its production. The price is
@@ -652,7 +653,7 @@ export function writePriceRulesFile(filePath: string, rules: ExpensePriceRule[])
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${Date.now().toString(36)}.tmp`;
   fs.writeFileSync(tmp, body, "utf8");
-  fs.renameSync(tmp, filePath);
+  replaceFile(tmp, filePath);
 }
 
 /** Open one production's CSV text ledger in the OS file manager. */
@@ -687,9 +688,9 @@ export function archiveProject(productionId: string): void {
   const dir = path.join(entriesDir(), "archive");
   try {
     fs.mkdirSync(dir, { recursive: true });
-    fs.renameSync(entryFilePath(productionId), path.join(dir, `${productionId}.json`));
+    replaceFile(entryFilePath(productionId), path.join(dir, `${productionId}.json`));
     if (fs.existsSync(entryCsvPath(productionId))) {
-      fs.renameSync(entryCsvPath(productionId), path.join(dir, `${productionId}.csv`));
+      replaceFile(entryCsvPath(productionId), path.join(dir, `${productionId}.csv`));
     }
   } catch {
     /* nothing to archive */

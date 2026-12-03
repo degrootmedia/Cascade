@@ -6,6 +6,8 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import * as fs from "node:fs";
+import nodeFs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 
 const { dataDir } = vi.hoisted(() => {
@@ -48,6 +50,26 @@ describe("createStore", () => {
     // Atomic write leaves no temp files behind.
     const leftovers = fs.readdirSync(store.dir()).filter((f) => f.endsWith(".tmp"));
     expect(leftovers).toEqual([]);
+  });
+
+  it("saves even when Windows briefly refuses to replace the file", () => {
+    const store = makeStore();
+    store.save(doc("d1", "2026-08-30T00:00:00.000Z", "old"));
+    const real = nodeFs.renameSync;
+    let refused = 0;
+    nodeFs.renameSync = (from, to) => {
+      if (refused++ < 2) throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+      real(from, to);
+    };
+    syncBuiltinESMExports();
+    try {
+      store.save(doc("d1", "2026-08-30T00:00:00.000Z", "new"));
+    } finally {
+      nodeFs.renameSync = real;
+      syncBuiltinESMExports();
+    }
+    expect(refused).toBe(3);
+    expect(makeStore().load("d1")?.title).toBe("new");
   });
 
   it("lists documents newest-first by sortKey", () => {

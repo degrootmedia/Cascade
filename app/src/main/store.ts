@@ -9,6 +9,7 @@
 import { app } from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { replaceFile } from "./replace-file.js";
 
 export interface DocumentStoreConfig<T> {
   /** Subdirectory of userData holding the JSON files (e.g. "sessions"). */
@@ -84,7 +85,7 @@ export function createStore<T>(config: DocumentStoreConfig<T>): DocumentStore<T>
     // leaves a truncated JSON that the next list/load silently skips.
     const tmp = `${target}.${process.pid}.${Date.now().toString(36)}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf8");
-    fs.renameSync(tmp, target);
+    replaceFile(tmp, target);
     // The writer never pays a re-parse: cache what load() would decode to
     // (not the raw pre-encode object) under the fresh mtime, so a cache hit
     // is indistinguishable from a disk read + decode.

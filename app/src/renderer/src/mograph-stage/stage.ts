@@ -27,7 +27,10 @@ export interface StageRect {
 /** What a 3D renderer has to offer the stage (three.js, loaded on demand). */
 export interface Stage3d {
   apply(state: CompiledTimeline["state"]): void;
+  /** Each mesh's box on screen at the applied instant, for the render check. */
+  measure(state: CompiledTimeline["state"]): MeasuredElement[];
   dispose(): void;
+  info(): { defaultLights: boolean; drawn: boolean };
 }
 
 export interface StageApi {
@@ -151,6 +154,8 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
           }
           elements.push({ id, ...rectOf(node), opacity });
         }
+        // Meshes are measured where the camera projects them.
+        if (stage3d) elements.push(...stage3d.measure(timeline!.state));
         return { t, elements, stateHash: JSON.stringify(timeline!.state) };
       });
       api.seek(keep);

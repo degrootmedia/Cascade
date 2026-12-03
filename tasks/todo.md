@@ -77,7 +77,9 @@ Assistant must be unaffected.
       (`app/scripts/mograph-verify.mjs`: 34/34)
 
 ### Phase 2
-- [ ] three.js renderer (meshes, lights, camera on the same timeline), records to MP4
+- [x] three.js renderer (meshes, lights, camera on the same timeline), records to MP4;
+      loaded on demand (a 2D video never fetches it); meshes are measured by the
+      render check; `references/spec-3d.md` loaded lazily with `read_skill`
 
 ### Phase 3
 - [ ] Explainer templates, transform gizmo, version compare/revert

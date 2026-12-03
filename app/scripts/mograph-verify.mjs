@@ -156,7 +156,7 @@ function demoSpec(asset, target) {
 
 /** Where the control is in the screenshot; set once the screenshot has been taken. */
 let demoTarget = null;
-const seen = { title: [], demo: [], chat: [] };
+const seen = { title: [], demo: [], three: [], chat: [] };
 function respond(body) {
   const turn = turnOf(body);
   const usage = (i, o) => ({ input_tokens: i, output_tokens: o });
@@ -180,6 +180,17 @@ function respond(body) {
       return { blocks: [use("mograph_set_spec", { spec: demoSpec({ rel: m[1], width: Number(m[2]), height: Number(m[3]) }, demoTarget) })], usage: usage(5600, 900) };
     }
     return { blocks: [{ type: "text", text: "**Approach:** screenshots, because the project has a real screenshot of the app.\n**What it shows:** the whole window, then a zoom to the Send button, which is ringed and clicked.\n**Length:** 5 s.\n**Still wrong:** nothing." }], usage: usage(7200, 80) };
+  }
+  if (/\b3D\b/.test(turn.text)) {
+    seen.three.push({ body, turn });
+    // As the skill says: load the 3D reference first, then write the scene from it.
+    if (turn.results.length === 0) return { blocks: [use("read_skill", { name: "mograph", file: "references/spec-3d.md" })], usage: usage(5300, 40) };
+    if (turn.results.length === 1) {
+      const m = /```json\n([\s\S]*?)```/.exec(turn.results[0]);
+      if (!m) return { blocks: [{ type: "text", text: "The 3D reference could not be loaded." }], usage: usage(5400, 20) };
+      return { blocks: [use("mograph_set_spec", { spec: JSON.parse(m[1]) })], usage: usage(8200, 1100) };
+    }
+    return { blocks: [{ type: "text", text: "**Approach:** three, because the request is for 3D shapes and a camera move.\n**What it shows:** a cube and a ring pop in and turn while the camera arcs around them; a title fades in.\n**Length:** 5 s.\n**Still wrong:** nothing." }], usage: usage(9600, 80) };
   }
   return { blocks: [{ type: "text", text: "(stand-in: no script for this request)" }], usage: usage(10, 5) };
 }
@@ -536,6 +547,49 @@ try {
   const fromVideo = fs.existsSync(pulled) ? await comparePngs(page, productShot, fs.readFileSync(pulled), { w: assets[0].width, h: assets[0].height }) : null;
   check("8", "the exported video shows the same product pixels (within video compression)", !!fromVideo && fromVideo.meanDiff < 3, fromVideo ? `mean difference ${fromVideo.meanDiff.toFixed(2)} of 255 per pixel at 0.5 s (H.264, 4:2:0)` : "no frame could be read from the video");
 
+  /* ---------- 5b. a three.js scene renders and records ---------- */
+  const canvasesIn2d = await stageFrame(page).evaluate(() => document.querySelectorAll("canvas").length);
+  await page.locator(".mg-new").click();
+  await page.waitForFunction(() => document.querySelectorAll(".mg-projects li").length === 3, null, { timeout: 10_000 });
+  await sleep(600);
+  const tid = (await page.evaluate(() => window.cascade.listMographs())).find((m) => m.id !== pid && m.id !== did).id;
+  await page.locator(".mg-side-tab", { hasText: "Assistant" }).click();
+  await sendPrompt(page, "Make a 5-second 3D scene: a cube and a ring turning on a dark floor, with a slow camera move and a title.");
+  await page.waitForFunction(() => /three, because/.test(document.querySelector(".mg-chat")?.textContent ?? ""), null, { timeout: 90_000 });
+  await page.locator(".mg-composer .send").waitFor({ timeout: 30_000 });
+  await sleep(800);
+  const th = seen.three;
+  const threeResult = th[2]?.turn.results[1] ?? "";
+  check("4", "the 3D reference is loaded on demand with read_skill, not carried in every request", /## Space/.test(th[1]?.turn.results[0] ?? "") && !/## Space/.test(systemOf(th[0]?.body)), `${(th[1]?.turn.results[0] ?? "").length} characters returned by read_skill`);
+  const pt = await project(page, tid);
+  check("7", "a 3D spec (mesh, light, camera on the same tracks) is saved and passes the render check, meshes included", pt.spec.kind === "3d" && pt.spec.approach.id === "three" && pt.spec.elements.filter((e) => e.type === "mesh").length === 3 && /Render check passed/.test(threeResult), /Render check passed/.test(threeResult) ? threeResult.split("\n")[0] : threeResult.split("\n").filter((l) => /^\d+\. |Render check/.test(l)).join(" | "));
+  check("7", "three.js draws into the same stage page, and a 2D video never loads it", canvasesIn2d === 0 && (await stageFrame(page).evaluate(() => document.querySelectorAll("canvas[data-mograph3d]").length)) === 1, `canvases on the stage: ${canvasesIn2d} for the 2D demo, 1 for the 3D scene`);
+  const s1 = await page.evaluate((id) => window.cascade.exportMographFrame(id, 1500), tid);
+  const s2 = await page.evaluate((id) => window.cascade.exportMographFrame(id, 4000), tid);
+  const f1 = fs.readFileSync(outFile(tid, s1.file));
+  const f2 = fs.readFileSync(outFile(tid, s2.file));
+  fs.writeFileSync(path.join(outDir, "14-3d-recorded-frame-1.5s.png"), f1);
+  fs.writeFileSync(path.join(outDir, "15-3d-recorded-frame-4.0s.png"), f2);
+  shots.push(path.join(outDir, "14-3d-recorded-frame-1.5s.png"), path.join(outDir, "15-3d-recorded-frame-4.0s.png"));
+  const moved = await comparePngs(page, f1, f2);
+  check("7", "the recorder captures the WebGL picture: lit, shaded shapes that move between two instants", moved.a.join() === "1280,720" && moved.colorsInA > 1000 && moved.differing > moved.pixels * 0.05, `frame at 1.5 s has ${moved.colorsInA >= 5000 ? "5000+" : moved.colorsInA} distinct colours; ${Math.round((moved.differing / moved.pixels) * 100)}% of pixels differ at 4.0 s`);
+  await scrubTo(page, 3000, 5000);
+  await shot(page, "16-3d-scene-in-editor");
+  await page.locator(".mg-side-tab", { hasText: "Export" }).click();
+  await page.locator('[data-testid="mograph-export"]').click();
+  await page.locator('[data-testid="mograph-exports"] li').first().waitFor({ timeout: 300_000 });
+  const pte = await project(page, tid);
+  const mp4t = outFile(tid, pte.exports[pte.exports.length - 1].file);
+  fs.copyFileSync(mp4t, path.join(outDir, "3d-scene.mp4"));
+  const probe3 = spawnSync(ffmpegBin, ["-hide_banner", "-i", mp4t, "-f", "null", "-"], { encoding: "utf8" }).stderr ?? "";
+  const v3 = /Stream #0:\d+.*Video: h264.*?(\d{3,5})x(\d{3,5}).*?([\d.]+) fps/.exec(probe3);
+  const frames3 = Number((/frame=\s*(\d+)(?![\s\S]*frame=)/.exec(probe3) ?? [])[1]);
+  const pulled3 = path.join(scratch, "pulled3.png");
+  spawnSync(ffmpegBin, ["-y", "-ss", "1.5", "-i", mp4t, "-frames:v", "1", pulled3]);
+  const inVideo = fs.existsSync(pulled3) ? await comparePngs(page, f1, fs.readFileSync(pulled3)) : null;
+  check("7", "the three.js scene records to video: an H.264 MP4 whose frames are the rendered scene", !!v3 && `${v3[1]}x${v3[2]}` === "1280x720" && frames3 === 150 && !!inVideo && inVideo.meanDiff < 4, `${v3 ? `h264 ${v3[1]}x${v3[2]} ${v3[3]} fps` : "no video stream"}, ${frames3} frames; frame at 1.5 s differs from the recorder's PNG by ${inVideo ? inVideo.meanDiff.toFixed(2) : "?"} of 255 on average`);
+  await page.locator(".mg-side-tab", { hasText: "Assistant" }).click();
+
   /* ---------- 6. the other two surfaces ---------- */
   // Give the chat a folder, as a user working on files has: its tools only exist with one.
   await page.evaluate((dir) => window.cascade.setSessionWorkspace(dir), workspace);
@@ -568,7 +622,8 @@ try {
   await run.page.locator('[data-testid="mograph-timeline"]').waitFor({ timeout: 15_000 });
   await sleep(1200);
   const reopened = await run.page.evaluate(() => ({ selected: document.querySelector('.view-tab[aria-selected="true"]')?.textContent?.trim(), title: document.querySelector(".mg-head h2")?.textContent, chat: document.querySelector(".mg-chat")?.textContent ?? "" }));
-  check("2", "after a restart the app reopens on Mograph with the same project and its conversation", reopened.selected === "Mograph Assistant" && reopened.title === "Sending a message" && /screenshots, because/.test(reopened.chat), `${reopened.selected} / ${reopened.title}`);
+  const canvasAfterRestart = await stageFrame(run.page).evaluate(() => document.querySelectorAll("canvas[data-mograph3d]").length);
+  check("2", "after a restart the app reopens on Mograph with the same project, its conversation and its 3D preview", reopened.selected === "Mograph Assistant" && reopened.title === "Built in 3D" && /three, because/.test(reopened.chat) && canvasAfterRestart === 1, `${reopened.selected} / ${reopened.title}`);
   await shot(run.page, "13-after-restart");
   await quit(run);
   run = null;

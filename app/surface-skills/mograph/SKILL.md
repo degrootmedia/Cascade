@@ -33,7 +33,7 @@ Answer these questions in order. Take the first that is true.
 | 1 | Is the video about real software, and are there screenshots of it in the assets? | `screenshots` | Animate the real screenshots: pan, zoom, highlight, cursor. Read `references/demo-video.md`. |
 | 2 | Is the video about real software that you can reach (a web address the user gave, or an app on their screen)? | `capture` | Capture real pixels with `mograph_capture_url` or `mograph_capture_screen`, then continue as `screenshots`. |
 | 3 | Is the video about real software, with no screenshots and nothing to capture? | none yet | Do not write a spec. Ask the user for screenshots or a web address. |
-| 4 | Does the user ask for 3D (objects, depth, a camera move in space)? | none yet | 3D is not available in this version. Say so, and offer a 2D version (depth from scale, blur and layers moving at different speeds). |
+| 4 | Does the user ask for 3D (objects, depth, a camera move in space)? | `three` | Build a 3D scene: `mesh`, `light` and `camera` elements on the same tracks. Read `references/spec-3d.md` first. |
 | 5 | Is it an explainer: an idea told with words, shapes and icons? | `explainer` | Build it from `text`, `shape` and `icon` elements with the rules in section 4. |
 | 6 | Is it an invented or generic interface (a concept, a mock-up), or did the user ask you to recreate an interface? | `recreate-html` | Build the interface with `html` elements and animate its parts. |
 
@@ -193,3 +193,4 @@ Each time a spec is saved, the app renders it and returns a **render check**: el
 Load one only when the approach needs it.
 
 - `references/demo-video.md`: demo videos from real screenshots: the screen group, pan and zoom, highlights, cursor moves, a worked example.
+- `references/spec-3d.md`: 3D scenes: `mesh`, `light` and `camera` elements, their properties, a worked example.

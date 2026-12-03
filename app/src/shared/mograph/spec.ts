@@ -1,0 +1,499 @@
+/**
+ * The Mograph timeline spec: the one JSON document the agent writes, the
+ * editor edits and the renderer plays. Plain data only: no functions, no
+ * script. Everything that moves is a track of keyframes; everything else is
+ * static description.
+ *
+ * Versioned: `version` is bumped only for a change an older reader would
+ * misread, and `loadSpec` migrates older documents forward (MIGRATIONS).
+ * Additions that an older reader can ignore do not bump it.
+ *
+ * This file is pure (no DOM, no Electron, no animation library) so main, the
+ * renderer, the stage page and tests all share it.
+ */
+
+import { ICON_NAMES } from "./icons.js";
+
+export const MOGRAPH_SPEC_VERSION = 1;
+
+export type MographKind = "2d" | "3d" | "explainer";
+export type ApproachId = "recreate-html" | "screenshots" | "capture" | "three" | "explainer";
+export const APPROACH_IDS: ApproachId[] = ["recreate-html", "screenshots", "capture", "three", "explainer"];
+
+export type ElementType = "text" | "shape" | "image" | "html" | "group" | "cursor" | "highlight" | "icon" | "mesh" | "light" | "camera";
+
+export type EaseSpec =
+  | string
+  | { type: "bezier"; x1: number; y1: number; x2: number; y2: number }
+  | { type: "spring"; mass?: number; stiffness?: number; damping?: number; velocity?: number }
+  | { type: "steps"; steps: number; from?: "start" | "end" }
+  | { type: "irregular"; steps: number; randomness?: number; seed?: number }
+  | { type: "hold" };
+
+export type PropValue = number | string;
+
+export interface Keyframe {
+  /** Milliseconds from the start of the video. */
+  t: number;
+  value: PropValue;
+  /** How the value moves from the previous keyframe to this one. */
+  ease?: EaseSpec;
+}
+
+export interface MographTrack {
+  /** Element id. */
+  target: string;
+  /** `html` elements only: the `data-part` name of a node inside the markup. */
+  part?: string;
+  property: string;
+  keyframes: Keyframe[];
+  /** Split `text` only: each unit (word, char, line) starts this many ms after the previous one. */
+  stagger?: number;
+}
+
+export interface MographElement {
+  id: string;
+  type: ElementType;
+  /** Label shown in the editor. */
+  name?: string;
+  /** Id of a `group` this element sits inside (inherits its transform). */
+  parent?: string;
+  /** Transform origin for rotate/scale. */
+  origin?: string;
+  /** Values that hold for the whole video unless a track animates them. */
+  props?: Record<string, PropValue>;
+  // text
+  text?: string;
+  fontFamily?: string;
+  fontWeight?: number;
+  italic?: boolean;
+  align?: "left" | "center" | "right";
+  lineHeight?: number;
+  split?: "none" | "words" | "chars" | "lines";
+  // shape
+  shape?: "rect" | "ellipse" | "path";
+  d?: string;
+  // image
+  src?: string;
+  // html
+  html?: string;
+  css?: string;
+  // group
+  clip?: boolean;
+  // cursor
+  style?: "arrow" | "pointer" | "dot";
+  // highlight
+  mode?: "outline" | "spotlight" | "fill";
+  // icon
+  icon?: string;
+  // mesh
+  geometry?: "box" | "sphere" | "plane" | "cylinder" | "cone" | "torus";
+  size?: number[];
+  // light
+  light?: "ambient" | "directional" | "point" | "spot";
+}
+
+export interface MographSpec {
+  version: number;
+  kind: MographKind;
+  /** Which way of making the video the agent chose, and why. */
+  approach: { id: ApproachId; reason: string };
+  meta: { title: string; width: number; height: number; fps: number; durationMs: number; background: string };
+  /** Draw order: later elements are in front. */
+  elements: MographElement[];
+  tracks: MographTrack[];
+  /** Voiceover script, by start time. */
+  narration?: Array<{ t: number; text: string }>;
+  /** Set by the app when a voiceover has been generated; the agent never writes it. */
+  voiceover?: { file: string; text: string; voiceId: string; durationMs: number };
+}
+
+// ---- property catalog ------------------------------------------------------
+
+type PropKind = "number" | "color";
+const N: PropKind = "number";
+const C: PropKind = "color";
+
+const BOX = { x: N, y: N, scale: N, scaleX: N, scaleY: N, rotate: N, opacity: N, blur: N } as const;
+
+/** Every property an element type accepts, in `props` and as a track. */
+export const ELEMENT_PROPS: Record<ElementType, Record<string, PropKind>> = {
+  text: { ...BOX, width: N, fontSize: N, letterSpacing: N, color: C, chars: N },
+  shape: { ...BOX, width: N, height: N, radius: N, fill: C, stroke: C, strokeWidth: N, draw: N },
+  image: { ...BOX, width: N, height: N, radius: N },
+  html: { ...BOX, width: N, height: N },
+  group: { ...BOX, width: N, height: N },
+  cursor: { x: N, y: N, scale: N, rotate: N, opacity: N, press: N },
+  highlight: { x: N, y: N, width: N, height: N, scale: N, rotate: N, opacity: N, radius: N, stroke: C, strokeWidth: N, fill: C, dim: N },
+  icon: { ...BOX, width: N, height: N, color: C, strokeWidth: N, draw: N },
+  mesh: { x: N, y: N, z: N, rotX: N, rotY: N, rotZ: N, scale: N, scaleX: N, scaleY: N, scaleZ: N, color: C, opacity: N, metalness: N, roughness: N },
+  light: { x: N, y: N, z: N, intensity: N, color: C },
+  camera: { x: N, y: N, z: N, targetX: N, targetY: N, targetZ: N, fov: N },
+};
+
+/** Properties a named part inside an `html` element accepts. */
+export const PART_PROPS: Record<string, PropKind> = { x: N, y: N, scale: N, scaleX: N, scaleY: N, rotate: N, opacity: N, width: N, height: N, color: C, fill: C };
+
+/** Properties a staggered track may animate on each unit of a split text. */
+export const UNIT_PROPS: Record<string, PropKind> = { x: N, y: N, scale: N, rotate: N, opacity: N, blur: N, color: C };
+
+/** The value a property has when neither `props` nor a track sets it. */
+export const PROP_DEFAULTS: Record<string, PropValue> = {
+  x: 0, y: 0, z: 0, scale: 1, scaleX: 1, scaleY: 1, scaleZ: 1, rotate: 0, rotX: 0, rotY: 0, rotZ: 0, opacity: 1, blur: 0,
+  radius: 0, strokeWidth: 0, draw: 1, press: 0, dim: 0.6, fontSize: 48, letterSpacing: 0, chars: -1,
+  color: "#ffffff", fill: "transparent", stroke: "transparent",
+  intensity: 1, metalness: 0, roughness: 0.6, fov: 50, targetX: 0, targetY: 0, targetZ: 0,
+};
+
+export const THREE_TYPES: ElementType[] = ["mesh", "light", "camera"];
+export const is3dElement = (e: { type: ElementType }): boolean => THREE_TYPES.includes(e.type);
+
+export const NAMED_EASES = [
+  "linear",
+  "inQuad", "outQuad", "inOutQuad", "inCubic", "outCubic", "inOutCubic", "inQuart", "outQuart", "inOutQuart",
+  "inQuint", "outQuint", "inOutQuint", "inSine", "outSine", "inOutSine", "inExpo", "outExpo", "inOutExpo",
+  "inCirc", "outCirc", "inOutCirc", "inBack", "outBack", "inOutBack", "inElastic", "outElastic", "inOutElastic",
+  "inBounce", "outBounce", "inOutBounce",
+] as const;
+
+export const ORIGINS = ["center", "top left", "top", "top right", "left", "right", "bottom left", "bottom", "bottom right"];
+
+export const LIMITS = {
+  minSize: 16, maxSize: 4096, minFps: 1, maxFps: 60, minDurationMs: 100, maxDurationMs: 600_000,
+  maxElements: 300, maxTracks: 1200, maxKeyframes: 240, maxText: 4000, maxHtml: 60_000, maxCss: 40_000, maxPath: 8000, maxErrors: 25,
+};
+
+// ---- validation ------------------------------------------------------------
+
+const ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+const COLOR_RE = /^(#[0-9a-fA-F]{3,8}|rgba?\([\d\s.,%/]+\)|hsla?\([\d\s.,%/deg]+\)|transparent)$/;
+const FONT_RE = /^[A-Za-z0-9 ,'"_-]{1,200}$/;
+const PATH_RE = /^[MmLlHhVvCcSsQqTtAaZz0-9\s,.eE+-]+$/;
+const ASSET_RE = /^assets\/[A-Za-z0-9 _.()-]+\.(png|jpe?g|webp|gif|svg)$/i;
+const DATA_IMAGE_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/** What makes markup or a stylesheet unsafe or untimed. Returns the reason, or null. */
+export function unsafeMarkupReason(html: string): string | null {
+  if (/<\s*(script|iframe|object|embed|link|meta|base|form|style|audio|video)\b/i.test(html)) return "contains a tag that is not allowed (script, style, iframe, object, embed, link, meta, base, form, audio, video)";
+  if (/\son[a-z]+\s*=/i.test(html)) return "contains an event handler attribute (on...=)";
+  if (/javascript\s*:/i.test(html)) return "contains a javascript: URL";
+  if (/(src|href|srcset|xlink:href)\s*=\s*["']?\s*(https?:)?\/\//i.test(html)) return "loads something from the network; use assets/ files or inline data";
+  // Inline style attributes follow the stylesheet rules too.
+  return unsafeCssReason(html, true);
+}
+
+export function unsafeCssReason(css: string, inline = false): string | null {
+  if (/@import|@font-face|@keyframes/i.test(css)) return "uses @import, @font-face or @keyframes";
+  if (/\b(animation|transition)(-[a-z-]+)?\s*:/i.test(css)) return "uses CSS animation or transition; all motion must be tracks";
+  if (/url\(\s*["']?\s*(?!data:image\/)/i.test(css)) return "uses url() for something other than an inline data:image";
+  if (/expression\s*\(|behavior\s*:|-moz-binding/i.test(css)) return "uses a scripting CSS feature";
+  if (!inline && /<\/?\s*style/i.test(css)) return "contains a style tag";
+  return null;
+}
+
+function easeError(e: unknown): string | null {
+  if (e === undefined) return null;
+  if (typeof e === "string") return (NAMED_EASES as readonly string[]).includes(e) ? null : `unknown ease "${e}"`;
+  if (!isObj(e)) return "ease must be a name or an object with a type";
+  const pos = (k: string, min: number, max: number, need = false): string | null => {
+    const v = e[k];
+    if (v === undefined) return need ? `${e.type} ease needs ${k}` : null;
+    return isNum(v) && v >= min && v <= max ? null : `${e.type} ease ${k} must be a number from ${min} to ${max}`;
+  };
+  switch (e.type) {
+    case "bezier":
+      return pos("x1", 0, 1, true) ?? pos("y1", -3, 4, true) ?? pos("x2", 0, 1, true) ?? pos("y2", -3, 4, true);
+    case "spring":
+      return pos("mass", 0.05, 100) ?? pos("stiffness", 1, 2000) ?? pos("damping", 0.1, 500) ?? pos("velocity", -100, 100);
+    case "steps":
+      return pos("steps", 1, 120, true) ?? (e.from === undefined || e.from === "start" || e.from === "end" ? null : 'steps ease from must be "start" or "end"');
+    case "irregular":
+      return pos("steps", 1, 120, true) ?? pos("randomness", 0, 4) ?? pos("seed", 0, 4294967295);
+    case "hold":
+      return null;
+    default:
+      return `unknown ease type "${String(e.type)}" (use a name, or bezier, spring, steps, irregular, hold)`;
+  }
+}
+
+function valueError(kind: PropKind, v: unknown): string | null {
+  if (kind === "number") return isNum(v) ? null : `must be a number, got ${JSON.stringify(v)}`;
+  return typeof v === "string" && COLOR_RE.test(v.trim()) ? null : `must be a color like "#1a2b3c" or "rgba(0,0,0,0.5)", got ${JSON.stringify(v)}`;
+}
+
+/** Units a split text breaks into. Shared by the validator, the timeline and the renderer. */
+export function splitUnits(text: string, mode: MographElement["split"]): string[] {
+  if (mode === "chars") return Array.from(text);
+  if (mode === "lines") return text.split("\n");
+  if (mode === "words") return text.split(/(\s+)/).filter((w) => w.length > 0 && !/^\s+$/.test(w));
+  return [text];
+}
+
+export type ValidationResult = { ok: true; spec: MographSpec } | { ok: false; errors: string[] };
+
+/**
+ * Check a candidate spec. Every message names the JSON path and what would be
+ * accepted, because the reader is usually a model that must fix it.
+ */
+export function validateSpec(raw: unknown): ValidationResult {
+  const errors: string[] = [];
+  const err = (m: string) => {
+    if (errors.length < LIMITS.maxErrors) errors.push(m);
+  };
+  if (!isObj(raw)) return { ok: false, errors: ["The spec must be a JSON object."] };
+  if (raw.version !== MOGRAPH_SPEC_VERSION) err(`version must be ${MOGRAPH_SPEC_VERSION}.`);
+  const kind = raw.kind ?? "2d";
+  if (kind !== "2d" && kind !== "3d" && kind !== "explainer") err('kind must be "2d", "3d" or "explainer".');
+
+  const approach = raw.approach;
+  if (!isObj(approach) || !APPROACH_IDS.includes(approach.id as ApproachId)) err(`approach.id must be one of: ${APPROACH_IDS.join(", ")}.`);
+  else if (typeof approach.reason !== "string" || approach.reason.trim().length < 8) err("approach.reason must say in a sentence why this approach fits the request.");
+
+  const meta = raw.meta;
+  let durationMs = 0;
+  if (!isObj(meta)) err("meta is required: { title, width, height, fps, durationMs, background }.");
+  else {
+    if (typeof meta.title !== "string" || !meta.title.trim()) err("meta.title must be a non-empty string.");
+    for (const k of ["width", "height"] as const) {
+      const v = meta[k];
+      if (!isNum(v) || !Number.isInteger(v) || v < LIMITS.minSize || v > LIMITS.maxSize || v % 2 !== 0) err(`meta.${k} must be an even whole number from ${LIMITS.minSize} to ${LIMITS.maxSize}.`);
+    }
+    if (!isNum(meta.fps) || !Number.isInteger(meta.fps) || meta.fps < LIMITS.minFps || meta.fps > LIMITS.maxFps) err(`meta.fps must be a whole number from ${LIMITS.minFps} to ${LIMITS.maxFps}.`);
+    if (!isNum(meta.durationMs) || meta.durationMs < LIMITS.minDurationMs || meta.durationMs > LIMITS.maxDurationMs) err(`meta.durationMs must be from ${LIMITS.minDurationMs} to ${LIMITS.maxDurationMs}.`);
+    else durationMs = meta.durationMs;
+    if (valueError("color", meta.background)) err(`meta.background ${valueError("color", meta.background)}.`);
+  }
+
+  const byId = new Map<string, MographElement>();
+  const elements = raw.elements;
+  if (!Array.isArray(elements) || elements.length === 0) err("elements must be a non-empty array.");
+  else if (elements.length > LIMITS.maxElements) err(`elements has ${elements.length} entries; the limit is ${LIMITS.maxElements}.`);
+  else {
+    elements.forEach((el, i) => {
+      const at = `elements[${i}]`;
+      if (!isObj(el)) return err(`${at} must be an object.`);
+      const id = el.id;
+      if (typeof id !== "string" || !ID_RE.test(id)) return err(`${at}.id must start with a letter and use only letters, digits, _ and -.`);
+      if (byId.has(id)) return err(`${at}.id "${id}" is used twice; ids must be unique.`);
+      const type = el.type as ElementType;
+      const catalog = ELEMENT_PROPS[type];
+      if (!catalog) return err(`${at}.type "${String(el.type)}" is not an element type (${Object.keys(ELEMENT_PROPS).join(", ")}).`);
+      byId.set(id, el as unknown as MographElement);
+      if (el.origin !== undefined && !ORIGINS.includes(el.origin as string)) err(`${at}.origin must be one of: ${ORIGINS.join(", ")}.`);
+      // A value written beside "props" instead of inside it would be ignored
+      // without a word, and the element would sit at its default. Name it.
+      const misplaced = Object.keys(el).filter((k) => !!catalog[k]);
+      if (misplaced.length) err(`${at}: ${misplaced.join(", ")} must be inside "props", for example "props": { "${misplaced[0]}": ${JSON.stringify(el[misplaced[0]])} }.`);
+      if (el.props !== undefined) {
+        if (!isObj(el.props)) err(`${at}.props must be an object.`);
+        else
+          for (const [k, v] of Object.entries(el.props)) {
+            if (!catalog[k]) err(`${at}.props.${k} is not a property of a ${type} element (${Object.keys(catalog).join(", ")}).`);
+            else if (valueError(catalog[k], v)) err(`${at}.props.${k} ${valueError(catalog[k], v)}.`);
+          }
+      }
+      switch (type) {
+        case "text":
+          if (typeof el.text !== "string" || el.text.length === 0 || el.text.length > LIMITS.maxText) err(`${at}.text must be a string of 1 to ${LIMITS.maxText} characters.`);
+          if (el.fontFamily !== undefined && (typeof el.fontFamily !== "string" || !FONT_RE.test(el.fontFamily))) err(`${at}.fontFamily must be a plain font list such as "Inter, Segoe UI, sans-serif".`);
+          if (el.fontWeight !== undefined && (!isNum(el.fontWeight) || el.fontWeight < 100 || el.fontWeight > 900)) err(`${at}.fontWeight must be from 100 to 900.`);
+          if (el.align !== undefined && !["left", "center", "right"].includes(el.align as string)) err(`${at}.align must be left, center or right.`);
+          if (el.split !== undefined && !["none", "words", "chars", "lines"].includes(el.split as string)) err(`${at}.split must be none, words, chars or lines.`);
+          if (el.lineHeight !== undefined && (!isNum(el.lineHeight) || el.lineHeight < 0.5 || el.lineHeight > 4)) err(`${at}.lineHeight must be from 0.5 to 4.`);
+          break;
+        case "shape":
+          if (!["rect", "ellipse", "path"].includes(el.shape as string)) err(`${at}.shape must be rect, ellipse or path.`);
+          if (el.shape === "path" && (typeof el.d !== "string" || !PATH_RE.test(el.d) || el.d.length > LIMITS.maxPath)) err(`${at}.d must be SVG path data (M, L, C, Q, A, Z commands and numbers).`);
+          break;
+        case "image":
+          if (typeof el.src !== "string" || !(ASSET_RE.test(el.src) || DATA_IMAGE_RE.test(el.src))) err(`${at}.src must be a project asset path like "assets/screenshot.png" (see the asset list); web URLs are not allowed.`);
+          break;
+        case "html": {
+          if (typeof el.html !== "string" || !el.html.trim() || el.html.length > LIMITS.maxHtml) err(`${at}.html must be markup of 1 to ${LIMITS.maxHtml} characters.`);
+          else if (unsafeMarkupReason(el.html)) err(`${at}.html ${unsafeMarkupReason(el.html)}.`);
+          if (el.css !== undefined) {
+            if (typeof el.css !== "string" || el.css.length > LIMITS.maxCss) err(`${at}.css must be a stylesheet string up to ${LIMITS.maxCss} characters.`);
+            else if (unsafeCssReason(el.css)) err(`${at}.css ${unsafeCssReason(el.css)}.`);
+          }
+          const p = isObj(el.props) ? el.props : {};
+          if (!isNum(p.width) || !isNum(p.height)) err(`${at}.props needs width and height: an html element has a fixed box.`);
+          break;
+        }
+        case "cursor":
+          if (el.style !== undefined && !["arrow", "pointer", "dot"].includes(el.style as string)) err(`${at}.style must be arrow, pointer or dot.`);
+          break;
+        case "highlight":
+          if (el.mode !== undefined && !["outline", "spotlight", "fill"].includes(el.mode as string)) err(`${at}.mode must be outline, spotlight or fill.`);
+          break;
+        case "icon":
+          if (typeof el.icon !== "string" || !ICON_NAMES.includes(el.icon)) err(`${at}.icon must be a built-in icon name (${ICON_NAMES.join(", ")}).`);
+          break;
+        case "mesh":
+          if (!["box", "sphere", "plane", "cylinder", "cone", "torus"].includes(el.geometry as string)) err(`${at}.geometry must be box, sphere, plane, cylinder, cone or torus.`);
+          if (el.size !== undefined && !(Array.isArray(el.size) && el.size.length >= 1 && el.size.length <= 3 && el.size.every((n) => isNum(n) && n > 0 && n <= 1000))) err(`${at}.size must be 1 to 3 positive numbers.`);
+          break;
+        case "light":
+          if (!["ambient", "directional", "point", "spot"].includes(el.light as string)) err(`${at}.light must be ambient, directional, point or spot.`);
+          break;
+        default:
+          break;
+      }
+    });
+    // Parents: must exist, be a group, be of the same world (2D or 3D), and not loop.
+    for (const el of byId.values()) {
+      if (el.parent === undefined) continue;
+      const parent = byId.get(el.parent);
+      if (!parent) err(`Element "${el.id}" has parent "${el.parent}", which is not an element id.`);
+      else if (is3dElement(el) ? parent.type !== "mesh" : parent.type !== "group") err(`Element "${el.id}" has parent "${el.parent}", which must be a ${is3dElement(el) ? "mesh" : "group"}.`);
+      else {
+        const seen = new Set([el.id]);
+        for (let p: MographElement | undefined = parent; p; p = p.parent ? byId.get(p.parent) : undefined) {
+          if (seen.has(p.id)) {
+            err(`Element "${el.id}" is inside its own parent chain.`);
+            break;
+          }
+          seen.add(p.id);
+        }
+      }
+    }
+    const cameras = [...byId.values()].filter((e) => e.type === "camera").length;
+    const has3d = [...byId.values()].some(is3dElement);
+    if (cameras > 1) err("Only one camera element is allowed.");
+    if (has3d && cameras === 0) err("A spec with mesh or light elements needs one camera element.");
+    if (kind === "3d" && !has3d) err('kind "3d" needs mesh, light and camera elements.');
+  }
+
+  const tracks = raw.tracks;
+  if (!Array.isArray(tracks)) err("tracks must be an array (it may be empty).");
+  else if (tracks.length > LIMITS.maxTracks) err(`tracks has ${tracks.length} entries; the limit is ${LIMITS.maxTracks}.`);
+  else {
+    const seen = new Set<string>();
+    tracks.forEach((tr, i) => {
+      const at = `tracks[${i}]`;
+      if (!isObj(tr)) return err(`${at} must be an object.`);
+      const el = typeof tr.target === "string" ? byId.get(tr.target) : undefined;
+      if (!el) return err(`${at}.target "${String(tr.target)}" is not an element id.`);
+      if (tr.part !== undefined && (el.type !== "html" || typeof tr.part !== "string" || !ID_RE.test(tr.part))) return err(`${at}.part is only for html elements and must name a data-part.`);
+      if (typeof tr.part === "string" && !new RegExp(`data-part\\s*=\\s*["']${tr.part}["']`).test(el.html ?? "")) return err(`${at}.part "${tr.part}" is not in element "${el.id}": add data-part="${tr.part}" to the node you want to move.`);
+      const staggered = tr.stagger !== undefined;
+      if (staggered && (el.type !== "text" || !el.split || el.split === "none")) return err(`${at}.stagger needs a text element with split set to words, chars or lines.`);
+      if (staggered && (!isNum(tr.stagger) || (tr.stagger as number) < 0 || (tr.stagger as number) > 5000)) return err(`${at}.stagger must be from 0 to 5000 ms.`);
+      const catalog = tr.part !== undefined ? PART_PROPS : staggered ? UNIT_PROPS : ELEMENT_PROPS[el.type];
+      const property = tr.property as string;
+      const propKind = typeof property === "string" ? catalog[property] : undefined;
+      if (!propKind) return err(`${at}.property "${String(property)}" cannot be animated on ${tr.part !== undefined ? "an html part" : staggered ? "split text units" : `a ${el.type} element`} (${Object.keys(catalog).join(", ")}).`);
+      const key = `${el.id}\u0000${tr.part ?? ""}\u0000${property}\u0000${staggered ? "s" : ""}`;
+      if (seen.has(key)) return err(`${at} is a second track for ${el.id}.${property}; put all its keyframes in one track.`);
+      seen.add(key);
+      const kfs = tr.keyframes;
+      if (!Array.isArray(kfs) || kfs.length === 0) return err(`${at}.keyframes must be a non-empty array.`);
+      if (kfs.length > LIMITS.maxKeyframes) return err(`${at}.keyframes has ${kfs.length} entries; the limit is ${LIMITS.maxKeyframes}.`);
+      let last = -1;
+      kfs.forEach((kf, j) => {
+        const kat = `${at}.keyframes[${j}]`;
+        if (!isObj(kf)) return err(`${kat} must be an object { t, value, ease? }.`);
+        if (!isNum(kf.t) || kf.t < 0) err(`${kat}.t must be a time in ms, 0 or more.`);
+        else {
+          if (kf.t <= last) err(`${kat}.t (${kf.t}) must be later than the keyframe before it (${last}).`);
+          if (durationMs && kf.t > durationMs) err(`${kat}.t (${kf.t}) is past the end of the video (meta.durationMs ${durationMs}).`);
+          last = kf.t;
+        }
+        if (valueError(propKind, kf.value)) err(`${kat}.value ${valueError(propKind, kf.value)}.`);
+        const ee = easeError(kf.ease);
+        if (ee) err(`${kat}.ease: ${ee}.`);
+      });
+      if (staggered && durationMs && isNum(tr.stagger)) {
+        const units = splitUnits(el.text ?? "", el.split).length;
+        const end = last + (units - 1) * tr.stagger;
+        if (end > durationMs) err(`${at}: with stagger ${tr.stagger} ms over ${units} units the last unit ends at ${end} ms, past the end of the video (${durationMs}).`);
+      }
+    });
+  }
+
+  if (raw.narration !== undefined) {
+    if (!Array.isArray(raw.narration)) err("narration must be an array of { t, text }.");
+    else
+      raw.narration.forEach((n, i) => {
+        if (!isObj(n) || !isNum(n.t) || n.t < 0 || typeof n.text !== "string" || !n.text.trim()) err(`narration[${i}] must be { t: ms, text: "..." }.`);
+        else if (durationMs && n.t > durationMs) err(`narration[${i}].t (${n.t}) is past the end of the video.`);
+      });
+  }
+  if (raw.voiceover !== undefined) {
+    const v = raw.voiceover;
+    if (!isObj(v) || typeof v.file !== "string" || !/^assets\/[A-Za-z0-9 _.()-]+\.(mp3|wav|m4a)$/i.test(v.file) || typeof v.text !== "string" || typeof v.voiceId !== "string" || !isNum(v.durationMs)) err("voiceover is written by the app; leave it out.");
+  }
+
+  if (errors.length) return { ok: false, errors };
+  return { ok: true, spec: { ...(raw as unknown as MographSpec), kind: kind as MographKind } };
+}
+
+// ---- loading older documents -----------------------------------------------
+
+type Migration = (doc: Record<string, unknown>) => Record<string, unknown>;
+
+/** `MIGRATIONS[n]` turns a version-n document into version n+1. Version 1 is the first, so none yet. */
+export const MIGRATIONS: Record<number, Migration> = {};
+
+export type LoadResult = { ok: true; spec: MographSpec; migratedFrom?: number } | { ok: false; errors: string[] };
+
+/** Read a stored spec of any known version: migrate it forward, then validate. */
+export function loadSpec(raw: unknown, migrations: Record<number, Migration> = MIGRATIONS, current = MOGRAPH_SPEC_VERSION): LoadResult {
+  if (!isObj(raw)) return { ok: false, errors: ["The spec must be a JSON object."] };
+  const from = isNum(raw.version) ? raw.version : NaN;
+  if (!Number.isInteger(from) || from < 0) return { ok: false, errors: ["The spec has no version number."] };
+  if (from > current) return { ok: false, errors: [`This spec was made by a newer Cascade (spec version ${from}; this app reads up to ${current}).`] };
+  let doc = raw;
+  for (let v = from; v < current; v++) {
+    const step = migrations[v];
+    if (!step) return { ok: false, errors: [`No upgrade path from spec version ${v}.`] };
+    doc = { ...step(structuredClone(doc)), version: v + 1 };
+  }
+  const checked = current === MOGRAPH_SPEC_VERSION ? validateSpec(doc) : ({ ok: true, spec: doc as unknown as MographSpec } as ValidationResult);
+  if (!checked.ok) return checked;
+  return from === current ? { ok: true, spec: checked.spec } : { ok: true, spec: checked.spec, migratedFrom: from };
+}
+
+/** A blank project's spec: a title card, so a new project plays and exports at once. */
+export function starterSpec(title = "Untitled"): MographSpec {
+  return {
+    version: MOGRAPH_SPEC_VERSION,
+    kind: "2d",
+    approach: { id: "explainer", reason: "Starter title card; replaced by the first generation." },
+    meta: { title, width: 1280, height: 720, fps: 30, durationMs: 3000, background: "#0d1117" },
+    elements: [
+      { id: "title", type: "text", text: title, fontWeight: 700, align: "center", props: { x: 0, y: 310, width: 1280, fontSize: 64, color: "#f0f6fc", opacity: 0 } },
+      { id: "rule", type: "shape", shape: "rect", origin: "left", props: { x: 490, y: 400, width: 300, height: 4, fill: "#a371f7", radius: 2, scaleX: 0 } },
+    ],
+    tracks: [
+      { target: "title", property: "opacity", keyframes: [{ t: 0, value: 0 }, { t: 600, value: 1, ease: "outCubic" }] },
+      { target: "title", property: "y", keyframes: [{ t: 0, value: 340 }, { t: 600, value: 310, ease: "outCubic" }] },
+      { target: "rule", property: "scaleX", keyframes: [{ t: 300, value: 0 }, { t: 1100, value: 1, ease: { type: "spring", stiffness: 140, damping: 14 } }] },
+    ],
+  };
+}
+
+/** Defaults that differ by element type. Width and height 0 mean "natural size". */
+export const TYPE_DEFAULTS: Partial<Record<ElementType, Record<string, PropValue>>> = {
+  highlight: { stroke: "#ffd33d", strokeWidth: 3, radius: 6 },
+  icon: { width: 64, height: 64, strokeWidth: 2 },
+  camera: { z: 6 },
+  mesh: { color: "#8b949e" },
+  light: { color: "#ffffff" },
+};
+
+/** The value a property holds when no track is driving it. */
+export function staticValue(el: MographElement, property: string): PropValue {
+  return el.props?.[property] ?? TYPE_DEFAULTS[el.type]?.[property] ?? PROP_DEFAULTS[property] ?? 0;
+}
+
+/** One line per element and track: what a model or a log needs to see of a spec. */
+export function describeSpec(spec: MographSpec): string {
+  const m = spec.meta;
+  const lines = [`"${m.title}" ${m.width}x${m.height} @ ${m.fps} fps, ${m.durationMs} ms, ${spec.kind}, approach ${spec.approach.id}`];
+  lines.push(`${spec.elements.length} elements: ${spec.elements.map((e) => `${e.id}(${e.type})`).join(", ")}`);
+  lines.push(`${spec.tracks.length} tracks, ${spec.tracks.reduce((n, t) => n + t.keyframes.length, 0)} keyframes`);
+  return lines.join("\n");
+}

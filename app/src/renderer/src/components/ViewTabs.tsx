@@ -1,6 +1,11 @@
-/** Slim top-level switcher: Home (chat) ↔ Production Assistant. */
+/** Slim top-level switcher: Home (chat) ↔ Production Assistant ↔ Mograph Assistant. */
 
-export type AppView = "home" | "prod";
+export type AppView = "home" | "prod" | "mograph";
+
+/** The view saved from the last run, or Chat when nothing valid is stored. */
+export function storedView(raw: string | null): AppView {
+  return raw === "prod" || raw === "mograph" ? raw : "home";
+}
 
 import type { ReactNode } from "react";
 import { chatAttentionTitle, type ChatAttention } from "./chat-attention.js";
@@ -24,6 +29,15 @@ export function ViewTabs({ value, onChange, rightContent, chatAttention = null }
         onClick={() => onChange("prod")}
       >
         Production Assistant
+      </button>
+      <button
+        role="tab"
+        aria-selected={value === "mograph"}
+        className={"view-tab" + (value === "mograph" ? " active" : "")}
+        title="Motion graphics and software demo videos"
+        onClick={() => onChange("mograph")}
+      >
+        Mograph Assistant
       </button>
       {rightContent && <div className="view-tabs-right">{rightContent}</div>}
     </nav>

@@ -103,7 +103,9 @@ export const CSP_PROD = [
   // resolution, audio decode) — same-document fetches that
   // need an explicit connect-src entry once a CSP exists at all.
   "connect-src 'self' https: cascade-media:",
-  "frame-src 'none'",
+  // Only the app's own pages may be framed: the Mograph editor shows its
+  // stage page (mograph-stage.html) in an iframe. Nothing remote ever loads.
+  "frame-src 'self'",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",

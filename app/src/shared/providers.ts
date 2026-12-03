@@ -70,6 +70,10 @@ export const API_PROVIDERS: ApiProvider[] = [
     balance: { path: "/account/balance", field: "available_usd", unit: "usd", errorHint: "the API key needs the account:read scope" },
   },
   { id: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", defaultModel: "" },
+  // One key for many vendors' models (GPT, Gemini, Llama and others) over the
+  // OpenAI-compatible protocol. Its model list carries prices and tool support
+  // in its own field names; normalizeModelList reads them.
+  { id: "openrouter", label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", defaultModel: "" },
   {
     id: "anthropic",
     label: "Anthropic",
@@ -139,7 +143,25 @@ export interface RawModel {
     currency?: string;
     input_per_million?: string;
     output_per_million?: string;
+    /** OpenRouter: USD per single token, as strings ("0.000003"). */
+    prompt?: string;
+    completion?: string;
   } | null;
+  /** OpenRouter: what the model accepts, e.g. ["text", "image"]. */
+  architecture?: { input_modalities?: string[] } | null;
+  /** OpenRouter: request parameters the model supports ("tools", "reasoning", ...). */
+  supported_parameters?: string[] | null;
+}
+
+/** USD per million tokens from a model's own price fields, when it has them. */
+export function tokenRates(m: RawModel): { input: number | null; output: number } | null {
+  const num = (s: string | undefined, scale: number): number | null => {
+    const v = parseFloat(s ?? "");
+    return Number.isFinite(v) && v >= 0 ? v * scale : null;
+  };
+  const out = num(m.pricing?.output_per_million, 1) ?? num(m.pricing?.completion, 1e6);
+  if (out === null) return null;
+  return { input: num(m.pricing?.input_per_million, 1) ?? num(m.pricing?.prompt, 1e6), output: out };
 }
 
 /**
@@ -198,6 +220,8 @@ function isUsableChatModel(m: RawModel): boolean {
   const type = m.model_type ?? m.type;
   if (type && !["text", "chat", "language", "code"].includes(type)) return false;
   if (m.supports_streaming === false || m.streaming === false) return false;
+  // OpenRouter lists what each model supports: the agent needs tool calling.
+  if (Array.isArray(m.supported_parameters) && !m.supported_parameters.includes("tools")) return false;
   return true;
 }
 
@@ -239,10 +263,10 @@ function detectCost(m: RawModel): DetectedCost {
     return { kind: "per-message", baseCost: c, costLabel: String(c), costTitle: `${c} credits per message` };
   }
   // Per-token USD per million.
-  const out = parseFloat(m.pricing?.output_per_million ?? "");
-  const input = parseFloat(m.pricing?.input_per_million ?? "");
-  if (Number.isFinite(out) && out >= 0) {
-    const inUsd = Number.isFinite(input) && input >= 0 ? formatUsd(input) : "?";
+  const rates = tokenRates(m);
+  if (rates) {
+    const out = rates.output;
+    const inUsd = rates.input !== null ? formatUsd(rates.input) : "?";
     return {
       kind: "per-token",
       baseCost: out,
@@ -291,8 +315,8 @@ export function normalizeModelList(data: RawModel[]): Array<{
     const cost = detectCost(m);
     return {
       id: m.id,
-      thinking: !!m.capabilities?.thinking || !!m.capabilities?.reasoning || !!m.supports_reasoning || !!m.reasoning,
-      vision: !!m.capabilities?.image_input || !!m.capabilities?.vision || !!m.supports_vision || !!m.vision,
+      thinking: !!m.capabilities?.thinking || !!m.capabilities?.reasoning || !!m.supports_reasoning || !!m.reasoning || !!m.supported_parameters?.includes("reasoning"),
+      vision: !!m.capabilities?.image_input || !!m.capabilities?.vision || !!m.supports_vision || !!m.vision || !!m.architecture?.input_modalities?.includes("image"),
       baseCost: cost.baseCost,
       costLabel: cost.costLabel,
       costTitle: cost.costTitle,

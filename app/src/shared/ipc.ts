@@ -14,6 +14,9 @@ import { suiteChannels } from "./ipc-channels/suite.js";
 import { windowChannels } from "./ipc-channels/window.js";
 import { cameraGridChannels } from "./ipc-channels/camera-grid.js";
 import { voiceChannels } from "./ipc-channels/voice.js";
+import { mographChannels } from "./ipc-channels/mograph.js";
+import type { MographSpec } from "./mograph/spec.js";
+import type { MographAsset, MographEventIpc, MographExport, MographMeta, MographProjectView, MographSaveResult, MographVersion, MographVersionMeta, TtsStatus, TtsVoice, VoiceoverOutcome } from "./mograph/types.js";
 import type { VoiceStatusIpc, VoiceProgressIpc, WhisperModel } from "./voice.js";
 import type { PromptSnippet } from "./prompt-snippets.js";
 import type { HistoryCommitMeta, ProductionHistoryState } from "./production-history.js";
@@ -1300,6 +1303,41 @@ export interface CascadeApi {
    *  references (one per rect), saving the production. Returns the created
    *  references + the saved production. */
   cutoutCameraGrid(req: CameraGridCutoutRequest): Promise<CameraGridCutoutResult>;
+
+  /* Mograph Assistant: its own projects, agent and events (nothing here
+   * touches chats, sessions or productions). */
+  listMographs(): Promise<MographMeta[]>;
+  createMograph(title?: string): Promise<MographProjectView>;
+  openMograph(id: string): Promise<MographProjectView | null>;
+  renameMograph(id: string, title: string): Promise<MographMeta[]>;
+  deleteMograph(id: string): Promise<MographMeta[]>;
+  /** Start a request to the Mograph agent. Progress and the result arrive as Mograph events. */
+  sendMograph(id: string, text: string): Promise<boolean>;
+  stopMograph(id: string): void;
+  /** Save an edit made in the timeline editor. `baseRev` is the rev the edit was made against. */
+  saveMographSpec(id: string, baseRev: number, spec: MographSpec): Promise<MographSaveResult>;
+  /** Keep the current spec as a named version. */
+  saveMographVersion(id: string, label: string): Promise<MographVersionMeta[]>;
+  getMographVersion(id: string, versionId: string): Promise<MographVersion | null>;
+  revertMograph(id: string, versionId: string): Promise<MographProjectView>;
+  /** Pick image files (screenshots, logos) to copy into the project. */
+  addMographAssets(id: string): Promise<MographAsset[]>;
+  /** Add a pasted or dropped image (a data URL). */
+  addMographAssetData(id: string, name: string, dataUrl: string): Promise<MographAsset[]>;
+  deleteMographAsset(id: string, rel: string): Promise<MographAsset[]>;
+  /** Record the video and write an MP4. Progress arrives as Mograph "export" events. */
+  exportMograph(id: string): Promise<MographExport>;
+  /** Save the frame the video shows at `timeMs` as a PNG next to the exports. */
+  exportMographFrame(id: string, timeMs: number): Promise<{ file: string; bytes: number }>;
+  cancelMographExport(id: string): void;
+  revealMographExport(id: string, file: string): Promise<boolean>;
+  getMographTts(): Promise<TtsStatus>;
+  /** Save (or with null, forget) the voice service key. It is never returned. */
+  setMographTtsKey(key: string | null): Promise<TtsStatus>;
+  listMographVoices(): Promise<TtsVoice[]>;
+  generateMographVoiceover(id: string, voiceId: string): Promise<VoiceoverOutcome>;
+  removeMographVoiceover(id: string): Promise<MographProjectView>;
+  onMographEvent(cb: (e: MographEventIpc) => void): () => void;
 }
 
 /* ---------- IPC channel contract ----------
@@ -1335,6 +1373,7 @@ export const ipcContract = {
   ...windowChannels,
   ...cameraGridChannels,
   ...voiceChannels,
+  ...mographChannels,
 } as const satisfies Record<string, IpcChannelSpec>;
 
 /** The subscription methods on CascadeApi, which preload wires by hand. */
@@ -1357,6 +1396,7 @@ type SubscriptionMethod =
   | "onCanvasBusy"
   | "onDetachedClosed"
   | "onVoiceProgress"
+  | "onMographEvent"
   | "onModelsChanged"
   | "onUndoRequest"
   | "onRedoRequest";

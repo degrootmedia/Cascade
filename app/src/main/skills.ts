@@ -44,7 +44,7 @@ import { createHash } from "node:crypto";
 import type { AgentTool, SkillMeta } from "@core";
 
 /** Read cap per skill FILE (a flat skill, a SKILL.md, or one reference). */
-const MAX_SKILL_CHARS = 20_000;
+export const MAX_SKILL_CHARS = 20_000;
 /** Agent Skills caps `description` at 1024 characters. */
 const MAX_FRONTMATTER_DESCRIPTION_CHARS = 1024;
 /** Body-derived descriptions keep their historical cap. */

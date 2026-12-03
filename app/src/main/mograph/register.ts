@@ -1,0 +1,386 @@
+/**
+ * Mograph Assistant: main-process wiring. Everything the surface needs from
+ * the rest of the app comes in through `MographHostDeps` (the provider layer,
+ * the approval prompt, ffmpeg), and the only things it gives back are its own
+ * IPC handlers and three hooks (reset agents, serve its media, dispose).
+ *
+ * It never reads or writes chats, sessions, productions or the node graph.
+ */
+import { BrowserWindow, dialog, nativeImage, session as electronSession, shell } from "electron";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { AgentTool, ApprovalDecision, ApprovalRequest } from "@core";
+import { validateSpec, type MographSpec } from "../../shared/mograph/spec.js";
+import type { MographAsset, MographEvent, MographExport, MographMeta, MographProjectView, MographSaveResult, TtsStatus, VoiceoverOutcome } from "../../shared/mograph/types.js";
+import { imagePixelSize } from "../providers/image-size.js";
+import { captureFrame, exportVideo, renderCheck } from "./render.js";
+import { createMographSessions } from "./session.js";
+import { createStageWindow } from "./stage-window.js";
+import * as store from "./store.js";
+import { generateVoiceover, listVoices } from "./voiceover.js";
+
+type Handle = (channel: string, listener: (event: unknown, ...args: any[]) => unknown) => void;
+
+export interface MographHostDeps {
+  handle: Handle;
+  on: Handle;
+  /** Send to the app window (never throws). */
+  send(channel: string, payload: unknown): void;
+  mainWindow(): BrowserWindow | null;
+  provider(): { id: string; apiKey: string | null; model: string; baseUrl: string; helperModel: string; maxIterations: number };
+  modelHasVision(model: string): boolean;
+  /** The model's listed prices in USD per million tokens, when the provider lists them. */
+  modelRates(model: string): { input: number | null; output: number } | null;
+  requestApproval(req: ApprovalRequest): Promise<ApprovalDecision>;
+  missingKeyMessage(): string;
+  /** The folder holding the bundled mograph skill (a folder skill: SKILL.md + references). */
+  skillDir(): string;
+  loadSkillBody(dir: string): string | null;
+  makeReadSkillTool(dir: string): AgentTool;
+  stagePage(): { url: string } | { file: string };
+  resolveFfmpeg(): Promise<string | null>;
+  runFfmpeg(bin: string, argv: string[], emit?: (line: string) => void, opts?: { isCancelled?: () => boolean }): Promise<void>;
+  probeDurationSec(bin: string, abs: string): Promise<number | null>;
+  captureScreenPng(): Promise<Buffer>;
+  getTtsKey(): string | null;
+  setTtsKey(key: string | null): void;
+  log(line: string): void;
+}
+
+const MAX_ASSET_BYTES = 30 * 1024 * 1024;
+const TTS_HINT = (key: string | null): TtsStatus => ({ hasKey: !!key, keyHint: key ? key.slice(-4) : null });
+
+function sizeOfFile(abs: string): { width: number; height: number } | null {
+  try {
+    const fd = fs.openSync(abs, "r");
+    try {
+      const head = Buffer.alloc(256 * 1024);
+      const n = fs.readSync(fd, head, 0, head.length, 0);
+      return imagePixelSize(head.subarray(0, n));
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+const friendly = (e: unknown): string => {
+  const m = e instanceof Error ? e.message : String(e);
+  return /abort/i.test(m) ? "Stopped." : `The Mograph Assistant ran into a problem: ${m}`;
+};
+
+export function registerMograph(deps: MographHostDeps): { resetAgents(): void; mediaFolderForHost(host: string): string | null; dispose(): void } {
+  const stage = createStageWindow({ stagePage: deps.stagePage, log: deps.log });
+  const emit = (projectId: string, event: MographEvent): void => deps.send("mograph:event", { projectId, event });
+  const assetsOf = (id: string): MographAsset[] => store.listAssets(id, sizeOfFile);
+  const exporting = new Map<string, { cancelled: boolean }>();
+
+  const view = (p: store.MographProject): MographProjectView => ({
+    id: p.id,
+    title: p.title,
+    updatedAt: p.updatedAt,
+    rev: p.rev,
+    spec: p.spec,
+    versions: store.versionMetas(p),
+    display: p.display,
+    costs: p.costs,
+    exports: p.exports,
+    assets: assetsOf(p.id),
+    assetBase: store.assetBaseFor(p.id),
+  });
+
+  /** Shrink a stage screenshot to what a vision model needs to judge layout. */
+  const forModel = (png: Buffer): string => {
+    const img = nativeImage.createFromBuffer(png);
+    const { width } = img.getSize();
+    const small = width > 768 ? img.resize({ width: 768, quality: "good" }) : img;
+    return `data:image/jpeg;base64,${small.toJPEG(80).toString("base64")}`;
+  };
+
+  /** A private, throwaway browser: no logins, no storage kept, nothing it asks for is granted. */
+  async function captureUrl(projectId: string, a: { url: string; width: number; height: number; name: string; waitMs: number; fullPage: boolean }): Promise<MographAsset> {
+    const ses = electronSession.fromPartition("mograph-capture");
+    ses.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
+    ses.on("will-download", (e) => e.preventDefault());
+    const win = new BrowserWindow({ show: false, width: a.width, height: a.height, webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, nodeIntegration: false, session: ses } });
+    try {
+      win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      win.webContents.setAudioMuted(true);
+      await Promise.race([
+        win.loadURL(a.url),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("The page took more than 45 seconds to load.")), 45_000)),
+      ]);
+      const dbg = win.webContents.debugger;
+      dbg.attach("1.3");
+      await dbg.sendCommand("Emulation.setDeviceMetricsOverride", { width: a.width, height: a.height, deviceScaleFactor: 1, mobile: false });
+      await new Promise((r) => setTimeout(r, a.waitMs));
+      let clip: { x: number; y: number; width: number; height: number; scale: number } | undefined;
+      if (a.fullPage) {
+        const m = (await dbg.sendCommand("Page.getLayoutMetrics")) as { cssContentSize?: { width: number; height: number } };
+        const h = Math.min(Math.ceil(m.cssContentSize?.height ?? a.height), 12_000);
+        clip = { x: 0, y: 0, width: a.width, height: Math.max(a.height, h), scale: 1 };
+      }
+      const shot = (await dbg.sendCommand("Page.captureScreenshot", { format: "png", ...(clip ? { clip, captureBeyondViewport: true } : {}) })) as { data: string };
+      const rel = store.writeAsset(projectId, a.name, Buffer.from(shot.data, "base64"));
+      const asset = assetsOf(projectId).find((x) => x.rel === rel);
+      if (!asset) throw new Error("The screenshot could not be saved.");
+      return asset;
+    } finally {
+      try {
+        win.destroy();
+      } catch {
+        /* already gone */
+      }
+      void ses.clearStorageData().catch(() => undefined);
+    }
+  }
+
+  async function captureScreen(projectId: string, name: string): Promise<MographAsset> {
+    const rel = store.writeAsset(projectId, name, await deps.captureScreenPng());
+    const asset = assetsOf(projectId).find((x) => x.rel === rel);
+    if (!asset) throw new Error("The screenshot could not be saved.");
+    return asset;
+  }
+
+  const sessions = createMographSessions({
+    provider: deps.provider,
+    modelHasVision: deps.modelHasVision,
+    modelRates: deps.modelRates,
+    requestApproval: deps.requestApproval,
+    emit,
+    skill: () => {
+      const dir = deps.skillDir();
+      const body = deps.loadSkillBody(dir);
+      if (!body) throw new Error("The Mograph skill file is missing from this installation.");
+      return { instructions: body, metas: [], readTool: deps.makeReadSkillTool(dir) };
+    },
+    listAssets: assetsOf,
+    renderCheck: (projectId, spec, wantImages) =>
+      stage.withStage(async (s) => {
+        const r = await renderCheck(s, spec, store.assetBaseFor(projectId), wantImages);
+        return { report: r.report, images: r.shots.map(forModel) };
+      }),
+    captureUrl,
+    captureScreen,
+    viewAsset: async (projectId, rel) => {
+      const abs = store.assetAbs(projectId, rel);
+      if (!abs) return null;
+      const img = nativeImage.createFromPath(abs);
+      const { width, height } = img.getSize();
+      if (!width || !height) return null;
+      // Long edge 1568 px: enough to read an interface, small enough to send.
+      const scale = Math.min(1, 1568 / Math.max(width, height));
+      const shown = scale < 1 ? img.resize({ width: Math.round(width * scale), quality: "best" }) : img;
+      return { dataUrl: `data:image/png;base64,${shown.toPNG().toString("base64")}`, scale };
+    },
+    missingKeyMessage: deps.missingKeyMessage,
+    friendlyError: friendly,
+  });
+
+  const metas = (): MographMeta[] => store.listProjects();
+  const { handle, on } = deps;
+
+  handle("mograph:list", () => metas());
+  handle("mograph:create", (_e, title?: string) => view(store.createProject(title ?? undefined)));
+  handle("mograph:open", (_e, id: string) => {
+    try {
+      return view(store.loadProject(id));
+    } catch {
+      return null;
+    }
+  });
+  handle("mograph:rename", (_e, id: string, title: string) => {
+    const p = store.renameProject(id, title);
+    emit(id, { type: "spec", rev: p.rev, spec: p.spec, source: "artist", versions: store.versionMetas(p) });
+    return metas();
+  });
+  handle("mograph:delete", (_e, id: string) => {
+    if (sessions.isBusy(id) || exporting.has(id)) throw new Error("This project is busy. Stop the assistant or the export first.");
+    sessions.forget(id);
+    store.removeProject(id);
+    return metas();
+  });
+
+  handle("mograph:send", (_e, id: string, text: string) => {
+    if (sessions.isBusy(id)) throw new Error("The Mograph Assistant is still working on the last request.");
+    store.loadProject(id); // a missing project fails here, before anything starts
+    void sessions.send(id, text).catch((err) => deps.log(`mograph send failed: ${err instanceof Error ? err.message : String(err)}`));
+    return true;
+  });
+  on("mograph:stop", (_e, id: string) => sessions.stop(id));
+
+  handle("mograph:saveSpec", (_e, id: string, baseRev: number, raw: MographSpec): MographSaveResult => {
+    const p = store.loadProject(id);
+    const refuse = (error: string): MographSaveResult => ({ ok: false, error, rev: p.rev, spec: p.spec });
+    if (sessions.isBusy(id)) return refuse("The assistant is changing this video. Your edit was not saved; try again when it has finished.");
+    if (baseRev !== p.rev) return refuse("The video changed while you were editing. Showing the current version.");
+    // The voiceover belongs to the app, whatever the editor's copy says.
+    const candidate: Record<string, unknown> = { ...(raw as unknown as Record<string, unknown>) };
+    if (p.spec.voiceover) candidate.voiceover = p.spec.voiceover;
+    else delete candidate.voiceover;
+    const checked = validateSpec(candidate);
+    if (!checked.ok) return refuse(`That edit would make the video invalid: ${checked.errors[0]}`);
+    const saved = store.commitSpec(p, checked.spec, "artist", "");
+    return { ok: true, rev: saved.rev };
+  });
+  handle("mograph:saveVersion", (_e, id: string, label: string) => {
+    const p = store.loadProject(id);
+    store.pushVersion(p, p.spec, "artist", label.trim() || "Saved by you");
+    store.saveProject(p);
+    return store.versionMetas(p);
+  });
+  handle("mograph:getVersion", (_e, id: string, versionId: string) => store.loadProject(id).versions.find((v) => v.id === versionId) ?? null);
+  handle("mograph:revert", (_e, id: string, versionId: string) => {
+    if (sessions.isBusy(id)) throw new Error("The assistant is changing this video. Try again when it has finished.");
+    const p = store.loadProject(id);
+    const v = p.versions.find((x) => x.id === versionId);
+    if (!v) throw new Error("That version no longer exists.");
+    const spec: MographSpec = { ...structuredClone(v.spec) };
+    // A revert brings back the picture, not a voiceover file that may be gone.
+    if (p.spec.voiceover) spec.voiceover = p.spec.voiceover;
+    else delete spec.voiceover;
+    const saved = store.commitSpec(p, spec, "revert", `Back to "${v.label}"`);
+    emit(id, { type: "spec", rev: saved.rev, spec: saved.spec, source: "revert", versions: store.versionMetas(saved) });
+    return view(saved);
+  });
+
+  handle("mograph:addAssets", async (_e, id: string) => {
+    store.loadProject(id);
+    const win = deps.mainWindow();
+    const opts: Electron.OpenDialogOptions = { title: "Add screenshots or images", properties: ["openFile", "multiSelections"], filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "gif", "svg"] }] };
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (!res.canceled) {
+      for (const file of res.filePaths) {
+        if (fs.statSync(file).size > MAX_ASSET_BYTES) throw new Error(`${path.basename(file)} is larger than 30 MB.`);
+        store.importAssetFile(id, file);
+      }
+    }
+    const assets = assetsOf(id);
+    emit(id, { type: "assets", assets });
+    return assets;
+  });
+  handle("mograph:addAssetData", (_e, id: string, name: string, dataUrl: string) => {
+    store.loadProject(id);
+    const m = /^data:image\/(png|jpeg|webp|gif);base64,(.+)$/.exec(dataUrl);
+    if (!m) throw new Error("Only PNG, JPEG, WebP and GIF images can be added.");
+    const bytes = Buffer.from(m[2], "base64");
+    if (bytes.length > MAX_ASSET_BYTES) throw new Error("That image is larger than 30 MB.");
+    if (!imagePixelSize(bytes)) throw new Error("That file is not a readable image.");
+    const ext = m[1] === "jpeg" ? ".jpg" : `.${m[1]}`;
+    const base = store.safeAssetName(name).replace(/\.[A-Za-z0-9]+$/, "") || "image";
+    store.writeAsset(id, `${base}${ext}`, bytes);
+    const assets = assetsOf(id);
+    emit(id, { type: "assets", assets });
+    return assets;
+  });
+  handle("mograph:deleteAsset", (_e, id: string, rel: string) => {
+    const p = store.loadProject(id);
+    if (p.spec.elements.some((el) => el.src === rel)) throw new Error("This image is used in the video. Remove it from the video first.");
+    if (p.spec.voiceover?.file === rel) throw new Error("This is the video's voiceover. Remove the voiceover instead.");
+    store.deleteAsset(id, rel);
+    const assets = assetsOf(id);
+    emit(id, { type: "assets", assets });
+    return assets;
+  });
+
+  handle("mograph:export", async (_e, id: string): Promise<MographExport> => {
+    if (exporting.has(id)) throw new Error("This video is already being exported.");
+    if (sessions.isBusy(id)) throw new Error("The assistant is changing this video. Export when it has finished.");
+    const p = store.loadProject(id);
+    const bin = await deps.resolveFfmpeg();
+    if (!bin) throw new Error("ffmpeg was not found, so the video cannot be assembled.");
+    const job = { cancelled: false };
+    exporting.set(id, job);
+    try {
+      const spec = structuredClone(p.spec);
+      const voiceAbs = spec.voiceover ? store.assetAbs(id, spec.voiceover.file) : null;
+      const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+$/, "").replace("T", "-");
+      const file = `${store.safeAssetName(p.title).replace(/\.+$/, "") || "video"} ${stamp}.mp4`;
+      const outAbs = path.join(store.outDir(id), file);
+      const result = await stage.withStage((s) =>
+        exportVideo(s, spec, store.assetBaseFor(id), outAbs, voiceAbs, {
+          ffmpegBin: bin,
+          runFfmpeg: deps.runFfmpeg,
+          isCancelled: () => job.cancelled,
+          onProgress: (phase, done, total) => emit(id, { type: "export", phase, done, total }),
+        })
+      );
+      const exp: MographExport = { file, at: new Date().toISOString(), bytes: fs.statSync(outAbs).size, durationMs: Math.round((result.frames / spec.meta.fps) * 1000), hasAudio: result.hasAudio };
+      const fresh = store.loadProject(id);
+      store.addExport(fresh, exp);
+      store.saveProject(fresh);
+      emit(id, { type: "export", phase: "done", export: exp });
+      return exp;
+    } catch (err) {
+      const message = job.cancelled ? "Export cancelled." : err instanceof Error ? err.message : String(err);
+      emit(id, { type: "export", phase: job.cancelled ? "cancelled" : "error", message });
+      throw new Error(message);
+    } finally {
+      exporting.delete(id);
+    }
+  });
+  handle("mograph:exportFrame", async (_e, id: string, timeMs: number): Promise<{ file: string; bytes: number }> => {
+    const p = store.loadProject(id);
+    const png = await stage.withStage((s) => captureFrame(s, structuredClone(p.spec), store.assetBaseFor(id), timeMs));
+    const file = `${store.safeAssetName(p.title).replace(/\.+$/, "") || "video"} frame ${(Math.max(0, timeMs) / 1000).toFixed(2)}s.png`;
+    await fs.promises.mkdir(store.outDir(id), { recursive: true });
+    await fs.promises.writeFile(path.join(store.outDir(id), file), png);
+    return { file, bytes: png.length };
+  });
+  on("mograph:cancelExport", (_e, id: string) => {
+    const job = exporting.get(id);
+    if (job) job.cancelled = true;
+  });
+  handle("mograph:revealExport", (_e, id: string, file: string) => {
+    const abs = path.join(store.outDir(id), path.basename(file));
+    if (!fs.existsSync(abs)) return false;
+    shell.showItemInFolder(abs);
+    return true;
+  });
+
+  handle("mograph:tts", () => TTS_HINT(deps.getTtsKey()));
+  handle("mograph:setTtsKey", (_e, key: string | null) => {
+    deps.setTtsKey(key === null ? null : key.trim());
+    return TTS_HINT(deps.getTtsKey());
+  });
+  handle("mograph:voices", async () => {
+    const key = deps.getTtsKey();
+    if (!key) throw new Error("Add your ElevenLabs API key first.");
+    return listVoices(key);
+  });
+  handle("mograph:voiceover", async (_e, id: string, voiceId: string): Promise<VoiceoverOutcome> => {
+    const key = deps.getTtsKey();
+    if (!key) throw new Error("Add your ElevenLabs API key first.");
+    if (sessions.isBusy(id)) throw new Error("The assistant is changing this video. Try again when it has finished.");
+    const bin = await deps.resolveFfmpeg();
+    if (!bin) throw new Error("ffmpeg was not found, so the voiceover cannot be assembled.");
+    const before = store.loadProject(id);
+    const rel = "assets/voiceover.m4a";
+    const outAbs = path.join(store.assetsDir(id), "voiceover.m4a");
+    const made = await generateVoiceover(before.spec, voiceId, outAbs, { apiKey: key, ffmpegBin: bin, runFfmpeg: (b, argv) => deps.runFfmpeg(b, argv), probeDurationSec: (abs) => deps.probeDurationSec(bin, abs) });
+    const p = store.loadProject(id);
+    const spec: MographSpec = { ...p.spec, voiceover: { file: rel, text: made.text, voiceId, durationMs: p.spec.meta.durationMs } };
+    const saved = store.commitSpec(p, spec, "artist", "");
+    emit(id, { type: "spec", rev: saved.rev, spec: saved.spec, source: "artist", versions: store.versionMetas(saved) });
+    emit(id, { type: "assets", assets: assetsOf(id) });
+    return { project: view(saved), characters: made.characters, warnings: made.warnings };
+  });
+  handle("mograph:removeVoiceover", (_e, id: string) => {
+    const p = store.loadProject(id);
+    if (!p.spec.voiceover) return view(p);
+    const file = p.spec.voiceover.file;
+    const { voiceover: _gone, ...rest } = p.spec;
+    const saved = store.commitSpec(p, rest, "artist", "");
+    store.deleteAsset(id, file);
+    emit(id, { type: "spec", rev: saved.rev, spec: saved.spec, source: "artist", versions: store.versionMetas(saved) });
+    emit(id, { type: "assets", assets: assetsOf(id) });
+    return view(saved);
+  });
+
+  return {
+    resetAgents: () => sessions.resetAll(),
+    mediaFolderForHost: store.mediaFolderForHost,
+    dispose: () => stage.dispose(),
+  };
+}

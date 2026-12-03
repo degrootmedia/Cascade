@@ -46,7 +46,8 @@ describe("the Anthropic registry entry", () => {
   const anthropic = getProvider("anthropic")!;
 
   it("is a selectable provider next to the existing ones, which are unchanged", () => {
-    expect(API_PROVIDERS.map((p) => p.id)).toEqual(["gab", "cheaperinference", "openai", "anthropic"]);
+    // (OpenRouter joined the list with the Mograph Assistant; the others are as they were.)
+    expect(API_PROVIDERS.map((p) => p.id)).toEqual(["gab", "cheaperinference", "openai", "openrouter", "anthropic"]);
     expect(anthropic).toMatchObject({ label: "Anthropic", baseUrl: "https://api.anthropic.com", protocol: "anthropic", validateOnSave: true });
     expect(getProvider("gab")).toMatchObject({ baseUrl: "https://gab.ai/v1", defaultModel: "arya" });
     expect(getProvider("cheaperinference")?.baseUrl).toBe("https://api.cheaperinference.com/v1");
@@ -368,7 +369,7 @@ describe("Settings → Providers with Anthropic selected", () => {
     const { view } = installCascade({ key: null });
     const ui = await mountSection(view(), createElement(ProvidersSection));
     const options = Array.from(ui.container.querySelectorAll("select option")).map((o) => o.textContent);
-    expect(options).toEqual(["Gab.ai", "Cheaper Inference", "OpenAI", "Anthropic"]);
+    expect(options).toEqual(["Gab.ai", "Cheaper Inference", "OpenAI", "OpenRouter", "Anthropic"]);
     expect(ui.container.textContent).toContain("Anthropic API key");
     expect(ui.container.querySelector(".api-key-note")?.textContent).toBe(getProvider("anthropic")!.keyNote);
     const input = ui.container.querySelector("input") as HTMLInputElement;

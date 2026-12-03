@@ -9,7 +9,7 @@
 import { ChatClient, friendlyApiError } from "./chat.js";
 import { TOOLS, parseArgv, assertLaunchable, runCommandArgv, DEFAULT_CMD_TIMEOUT_MS } from "./tools.js";
 import { applySandbox, normalizeSandboxMode, sandboxAvailable, sandboxFallbackNotice, type SandboxMode } from "./sandbox.js";
-import { systemPrompt, pureChatSystemPrompt } from "./prompts.js";
+import { systemPrompt, pureChatSystemPrompt, skillsPrompt } from "./prompts.js";
 import { planGate } from "./planmode.js";
 import { loadWorkspaceInstructions, resolveSafe, WorkspaceError } from "./workspace.js";
 import { FileJournal } from "./journal.js";
@@ -74,11 +74,14 @@ export class Agent {
     this.client = new ChatClient(config.apiKey, config.baseUrl);
     const pureChat = config.pureChat === true;
     const reviewer = config.reviewerMode === true && !pureChat;
+    const surface = pureChat || reviewer ? undefined : config.surface;
     this.tools = pureChat
       ? {}
       : reviewer
         ? Object.fromEntries(REVIEWER_TOOLS.map((n) => [n, TOOLS[n]]))
-        : { ...TOOLS, ...config.extraTools };
+        : surface
+          ? { ...Object.fromEntries((surface.builtinTools ?? []).filter((n) => TOOLS[n]).map((n) => [n, TOOLS[n]])), ...config.extraTools }
+          : { ...TOOLS, ...config.extraTools };
     this.lazyTools = pureChat || reviewer ? {} : (config.lazyTools ?? {});
     this.applySandboxToRunCommand(pureChat);
     this.toolDefinitions = Object.values(this.tools).map((t) => t.definition);
@@ -95,7 +98,9 @@ export class Agent {
       role: "system",
       content: pureChat
         ? pureChatSystemPrompt()
-        : systemPrompt({
+        : surface
+          ? surface.systemPrompt.trim() + skillsPrompt(config.skills)
+          : systemPrompt({
             workspaceRoot: config.workspaceRoot ?? "",
             skills: config.skills,
             instructions: config.workspaceRoot ? loadWorkspaceInstructions(config.workspaceRoot) : "",

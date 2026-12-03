@@ -1,5 +1,92 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Mograph Assistant: third assistant surface (2026-12-03, branch `feature/mograph-assistant`)
+
+Spec: the 10-item request (prompt -> agent writes a timeline spec -> artist tunes
+it in a visual timeline editor -> record and export MP4). Chat and Production
+Assistant must be unaffected.
+
+## Findings (verified in the repo before planning)
+
+- No surface has its own agent today: Production Assistant is a workspace UI and
+  the `cascade_*` tools ride every Chat agent. Mograph is the first surface with
+  its own agent, sessions and event stream (own IPC namespace, own store; never
+  `chat:send`, `agent:event` or `userData/sessions`).
+- Features #30 (Atlas ffmpeg stitching), #31 (fix-pass loop) and #32 (cost
+  readout) are not in the repo. `Usage.cost_usd` exists (Anthropic only) and is
+  never shown. The pieces Mograph needs are built here, inside Mograph.
+- OpenRouter is not in the provider registry. Adding it is one registry entry.
+- No page capture, no hidden render window, no text-to-speech exist. ffmpeg
+  location/run/probe and the voiceover mix builder are reusable.
+- CSP is `frame-src 'none'; script-src 'self'`. `cascade-media://` resolves a
+  production id only.
+- `playwright-core` is a dev dependency without browsers; a packaged app cannot
+  drive Playwright. Electron's own Chromium (hidden window) does the capture.
+- Anime.js 5.0.0 (MIT): a paused timeline over plain objects seeks exactly in
+  both directions in Node, with function, spring, steps and cubic-bezier eases.
+- No API keys in this environment: real-model runs cannot be made from here.
+
+## Decisions
+
+1. **Spec** `app/src/shared/mograph/`: plain JSON, `version: 1`, migrate-on-load.
+   `meta` (size, fps, durationMs, background), `approach` (id + reason),
+   `elements` (2D: text, shape, image, html, group, cursor, highlight; 3D: mesh,
+   light, camera), `tracks` (target, optional part, property, keyframes
+   `{t, value, ease}`), `narration`. The agent may write static HTML/CSS inside
+   an `html` element; it is sanitized and can never carry script, handlers,
+   CSS animation/transition or network URLs. All motion lives in tracks.
+2. **Shared timeline core**: spec -> one paused Anime.js timeline over plain
+   state objects (`compileTimeline`), `seek(ms)`. Renderers only apply state:
+   2D to DOM/CSS/SVG, 3D to three.js objects. `irregular` is seeded so the
+   editor and the recording agree.
+3. **One stage page** (`mograph-stage.html`, second renderer entry). The editor
+   shows it in an iframe; the recorder loads the same page in a hidden window.
+   Same page + same spec = what the artist sees is what records. CSP gains
+   `frame-src 'self'` only.
+4. **Recording**: hidden window, device scale 1, seek frame by frame,
+   screenshot each frame to PNG, ffmpeg image sequence -> H.264 MP4, optional
+   voiceover mix (`buildMixArgs`). Deterministic, not real-time.
+5. **Agent**: own `Agent` per Mograph project, global provider + model picker,
+   no file-write or command tools. Tools: get/set/patch spec, render check,
+   assets, capture URL/screen. The skill body is the surface's instructions;
+   2D/3D references load lazily with `read_skill`.
+6. **Fix-pass loop** enforced by the host, not by the prompt: a spec write
+   validates, renders, screenshots and returns a report (+ images for vision
+   models); at most 3 fix passes per request; token/cost readout after each.
+7. **Demo accuracy**: screenshots are `image` elements at natural pixel size;
+   pan/zoom is a parent group transform; highlight and cursor are overlays. No
+   AI video model is reachable from this surface.
+8. **Voiceover**: ElevenLabs key stored like provider keys (safeStorage),
+   generated on an explicit button press, mixed at export.
+
+## Plan
+
+### Phase 1
+- [x] Spec types, validation, migration, edit ops, easing (shared, pure) + tests
+- [x] Timeline core on Anime.js + tests (seek both ways, eases, stagger)
+- [x] Stage page + 2D renderer (text, shape, image, html, group, cursor, highlight, icon)
+- [x] Project store, assets, `cascade-media` host for Mograph, IPC, preload
+- [x] Recorder (hidden window -> PNG frames -> ffmpeg MP4) + export job + save one frame
+- [x] Mograph agent, tools, fix-pass loop, cost readout; OpenRouter registry entry
+- [x] Skill folder `app/surface-skills/mograph/` (SKILL.md + demo-video reference),
+      packaged, outside the chat skills folder (Chat's skill list is unchanged)
+- [x] UI: third tab, project list, chat, stage, timeline editor (drag keyframes,
+      easing picker, playhead scrub, loop section, undo), export, cost readout
+- [x] Voiceover (ElevenLabs), key in the OS keychain (set in the Export tab)
+- [x] Tests + built-app verification script with screenshots
+      (`app/scripts/mograph-verify.mjs`: 34/34)
+
+### Phase 2
+- [ ] three.js renderer (meshes, lights, camera on the same timeline), records to MP4
+
+### Phase 3
+- [ ] Explainer templates, transform gizmo, version compare/revert
+
+### Acceptance
+- [ ] (1) prompt -> 2D animation, render matches  (2) drag keyframe -> render
+      updates  (3) screenshot demo pixel check  (4) GPT via OpenRouter valid spec
+      (5) three.js records  (6) Chat + Production unaffected
+
 # Finished videos don't appear in their frame until re-plugged (2026-12-03)
 
 Cause: main saved a job's result but only replied to the caller awaiting it. Any

@@ -21,13 +21,15 @@ import { TRANSPORT_CHANGED, firstVisibleAvailable, hasStoredTransportMode, isPro
 import { FolderPicker } from "./components/FolderPicker.js";
 import { AgentPicker } from "./components/AgentPicker.js";
 import { AgentsPanel } from "./components/AgentsPanel.js";
-import { ViewTabs, type AppView } from "./components/ViewTabs.js";
+import { ViewTabs, storedView, type AppView } from "./components/ViewTabs.js";
+import { MographWorkspace } from "./mograph/MographWorkspace.js";
 import { chatAttentionAfterEvent, type ChatAttention } from "./components/chat-attention.js";
 import { ProductionWorkspace } from "./components/ProductionWorkspace.js";
 import { AutoTextarea } from "./components/AutoTextarea.js";
 import { clipboardText } from "./clipboard.js";
 import { AttachFileIcon, XIcon } from "./components/icons.js";
 import { expandCommand } from "../../shared/commands.js";
+import { applyEvent, clearStreaming } from "../../shared/chat-events.js";
 import { getProvider } from "../../shared/providers.js";
 
 import { applyAccent, applyIconSet, applyTheme, normalizeIconSet, normalizeTheme } from "./theme.js";
@@ -38,6 +40,8 @@ const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
  *  memoize it (with a stable `onOpenSettings`) so a per-token chat re-render
  *  doesn't rebuild the whole workspace. */
 const MemoProductionWorkspace = memo(ProductionWorkspace);
+/** Same reason: the Mograph editor stays mounted behind the other views. */
+const MemoMographWorkspace = memo(MographWorkspace);
 
 /** Whether an attachment is an image (rendered as a thumbnail, not a file chip). */
 function isImage(a: ChatAttachment): boolean {
@@ -112,7 +116,7 @@ export function App() {
   /** Top-level view: chat home vs. Production Assistant (persisted). */
   const [view, setView] = useState<AppView>(() => {
     try {
-      return localStorage.getItem("cascade.view") === "prod" ? "prod" : "home";
+      return storedView(localStorage.getItem("cascade.view"));
     } catch {
       return "home";
     }
@@ -132,6 +136,12 @@ export function App() {
   });
   useEffect(() => {
     if (view === "prod") setProdEverOpen(true);
+  }, [view]);
+  // The Mograph Assistant mounts on first visit too, then stays mounted so a
+  // generation or an export keeps reporting while another view is showing.
+  const [mographEverOpen, setMographEverOpen] = useState(() => view === "mograph");
+  useEffect(() => {
+    if (view === "mograph") setMographEverOpen(true);
   }, [view]);
   // Feature #29: glow the Chat tab when the agent stops or asks for input
   // while another view is showing; showing the chat clears it.
@@ -945,6 +955,12 @@ export function App() {
       >
         {prodEverOpen && <MemoProductionWorkspace onOpenSettings={openSettings} />}
       </div>
+      <div
+        hidden={view !== "mograph"}
+        style={view !== "mograph" ? { display: "none" } : { display: "flex", flex: 1, minHeight: 0, minWidth: 0 }}
+      >
+        {mographEverOpen && <MemoMographWorkspace active={view === "mograph"} model={currentModel} />}
+      </div>
       <ConfirmHost />
       <NamePromptHost />
       {approval && (
@@ -983,76 +999,3 @@ export function App() {
   );
 }
 
-/** Fold an agent event into the display list. */
-function applyEvent(prev: DisplayItem[], e: AgentEventIpc): DisplayItem[] {
-  switch (e.type) {
-    case "text-delta": {
-      const last = prev[prev.length - 1];
-      if (last?.kind === "assistant" && last.streaming) {
-        return [...prev.slice(0, -1), { ...last, text: last.text + e.text }];
-      }
-      return [...prev, { kind: "assistant", text: e.text, streaming: true }];
-    }
-    case "text-done": {
-      const last = prev[prev.length - 1];
-      if (last?.kind === "assistant" && last.streaming) {
-        return [...prev.slice(0, -1), { kind: "assistant", text: last.text }];
-      }
-      return prev;
-    }
-    case "tool-start":
-      return [...prev, { kind: "tool", name: e.call.name, args: JSON.stringify(e.call.args, null, 2) }];
-    case "tool-result": {
-      // Attach to the most recent unresolved matching tool card.
-      for (let i = prev.length - 1; i >= 0; i--) {
-        const item = prev[i];
-        if (item.kind === "tool" && item.name === e.name && item.result === undefined) {
-          const updated = [...prev];
-          updated[i] = { ...item, result: e.result, isError: e.isError, images: e.images };
-          return updated;
-        }
-      }
-      return prev;
-    }
-    case "error":
-      return [...clearStreaming(prev), { kind: "notice", text: e.message }];
-    case "notice":
-      return [...prev, e.tone ? { kind: "notice", text: e.text, tone: e.tone } : { kind: "notice", text: e.text }];
-    case "verification-start":
-      return [...prev, { kind: "checks", commands: e.commands }];
-    case "verification-result": {
-      // Attach to the most recent checks block still awaiting its results.
-      for (let i = prev.length - 1; i >= 0; i--) {
-        const item = prev[i];
-        if (item.kind === "checks" && item.results === undefined) {
-          const updated = [...prev];
-          updated[i] = { ...item, results: e.results };
-          return updated;
-        }
-      }
-      return [...prev, { kind: "checks", commands: e.results.map((r) => r.name), results: e.results }];
-    }
-    case "repair-round":
-      return [...prev, { kind: "notice", text: `Checks failed — fixing (round ${e.round}/${e.max})…` }];
-    case "verification-exhausted": {
-      for (let i = prev.length - 1; i >= 0; i--) {
-        const item = prev[i];
-        if (item.kind === "checks" && item.exhausted === undefined) {
-          const updated = [...prev];
-          updated[i] = { ...item, exhausted: e.rounds };
-          return updated;
-        }
-      }
-      return prev;
-    }
-    case "agent-done":
-      return clearStreaming(prev);
-    default:
-      return prev;
-  }
-}
-
-/** No message should keep a blinking cursor once the turn is over. */
-function clearStreaming(items: DisplayItem[]): DisplayItem[] {
-  return items.map((it) => (it.kind === "assistant" && it.streaming ? { kind: "assistant", text: it.text } : it));
-}

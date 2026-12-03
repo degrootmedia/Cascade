@@ -19,6 +19,10 @@ g.FocusEvent = dom.window.FocusEvent;
 g.Event = dom.window.Event;
 g.HTMLElement = dom.window.HTMLElement;
 g.DOMParser = dom.window.DOMParser;
+// Anime.js (Mograph timeline) sees `window` and then tests targets against these.
+g.NodeList = dom.window.NodeList;
+g.HTMLCollection = dom.window.HTMLCollection;
+g.SVGElement = dom.window.SVGElement;
 g.getSelection = dom.window.getSelection.bind(dom.window);
 // jsdom doesn't implement the animation-frame API — a no-op stub is enough for
 // React Flow's layout pass (no real timers, so no pending-timeout leaks).

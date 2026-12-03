@@ -84,7 +84,76 @@ function checkNoNul(v: unknown, depth = 0): void {
   }
 }
 
+/** A Mograph project or version id: the document store's `<time>-<random>` form, never a path. */
+function checkMographId(v: unknown, what = "mograph id"): void {
+  if (!isString(v) || !/^[a-z0-9]{1,24}-[a-z0-9]{1,24}$/.test(v)) throw new Error(`IPC validation: ${what} is not valid`);
+}
+function checkText(v: unknown, what: string, max: number, min = 0): void {
+  if (!isString(v) || v.length < min || v.length > max) throw new Error(`IPC validation: ${what} must be a string of ${min}..${max} chars`);
+}
+const mographIdOnly = (args: unknown[]): void => checkMographId(args[0]);
+
 const validators: Record<string, (args: unknown[]) => void> = {
+  "mograph:create": (args) => {
+    if (args[0] !== undefined && args[0] !== null) checkText(args[0], "mograph title", 120);
+  },
+  "mograph:open": mographIdOnly,
+  "mograph:delete": mographIdOnly,
+  "mograph:stop": mographIdOnly,
+  "mograph:addAssets": mographIdOnly,
+  "mograph:export": mographIdOnly,
+  "mograph:cancelExport": mographIdOnly,
+  "mograph:removeVoiceover": mographIdOnly,
+  "mograph:rename": (args) => {
+    checkMographId(args[0]);
+    checkText(args[1], "mograph title", 120, 1);
+  },
+  "mograph:send": (args) => {
+    checkMographId(args[0]);
+    checkText(args[1], "mograph message", 100_000, 1);
+  },
+  "mograph:saveSpec": (args) => {
+    checkMographId(args[0]);
+    if (typeof args[1] !== "number" || !Number.isInteger(args[1]) || args[1] < 0) throw new Error("IPC validation: mograph rev must be a whole number");
+    // The spec's contents are checked by validateSpec in the handler; here only that it is a document.
+    if (!args[2] || typeof args[2] !== "object" || Array.isArray(args[2])) throw new Error("IPC validation: mograph spec must be an object");
+  },
+  "mograph:saveVersion": (args) => {
+    checkMographId(args[0]);
+    checkText(args[1], "version label", 80);
+  },
+  "mograph:getVersion": (args) => {
+    checkMographId(args[0]);
+    checkMographId(args[1], "version id");
+  },
+  "mograph:revert": (args) => {
+    checkMographId(args[0]);
+    checkMographId(args[1], "version id");
+  },
+  "mograph:addAssetData": (args) => {
+    checkMographId(args[0]);
+    checkText(args[1], "asset name", 200, 1);
+    if (!isString(args[2]) || args[2].length > 40_000_000 || !/^data:image\/(png|jpeg|webp|gif);base64,/.test(args[2])) throw new Error("IPC validation: asset must be a PNG, JPEG, WebP or GIF data URL under 30 MB");
+  },
+  "mograph:deleteAsset": (args) => {
+    checkMographId(args[0]);
+    if (!isString(args[1]) || !/^assets\/[A-Za-z0-9 _.()-]{1,200}$/.test(args[1])) throw new Error("IPC validation: asset path is not valid");
+  },
+  "mograph:exportFrame": (args) => {
+    checkMographId(args[0]);
+    if (typeof args[1] !== "number" || !Number.isFinite(args[1]) || args[1] < 0 || args[1] > 3_600_000) throw new Error("IPC validation: frame time is not valid");
+  },
+  "mograph:revealExport": (args) => {
+    checkMographId(args[0]);
+    if (!isString(args[1]) || !/^[A-Za-z0-9 _.()-]{1,200}\.(mp4|png)$/.test(args[1])) throw new Error("IPC validation: export file name is not valid");
+  },
+  "mograph:setTtsKey": (args) => {
+    if (args[0] !== null) checkText(args[0], "voice service key", 400, 1);
+  },
+  "mograph:voiceover": (args) => {
+    checkMographId(args[0]);
+    if (!isString(args[1]) || !/^[A-Za-z0-9]{8,64}$/.test(args[1])) throw new Error("IPC validation: voice id is not valid");
+  },
   "settings:setExternalEditor": (args) => {
     checkOptionalPathString(args[0], "externalEditor");
   },

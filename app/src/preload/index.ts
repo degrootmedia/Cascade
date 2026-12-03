@@ -148,6 +148,12 @@ function buildApi(): CascadeApi {
     ipcRenderer.on("voice:progress", listener);
     return () => ipcRenderer.removeListener("voice:progress", listener);
   };
+  // Mograph Assistant: agent progress, spec changes, export progress.
+  api.onMographEvent = (cb: (e: import("../shared/mograph/types.js").MographEventIpc) => void) => {
+    const listener = (_e: unknown, e: import("../shared/mograph/types.js").MographEventIpc) => cb(e);
+    ipcRenderer.on("mograph:event", listener);
+    return () => ipcRenderer.removeListener("mograph:event", listener);
+  };
   // The contract↔CascadeApi drift guard in shared/ipc.ts guarantees every
   // method this object carries is a real CascadeApi member, so the cast is
   // safe by construction.

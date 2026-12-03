@@ -1,0 +1,419 @@
+/** The Mograph side panels: the assistant chat, the project's images, and export with voiceover. */
+import { useEffect, useRef, useState } from "react";
+import { AutoTextarea } from "../components/AutoTextarea.js";
+import { Transcript } from "../components/Transcript.js";
+import { confirmDestructive } from "../components/ConfirmDialog.js";
+import type { MographSpec } from "../../../shared/mograph/spec.js";
+import type { GenerationCost, TtsStatus, TtsVoice } from "../../../shared/mograph/types.js";
+import type { MographController } from "./useMographProject.js";
+
+const EXAMPLES = [
+  "A 6-second title card for a product called Northwind: dark background, the name builds in word by word, a thin accent line draws under it.",
+  "A 10-second demo from my screenshot: open on the whole screen, zoom to the main button, highlight it and click it.",
+  "A 12-second explainer in three steps: Connect, Automate, Ship. One icon and one short line per step.",
+];
+
+const n = (v: number): string => v.toLocaleString("en-US");
+
+export function costLine(c: GenerationCost): string {
+  const usd = c.costUsd !== undefined ? `$${c.costUsd < 0.01 ? c.costUsd.toFixed(4) : c.costUsd.toFixed(2)}` : null;
+  const money = usd ? (c.estimated ? `about ${usd} (estimate)` : usd) : c.credits ? `${n(c.credits)} credits` : "price not reported";
+  return `${money} · ${n(c.inputTokens)} tokens in, ${n(c.outputTokens)} out · ${c.fixPasses} fix pass${c.fixPasses === 1 ? "" : "es"}`;
+}
+
+export function ChatPanel({ ctl, model }: { ctl: MographController; model: string }) {
+  const [text, setText] = useState("");
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  const last = ctl.costs[ctl.costs.length - 1];
+  const send = (): void => {
+    const t = text.trim();
+    if (!t || ctl.busy) return;
+    setText("");
+    void ctl.send(t);
+  };
+  return (
+    <div className="mg-chat">
+      {ctl.display.length === 0 ? (
+        <div className="mg-chat-empty">
+          <h3>Describe the video</h3>
+          <p>The assistant writes a timeline you can then fine-tune by hand: drag keyframes, change easing, loop a section, and export an MP4.</p>
+          <p className="mg-dim">For a demo of real software, add screenshots in the Assets tab first. The assistant animates those real pixels; it does not draw the software.</p>
+          <div className="mg-examples">
+            {EXAMPLES.map((ex) => (
+              <button
+                key={ex}
+                className="mg-example"
+                onClick={() => {
+                  setText(ex);
+                  boxRef.current?.focus();
+                }}
+              >
+                {ex}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <Transcript items={ctl.display} />
+      )}
+      {(ctl.check || last) && (
+        <div className="mg-status" data-testid="mograph-status">
+          {ctl.check && (
+            <div className={"mg-check" + (ctl.check.issues.length ? " warn" : " ok")} title={ctl.check.issues.join("\n")}>
+              {ctl.check.issues.length === 0 ? "Render check passed" : `Render check: ${ctl.check.issues.length} problem${ctl.check.issues.length === 1 ? "" : "s"}`}
+              {" · "}
+              {ctl.check.pass === 0 ? "first version" : `fix pass ${ctl.check.pass} of ${ctl.check.maxFixPasses}`}
+            </div>
+          )}
+          {last && !ctl.busy && (
+            <div className="mg-cost" data-testid="mograph-cost" title={`${last.model} via ${last.provider}, ${last.modelCalls} model calls${last.cachedTokens ? `, ${n(last.cachedTokens)} tokens read from cache` : ""}`}>
+              Last generation: {costLine(last)}
+            </div>
+          )}
+        </div>
+      )}
+      <div className="composer mg-composer">
+        <AutoTextarea
+          ref={boxRef}
+          value={text}
+          maxHeight={220}
+          placeholder={ctl.busy ? "The assistant is working…" : "Describe a video, or a change to this one"}
+          aria-label="Message to the Mograph Assistant"
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              send();
+            }
+          }}
+        />
+        {ctl.busy ? (
+          <button className="stop" onClick={ctl.stop}>
+            Stop
+          </button>
+        ) : (
+          <button className="send" disabled={!text.trim()} onClick={send}>
+            Send
+          </button>
+        )}
+      </div>
+      <div className="mg-model-line">Model: {model || "none selected (pick one at the top right)"}</div>
+    </div>
+  );
+}
+
+export function AssetsPanel({ ctl }: { ctl: MographController }) {
+  const [error, setError] = useState<string | null>(null);
+  const id = ctl.meta?.id;
+  const base = ctl.meta?.assetBase ?? "";
+  if (!id) return null;
+  const run = (p: Promise<unknown>): void => {
+    setError(null);
+    p.catch((e: unknown) => setError(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(e)));
+  };
+  const addFiles = (files: FileList | File[]): void => {
+    for (const file of Array.from(files)) {
+      if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) continue;
+      const reader = new FileReader();
+      reader.onload = () => run(window.cascade.addMographAssetData(id, file.name || "pasted.png", String(reader.result)));
+      reader.readAsDataURL(file);
+    }
+  };
+  const images = ctl.assets.filter((a) => a.kind === "image");
+  return (
+    <div
+      className="mg-assets"
+      tabIndex={0}
+      onPaste={(e) => {
+        if (e.clipboardData.files.length) {
+          e.preventDefault();
+          addFiles(e.clipboardData.files);
+        }
+      }}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        addFiles(e.dataTransfer.files);
+      }}
+    >
+      <div className="mg-panel-head">
+        <button className="mg-btn primary" onClick={() => run(window.cascade.addMographAssets(id))}>
+          Add screenshots or images
+        </button>
+        <span className="mg-dim">or paste / drop them here</span>
+      </div>
+      <p className="mg-dim">Real screenshots of your product go here. The assistant animates them as they are: pan, zoom, highlight and a cursor on top.</p>
+      {error && <p className="mg-error">{error}</p>}
+      {images.length === 0 && <p className="mg-dim">No images yet.</p>}
+      <div className="mg-asset-grid">
+        {images.map((a) => (
+          <figure key={a.rel} className="mg-asset">
+            <img src={`${base}${encodeURIComponent(a.rel)}`} alt={a.name} loading="lazy" />
+            <figcaption>
+              <span className="mg-asset-name" title={a.rel}>
+                {a.rel}
+              </span>
+              <span className="mg-dim">{a.width && a.height ? `${a.width} × ${a.height}` : ""}</span>
+              <button
+                className="mg-tl-x"
+                aria-label={`Remove ${a.name}`}
+                title="Remove this image from the project"
+                onClick={() =>
+                  void confirmDestructive({ title: `Remove ${a.name}?`, body: "The file is deleted from this project.", confirmLabel: "Remove" }).then((ok) => {
+                    if (ok) run(window.cascade.deleteMographAsset(id, a.rel));
+                  })
+                }
+              >
+                ×
+              </button>
+            </figcaption>
+          </figure>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const narrationOf = (spec: MographSpec): string =>
+  [...(spec.narration ?? [])]
+    .sort((a, b) => a.t - b.t)
+    .map((c) => c.text.trim())
+    .filter(Boolean)
+    .join("\n");
+
+export function ExportPanel({ ctl, spec, clock }: { ctl: MographController; spec: MographSpec; clock: { get(): number } }) {
+  const id = ctl.meta?.id;
+  const [error, setError] = useState<string | null>(null);
+  const [still, setStill] = useState<string | null>(null);
+  const [tts, setTts] = useState<TtsStatus | null>(null);
+  const [keyDraft, setKeyDraft] = useState("");
+  const [voices, setVoices] = useState<TtsVoice[] | null>(null);
+  const [voiceId, setVoiceId] = useState(() => {
+    try {
+      return localStorage.getItem("cascade.mograph.voice") ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [voBusy, setVoBusy] = useState(false);
+  const [voNote, setVoNote] = useState<{ characters: number; warnings: string[] } | null>(null);
+  const clean = (e: unknown): string => (e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(e));
+
+  useEffect(() => {
+    void window.cascade.getMographTts().then(setTts);
+  }, []);
+  useEffect(() => {
+    if (!tts?.hasKey || voices) return;
+    window.cascade
+      .listMographVoices()
+      .then((v) => {
+        setVoices(v);
+        setVoiceId((cur) => (cur && v.some((x) => x.id === cur) ? cur : (v[0]?.id ?? "")));
+      })
+      .catch((e: unknown) => setError(clean(e)));
+  }, [tts, voices]);
+
+  if (!id) return null;
+  const st = ctl.exportState;
+  const running = st?.phase === "frames" || st?.phase === "encode";
+  const narration = narrationOf(spec);
+  const stale = !!spec.voiceover && spec.voiceover.text !== narration;
+  const frames = Math.max(1, Math.round((spec.meta.durationMs / 1000) * spec.meta.fps));
+
+  return (
+    <div className="mg-export">
+      <section>
+        <h4>Export</h4>
+        <p className="mg-dim">
+          Records the preview frame by frame ({frames} frames at {spec.meta.width} × {spec.meta.height}, {spec.meta.fps} fps) and assembles an MP4{spec.voiceover ? " with the voiceover" : ""}.
+        </p>
+        <div className="mg-panel-head">
+          {running ? (
+            <button className="mg-btn" onClick={() => window.cascade.cancelMographExport(id)}>
+              Cancel
+            </button>
+          ) : (
+            <button
+              className="mg-btn primary"
+              data-testid="mograph-export"
+              disabled={ctl.busy}
+              onClick={() => {
+                setError(null);
+                void ctl.flush().then(() => window.cascade.exportMograph(id).catch((e: unknown) => setError(clean(e))));
+              }}
+            >
+              Export MP4
+            </button>
+          )}
+          {!running && (
+            <button
+              className="mg-btn"
+              data-testid="mograph-export-frame"
+              title="Save the frame at the playhead as a PNG"
+              onClick={() => {
+                setError(null);
+                void ctl
+                  .flush()
+                  .then(() => window.cascade.exportMographFrame(id, clock.get()))
+                  .then((r) => setStill(r.file))
+                  .catch((e: unknown) => setError(clean(e)));
+              }}
+            >
+              Save this frame
+            </button>
+          )}
+          {running && (
+            <span className="mg-progress" role="status">
+              {st?.phase === "frames" ? `Recording frame ${st.done ?? 0} of ${st.total ?? frames}` : "Assembling the video…"}
+            </span>
+          )}
+        </div>
+        {running && <progress className="mg-bar" max={st?.total ?? 1} value={st?.phase === "frames" ? (st.done ?? 0) : (st?.total ?? 1)} />}
+        {error && <p className="mg-error">{error}</p>}
+        {still && (
+          <p className="mg-dim" data-testid="mograph-still">
+            Saved {still}.{" "}
+            <button className="mg-link" onClick={() => void window.cascade.revealMographExport(id, still)}>
+              Show in folder
+            </button>
+          </p>
+        )}
+        {ctl.exports.length > 0 && (
+          <ul className="mg-exports" data-testid="mograph-exports">
+            {[...ctl.exports].reverse().map((e) => (
+              <li key={e.file + e.at}>
+                <span title={e.file}>{e.file}</span>
+                <span className="mg-dim">
+                  {(e.durationMs / 1000).toFixed(1)} s · {(e.bytes / 1024 / 1024).toFixed(1)} MB{e.hasAudio ? " · voiceover" : ""}
+                </span>
+                <button className="mg-btn" onClick={() => void window.cascade.revealMographExport(id, e.file)}>
+                  Show in folder
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section>
+        <h4>Voiceover</h4>
+        {narration ? <pre className="mg-narration">{narration}</pre> : <p className="mg-dim">This video has no narration yet. Ask the assistant to "write narration for this video".</p>}
+        {tts && !tts.hasKey && (
+          <div className="mg-key">
+            <p className="mg-dim">Voiceover uses ElevenLabs. Paste an ElevenLabs API key; it is stored in your system keychain and never shown again.</p>
+            <div className="mg-panel-head">
+              <input type="password" value={keyDraft} placeholder="ElevenLabs API key" aria-label="ElevenLabs API key" autoComplete="off" onChange={(e) => setKeyDraft(e.target.value)} />
+              <button
+                className="mg-btn primary"
+                disabled={!keyDraft.trim()}
+                onClick={() => {
+                  setError(null);
+                  window.cascade
+                    .setMographTtsKey(keyDraft.trim())
+                    .then((s) => {
+                      setKeyDraft("");
+                      setVoices(null);
+                      setTts(s);
+                    })
+                    .catch((e: unknown) => setError(clean(e)));
+                }}
+              >
+                Save key
+              </button>
+            </div>
+          </div>
+        )}
+        {tts?.hasKey && (
+          <>
+            <div className="mg-panel-head">
+              <label className="mg-field">
+                <span>Voice</span>
+                <select
+                  value={voiceId}
+                  onChange={(e) => {
+                    setVoiceId(e.target.value);
+                    try {
+                      localStorage.setItem("cascade.mograph.voice", e.target.value);
+                    } catch {
+                      /* storage unavailable */
+                    }
+                  }}
+                >
+                  {!voices && <option value="">Loading voices…</option>}
+                  {voices?.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                className="mg-btn primary"
+                disabled={!narration || !voiceId || voBusy || ctl.busy}
+                onClick={() => {
+                  setError(null);
+                  setVoNote(null);
+                  setVoBusy(true);
+                  void ctl
+                    .flush()
+                    .then(() => window.cascade.generateMographVoiceover(id, voiceId))
+                    .then((r) => setVoNote({ characters: r.characters, warnings: r.warnings }))
+                    .catch((e: unknown) => setError(clean(e)))
+                    .finally(() => setVoBusy(false));
+                }}
+              >
+                {voBusy ? "Generating…" : spec.voiceover ? "Generate again" : "Generate voiceover"}
+              </button>
+              {spec.voiceover && (
+                <button className="mg-btn" disabled={voBusy} onClick={() => void window.cascade.removeMographVoiceover(id).catch((e: unknown) => setError(clean(e)))}>
+                  Remove
+                </button>
+              )}
+            </div>
+            <p className="mg-dim">
+              Key ending in {tts.keyHint}.{" "}
+              <button
+                className="mg-link"
+                onClick={() =>
+                  void window.cascade.setMographTtsKey(null).then((s) => {
+                    setVoices(null);
+                    setTts(s);
+                  })
+                }
+              >
+                Forget this key
+              </button>
+            </p>
+            {spec.voiceover && !stale && <p className="mg-ok">This video has a voiceover. It plays in the preview and is included in the export.</p>}
+            {stale && <p className="mg-warn">The narration changed after the voiceover was made. Generate it again to match.</p>}
+            {voNote && (
+              <p className="mg-dim" data-testid="mograph-vo-cost">
+                Voiceover cost: {n(voNote.characters)} characters sent to ElevenLabs (it bills by character).
+              </p>
+            )}
+            {voNote?.warnings.map((w) => (
+              <p key={w} className="mg-warn">
+                {w}
+              </p>
+            ))}
+          </>
+        )}
+      </section>
+
+      {ctl.costs.length > 0 && (
+        <section>
+          <h4>Generation costs</h4>
+          <ul className="mg-costs">
+            {[...ctl.costs].reverse().map((c) => (
+              <li key={c.at}>
+                <span className="mg-dim">{new Date(c.at).toLocaleString()}</span>
+                <span>{costLine(c)}</span>
+                <span className="mg-dim">{c.model}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}

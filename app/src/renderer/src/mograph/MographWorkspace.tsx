@@ -1,0 +1,324 @@
+/**
+ * Mograph Assistant: the third assistant surface. Prompt on the right, the
+ * live video in the middle, the timeline under it. Everything shown is drawn
+ * from one timeline spec; the assistant writes it and the artist edits it here.
+ *
+ * It uses its own IPC (window.cascade.*Mograph*) and its own event stream, and
+ * shares nothing with Chat or the Production Assistant but the model picker.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import "./mograph.css";
+import { askName } from "../components/NamePromptDialog.js";
+import { confirmDestructive } from "../components/ConfirmDialog.js";
+import { removeKeyframe, setDuration } from "../../../shared/mograph/ops.js";
+import { advance, formatTime, type LoopRegion } from "../../../shared/mograph/playback.js";
+import { createClock } from "./clock.js";
+import { KeyframeInspector } from "./KeyframeInspector.js";
+import { AssetsPanel, ChatPanel, ExportPanel } from "./panels.js";
+import { StageView } from "./StageView.js";
+import { Timeline, type KeyframeRef } from "./Timeline.js";
+import { useMographProject } from "./useMographProject.js";
+
+type SideTab = "chat" | "assets" | "export";
+
+const isTyping = (t: EventTarget | null): boolean => {
+  const el = t as HTMLElement | null;
+  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
+};
+
+function TimeReadout({ clock, durationMs, fps }: { clock: ReturnType<typeof createClock>; durationMs: number; fps: number }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const show = (ms: number): void => {
+      if (ref.current) ref.current.textContent = `${formatTime(ms)} / ${formatTime(durationMs)} · frame ${Math.round((ms / 1000) * fps)}`;
+    };
+    show(clock.get());
+    return clock.subscribe(show);
+  }, [clock, durationMs, fps]);
+  return <span className="mg-time" ref={ref} data-testid="mograph-time" />;
+}
+
+export function MographWorkspace({ active, model }: { active: boolean; model: string }) {
+  const ctl = useMographProject();
+  const { spec } = ctl;
+  const clock = useMemo(() => createClock(), []);
+  const [playing, setPlaying] = useState(false);
+  const [loop, setLoop] = useState(true);
+  const [loopRegion, setLoopRegion] = useState<LoopRegion | null>(null);
+  const [selected, setSelected] = useState<KeyframeRef | null>(null);
+  const [selectedElement, setSelectedElement] = useState<string | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [side, setSide] = useState<SideTab>("chat");
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const projectId = ctl.meta?.id ?? null;
+  const readOnly = ctl.busy;
+  const durationMs = spec?.meta.durationMs ?? 0;
+
+  // A different project, or a spec that no longer has the selected keyframe: clear what was selected.
+  useEffect(() => {
+    setSelected(null);
+    setSelectedElement(null);
+    setLoopRegion(null);
+    setPlaying(false);
+    clock.set(0);
+  }, [projectId, clock]);
+  useEffect(() => {
+    if (selected && !spec?.tracks[selected.track]?.keyframes[selected.index]) setSelected(null);
+    if (spec && clock.get() > spec.meta.durationMs) clock.set(spec.meta.durationMs);
+    if (spec && loopRegion && loopRegion.endMs > spec.meta.durationMs) setLoopRegion(null);
+  }, [spec, selected, loopRegion, clock]);
+
+  // Playback: one animation-frame loop moves the clock; the stage and the playhead follow it.
+  const loopRef = useRef({ loop, loopRegion, durationMs });
+  loopRef.current = { loop, loopRegion, durationMs };
+  useEffect(() => {
+    if (!playing) return;
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now: number): void => {
+      const { loop: l, loopRegion: r, durationMs: d } = loopRef.current;
+      const next = advance({ timeMs: clock.get(), playing: true }, now - last, d, l, r);
+      last = now;
+      clock.set(next.timeMs);
+      if (!next.playing) {
+        setPlaying(false);
+        return;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing, clock]);
+  // Hidden tab: nothing should keep playing behind another view.
+  useEffect(() => {
+    if (!active) setPlaying(false);
+  }, [active]);
+
+  // The voiceover follows the playhead.
+  const voiceFile = spec?.voiceover?.file ?? null;
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (!playing || !voiceFile) {
+      audio.pause();
+      return;
+    }
+    audio.currentTime = clock.get() / 1000;
+    void audio.play().catch(() => undefined);
+    return clock.subscribe((ms) => {
+      if (Math.abs(audio.currentTime * 1000 - ms) > 150) audio.currentTime = ms / 1000;
+    });
+  }, [playing, voiceFile, clock]);
+
+  const scrub = useCallback(
+    (ms: number) => {
+      setPlaying(false);
+      clock.set(ms);
+    },
+    [clock]
+  );
+  const togglePlay = useCallback(() => {
+    setPlaying((p) => {
+      if (!p && !loopRef.current.loop && clock.get() >= loopRef.current.durationMs) clock.set(0);
+      return !p;
+    });
+  }, [clock]);
+
+  const { edit, seal, undo, redo } = ctl;
+  useEffect(() => {
+    if (!active || !spec) return;
+    const frame = 1000 / spec.meta.fps;
+    const onKey = (e: KeyboardEvent): void => {
+      if (isTyping(e.target)) return;
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      if (mod && key === "z") {
+        e.preventDefault();
+        if (readOnly) return;
+        if (e.shiftKey) redo();
+        else undo();
+      } else if (mod && key === "y") {
+        e.preventDefault();
+        if (!readOnly) redo();
+      } else if (!mod && e.key === " ") {
+        e.preventDefault();
+        togglePlay();
+      } else if (!mod && (e.key === "Delete" || e.key === "Backspace") && selected && !readOnly) {
+        e.preventDefault();
+        const sel = selected;
+        setSelected(null);
+        edit((s) => removeKeyframe(s, sel.track, sel.index));
+        seal();
+      } else if (!mod && e.key === "ArrowLeft") {
+        e.preventDefault();
+        scrub(Math.max(0, clock.get() - frame));
+      } else if (!mod && e.key === "ArrowRight") {
+        e.preventDefault();
+        scrub(Math.min(spec.meta.durationMs, clock.get() + frame));
+      } else if (!mod && e.key === "Home") {
+        scrub(0);
+      } else if (!mod && e.key === "End") {
+        scrub(spec.meta.durationMs);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active, spec, readOnly, selected, edit, seal, undo, redo, togglePlay, scrub, clock]);
+
+  const assetsKey = useMemo(() => ctl.assets.map((a) => `${a.rel}:${a.bytes}`).join("|"), [ctl.assets]);
+
+  const rename = async (id: string, current: string): Promise<void> => {
+    const title = await askName({ title: "Rename video", initial: current, confirmLabel: "Rename", validate: (v) => (v.trim() ? null : "Enter a name.") });
+    if (!title) return;
+    ctl.setList(await window.cascade.renameMograph(id, title.trim()));
+    if (id === projectId) ctl.setMeta((m) => (m ? { ...m, title: title.trim() } : m));
+  };
+  const remove = async (id: string, title: string): Promise<void> => {
+    const ok = await confirmDestructive({ title: `Delete "${title}"?`, body: "The video, its images and its exports are moved out of Cascade's project list.", confirmLabel: "Delete" });
+    if (!ok) return;
+    try {
+      const metas = await window.cascade.deleteMograph(id);
+      ctl.setList(metas);
+      if (id === projectId) {
+        if (metas[0]) await ctl.open(metas[0].id);
+        else await ctl.create("Untitled");
+      }
+    } catch (e) {
+      ctl.setNotice(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(e));
+    }
+  };
+
+  if (ctl.loading || !spec || !ctl.meta) return <div className="mg-root mg-loading">Loading…</div>;
+
+  return (
+    <div className="mg-root" data-testid="mograph-root">
+      <aside className="mg-projects" aria-label="Mograph videos">
+        <button className="mg-btn primary mg-new" onClick={() => void ctl.create("Untitled")}>
+          New video
+        </button>
+        <ul>
+          {ctl.list.map((m) => (
+            <li key={m.id} className={m.id === projectId ? "active" : ""}>
+              <button className="mg-project" onClick={() => void ctl.open(m.id)} onDoubleClick={() => void rename(m.id, m.title)} title="Double-click to rename">
+                {m.title}
+              </button>
+              <button className="mg-tl-x" aria-label={`Delete ${m.title}`} title="Delete this video" onClick={() => void remove(m.id, m.title)}>
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+      </aside>
+
+      <section className="mg-center">
+        <header className="mg-head">
+          <h2 title={spec.approach.reason}>{ctl.meta.title}</h2>
+          <span className="mg-dim">
+            {spec.meta.width} × {spec.meta.height} · {spec.meta.fps} fps · approach: {spec.approach.id}
+          </span>
+        </header>
+        <StageView spec={spec} assetBase={ctl.meta.assetBase} clock={clock} assetsKey={assetsKey} onWarnings={setWarnings} />
+        {(ctl.notice || warnings.length > 0 || readOnly) && (
+          <div className="mg-notices">
+            {readOnly && <span className="mg-dim">The assistant is changing this video. Editing is paused until it finishes.</span>}
+            {ctl.notice && <span className="mg-warn">{ctl.notice}</span>}
+            {warnings.map((w) => (
+              <span key={w} className="mg-warn">
+                {w}
+              </span>
+            ))}
+          </div>
+        )}
+
+        <div className="mg-transport" role="toolbar" aria-label="Playback">
+          <button className="mg-btn primary" onClick={togglePlay} aria-pressed={playing} data-testid="mograph-play" title="Play or pause (Space)">
+            {playing ? "Pause" : "Play"}
+          </button>
+          <TimeReadout clock={clock} durationMs={durationMs} fps={spec.meta.fps} />
+          <label className="mg-check-inline" title="Repeat playback. With a marked section, only that section repeats.">
+            <input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} /> Loop
+          </label>
+          {loopRegion ? (
+            <button className="mg-btn" onClick={() => setLoopRegion(null)} title="Loop the whole video again" data-testid="mograph-loop-clear">
+              Section {formatTime(loopRegion.startMs)} to {formatTime(loopRegion.endMs)} ×
+            </button>
+          ) : (
+            <span className="mg-dim">Shift-drag on the ruler to loop a section</span>
+          )}
+          <span className="mg-spacer" />
+          <button className="mg-btn" onClick={undo} disabled={!ctl.canUndo || readOnly} title="Undo (Ctrl+Z)" data-testid="mograph-undo">
+            Undo
+          </button>
+          <button className="mg-btn" onClick={redo} disabled={!ctl.canRedo || readOnly} title="Redo (Ctrl+Shift+Z)">
+            Redo
+          </button>
+          <label className="mg-field mg-inline">
+            <span>Length (s)</span>
+            <input
+              type="number"
+              min={0.1}
+              max={600}
+              step={0.5}
+              disabled={readOnly}
+              value={Math.round(durationMs / 10) / 100}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v) && v >= 0.1 && v <= 600) edit((s) => setDuration(s, v * 1000), "duration");
+              }}
+              onBlur={seal}
+            />
+          </label>
+          <label className="mg-field mg-inline">
+            <span>Zoom</span>
+            <input type="range" min={1} max={8} step={0.25} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} aria-label="Timeline zoom" />
+          </label>
+        </div>
+
+        <Timeline
+          spec={spec}
+          clock={clock}
+          readOnly={readOnly}
+          selected={selected}
+          onSelect={setSelected}
+          selectedElement={selectedElement}
+          onSelectElement={setSelectedElement}
+          loopRegion={loopRegion}
+          onLoopRegion={(r) => {
+            setLoopRegion(r);
+            if (r) setLoop(true);
+          }}
+          onScrub={scrub}
+          edit={edit}
+          seal={seal}
+          zoom={zoom}
+        />
+        {selected && <KeyframeInspector spec={spec} selected={selected} readOnly={readOnly} edit={edit} seal={seal} onSelect={setSelected} />}
+        {voiceFile && <audio ref={audioRef} src={`${ctl.meta.assetBase}${encodeURIComponent(voiceFile)}?v=${spec.voiceover?.text.length ?? 0}`} preload="auto" />}
+      </section>
+
+      <aside className="mg-side">
+        <nav className="mg-side-tabs" role="tablist" aria-label="Mograph panels">
+          {(["chat", "assets", "export"] as const).map((t) => (
+            <button key={t} role="tab" aria-selected={side === t} className={"mg-side-tab" + (side === t ? " active" : "")} onClick={() => setSide(t)}>
+              {t === "chat" ? "Assistant" : t === "assets" ? `Assets (${ctl.assets.filter((a) => a.kind === "image").length})` : "Export"}
+            </button>
+          ))}
+        </nav>
+        <div className="mg-side-body" hidden={side !== "chat"}>
+          <ChatPanel ctl={ctl} model={model} />
+        </div>
+        {side === "assets" && (
+          <div className="mg-side-body">
+            <AssetsPanel ctl={ctl} />
+          </div>
+        )}
+        {side === "export" && (
+          <div className="mg-side-body">
+            <ExportPanel ctl={ctl} spec={spec} clock={clock} />
+          </div>
+        )}
+      </aside>
+    </div>
+  );
+}

@@ -38,6 +38,10 @@
       "to": "skills/production"
     },
     {
+      "from": "surface-skills",
+      "to": "surface-skills"
+    },
+    {
       "from": "src/main/magic-prompt.md",
       "to": "magic-prompt.md"
     },

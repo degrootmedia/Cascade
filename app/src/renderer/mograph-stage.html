@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+  <head>
+    <!-- The Mograph stage: the one page that draws a timeline spec. The editor
+      shows it in an iframe and the recorder loads it in a hidden window, so the
+      preview and the exported video are the same rendering. No CSP <meta>: the
+      main process sets the policy header for every page (see index.html). -->
+    <meta charset="UTF-8" />
+    <title>Mograph stage</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background: transparent;
+      }
+      #stage {
+        position: relative;
+        overflow: hidden;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage"></div>
+    <script type="module" src="./src/mograph-stage/main.ts"></script>
+  </body>
+</html>

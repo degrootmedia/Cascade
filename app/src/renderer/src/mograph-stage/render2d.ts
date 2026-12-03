@@ -1,0 +1,361 @@
+/**
+ * The 2D renderer: builds the DOM for a spec once, then `apply(state)` writes
+ * the timeline's current values onto it. It never interpolates and never runs
+ * anything from the spec: markup inside an `html` element is sanitized and
+ * lives in a shadow root, so its CSS cannot reach the rest of the stage.
+ *
+ * The editor preview and the recorder both run exactly this code.
+ */
+import DOMPurify from "dompurify";
+import { is3dElement, splitUnits, type MographElement, type MographSpec, type PropValue } from "../../../shared/mograph/spec.js";
+import { partKey, unitKey, type TimelineState } from "../../../shared/mograph/timeline.js";
+import { iconSvg } from "../../../shared/mograph/icons.js";
+
+export interface Stage2d {
+  root: HTMLElement;
+  /** Element id -> its outer node. */
+  nodes: Map<string, HTMLElement>;
+  apply(state: TimelineState): void;
+  /** Resolves when every image has decoded (or failed) and fonts are ready. */
+  ready: Promise<string[]>;
+  dispose(): void;
+}
+
+export interface Stage2dOptions {
+  /** Turns a project asset path ("assets/a.png") into a loadable URL. */
+  assetUrl: (rel: string) => string;
+}
+
+const DEFAULT_FONT = 'Inter, "Segoe UI", system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif';
+const num = (v: PropValue | undefined, fallback = 0): number => (typeof v === "number" ? v : fallback);
+const px = (v: number): string => `${Math.round(v * 1000) / 1000}px`;
+
+const CURSORS: Record<string, string> = {
+  arrow:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28"><path d="M2 2 L2 22 L7.5 17 L11.2 25.5 L14.6 24 L10.9 15.6 L18.5 15.6 Z" fill="#111" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>',
+  pointer:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28"><path d="M9 1.5 c1.4 0 2.4 1 2.4 2.4 V11 l7.6 1.4 c1.7 0.3 2.8 1.8 2.6 3.5 l-0.9 6.4 c-0.2 1.7 -1.7 3 -3.4 3 H11.5 c-1.2 0 -2.3 -0.6 -2.9 -1.6 L3.4 16 c-0.7 -1.1 -0.2 -2.5 1 -3 c0.9 -0.3 1.8 0 2.4 0.7 L6.6 14 V3.9 C6.6 2.5 7.6 1.5 9 1.5 Z" fill="#fff" stroke="#111" stroke-width="1.5" stroke-linejoin="round"/></svg>',
+  dot: '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="-14 -14 28 28" style="margin:-14px 0 0 -14px"><circle r="9" fill="rgba(255,255,255,0.92)" stroke="#111" stroke-width="2"/></svg>',
+};
+
+function sanitizeMarkup(html: string, assetUrl: (rel: string) => string): string {
+  const clean = DOMPurify.sanitize(html, {
+    FORBID_TAGS: ["script", "style", "iframe", "object", "embed", "link", "meta", "base", "form", "audio", "video"],
+    ADD_ATTR: ["data-part"],
+    ALLOW_DATA_ATTR: true,
+  });
+  // Project images inside the markup: rewrite assets/ paths to loadable URLs.
+  return clean.replace(/(<img\b[^>]*?\ssrc\s*=\s*)(["'])(assets\/[^"']+)\2/gi, (_m, pre: string, q: string, rel: string) => `${pre}${q}${assetUrl(rel)}${q}`);
+}
+
+interface Built {
+  el: MographElement;
+  node: HTMLElement;
+  /** Where the visual of this element lives (same as node for most types). */
+  inner?: HTMLElement | SVGElement;
+  units?: HTMLElement[];
+  hidden?: HTMLElement;
+  parts?: Map<string, HTMLElement>;
+  last: Record<string, string>;
+}
+
+function setStyle(b: { last: Record<string, string> }, key: string, target: { style: CSSStyleDeclaration }, prop: string, value: string): void {
+  if (b.last[key] === value) return;
+  b.last[key] = value;
+  target.style.setProperty(prop, value);
+}
+
+function transformOf(bag: Record<string, PropValue>): string {
+  const sx = num(bag.scale, 1) * num(bag.scaleX, 1);
+  const sy = num(bag.scale, 1) * num(bag.scaleY, 1);
+  return `translate(${px(num(bag.x))}, ${px(num(bag.y))}) rotate(${num(bag.rotate)}deg) scale(${sx}, ${sy})`;
+}
+
+function buildElement(doc: Document, el: MographElement, opts: Stage2dOptions, pending: Array<Promise<string | null>>): Built {
+  const node = doc.createElement("div");
+  node.dataset.el = el.id;
+  node.className = `m-el m-${el.type}`;
+  node.style.cssText = "position:absolute;left:0;top:0;box-sizing:border-box;";
+  node.style.transformOrigin = el.origin ?? (el.type === "cursor" || (el.type === "shape" && el.shape === "path") ? "top left" : "center");
+  const built: Built = { el, node, last: {} };
+  switch (el.type) {
+    case "text": {
+      node.style.fontFamily = el.fontFamily ?? DEFAULT_FONT;
+      node.style.fontWeight = String(el.fontWeight ?? 400);
+      if (el.italic) node.style.fontStyle = "italic";
+      node.style.textAlign = el.align ?? "left";
+      node.style.lineHeight = String(el.lineHeight ?? 1.2);
+      node.style.whiteSpace = "pre-wrap";
+      const text = el.text ?? "";
+      if (el.split && el.split !== "none") {
+        built.units = [];
+        const tokens = el.split === "words" ? text.split(/(\s+)/).filter((t) => t.length > 0) : splitUnits(text, el.split);
+        for (const token of tokens) {
+          if (el.split === "words" && /^\s+$/.test(token)) {
+            node.appendChild(doc.createTextNode(token));
+            continue;
+          }
+          const span = doc.createElement("span");
+          span.className = "m-unit";
+          span.style.cssText = `display:${el.split === "lines" ? "block" : "inline-block"};white-space:pre;`;
+          span.textContent = token;
+          node.appendChild(span);
+          built.units.push(span);
+        }
+      } else {
+        const shown = doc.createElement("span");
+        const hidden = doc.createElement("span");
+        hidden.style.visibility = "hidden";
+        shown.textContent = text;
+        node.append(shown, hidden);
+        built.inner = shown;
+        built.hidden = hidden;
+      }
+      break;
+    }
+    case "shape": {
+      if (el.shape === "path") {
+        const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("width", "1");
+        svg.setAttribute("height", "1");
+        svg.style.cssText = "position:absolute;left:0;top:0;overflow:visible;";
+        const path = doc.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", el.d ?? "");
+        path.setAttribute("pathLength", "1");
+        path.setAttribute("stroke-linecap", "round");
+        path.setAttribute("stroke-linejoin", "round");
+        svg.appendChild(path);
+        node.appendChild(svg);
+        built.inner = path;
+      }
+      break;
+    }
+    case "image": {
+      const img = doc.createElement("img");
+      img.draggable = false;
+      img.style.cssText = "display:block;max-width:none;";
+      const src = el.src ?? "";
+      pending.push(
+        new Promise((resolve) => {
+          img.onload = () => resolve(null);
+          img.onerror = () => resolve(`Image "${el.id}" could not load ${src.startsWith("data:") ? "its inline data" : src}.`);
+        })
+      );
+      img.src = src.startsWith("data:") ? src : opts.assetUrl(src);
+      node.appendChild(img);
+      built.inner = img;
+      break;
+    }
+    case "html": {
+      node.style.overflow = "hidden";
+      const shadow = node.attachShadow({ mode: "open" });
+      const style = doc.createElement("style");
+      style.textContent = `:host{all:initial}.m-html-root{width:100%;height:100%;box-sizing:border-box;font-family:${DEFAULT_FONT};color:#111;overflow:hidden;position:relative}.m-html-root *{box-sizing:border-box}\n${el.css ?? ""}`;
+      const rootDiv = doc.createElement("div");
+      rootDiv.className = "m-html-root";
+      rootDiv.innerHTML = sanitizeMarkup(el.html ?? "", opts.assetUrl);
+      shadow.append(style, rootDiv);
+      built.parts = new Map();
+      for (const part of Array.from(rootDiv.querySelectorAll<HTMLElement>("[data-part]"))) built.parts.set(part.dataset.part ?? "", part);
+      for (const img of Array.from(rootDiv.querySelectorAll("img"))) {
+        pending.push(
+          new Promise((resolve) => {
+            if (img.complete) return resolve(null);
+            img.onload = () => resolve(null);
+            img.onerror = () => resolve(`An image inside "${el.id}" could not load.`);
+          })
+        );
+      }
+      break;
+    }
+    case "group":
+      if (el.clip) node.style.overflow = "hidden";
+      break;
+    case "cursor": {
+      node.style.pointerEvents = "none";
+      const ring = doc.createElement("div");
+      ring.dataset.nobox = ""; // decoration: not part of the cursor's measured box
+      ring.style.cssText = "position:absolute;left:-22px;top:-22px;width:44px;height:44px;border-radius:50%;border:3px solid rgba(255,255,255,0.9);box-shadow:0 0 0 1.5px rgba(0,0,0,0.45);opacity:0;";
+      const art = doc.createElement("div");
+      art.style.cssText = "position:absolute;left:0;top:0;transform-origin:top left;filter:drop-shadow(0 2px 3px rgba(0,0,0,0.35));";
+      art.innerHTML = CURSORS[el.style ?? "arrow"];
+      node.append(ring, art);
+      built.inner = art;
+      built.hidden = ring;
+      break;
+    }
+    case "highlight":
+      node.style.pointerEvents = "none";
+      break;
+    case "icon": {
+      node.innerHTML = iconSvg(el.icon ?? "");
+      const svg = node.querySelector("svg");
+      if (svg) built.inner = svg as SVGElement;
+      break;
+    }
+    default:
+      break;
+  }
+  return built;
+}
+
+function applyElement(b: Built, bag: Record<string, PropValue>, state: TimelineState): void {
+  const { el, node } = b;
+  setStyle(b, "transform", node, "transform", transformOf(bag));
+  setStyle(b, "opacity", node, "opacity", String(num(bag.opacity, 1)));
+  if ("blur" in bag) setStyle(b, "filter", node, "filter", num(bag.blur) > 0 ? `blur(${px(num(bag.blur))})` : "none");
+  const w = num(bag.width);
+  const h = num(bag.height);
+  switch (el.type) {
+    case "text": {
+      setStyle(b, "width", node, "width", w > 0 ? px(w) : "max-content");
+      setStyle(b, "fontSize", node, "font-size", px(num(bag.fontSize, 48)));
+      setStyle(b, "letterSpacing", node, "letter-spacing", px(num(bag.letterSpacing)));
+      setStyle(b, "color", node, "color", String(bag.color));
+      if (b.inner && b.hidden) {
+        const text = el.text ?? "";
+        const n = num(bag.chars, -1);
+        const cut = n < 0 ? text.length : Math.max(0, Math.min(text.length, Math.round(n)));
+        if (b.last.chars !== String(cut)) {
+          b.last.chars = String(cut);
+          b.inner.textContent = text.slice(0, cut);
+          b.hidden.textContent = text.slice(cut);
+        }
+      }
+      b.units?.forEach((span, i) => {
+        const u = state[unitKey(el.id, i)];
+        if (!u) return;
+        const s = num(u.scale, 1);
+        setStyle(b, `u${i}t`, span, "transform", `translate(${px(num(u.x))}, ${px(num(u.y))}) rotate(${num(u.rotate)}deg) scale(${s})`);
+        if ("opacity" in u) setStyle(b, `u${i}o`, span, "opacity", String(num(u.opacity, 1)));
+        if ("blur" in u) setStyle(b, `u${i}f`, span, "filter", num(u.blur) > 0 ? `blur(${px(num(u.blur))})` : "none");
+        if ("color" in u) setStyle(b, `u${i}c`, span, "color", String(u.color));
+      });
+      break;
+    }
+    case "shape": {
+      if (el.shape === "path" && b.inner) {
+        const path = b.inner as SVGElement;
+        const attrs: Record<string, string> = {
+          fill: String(bag.fill),
+          stroke: String(bag.stroke),
+          "stroke-width": String(num(bag.strokeWidth)),
+          "stroke-dasharray": "1",
+          "stroke-dashoffset": String(1 - Math.max(0, Math.min(1, num(bag.draw, 1)))),
+        };
+        for (const [k, v] of Object.entries(attrs)) {
+          if (b.last[k] === v) continue;
+          b.last[k] = v;
+          path.setAttribute(k, v);
+        }
+        break;
+      }
+      setStyle(b, "width", node, "width", px(w));
+      setStyle(b, "height", node, "height", px(h));
+      setStyle(b, "background", node, "background-color", String(bag.fill));
+      setStyle(b, "border", node, "border", num(bag.strokeWidth) > 0 ? `${px(num(bag.strokeWidth))} solid ${String(bag.stroke)}` : "none");
+      setStyle(b, "radius", node, "border-radius", el.shape === "ellipse" ? "50%" : px(num(bag.radius)));
+      break;
+    }
+    case "image": {
+      const img = b.inner as HTMLElement;
+      setStyle(b, "width", img, "width", w > 0 ? px(w) : "auto");
+      setStyle(b, "height", img, "height", h > 0 ? px(h) : "auto");
+      setStyle(b, "radius", img, "border-radius", px(num(bag.radius)));
+      break;
+    }
+    case "html": {
+      setStyle(b, "width", node, "width", px(w));
+      setStyle(b, "height", node, "height", px(h));
+      b.parts?.forEach((part, name) => {
+        const p = state[partKey(el.id, name)];
+        if (!p) return;
+        if ("x" in p || "y" in p || "scale" in p || "scaleX" in p || "scaleY" in p || "rotate" in p) setStyle(b, `p:${name}:t`, part, "transform", transformOf(p));
+        if ("opacity" in p) setStyle(b, `p:${name}:o`, part, "opacity", String(num(p.opacity, 1)));
+        if ("width" in p) setStyle(b, `p:${name}:w`, part, "width", px(num(p.width)));
+        if ("height" in p) setStyle(b, `p:${name}:h`, part, "height", px(num(p.height)));
+        if ("color" in p) setStyle(b, `p:${name}:c`, part, "color", String(p.color));
+        if ("fill" in p) setStyle(b, `p:${name}:f`, part, "background-color", String(p.fill));
+      });
+      break;
+    }
+    case "group":
+      if (w > 0) setStyle(b, "width", node, "width", px(w));
+      if (h > 0) setStyle(b, "height", node, "height", px(h));
+      break;
+    case "cursor": {
+      const press = Math.max(0, Math.min(1, num(bag.press)));
+      if (b.inner) setStyle(b, "press", b.inner as HTMLElement, "transform", `scale(${1 - 0.14 * press})`);
+      if (b.hidden) {
+        setStyle(b, "ringO", b.hidden, "opacity", String(press > 0 ? 1 - press * 0.35 : 0));
+        setStyle(b, "ringT", b.hidden, "transform", `scale(${0.35 + 0.65 * press})`);
+      }
+      break;
+    }
+    case "highlight": {
+      setStyle(b, "width", node, "width", px(w));
+      setStyle(b, "height", node, "height", px(h));
+      setStyle(b, "radius", node, "border-radius", px(num(bag.radius)));
+      const mode = el.mode ?? "outline";
+      setStyle(b, "border", node, "border", mode === "fill" ? "none" : `${px(num(bag.strokeWidth))} solid ${String(bag.stroke)}`);
+      setStyle(b, "background", node, "background-color", mode === "fill" ? String(bag.fill) : "transparent");
+      setStyle(b, "shadow", node, "box-shadow", mode === "spotlight" ? `0 0 0 9999px rgba(0,0,0,${Math.max(0, Math.min(1, num(bag.dim, 0.6)))})` : "none");
+      break;
+    }
+    case "icon": {
+      setStyle(b, "width", node, "width", px(w));
+      setStyle(b, "height", node, "height", px(h));
+      setStyle(b, "color", node, "color", String(bag.color));
+      if (b.inner) {
+        const svg = b.inner as SVGElement;
+        const sw = String(num(bag.strokeWidth, 2));
+        if (b.last.sw !== sw) {
+          b.last.sw = sw;
+          svg.setAttribute("stroke-width", sw);
+        }
+        const off = String(1 - Math.max(0, Math.min(1, num(bag.draw, 1))));
+        if (b.last.draw !== off) {
+          b.last.draw = off;
+          svg.style.setProperty("--m-draw", off);
+        }
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+export function createStage2d(doc: Document, host: HTMLElement, spec: MographSpec, opts: Stage2dOptions): Stage2d {
+  const root = doc.createElement("div");
+  root.className = "m-stage";
+  root.style.cssText = `position:absolute;left:0;top:0;width:${spec.meta.width}px;height:${spec.meta.height}px;overflow:hidden;`;
+  const pending: Array<Promise<string | null>> = [];
+  const built = new Map<string, Built>();
+  for (const el of spec.elements) {
+    if (is3dElement(el)) continue;
+    built.set(el.id, buildElement(doc, el, opts, pending));
+  }
+  // Attach in spec order (later = in front), each into its group or the stage.
+  for (const b of built.values()) {
+    const parent = b.el.parent ? built.get(b.el.parent)?.node : undefined;
+    (parent ?? root).appendChild(b.node);
+  }
+  host.appendChild(root);
+  const fonts = (doc as Document & { fonts?: { ready: Promise<unknown> } }).fonts;
+  const ready = Promise.all([...pending, fonts ? fonts.ready.then(() => null) : Promise.resolve(null)]).then((r) => r.filter((x): x is string => typeof x === "string"));
+  return {
+    root,
+    nodes: new Map([...built].map(([id, b]) => [id, b.node])),
+    ready,
+    apply(state) {
+      for (const [id, b] of built) {
+        const bag = state[id];
+        if (bag) applyElement(b, bag, state);
+      }
+    },
+    dispose() {
+      root.remove();
+    },
+  };
+}

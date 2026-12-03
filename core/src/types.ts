@@ -318,6 +318,13 @@ export interface AgentConfig {
    * An unavailable backend is reported to the user and never silently faked.
    */
   sandbox?: SandboxMode;
+  /**
+   * A host surface with its own instructions and its own tools (the Mograph
+   * Assistant). `systemPrompt` replaces the Cascade base prompt, and only the
+   * named built-in tools are registered next to `extraTools`: with none named,
+   * the agent has no file or command tool at all. Omitted ⇒ nothing changes.
+   */
+  surface?: { systemPrompt: string; builtinTools?: string[] };
   /** Agent persona prompt injected before the Cascade base prompt. */
   agentPrompt?: string;
   /** Skills advertised in the system prompt; content is fetched via a read_skill tool. */

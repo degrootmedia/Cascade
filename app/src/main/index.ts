@@ -51,7 +51,9 @@ import type { VoiceStatusIpc, WhisperModel } from "../shared/voice.js";
 import { makeVisionTools, type VisionHost } from "./vision-tools.js";
 import { makeVerificationResolver, type VerificationConsentStore } from "./verify-consent.js";
 import { capturePrimaryDisplay } from "./screen-capture.js";
-import { loadSkills, makeReadSkillTool, ensureSkillsDir, seedSkills } from "./skills.js";
+import { loadSkills, makeReadSkillTool, ensureSkillsDir, seedSkills, parseFrontmatter, MAX_SKILL_CHARS } from "./skills.js";
+import { registerMograph } from "./mograph/register.js";
+import { overrideTtsEndpoint } from "./mograph/voiceover.js";
 import { loadSessionTasks, makeSessionTodoTools } from "./session-tasks.js";
 import { loadSessionGoal, makeSessionGoalTools, patchSessionGoal } from "./session-goals.js";
 import { makeOpenArtUploadTool } from "./openart-upload.js";
@@ -67,7 +69,7 @@ import { dataUrlToBytes, parsePromptBoxes, refTagNames, stripReferenceClause, ad
 import { appendNoMusicInstruction } from "../shared/no-music.js";
 import type { RefSwap, Retry720pAction } from "../shared/ipc.js";
 import { stripSharedSections } from "../shared/graph/render.js";
-import { cleanApiKey, extractModelList, getProvider, normalizeModelList, rawModelsFromAnthropic } from "../shared/providers.js";
+import { cleanApiKey, extractModelList, getProvider, normalizeModelList, rawModelsFromAnthropic, tokenRates } from "../shared/providers.js";
 import { loadSuiteSession, saveSuiteSession, removeSuiteEntry, upsertSuiteEntry, suiteDirRel, uniqueSuiteRel, imageExtFor, unlinkSuiteFile } from "./suite.js";
 import { cutoutCameraGrid } from "./camera-grid.js";
 import { shrinkImageToJpeg, imageDataUrlToBuffer } from "./image-downsample.js";
@@ -92,6 +94,8 @@ let mcp: McpManager;
 let agentProductionTools: Record<string, AgentTool> = {};
 /** The single detached canvas window (Spec 03) — created in `whenReady`. */
 let detached: DetachedCanvasController | null = null;
+/** The Mograph Assistant surface (its own agent, store and recorder). */
+let mograph: ReturnType<typeof registerMograph> | null = null;
 
 /**
  * Append an internal error to `<userData>/crash.log` and surface a short notice
@@ -170,6 +174,17 @@ if (process.env.CASCADE_ANTHROPIC_BASE_URL && !app.isPackaged) {
     console.warn(`[dev] Anthropic requests are redirected to ${process.env.CASCADE_ANTHROPIC_BASE_URL}`);
   } catch (e) {
     console.warn(`[dev] CASCADE_ANTHROPIC_BASE_URL ignored: ${String(e)}`);
+  }
+}
+
+// And for the Mograph voiceover (scripts/mograph-verify.mjs): a local stand-in
+// for the voice service, under the same two limits.
+if (process.env.CASCADE_ELEVENLABS_BASE_URL && !app.isPackaged) {
+  try {
+    overrideTtsEndpoint(process.env.CASCADE_ELEVENLABS_BASE_URL);
+    console.warn(`[dev] Voiceover requests are redirected to ${process.env.CASCADE_ELEVENLABS_BASE_URL}`);
+  } catch (e) {
+    console.warn(`[dev] CASCADE_ELEVENLABS_BASE_URL ignored: ${String(e)}`);
   }
 }
 
@@ -372,7 +387,8 @@ function registerMediaProtocol(): void {
       const url = new URL(req.url);
       // Folder-only resolution: one media request must not load, clone,
       // or media-bootstrap the whole production document.
-      const folder = productions.productionFolder(url.hostname);
+      // A Mograph project's files live under their own host (mograph-<id>).
+      const folder = mograph?.mediaFolderForHost(url.hostname) ?? productions.productionFolder(url.hostname);
       if (!folder) return new Response("Unknown production", { status: 404 });
       const rel = decodeURIComponent(url.pathname).replace(/^\/+/, "");
       abs = assetPathInFolder(folder, rel);
@@ -724,6 +740,9 @@ const deferredProductionRebind = new Set<string>();
  *  agent construction (synchronous) can decide whether to attach the on-demand
  *  vision tools. Unknown models default to no vision (tools omitted). */
 const modelVisionCache = new Map<string, boolean>();
+/** Per-model token prices (USD per million), recorded from the same listing,
+ *  for a provider that lists prices but does not report what a request cost. */
+const modelRatesCache = new Map<string, { input: number | null; output: number }>();
 /** The currently-focused chat id (what the transcript sidebar shows). */
 let curId: string | null = null;
 
@@ -1100,6 +1119,8 @@ function resetAllAgents() {
     e.agent?.stop();
     e.agent = null;
   }
+  // The Mograph agent uses the same provider, model and key.
+  mograph?.resetAgents();
 }
 
 /** Provider-aware prompt for a missing API key (label comes from the registry). */
@@ -2076,10 +2097,15 @@ function registerIpc() {
       } catch {
         return { ok: false, error: `Non-JSON response from ${settings.getBaseUrl()}/models: ${text.slice(0, 200)}` };
       }
-      const models = normalizeModelList(extractModelList(json));
+      const rawModels = extractModelList(json);
+      const models = normalizeModelList(rawModels);
       // Record each model's vision flag so agent construction can decide
       // whether the on-demand vision tools apply (see modelVisionCache).
       for (const m of models) modelVisionCache.set(m.id, m.vision);
+      for (const m of rawModels) {
+        const rates = tokenRates(m);
+        if (rates) modelRatesCache.set(m.id, rates);
+      }
       if (models.length === 0) {
         // An unrecognized /models shape silently hiding models is worse than
         // showing the raw reply so the schema can be fixed.
@@ -6862,6 +6888,50 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     safeSend("agents:switched", { sessionId, agentId: next, frame });
   });
 
+  // ---- Mograph Assistant (its own agent, projects and recorder) ----
+  // The surface's own skill lives beside the chat skills folder, not in it, so
+  // it is never seeded into the user's skills and Chat's skill list is unchanged.
+  const surfaceSkills = app.isPackaged ? path.join(process.resourcesPath, "surface-skills") : path.join(app.getAppPath(), "surface-skills");
+  mograph = registerMograph({
+    handle,
+    on,
+    send: safeSend,
+    mainWindow: () => win,
+    provider: () => ({
+      id: settings.getProviderId(),
+      apiKey: settings.getApiKey(),
+      model: settings.getModel(),
+      baseUrl: settings.getBaseUrl(),
+      helperModel: settings.getHelperModel(),
+      maxIterations: settings.getMaxIterations(),
+    }),
+    modelHasVision: (model) => modelVisionCache.get(model) === true,
+    modelRates: (model) => modelRatesCache.get(model) ?? null,
+    requestApproval: (req) => requestApprovalFromUser(req),
+    missingKeyMessage: apiKeyRequired,
+    skillDir: () => surfaceSkills,
+    loadSkillBody: (dir) => {
+      try {
+        return parseFrontmatter(fs.readFileSync(path.join(dir, "mograph", "SKILL.md"), "utf8").slice(0, MAX_SKILL_CHARS)).body.trim();
+      } catch {
+        return null;
+      }
+    },
+    makeReadSkillTool,
+    stagePage: () => (process.env.ELECTRON_RENDERER_URL ? { url: `${process.env.ELECTRON_RENDERER_URL}/mograph-stage.html` } : { file: path.join(__dirname, "../renderer/mograph-stage.html") }),
+    resolveFfmpeg,
+    runFfmpeg,
+    probeDurationSec: async (bin, abs) => (await probeMedia(bin, abs)).durationSec,
+    captureScreenPng: async () => {
+      if (!settings.getScreenCaptureEnabled()) throw new Error("Screen capture is turned off in Settings.");
+      const dataUrl = await capturePrimaryDisplay();
+      return Buffer.from(dataUrl.slice(dataUrl.indexOf(",") + 1), "base64");
+    },
+    getTtsKey: () => settings.getApiKey("elevenlabs"),
+    setTtsKey: (key) => (key ? settings.setApiKey(key, "elevenlabs") : settings.clearApiKey("elevenlabs")),
+    log: (line) => mainLog(line),
+  });
+
   // Every declared channel must be handled — catches contract drift.
   for (const channel of Object.keys(ipcContract)) {
     if (!ipcHandlers.has(channel)) {
@@ -7071,7 +7141,8 @@ function createWindow() {
 
   // Closing the main window takes the detached canvas with it (Spec 03) so it
   // never lingers as a zombie window after the app's primary surface is gone.
-  win.on("closed", () => { detached?.close(); });
+  // The Mograph recorder's hidden window must not outlive the app window.
+  win.on("closed", () => { detached?.close(); mograph?.dispose(); });
 
   // Zoom shortcuts. Chromium's built-in binding misses Ctrl+= / Ctrl++ on
   // some layouts, so handle the whole family explicitly (and swallow the key
@@ -7219,5 +7290,6 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
+  mograph?.dispose();
   void mcp?.shutdown();
 });

@@ -1,0 +1,195 @@
+/**
+ * The stage runtime: one spec in, pixels out. It owns the compiled timeline
+ * and the renderers, and exposes a small API (load, seek, measure, rects).
+ * The editor drives it through an iframe; the recorder drives the same page
+ * in a hidden window. Both see the same code and the same spec, so they show
+ * the same frames.
+ */
+import { loadSpec, is3dElement, type MographSpec } from "../../../shared/mograph/spec.js";
+import { compileTimeline, type CompiledTimeline } from "../../../shared/mograph/timeline.js";
+import type { MeasureSample, MeasuredElement } from "../../../shared/mograph/check.js";
+import { createStage2d, type Stage2d } from "./render2d.js";
+
+export interface StageLoadResult {
+  ok: boolean;
+  errors: string[];
+  /** Assets that failed to load, in plain words. */
+  warnings: string[];
+}
+
+export interface StageRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** What a 3D renderer has to offer the stage (three.js, loaded on demand). */
+export interface Stage3d {
+  apply(state: CompiledTimeline["state"]): void;
+  dispose(): void;
+}
+
+export interface StageApi {
+  /** `rebuild` redraws from scratch even when only keyframes changed (an asset file was replaced). */
+  load(raw: unknown, assetBase: string, rebuild?: boolean): Promise<StageLoadResult>;
+  seek(ms: number): void;
+  measure(times: number[]): MeasureSample[];
+  rects(): Record<string, StageRect>;
+  /** Topmost element at a stage point, or null. */
+  hit(x: number, y: number): string | null;
+  /** A stage-space drag converted into the element's own parent space. */
+  localDelta(id: string, dx: number, dy: number): { dx: number; dy: number };
+  info(): { loaded: boolean; durationMs: number; timeMs: number };
+}
+
+export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HTMLElement, spec: MographSpec) => Promise<Stage3d>): StageApi {
+  let spec: MographSpec | null = null;
+  let timeline: CompiledTimeline | null = null;
+  let stage2d: Stage2d | null = null;
+  let stage3d: Stage3d | null = null;
+  let timeMs = 0;
+  let loadSeq = 0;
+  /** What the current DOM was built from; a load that only retimes keeps the DOM. */
+  let builtFrom = "";
+
+  /** Everything that decides which nodes exist and which values tracks own (not keyframe times or values). */
+  const structureOf = (s: MographSpec, assetBase: string): string =>
+    JSON.stringify([assetBase, s.meta.width, s.meta.height, s.meta.background, s.elements, s.tracks.map((t) => [t.target, t.part ?? "", t.property, t.stagger ?? -1])]);
+
+  const render = () => {
+    if (!timeline) return;
+    stage3d?.apply(timeline.state);
+    stage2d?.apply(timeline.state);
+  };
+
+  const rectOf = (node: HTMLElement): StageRect => {
+    const base = host.getBoundingClientRect();
+    const r = node.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) return { x: r.left - base.left, y: r.top - base.top, w: r.width, h: r.height };
+    // A node with no box of its own (a cursor: only a hot spot, its artwork is
+    // positioned inside) is as big as what it draws. Marked children (the
+    // cursor's click ring) are decoration and do not count.
+    let box: { l: number; t: number; r: number; b: number } | null = null;
+    for (const child of Array.from(node.children) as HTMLElement[]) {
+      if (child.dataset.nobox !== undefined) continue;
+      for (const c of [child, ...Array.from(child.children)]) {
+        const cr = c.getBoundingClientRect();
+        if (cr.width <= 0 || cr.height <= 0) continue;
+        box = box ? { l: Math.min(box.l, cr.left), t: Math.min(box.t, cr.top), r: Math.max(box.r, cr.right), b: Math.max(box.b, cr.bottom) } : { l: cr.left, t: cr.top, r: cr.right, b: cr.bottom };
+      }
+    }
+    return box ? { x: box.l - base.left, y: box.t - base.top, w: box.r - box.l, h: box.b - box.t } : { x: r.left - base.left, y: r.top - base.top, w: 0, h: 0 };
+  };
+
+  const api: StageApi = {
+    async load(raw, assetBase, rebuild = false) {
+      const seq = ++loadSeq;
+      const loaded = loadSpec(raw);
+      if (!loaded.ok) return { ok: false, errors: loaded.errors, warnings: [] };
+      const structure = structureOf(loaded.spec, assetBase);
+      if (stage2d && !rebuild && structure === builtFrom) {
+        // Only keyframes changed (a drag in the timeline): keep every node, swap the timeline.
+        spec = loaded.spec;
+        timeline = compileTimeline(spec);
+        timeline.seek(Math.min(timeMs, timeline.durationMs));
+        render();
+        return { ok: true, errors: [], warnings: [] };
+      }
+      builtFrom = "";
+      stage2d?.dispose();
+      stage3d?.dispose();
+      stage3d = null;
+      spec = loaded.spec;
+      host.style.width = `${spec.meta.width}px`;
+      host.style.height = `${spec.meta.height}px`;
+      host.style.background = spec.meta.background;
+      timeline = compileTimeline(spec);
+      const warnings: string[] = [];
+      // Said out loud, never a silently empty frame.
+      if (!load3d && spec.elements.some(is3dElement)) warnings.push("This spec has 3D elements (mesh, light, camera), and this stage has no 3D renderer, so they are not drawn.");
+      if (load3d && spec.elements.some(is3dElement)) {
+        try {
+          stage3d = await load3d(host, spec);
+        } catch (e) {
+          warnings.push(`The 3D scene could not start: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        if (seq !== loadSeq) {
+          stage3d?.dispose();
+          return { ok: false, errors: ["Superseded by a newer load."], warnings: [] };
+        }
+      }
+      stage2d = createStage2d(doc, host, spec, { assetUrl: (rel) => `${assetBase}${encodeURIComponent(rel)}` });
+      timeline.seek(Math.min(timeMs, timeline.durationMs));
+      render();
+      warnings.push(...(await stage2d.ready));
+      if (seq !== loadSeq) return { ok: false, errors: ["Superseded by a newer load."], warnings: [] };
+      render();
+      // A stage with a missing image is rebuilt next time, so a fixed asset shows up.
+      builtFrom = warnings.length ? "" : structure;
+      return { ok: true, errors: [], warnings };
+    },
+    seek(ms) {
+      timeMs = ms;
+      if (!timeline) return;
+      timeline.seek(ms);
+      render();
+    },
+    measure(times) {
+      if (!timeline || !stage2d || !spec) return [];
+      const keep = timeMs;
+      const parentOf = new Map(spec.elements.map((e) => [e.id, e.parent]));
+      const samples = times.map((t) => {
+        timeline!.seek(t);
+        render();
+        const elements: MeasuredElement[] = [];
+        for (const [id, node] of stage2d!.nodes) {
+          let opacity = 1;
+          for (let cur: string | undefined = id; cur; cur = parentOf.get(cur)) {
+            const o = timeline!.state[cur]?.opacity;
+            opacity *= typeof o === "number" ? o : 1;
+          }
+          elements.push({ id, ...rectOf(node), opacity });
+        }
+        return { t, elements, stateHash: JSON.stringify(timeline!.state) };
+      });
+      api.seek(keep);
+      return samples;
+    },
+    rects() {
+      const out: Record<string, StageRect> = {};
+      if (stage2d) for (const [id, node] of stage2d.nodes) out[id] = rectOf(node);
+      return out;
+    },
+    hit(x, y) {
+      if (!stage2d) return null;
+      const base = host.getBoundingClientRect();
+      const stack = doc.elementsFromPoint(base.left + x, base.top + y);
+      for (const el of stack) {
+        const owner = (el as HTMLElement).closest?.("[data-el]") as HTMLElement | null;
+        if (owner?.dataset.el && !owner.classList.contains("m-group")) return owner.dataset.el;
+      }
+      return null;
+    },
+    localDelta(id, dx, dy) {
+      const node = stage2d?.nodes.get(id);
+      const parent = node?.parentElement;
+      if (!node || !parent || parent === stage2d?.root) return { dx, dy };
+      // Undo the cumulative transform of the ancestors between the stage and this element.
+      let m = new DOMMatrix();
+      const chain: HTMLElement[] = [];
+      for (let p: HTMLElement | null = parent; p && p !== stage2d?.root; p = p.parentElement) chain.unshift(p);
+      for (const p of chain) m = m.multiply(new DOMMatrix(getComputedStyle(p).transform === "none" ? undefined : getComputedStyle(p).transform));
+      const inv = m.inverse();
+      return { dx: inv.a * dx + inv.c * dy, dy: inv.b * dx + inv.d * dy };
+    },
+    info() {
+      return { loaded: !!timeline, durationMs: timeline?.durationMs ?? 0, timeMs };
+    },
+  };
+  return api;
+}
+
+/** Messages between the editor and the stage iframe. */
+export type StageRequest = { mograph: true; id: number; cmd: keyof StageApi; args: unknown[] };
+export type StageReply = { mograph: true; id: number; result?: unknown; error?: string } | { mograph: true; event: "ready" };

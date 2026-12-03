@@ -25,7 +25,14 @@ export default defineConfig({
   renderer: {
     plugins: [react()],
     build: {
-      rollupOptions: { input: resolve(__dirname, "src/renderer/index.html") },
+      // Two pages: the app, and the Mograph stage (the page the editor frames
+      // and the recorder captures).
+      rollupOptions: {
+        input: {
+          index: resolve(__dirname, "src/renderer/index.html"),
+          "mograph-stage": resolve(__dirname, "src/renderer/mograph-stage.html"),
+        },
+      },
     },
   },
 });

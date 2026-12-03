@@ -1,0 +1,117 @@
+/** Mograph Assistant: the documents and events that cross between main and the renderer. */
+import type { AgentEventIpc, DisplayItem } from "../ipc.js";
+import type { MographSpec } from "./spec.js";
+
+export interface MographMeta {
+  id: string;
+  title: string;
+  updatedAt: string;
+}
+
+export interface MographVersionMeta {
+  id: string;
+  at: string;
+  label: string;
+  /** Who made it: the agent, the artist (a saved checkpoint), or a revert. */
+  source: "agent" | "artist" | "revert";
+}
+
+export interface MographVersion extends MographVersionMeta {
+  spec: MographSpec;
+}
+
+/** What one request to the agent cost: shown after each generation. */
+export interface GenerationCost {
+  at: string;
+  provider: string;
+  model: string;
+  /** Calls made to the model for this request. */
+  modelCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+  /** Input tokens served from the provider's prompt cache, when it reports them. */
+  cachedTokens: number;
+  /** In USD, when the provider's prices are known; otherwise absent. */
+  costUsd?: number;
+  /** True when `costUsd` was worked out from list prices instead of reported by the provider. */
+  estimated?: boolean;
+  /** Provider credits, for providers that bill in credits. */
+  credits?: number;
+  /** Spec writes after the first one (0 to 3). */
+  fixPasses: number;
+  /** Problems the last render check still reported. */
+  issuesLeft: number;
+}
+
+export interface MographAsset {
+  /** Path as a spec refers to it, e.g. "assets/dashboard.png". */
+  rel: string;
+  name: string;
+  bytes: number;
+  kind: "image" | "audio";
+  width?: number;
+  height?: number;
+}
+
+export interface MographExport {
+  file: string;
+  at: string;
+  bytes: number;
+  durationMs: number;
+  hasAudio: boolean;
+}
+
+/** A project as the renderer sees it (the model's own message history stays in main). */
+export interface MographProjectView {
+  id: string;
+  title: string;
+  updatedAt: string;
+  /** Bumped on every saved change to the spec; an edit names the rev it was made against. */
+  rev: number;
+  spec: MographSpec;
+  versions: MographVersionMeta[];
+  display: DisplayItem[];
+  costs: GenerationCost[];
+  exports: MographExport[];
+  assets: MographAsset[];
+  /** Base URL assets are served from: `${assetBase}${encodeURIComponent(rel)}`. */
+  assetBase: string;
+}
+
+export type MographEvent =
+  | { type: "agent"; event: AgentEventIpc }
+  | { type: "busy"; busy: boolean }
+  | { type: "spec"; rev: number; spec: MographSpec; source: "agent" | "artist" | "revert"; versions: MographVersionMeta[] }
+  | { type: "check"; pass: number; maxFixPasses: number; issues: string[] }
+  | { type: "cost"; cost: GenerationCost }
+  | { type: "assets"; assets: MographAsset[] }
+  | { type: "export"; phase: "frames" | "encode" | "done" | "error" | "cancelled"; done?: number; total?: number; export?: MographExport; message?: string };
+
+export interface MographEventIpc {
+  projectId: string;
+  event: MographEvent;
+}
+
+export interface TtsStatus {
+  hasKey: boolean;
+  /** Last four characters of the saved key, for recognition. */
+  keyHint: string | null;
+}
+
+export interface TtsVoice {
+  id: string;
+  name: string;
+}
+
+export const MAX_FIX_PASSES = 3;
+
+/** The answer to an artist's save: accepted, or refused with the spec that is current. */
+export type MographSaveResult = { ok: true; rev: number } | { ok: false; error: string; rev: number; spec: MographSpec };
+
+export interface VoiceoverOutcome {
+  project: MographProjectView;
+  /** Characters sent to the voice service (what it bills by). */
+  characters: number;
+  /** Timing problems in plain words, e.g. one line still speaking when the next starts. */
+  warnings: string[];
+}

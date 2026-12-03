@@ -1,0 +1,245 @@
+/**
+ * Mograph projects on disk. One JSON document per project under
+ * userData/mographs/ (the shared document store: atomic writes, archive), and
+ * one folder per project beside it for files:
+ *
+ *   userData/mographs/<id>.json        spec, versions, transcript, costs
+ *   userData/mographs/<id>/assets/     screenshots, voiceover audio
+ *   userData/mographs/<id>/out/        exported videos
+ *
+ * Nothing here knows about productions, sessions or the node graph.
+ */
+import { app } from "electron";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { createStore } from "../store.js";
+import type { DisplayItem } from "../../shared/ipc.js";
+import { loadSpec, starterSpec, type MographSpec } from "../../shared/mograph/spec.js";
+import type { GenerationCost, MographAsset, MographExport, MographMeta, MographVersion, MographVersionMeta } from "../../shared/mograph/types.js";
+
+export interface MographProject {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  rev: number;
+  spec: MographSpec;
+  versions: MographVersion[];
+  /** The transcript as shown. */
+  display: DisplayItem[];
+  /** The model's message history (images stripped). */
+  history: unknown[];
+  costs: GenerationCost[];
+  exports: MographExport[];
+  /** A stored spec from a newer app that this one could not read, kept as it was. */
+  unreadableSpec?: unknown;
+}
+
+const MAX_VERSIONS = 40;
+const MAX_COSTS = 100;
+const ID_RE = /^[a-z0-9]+-[a-z0-9]+$/;
+const IMAGE_EXT = /\.(png|jpe?g|webp|gif|svg)$/i;
+const AUDIO_EXT = /\.(mp3|wav|m4a)$/i;
+
+function normalize(p: MographProject): MographProject {
+  const loaded = loadSpec(p.spec);
+  return {
+    id: p.id,
+    title: typeof p.title === "string" && p.title.trim() ? p.title : "Untitled",
+    createdAt: p.createdAt ?? new Date().toISOString(),
+    updatedAt: p.updatedAt ?? new Date().toISOString(),
+    rev: Number.isInteger(p.rev) ? p.rev : 0,
+    // A spec this app cannot read (made by a newer version) is kept aside
+    // untouched and the project opens on a starter spec instead of failing.
+    spec: loaded.ok ? loaded.spec : starterSpec(p.title),
+    ...(loaded.ok ? (p.unreadableSpec !== undefined ? { unreadableSpec: p.unreadableSpec } : {}) : { unreadableSpec: p.unreadableSpec ?? p.spec }),
+    versions: Array.isArray(p.versions) ? p.versions : [],
+    display: Array.isArray(p.display) ? p.display : [],
+    history: Array.isArray(p.history) ? p.history : [],
+    costs: Array.isArray(p.costs) ? p.costs : [],
+    exports: Array.isArray(p.exports) ? p.exports : [],
+  };
+}
+
+const store = createStore<MographProject>({
+  dirName: "mographs",
+  idOf: (p) => p.id,
+  sortKey: (p) => p.updatedAt,
+  decode: normalize,
+  sideFiles: {
+    remove: (id, dir) => fs.rmSync(path.join(dir, id), { recursive: true, force: true }),
+    archive: (id, archiveDir, dir) => {
+      const from = path.join(dir, id);
+      if (fs.existsSync(from)) fs.renameSync(from, path.join(archiveDir, id));
+    },
+  },
+});
+
+export const isMographId = (id: unknown): id is string => typeof id === "string" && ID_RE.test(id);
+
+function must(id: string): MographProject {
+  const p = isMographId(id) ? store.load(id) : null;
+  if (!p) throw new Error("That Mograph project no longer exists.");
+  return p;
+}
+
+export function projectDir(id: string): string {
+  if (!isMographId(id)) throw new Error("Invalid Mograph project id.");
+  return path.join(app.getPath("userData"), "mographs", id);
+}
+export const assetsDir = (id: string): string => path.join(projectDir(id), "assets");
+export const outDir = (id: string): string => path.join(projectDir(id), "out");
+
+/** Host name a project's files are served under (`cascade-media://mograph-<id>/…`). */
+export const MEDIA_HOST_PREFIX = "mograph-";
+export const assetBaseFor = (id: string): string => `cascade-media://${MEDIA_HOST_PREFIX}${id}/`;
+
+/** The folder a `cascade-media://mograph-<id>/` request may read from, or null. */
+export function mediaFolderForHost(host: string): string | null {
+  if (!host.startsWith(MEDIA_HOST_PREFIX)) return null;
+  const id = host.slice(MEDIA_HOST_PREFIX.length);
+  if (!isMographId(id)) return null;
+  const dir = projectDir(id);
+  return fs.existsSync(dir) ? dir : null;
+}
+
+export function listProjects(): MographMeta[] {
+  return store.list().map((p) => ({ id: p.id, title: p.title, updatedAt: p.updatedAt }));
+}
+
+export function createProject(title?: string): MographProject {
+  const now = new Date().toISOString();
+  const name = title?.trim() || "Untitled";
+  const p: MographProject = { id: store.newId(), title: name, createdAt: now, updatedAt: now, rev: 0, spec: starterSpec(name), versions: [], display: [], history: [], costs: [], exports: [] };
+  fs.mkdirSync(assetsDir(p.id), { recursive: true });
+  store.save(p);
+  return p;
+}
+
+export const loadProject = (id: string): MographProject => must(id);
+
+export function saveProject(p: MographProject): MographProject {
+  p.updatedAt = new Date().toISOString();
+  store.save(p);
+  return p;
+}
+
+export function renameProject(id: string, title: string): MographProject {
+  const p = must(id);
+  const name = title.trim().slice(0, 120);
+  if (!name) return p;
+  p.title = name;
+  p.spec = { ...p.spec, meta: { ...p.spec.meta, title: name } };
+  p.rev += 1;
+  return saveProject(p);
+}
+
+export function removeProject(id: string): boolean {
+  return isMographId(id) ? store.archive(id) : false;
+}
+
+export const versionMetas = (p: MographProject): MographVersionMeta[] => p.versions.map(({ id, at, label, source }) => ({ id, at, label, source }));
+
+/** Record a spec as a version (newest last, oldest dropped past the cap). */
+export function pushVersion(p: MographProject, spec: MographSpec, source: MographVersion["source"], label: string): MographVersion {
+  const v: MographVersion = { id: store.newId(), at: new Date().toISOString(), label, source, spec: structuredClone(spec) };
+  p.versions = [...p.versions, v].slice(-MAX_VERSIONS);
+  return v;
+}
+
+/**
+ * Make `spec` the project's current spec. A spec the agent writes always
+ * becomes a version, and if the artist changed things since the last version
+ * those edits are saved as a version first, so nothing the artist did is lost
+ * to a regeneration.
+ */
+export function commitSpec(p: MographProject, spec: MographSpec, source: MographVersion["source"], label: string): MographProject {
+  if (source === "agent" || source === "revert") {
+    const last = p.versions[p.versions.length - 1];
+    if (!last || JSON.stringify(last.spec) !== JSON.stringify(p.spec)) pushVersion(p, p.spec, "artist", last ? "Before the agent's change" : "Starting point");
+    p.spec = structuredClone(spec);
+    pushVersion(p, spec, source, label);
+  } else {
+    p.spec = structuredClone(spec);
+  }
+  // One name, not two: the project is called what its video is called (a
+  // rename sets both; a generation that names the video names the project).
+  const name = spec.meta.title.trim().slice(0, 120);
+  if (name) p.title = name;
+  p.rev += 1;
+  return saveProject(p);
+}
+
+export function addCost(p: MographProject, cost: GenerationCost): void {
+  p.costs = [...p.costs, cost].slice(-MAX_COSTS);
+}
+
+// ---- files -----------------------------------------------------------------
+
+/** A file name a spec can refer to: plain characters only, never a path. */
+export function safeAssetName(name: string): string {
+  const base = path.basename(name).replace(/[^A-Za-z0-9 _.()-]/g, "_").replace(/^\.+/, "");
+  return base || "file";
+}
+
+/** Copy bytes into the project's assets under a free name; returns the spec path ("assets/x.png"). */
+export function writeAsset(id: string, name: string, bytes: Buffer): string {
+  const dir = assetsDir(id);
+  fs.mkdirSync(dir, { recursive: true });
+  const safe = safeAssetName(name);
+  const ext = path.extname(safe);
+  const stem = safe.slice(0, safe.length - ext.length) || "file";
+  let candidate = safe;
+  for (let n = 2; fs.existsSync(path.join(dir, candidate)); n++) candidate = `${stem} (${n})${ext}`;
+  fs.writeFileSync(path.join(dir, candidate), bytes);
+  return `assets/${candidate}`;
+}
+
+export function importAssetFile(id: string, sourcePath: string): string {
+  if (!IMAGE_EXT.test(sourcePath)) throw new Error("Only image files (png, jpg, webp, gif, svg) can be added as assets.");
+  return writeAsset(id, path.basename(sourcePath), fs.readFileSync(sourcePath));
+}
+
+export function listAssets(id: string, sizeOf?: (abs: string) => { width: number; height: number } | null): MographAsset[] {
+  const dir = assetsDir(id);
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const out: MographAsset[] = [];
+  for (const name of names.sort()) {
+    const kind = IMAGE_EXT.test(name) ? "image" : AUDIO_EXT.test(name) ? "audio" : null;
+    if (!kind) continue;
+    const abs = path.join(dir, name);
+    let bytes = 0;
+    try {
+      bytes = fs.statSync(abs).size;
+    } catch {
+      continue;
+    }
+    const size = kind === "image" ? (sizeOf?.(abs) ?? null) : null;
+    out.push({ rel: `assets/${name}`, name, bytes, kind, ...(size ? { width: size.width, height: size.height } : {}) });
+  }
+  return out;
+}
+
+/** Absolute path of an asset a spec names, or null when it is not a file in this project's assets. */
+export function assetAbs(id: string, rel: string): string | null {
+  const name = rel.startsWith("assets/") ? rel.slice("assets/".length) : null;
+  if (!name || name !== safeAssetName(name)) return null;
+  const abs = path.join(assetsDir(id), name);
+  return fs.existsSync(abs) ? abs : null;
+}
+
+export function deleteAsset(id: string, rel: string): boolean {
+  const abs = assetAbs(id, rel);
+  if (!abs) return false;
+  fs.rmSync(abs, { force: true });
+  return true;
+}
+
+export function addExport(p: MographProject, e: MographExport): void {
+  p.exports = [...p.exports, e].slice(-30);
+}

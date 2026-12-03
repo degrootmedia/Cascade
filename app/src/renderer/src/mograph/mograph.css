@@ -1,0 +1,136 @@
+/* Mograph Assistant. Colors are the app's theme tokens (styles.css); nothing here defines a color of its own
+   except black/white washes over the video well, which read the same in every theme. */
+
+.mg-root { display: flex; flex: 1; min-height: 0; min-width: 0; background: var(--bg); color: var(--text); }
+.mg-loading { align-items: center; justify-content: center; color: var(--text-dim); }
+.mg-dim { color: var(--text-dim); font-size: 0.85rem; }
+.mg-warn { color: var(--amber); font-size: 0.85rem; }
+.mg-ok { color: var(--ok); font-size: 0.85rem; }
+.mg-error { color: var(--danger); font-size: 0.85rem; }
+.mg-spacer { flex: 1; }
+.mg-hint { color: var(--text-dim); font-size: 0.85rem; margin: 6px 0 0; }
+
+.mg-btn { background: var(--bg-raised); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 12px; font: inherit; font-size: 0.85rem; cursor: pointer; white-space: nowrap; }
+.mg-btn:hover:not(:disabled) { background: var(--surface-hover); }
+.mg-btn:disabled { opacity: 0.45; cursor: default; }
+.mg-btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.mg-btn.primary:hover:not(:disabled) { background: var(--accent); opacity: 0.9; }
+.mg-btn.mg-danger { color: var(--danger); }
+.mg-link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; }
+
+/* ---- project list ---- */
+.mg-projects { width: clamp(140px, 15vw, 190px); flex-shrink: 0; border-right: 1px solid var(--border); background: var(--bg-panel); display: flex; flex-direction: column; padding: 10px; gap: 10px; min-height: 0; }
+.mg-projects ul { list-style: none; margin: 0; padding: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.mg-projects li { display: flex; align-items: center; border-radius: 6px; }
+.mg-projects li.active { background: var(--bg-raised); box-shadow: inset 2px 0 0 var(--accent); }
+.mg-projects li:hover { background: var(--bg-hover); }
+.mg-project { flex: 1; min-width: 0; text-align: left; background: none; border: none; color: var(--text); padding: 7px 8px; font: inherit; font-size: 0.9rem; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-new { width: 100%; }
+
+/* ---- center: stage + timeline ---- */
+.mg-center { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.mg-head { display: flex; align-items: baseline; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--border); }
+.mg-head h2 { margin: 0; font-size: 1rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-stage-wrap { flex: 1 1 45%; min-height: 160px; display: flex; align-items: center; justify-content: center; background: var(--media-bg); overflow: hidden; padding: 10px; box-sizing: border-box; }
+.mg-stage-fit { position: relative; flex-shrink: 0; overflow: hidden; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12); }
+.mg-stage-frame { position: absolute; left: 0; top: 0; border: 0; transform-origin: top left; pointer-events: none; background: transparent; }
+.mg-notices { display: flex; flex-direction: column; gap: 2px; padding: 6px 14px; border-top: 1px solid var(--border); background: var(--bg-panel); }
+
+.mg-transport { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); background: var(--bg-panel); flex-wrap: wrap; }
+.mg-time { font-variant-numeric: tabular-nums; font-size: 0.9rem; min-width: 190px; }
+.mg-check-inline { display: inline-flex; align-items: center; gap: 5px; font-size: 0.85rem; cursor: pointer; }
+.mg-field { display: inline-flex; flex-direction: column; gap: 3px; font-size: 0.75rem; color: var(--text-dim); }
+.mg-field.mg-inline { flex-direction: row; align-items: center; gap: 6px; }
+.mg-field input, .mg-field select, .mg-key input { background: var(--bg-inset); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 4px 6px; font: inherit; font-size: 0.85rem; }
+.mg-field input[type="number"] { width: 84px; }
+.mg-field input[type="range"] { width: 110px; padding: 0; }
+.mg-field input:focus, .mg-field select:focus, .mg-key input:focus { outline: none; border-color: var(--accent); }
+
+/* ---- timeline ---- */
+/* The gutter is reserved so a scrollbar appearing (the inspector opening under the timeline makes it
+   shorter) never changes the lane width, which would move every keyframe under the pointer. */
+.mg-timeline { flex: 1 1 35%; min-height: 120px; overflow: auto; scrollbar-gutter: stable; background: var(--bg-inset); position: relative; }
+.mg-tl-inner { position: relative; min-height: 100%; }
+.mg-tl-ruler-row, .mg-tl-row { display: flex; height: 26px; }
+.mg-tl-ruler-row { position: sticky; top: 0; z-index: 3; background: var(--bg-panel); border-bottom: 1px solid var(--border); }
+.mg-tl-label { width: 170px; flex-shrink: 0; box-sizing: border-box; padding: 0 8px; display: flex; align-items: center; justify-content: space-between; gap: 6px; position: sticky; left: 0; z-index: 2; background: var(--bg-panel); border-right: 1px solid var(--border); font-size: 0.8rem; overflow: hidden; white-space: nowrap; }
+.mg-tl-corner { color: var(--text-dim); z-index: 4; }
+.mg-tl-ruler { position: relative; height: 100%; cursor: ew-resize; touch-action: none; }
+.mg-tl-tick { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--border); }
+.mg-tl-tick span { position: absolute; left: 4px; top: 5px; font-size: 0.7rem; color: var(--text-dim); font-variant-numeric: tabular-nums; pointer-events: none; }
+.mg-tl-loop { position: absolute; top: 0; bottom: 0; background: var(--accent); opacity: 0.3; pointer-events: none; }
+.mg-tl-group { border-bottom: 1px solid var(--border); }
+.mg-tl-group.selected .mg-tl-el { box-shadow: inset 2px 0 0 var(--accent); }
+.mg-tl-el-row { background: var(--bg-panel); }
+.mg-tl-el { border: none; border-right: 1px solid var(--border); color: var(--text); font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; text-align: left; }
+.mg-tl-el-name { overflow: hidden; text-overflow: ellipsis; }
+.mg-tl-el-type { color: var(--text-dim); font-weight: 400; font-size: 0.72rem; }
+.mg-tl-prop { color: var(--text-dim); padding-left: 20px; }
+.mg-tl-prop span { overflow: hidden; text-overflow: ellipsis; }
+.mg-tl-x { background: none; border: none; color: var(--text-dim); cursor: pointer; font-size: 1rem; line-height: 1; padding: 2px 5px; border-radius: 4px; }
+.mg-tl-x:hover { color: var(--danger); background: var(--bg-hover); }
+.mg-tl-lane { position: relative; height: 100%; flex-shrink: 0; }
+.mg-tl-row:not(.mg-tl-el-row):hover .mg-tl-lane { background: var(--bg-hover); }
+.mg-tl-add { position: sticky; left: 178px; top: 3px; margin-top: 3px; height: 20px; background: transparent; color: var(--text-dim); border: 1px dashed var(--border); border-radius: 4px; font: inherit; font-size: 0.72rem; cursor: pointer; }
+.mg-tl-span { position: absolute; top: 12px; height: 2px; background: var(--text-dim); opacity: 0.5; pointer-events: none; }
+.mg-kf { position: absolute; top: 6px; width: 12px; height: 12px; margin-left: -6px; padding: 0; transform: rotate(45deg); background: var(--text); border: 1px solid var(--bg); border-radius: 2px; cursor: ew-resize; touch-action: none; }
+.mg-kf:hover { background: var(--accent); }
+.mg-kf.selected { background: var(--accent); box-shadow: 0 0 0 2px var(--text); }
+.mg-tl-playhead { position: absolute; top: 0; bottom: 0; left: 0; width: 1px; background: var(--danger); pointer-events: none; z-index: 1; }
+.mg-tl-playhead::before { content: ""; position: sticky; top: 0; display: block; width: 9px; height: 9px; margin-left: -4px; background: var(--danger); border-radius: 0 0 5px 5px; }
+
+/* ---- keyframe inspector ---- */
+.mg-inspector { border-top: 1px solid var(--border); background: var(--bg-panel); padding: 8px 14px 10px; }
+.mg-inspector-title { display: flex; gap: 10px; align-items: baseline; font-size: 0.85rem; margin-bottom: 6px; }
+.mg-inspector-title span { color: var(--text-dim); font-size: 0.78rem; }
+.mg-inspector-row { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+.mg-ease { display: flex; gap: 14px; align-items: flex-end; margin-top: 8px; }
+.mg-ease-controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; flex: 1; }
+.mg-curve { width: 150px; height: 84px; flex-shrink: 0; background: var(--bg-inset); border: 1px solid var(--border); border-radius: 6px; }
+.mg-curve-axis { stroke: var(--border); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.mg-curve-line { fill: none; stroke: var(--accent); stroke-width: 2; }
+
+/* ---- side panel ---- */
+.mg-side { width: clamp(300px, 30vw, 400px); flex-shrink: 0; border-left: 1px solid var(--border); background: var(--bg-panel); display: flex; flex-direction: column; min-height: 0; }
+.mg-side-tabs { display: flex; border-bottom: 1px solid var(--border); }
+.mg-side-tab { flex: 1; background: none; border: none; border-bottom: 2px solid transparent; color: var(--text-dim); padding: 9px 6px; font: inherit; font-size: 0.85rem; cursor: pointer; }
+.mg-side-tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.mg-side-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
+.mg-side-body[hidden] { display: none; }
+.mg-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.mg-chat .transcript { padding: 14px; }
+.mg-chat-empty { flex: 1; overflow-y: auto; padding: 18px 16px; }
+.mg-chat-empty h3 { margin: 0 0 8px; font-size: 1rem; }
+.mg-chat-empty p { margin: 0 0 10px; font-size: 0.9rem; line-height: 1.5; }
+.mg-examples { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.mg-example { text-align: left; background: var(--bg-raised); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font: inherit; font-size: 0.82rem; line-height: 1.4; cursor: pointer; }
+.mg-example:hover { border-color: var(--accent); }
+.mg-status { border-top: 1px solid var(--border); padding: 6px 14px; display: flex; flex-direction: column; gap: 3px; font-size: 0.8rem; }
+.mg-check.ok { color: var(--ok); }
+.mg-check.warn { color: var(--amber); }
+.mg-cost { color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.mg-composer.composer { padding: 10px 14px 6px; border-top: 1px solid var(--border); }
+.mg-composer.composer button { padding: 0 16px; }
+.mg-model-line { padding: 0 14px 8px; font-size: 0.72rem; color: var(--text-dim); }
+
+.mg-assets, .mg-export { padding: 14px; display: flex; flex-direction: column; gap: 10px; outline: none; }
+.mg-assets p, .mg-export p { margin: 0; }
+.mg-panel-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.mg-asset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.mg-asset { margin: 0; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.mg-asset img { display: block; width: 100%; height: 96px; object-fit: contain; background: var(--media-bg); }
+.mg-asset figcaption { display: grid; grid-template-columns: 1fr auto; gap: 0 4px; padding: 5px 7px; font-size: 0.75rem; align-items: center; }
+.mg-asset-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.mg-asset figcaption .mg-dim { font-size: 0.72rem; }
+.mg-export section { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.mg-export section:last-child { border-bottom: none; }
+.mg-export h4 { margin: 0; font-size: 0.9rem; }
+.mg-bar { width: 100%; height: 6px; accent-color: var(--accent); }
+.mg-progress { font-size: 0.82rem; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.mg-exports, .mg-costs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 0.8rem; }
+.mg-exports li { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; }
+.mg-exports li span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-exports li .mg-btn { grid-row: 1 / span 2; grid-column: 2; }
+.mg-costs li { display: flex; flex-direction: column; gap: 1px; }
+.mg-narration { margin: 0; padding: 8px 10px; background: var(--bg-inset); border: 1px solid var(--border); border-radius: 6px; font: inherit; font-size: 0.82rem; white-space: pre-wrap; max-height: 140px; overflow-y: auto; }
+.mg-key input { flex: 1; min-width: 0; }

@@ -1,5 +1,16 @@
 export { Agent } from "./agent.js";
 export { ChatClient, friendlyApiError, redactSecrets, logChatMetadata, type BalanceEndpoint } from "./chat.js";
+export { LlmError, type LlmErrorKind } from "./llm-error.js";
+export {
+  ANTHROPIC_API_BASE,
+  listAnthropicModels,
+  overrideAnthropicEndpoint,
+  protocolForBaseUrl,
+  recommendedAnthropicModel,
+  type AnthropicModel,
+  type LlmProtocol,
+} from "./anthropic.js";
+export { costUsd, ratesFor, type ModelRates, type TokenCounts } from "./anthropic-rates.js";
 export { suggestChatTitle, titlePrompt } from "./compact.js";
 export { TOOLS, TOOL_DEFINITIONS, labelCommandRisk, parseArgv, CommandParseError, lineDiff, runCommandArgv, assertLaunchable, DEFAULT_CMD_TIMEOUT_MS } from "./tools.js";
 export {

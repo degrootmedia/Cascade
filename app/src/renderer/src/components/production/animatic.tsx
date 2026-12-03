@@ -4,7 +4,6 @@ import { PlayButtonIcon, StopButtonIcon } from "../icons.js";
 import { GenerationMenu, useGenerationMenu } from "../generation-menu.js";
 import { usePersistedCollapsed } from "./persisted-state.js";
 import { mediaRev } from "./media-rev.js";
-import { batchedBoardThumb } from "./board-thumbs.js";
 import { blendUnderShouldSeek, loopWrapAt, type TimelineLoopRegion, type TimelineOverride } from "./timeline-preview.js";
 
 /** Timeline preview: max simultaneously-mounted pooled preview <video>s. */
@@ -25,38 +24,6 @@ export interface LogLine {
   level: "info" | "error" | "done";
   /** Optional 720p-retry offer rendered as a button on this line. */
   action?: Retry720pAction;
-}
-
-
-const animaticThumbCache = new Map<string, string>();
-function AnimaticThumb({ prodId, shotId, artwork, explicitRel, title }: { prodId: string; shotId: string; artwork?: string; explicitRel?: string; /** Hover text override. */ title?: string }) {
-  const [src, setSrc] = useState<string | null>(null);
-  useEffect(() => {
-    // A sequence's held still renders directly (see the return below) — no
-    // board-thumbnail fetch for it.
-    if (explicitRel) return;
-    let live = true;
-    const key = `${prodId}:${shotId}:${artwork ?? ""}`;
-    const cached = animaticThumbCache.get(key);
-    if (cached) { setSrc(cached); return () => { live = false; }; }
-    setSrc(null);
-    if (artwork) {
-      batchedBoardThumb(prodId, shotId).then((d) => {
-        if (!live) return;
-        if (d) {
-          // Bounded memory: after enough distinct thumbs, drop the whole map
-          // (entries are cheap to refetch and rarely thrash during editing).
-          if (animaticThumbCache.size > 200) animaticThumbCache.clear();
-          animaticThumbCache.set(key, d);
-        }
-        setSrc(d);
-      }).catch(() => {});
-    }
-    return () => { live = false; };
-  }, [prodId, shotId, artwork, explicitRel]);
-  if (explicitRel) return <img className="prod-timeline-thumb" src={`cascade-media://${prodId}/${encodeURIComponent(explicitRel)}`} alt="Held still" title={title ?? "The sequence output's held still"} />;
-  if (!src) return <span className="prod-timeline-thumb blank" title="No frame yet — generate one in Storyboard" />;
-  return <img className="prod-timeline-thumb" src={src} alt="Shot frame" title={title ?? "Primary frame for this shot"} />;
 }
 
 
@@ -590,12 +557,8 @@ export function TimelinePreview({
           );
         })}
         {activeShot && !activeShot.videoPath && activeThumb ? (
-          <AnimaticThumb
-            prodId={prodId}
-            shotId={activeShot.shotIds[0] ?? activeShot.id}
-            artwork={activeThumb}
-            explicitRel={activeShot.kind === "sequence" ? activeThumb : undefined}
-          />
+          // The clip's own file, as on the timeline below — not the shot's thumbnail.
+          <img className="prod-timeline-thumb" src={cascadeMedia(prodId, activeThumb)} alt="Held still" />
         ) : null}
         {activeShot && !activeThumb ? (
           <div className="prod-animatic-preview-slate">

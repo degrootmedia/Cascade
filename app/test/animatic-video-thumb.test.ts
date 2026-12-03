@@ -6,8 +6,7 @@ const src = readFileSync(resolve(__dirname, "../src/renderer/src/components/prod
 
 describe("timeline preview stills and pooled videos", () => {
   it("renders a held still directly from its media rel", () => {
-    expect(src).toMatch(/if \(explicitRel\) return <img className="prod-timeline-thumb"/);
-    expect(src).toContain("cascade-media://${prodId}/${encodeURIComponent(explicitRel)}");
+    expect(src).toContain('<img className="prod-timeline-thumb" src={cascadeMedia(prodId, activeThumb)}');
   });
   it("plays video clips through the mounted pool, not still-frame thumbs", () => {
     expect(src).toContain("prod-animatic-video");

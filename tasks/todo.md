@@ -1,5 +1,380 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Finished videos don't appear in their frame until re-plugged (2026-12-03)
+
+Cause: main saved a job's result but only replied to the caller awaiting it. Any
+other window kept a stale copy until an action (like re-plugging a wire)
+returned the whole project. The pending receipt had the same hole = Bug #29.
+
+- [x] Reproduce in the real app with a fake vendor (0 of 7 before the fix).
+- [x] Rule out the background file rewrite (120 loads, 0 failures).
+- [x] `saveJobResult` announces every job save; the workspace re-reads, without
+      overwriting an edit made meanwhile.
+- [x] Regression tests, full suite, real app again.
+
+## Review (2026-12-03)
+
+- `test/job-result-refresh.test.ts`: 5 of 6 failed before, 6 pass after. App
+  suite: 2733 pass, 1 fails (the old `group` guard).
+- Real app: storyboard 7/7 (was 0/7), node view 17/17, no renderer errors.
+  `tasks/screenshots/2026-12-03T21-31-23-081Z-frame-video-after/` and
+  `...21-32-18-024Z-frame-video-ui-after/`. Rerun: `app/scripts/frame-video-verify.mjs`.
+- Unchanged on purpose: a node-view video that isn't wired to Frame Output stays
+  on its node; picking another take mid-generation keeps that pick.
+- Not run: `npm run build` / `ui:verify` (dev app runs out of `app/out`);
+  fresh-eyes reviewer (no GAB_API_KEY).
+
+# Animatic doesn't show the storyboard's primary shots/videos (2026-12-03)
+
+Expected: every clip is its frame's current primary shot/video, in storyboard
+order; a frame with nothing shows an empty slate, never a wrong clip.
+
+## Findings (checked against real project data, read-only)
+
+1. Came in with the 2026-11-04 animatic rewrite, never fixed since: the timeline
+   is seeded once and saved. `reconcileTimelineShotMedia` then follows a frame
+   only kind-for-kind, so a frame seeded as a still (or slate) never becomes
+   its video. The active project: 15 of 17 clips are the old still.
+2. `normalizeTimeline` drops a clip that "overlaps" its neighbour by a
+   floating-point rounding error: 14% of seeds and 86% of "Fit total"
+   rescales lose at least one frame (2000 random storyboards).
+3. Opening Step 4 saves the seed, which freezes frame order/membership even
+   if nothing was ever edited.
+4. The preview monitor asks for a board thumbnail by shot id instead of
+   showing the clip's own file, so a sequence's held still shows as blank.
+5. The upkeep save is an undo step: Undo brings the stale clip back, upkeep
+   re-saves it - Undo is stuck.
+
+## Plan
+
+- [x] Failing tests first (workspace at Step 4 + pure ops).
+- [x] Clips follow their frame across kinds (video / still / slate), keeping
+      place and length.
+- [x] Rounding-size overlaps are snapped, not dropped.
+- [x] No save on open: an unedited animatic is derived live from the
+      storyboard; the first edit persists it. Proxies use the same timeline.
+- [x] Upkeep also runs for Step 5 (export) and stays out of undo history.
+- [x] Monitor shows the clip's own still.
+- [x] Gates + built app check + Review section.
+
+Order / added / removed frames on an already saved timeline are Feature #21
+("Refresh from Storyboard"), deliberately not built here.
+
+## Review (2026-12-03)
+
+- Before the fix: 6 of 7 tests in `test/animatic-storyboard.test.ts` and 4 of 17
+  in `test/timeline-scale-reconcile.test.ts` failed; after: all pass. App
+  `npm test`: typecheck clean, 2727 pass, 1 fails (the old `group` guard).
+- The old test "never converts across kinds" asserted the bug; replaced.
+- Real data, dry run (read-only): the active project goes from 2 of 17 matching
+  clips to 17 of 17. Still open there, for #21: frames 0500 and 0600 have no
+  clip; 0800 sits before 0700 and 1400 before 1300. Another project's 14 clips
+  all belong to frames a re-imported script replaced.
+- Built app (side build, throwaway profile): 3/3 checks, no renderer errors,
+  `tasks/screenshots/2026-12-03T20-43-57-743Z-animatic/`.
+- Trade-off: when a frame changes kind (video -> still -> video), the clip
+  keeps its place and length but loses trims, speed and fades.
+- Not run: `npm run build` / `npm run ui:verify` (dev app runs out of
+  `app/out`); fresh-eyes reviewer (no GAB_API_KEY).
+
+# Anthropic as a direct model provider (2026-12-03)
+
+Spec: Items 1-7 (Settings key field, first-class provider on the Messages API,
+model selection + live switching, key validation + plain errors, token usage
+priced from one rates table, caching-ready, verification).
+
+## Findings (verified against the code and the live docs)
+
+- A provider abstraction already exists: registry `app/src/shared/providers.ts`,
+  per-provider safeStorage keys + models in `app/src/main/settings.ts`, one
+  generic key field in Settings -> Providers, `settings:setProvider` ->
+  `resetAllAgents()` (agents rebuild lazily, so no restart). Every provider
+  speaks OpenAI chat-completions through one `ChatClient` (core/src/chat.ts).
+- The selectable providers are Gab.ai, Cheaper Inference and OpenAI. There is
+  no OpenRouter anywhere in the repo - "alongside CheaperInference and
+  OpenRouter" is read as "alongside the existing providers".
+- "Bug #27's auto-retry" is not in the repo (grep). The only retry is
+  `ChatClient.complete`'s transient-failure retry (nothing streamed yet).
+  Nothing turn-level is added here; the SDK's own request retries apply.
+- Live docs (2026-12-03): current Sonnet is `claude-sonnet-5-5`; rates per the
+  pricing page; Max plan = $100/mo API credits claimed by linking a Console
+  organization; exhausted credits return "Your credit balance is too low...".
+- SDK `@anthropic-ai/sdk` 1.16.0. It reads ANTHROPIC_BASE_URL / ANTHROPIC_LOG /
+  ANTHROPIC_AUTH_TOKEN from the environment unless told otherwise, so the
+  client pins base URL, key, log level and telemetry explicitly.
+- No Anthropic key on this machine: live checks that need a valid key run
+  against a local stub Messages API through the real SDK; the bad-key path
+  runs against the real API.
+
+## Decisions
+
+- `ChatClient` stays the one client every call site constructs (agent, title,
+  12 pipeline sites, CLI). It picks the wire protocol from the endpoint:
+  `api.anthropic.com` -> Messages API via the SDK (core/src/anthropic.ts),
+  everything else -> the existing chat-completions path, untouched.
+- Conversation history stays in the existing provider-neutral format, so a
+  chat survives a provider switch. Translation happens on the wire.
+- Thinking blocks are replayed only from memory while the history is
+  append-only; never persisted; dropped (all) on any history edit.
+- Recommended model = newest active Sonnet from the Models API, with the
+  doc-verified `claude-sonnet-5-5` as the offline fallback in the registry.
+
+## Plan
+
+- [x] core: `llm-error.ts` (typed user-facing error), `anthropic-rates.ts`
+      (the one rates table + pricing), `anthropic.ts` (request builder with a
+      cache-control seam, stream + one-shot calls, error mapping, usage,
+      model listing), `ChatClient` protocol dispatch, `Usage` fields.
+- [x] core tests: translation, rates, error mapping, and the client end to end
+      against a local stub server through the real SDK (text, tool call,
+      thinking replay, mid-stream error, refusal, truncation).
+- [x] app main: registry entry, settings (clear key, masked hint, recommended
+      model), IPC (`settings:clearApiKey`, Anthropic branch of `models:list` /
+      `models:testConnection`, friendly errors).
+- [x] renderer: Providers section (masked key, Clear / Replace, note, test on
+      save), Models section (recommended default), provider shown in the
+      agent header.
+- [x] app tests: registry/protocol agreement, key hint never contains the key,
+      model list from the Models API, recommended default.
+- [x] Verify in the built app (throwaway profile): save -> masked -> restart ->
+      still masked; Test Connection pass (stub) / fail (stub and real API, bad
+      key); full agent turn with a tool call on Anthropic (stub); switch to
+      another provider and back with no restart; grep profile + logs for the key.
+- [x] Gates: core check:fast + tests, app tests + build (to a side folder - the
+      dev app was running out of app/out), built-app screenshots. Fresh-eyes
+      reviewer BLOCKED (no GAB_API_KEY); an independent subagent review ran
+      instead.
+- [x] Review section here + tasks/progress.md.
+
+## Review (2026-12-03)
+
+What changed
+- core: `anthropic.ts` (Messages API client on `@anthropic-ai/sdk` 1.16.0:
+  request/response translation, streaming, one-shot calls, model listing,
+  error mapping), `anthropic-rates.ts` (the one rates table), `llm-error.ts`,
+  `redact.ts`. `ChatClient` delegates when the endpoint is api.anthropic.com;
+  the chat-completions path and the agent loop are untouched.
+- app: `anthropic` registry entry (`protocol`, key note, validate-on-save),
+  `clearApiKey` / masked `apiKeyHint` / recommended model in settings, the
+  `settings:clearApiKey` channel, Anthropic branch of `models:list`, plain
+  errors in `models:testConnection`, Providers section rewrite (masked key,
+  Replace, Clear with confirm, note, test on save), provider name in the
+  header model picker.
+- Found and fixed along the way (both pre-existing, both now have tests that
+  fail without the fix): (1) switching provider in Settings could overwrite
+  the provider's saved model - the Models section compared the new provider's
+  model against the previous provider's list; (2) replacing a key did not
+  reload the model list, so a rejected key's error outlived it. Also: the
+  header now follows a provider change at once instead of on Settings close.
+
+Evidence (final state, after the review fixes below)
+- core: `npm run check:fast` 0 errors; `npx vitest run` 24 files / 259 tests
+  pass (54 in `test/anthropic.test.ts`, through the real SDK against
+  `test/helpers/anthropic-stub.mjs`).
+- app: `npm test` typecheck clean; 2715 pass, 1 fails - `lessons-guards` "every
+  node type has a CANVAS_TYPE_EQUAL rule" (`group`), red before this work and
+  in files this work does not touch. 31 in `test/anthropic-provider.test.ts`.
+- Built app (`node scripts/anthropic-verify.mjs --app _verify-build`, exit 0,
+  30/30, no renderer/main errors): screenshots + report in
+  `tasks/screenshots/2026-12-03T18-41-36-259Z-anthropic/`. Acceptance (a)-(e)
+  all pass against the local stand-in; the key was absent from 62 profile
+  files / 1.79 MB (whole key, 32-char fragments, UTF-16 and base64 forms),
+  from main.log and from the process output. The run also covers: a key
+  pasted with invisible characters; the same chat after its folder is removed
+  (07b); a newer Sonnet appearing in the API's list becoming the default (10).
+- Real api.anthropic.com with a made-up key: model list, connection test and a
+  streamed turn all return `status=401 type=authentication_error` and show
+  "Your Anthropic API key was rejected...", key absent from error text and logs.
+
+Not verified (needs a real key, which this machine does not have)
+- Acceptance (b) "passes with a valid key" and (c) "full turn with a tool
+  call" against the real API. Both pass against the stand-in through the real
+  SDK. To run them for real: restart the app, Settings -> Providers ->
+  Anthropic, paste a Console key, Save (the test runs by itself), then ask a
+  chat with a folder to read a file.
+- (d) on the other providers: the switch, the header and the key isolation
+  were checked in the built app; a turn on Gab.ai / Cheaper Inference / OpenAI
+  was not run (no keys in the throwaway profile). The chat-completions code is
+  unchanged and its existing tests pass.
+
+Gates not run as written
+- `npm run build` + `npm run ui:verify` in app/: the dev app was running out
+  of `app/out` (still running at the end of the session), so the build went
+  to `app/_verify-build` (same config, exit 0; deleted afterwards) and the
+  built-app script covered the Chat, Production Assistant and Settings views
+  with the same error scan. Run the two commands once the dev app is closed.
+- Fresh-eyes reviewer: blocked, no GAB_API_KEY. Operator:
+  `cd core && npm run review -- --spec <this spec>`. An independent subagent
+  review of the diff ran instead (next section).
+
+Independent review of the diff (subagent, read-only) and what was done
+- No path found that puts the key, or a long fragment of it, in a log, an
+  error, a file or the renderer.
+- Seven defects, all fixed, each with a test shown to fail with the fix
+  removed:
+  1. `ANTHROPIC_CUSTOM_HEADERS` in the environment replaced the saved key's
+     credential on every request (seen in the failing test: the request went
+     out as `Bearer token-from-the-environment`). The SDK has no option for
+     it, so the variable is taken out of the environment for the length of
+     the SDK constructor.
+  2. A chat switched to "no folder" has no tools but keeps its tool history;
+     tool blocks went out with no `tools` defined. Earlier tool rounds now go
+     out as text ("[Tool result from read_file(...)]"). The API's rejection of
+     the old shape is from the docs/known behaviour, not seen live (no key).
+  3. A key with a character a header cannot carry (a zero-width space from a
+     paste) failed as "Something went wrong". Keys are cleaned on save
+     (`cleanApiKey`), and an unsendable key is reported as a key problem
+     before any request.
+  4. The thinking strip-and-retry fired on any 400. Now only on a rejection
+     that is about thinking, and the retry is logged.
+  5. One repaired tool round switched thinking replay off for the whole chat.
+     Only a closing filler turn does now (`endsOnFiller`).
+  6. The OpenAI-compatible branch of `models:list` recorded the helper model
+     under whichever provider was current after its awaits (old line; this
+     work adds list calls around provider switches). It passes the provider.
+  7. A tool schema with `oneOf` / `anyOf` / `allOf` at its root is folded into
+     one object schema.
+- Also fixed from its notes: the model shown (Settings and header) follows a
+  newer recommended Sonnet as soon as a list reports it (`selected` in the
+  list result); a 404 on the model list no longer reads "that model isn't
+  available"; the connection-failure cause reaches the log; the "context
+  limit" wording is recognised; a one-shot call that overflows the context
+  says so; `sk-` keys are masked even when glued to other text.
+- Left as is, by choice: the model list is not refetched when the very same
+  key is saved again (Refresh models does it); the Models fallback write has
+  no provider guard (a few-ms window, older than this work, needs an IPC
+  signature change); a key save makes three list requests; no 60 s idle
+  timeout on the stream - the SDK hides keep-alive pings, so a timer on its
+  events would cut long buffered tool calls; the runtime's 5-minute
+  no-bytes timeout applies, and Stop works.
+- Seen, not touched: reloading the page mid-chat (dev only) leaves the
+  current chat's view empty until the chat is clicked, and the next reply
+  then saves that shortened view. A real restart opens a new chat, so users
+  do not hit it. The verification script no longer reloads for that step.
+
+Known limits (by design, for later items)
+- No caching behaviour: the seam is `ChatClientOptions.anthropic.shapeRequest`
+  (gets the block-form system / tools / messages just before sending).
+  Feature #32 still has to pass that option through `AgentConfig`.
+- Cost uses list prices: no batch, fast-mode or data-residency multipliers.
+- No turn-level auto-retry was added ("Bug #27" is not in the repo); the SDK
+  retries a request that failed before any output, as the old path does.
+- A key saved within ~10 s of a brand-new profile's first launch is lost if
+  the app is killed (not quit) in that window - Chromium behaviour, every
+  provider, see tasks/lessons.md.
+
+# OpenArt video with a VIDEO input shows the input as the result (2026-12-02)
+
+Report: Seedance 2.5 Draft through the OpenArt MCP with a video reference - the
+take shown in Cascade is the input video; the generated clip exists on OpenArt.
+
+## Findings (verified, not inferred)
+
+- Disk: the reported production, shot 0700, three takes (12:35 / 12:38 /
+  12:41) are the input reference: 1920x1080, 5.042 s, 121 frames, no audio,
+  same `date` tag as `references/<reference clip>.mp4`; the
+  12:41 take is byte-identical (sha256 ebf3c954...). Requested: 480p, 6 s.
+- OpenArt: all three jobs COMPLETED with real outputs (854x480, 6.04 s, AAC) -
+  downloaded to `tasks/openart-live/2026-12-02-video-input/website-downloads/`.
+- Live `openart_creation_get` reply (read-only probe, saved verbatim in the
+  same evidence folder): `inputImages: [{url: frame.jpg}, {url: INPUT.mp4,
+  mediaType: "video"}]` comes BEFORE `resources: [{mediaType: "video", url:
+  OUTPUT.mp4, thumbnailUrl}]`, plus a `resource_link` content item = output.
+- Root cause: `openArtCreationResultUrls` knows neither key. `inputImages` is
+  not on the input-key list, `resources` is not a result key, so the generic
+  walk collects URLs in document order and keeps only video extensions:
+  `[INPUT.mp4, OUTPUT.mp4]`. `creationResult` downloads the first that works.
+  The image path survives the same echo only because it excludes uploaded
+  inputs by identity (URL + SHA-1); `waitOpenArtVideo` passes no exclusion.
+- Scope: any OpenArt MCP video job with a VIDEO reference, any model/mode. Not
+  draft-specific. Image-to-video is unaffected (an echoed image input fails
+  the video-extension filter). Text-to-video is not a path Cascade has on
+  this provider: `generateVideoClip` refuses to run without a source frame.
+  The OpenArt CLI transport cannot carry video references at all.
+- Second route to the same symptom: `creationResult`'s last-resort blind regex
+  over the whole reply text returns the first video URL (the input) whenever
+  the real output is missing or its download fails.
+- A COMPLETED job whose output cannot be fetched polls for 20 min and then
+  reports "timed out"; the recheck handler deletes the receipt on any throw.
+
+## Plan
+
+- [x] Red tests first (`app/test/openart.test.ts`) on the real reply shape:
+      parser returns only the output; video-input generation stores the output
+      bytes; output download failing never yields the input and errors
+      visibly; COMPLETED with no output URL errors visibly; receipt kept and a
+      recheck downloads the output; in-progress polls that echo the inputs keep
+      waiting; controls (image-to-video, a reply that echoes no inputs).
+- [x] `openart-core.ts`: `input*` and video/audio reference keys are inputs;
+      `resources` is an authoritative result key; preview keys (thumbnail,
+      poster, cover) are never results.
+- [x] `openart.ts`: video wait/recheck get the same input exclusion as images
+      (URLs + SHA-1, persisted on the pending record); candidates are tried
+      one by one and an input is skipped, never returned; no blind text scan
+      of a JSON reply; submission-reply `directUrl` goes through the same
+      extractor; a finished job with no fetchable output throws a clear
+      "could not be downloaded from OpenArt" error after a short grace.
+- [x] `index.ts` recheck: keep the receipt for that error (job is reclaimable).
+- [x] Gates: focused tests, typecheck, full app suite, core check:fast, build.
+- [x] Live: harness `app/scripts/openart-video-live.ts` through the real
+      `OpenArtClient` - free replay of the reported job (pre-fix vs fixed),
+      then two paid drafts on a throwaway production (video input, and the
+      image-to-video control); hash/duration/frames vs the input and vs the
+      OpenArt CDN copy. Text-to-video: not reachable (see Findings).
+- [x] Lessons + progress entry + report.
+
+## Review (2026-12-02)
+
+Changed: `openart-core.ts` (reply grammar), `openart.ts` (result selection,
+input exclusion for video, visible failure), `download.ts`
+(`ResultUnavailableError`), `shared/ipc/graph.ts` (`PendingVideoGen.refUrls` /
+`refHashes`), `index.ts` (recheck keeps the receipt of a finished job it could
+not download; bulk Fetch tallies it separately). The generation request is
+untouched (`videoGenArgs`, uploads, mode selection: no diff).
+
+Evidence (all under `tasks/openart-live/2026-12-02-video-input/`):
+- Reported job `FSQsc68J...` replayed through `recheckPendingVideo`, same
+  harness on both builds. Pre-fix (commit 3307585): downloaded
+  `.../openart-uploads/.../<reference clip>.mp4`,
+  1,195,365 B, sha256 ebf3c954 = the input. Fixed: downloaded
+  `.../openart-ai/.../cgt-20261203014008-gvti8_...mp4`, 3,480,628 B, sha256
+  f4c74ce9 = the website output (`website-downloads/output-FSQsc68J-1239.mp4`).
+- Paid run, video input (job `xmaelhDo...`, 280 credits): stored
+  `shot-0100-mx6p5ld0vpx.mp4` 1,959,181 B sha256 3cf8d780, 854x480, 4.042 s,
+  97 frames, AAC; byte-identical to an independent curl of the CDN output;
+  input is 2,489,458 B sha256 83dd0bf1, 1280x720, 4.000 s, 96 frames, no
+  audio. The input URL was never downloaded. Receipt cleared.
+- Paid run, image-to-video control (job on the same project, 240 credits):
+  stored 1,377,783 B sha256 9f63c61b, byte-identical to the CDN output.
+- Failure rehearsal on the reported job with the output URL answering 403
+  (simulated in the probe): pre-fix stored the input (ebf3c954); fixed threw
+  "The generated video could not be downloaded from OpenArt (the download
+  failed) - it is visible on the OpenArt website. Use Fetch on the shot to try
+  the download again (job FSQsc68J...)."
+- Image-path regression check (parser is shared): a real finished image job
+  replayed through `recheckPendingImage` downloaded exactly its output URL.
+- Tests: the 12 new/changed cases on a pristine pre-fix checkout: 10 failed,
+  2 passed (the two controls). Fixed tree: 12 passed. Focused files 120/120.
+- Gates (final tree): app typecheck exit 0; full app vitest 2684 passed /
+  1 failed (the pre-existing `group` CANVAS_TYPE_EQUAL guard) / 15 skipped;
+  core check:fast exit 0 (8 warnings, 0 errors); core tests 205 passed; app
+  build exit 0.
+
+Not done / open:
+- Not exercised inside the Cascade window: the live runs drive the same
+  provider method the app calls and check the file it writes, but no take was
+  generated from the UI (that would spend credits in, and add takes to, a real
+  production). No UI screenshot for the same reason.
+- Fresh-eyes reviewer blocked: `GAB_API_KEY` absent.
+- Shot 0700 repaired on request (2026-12-02): the three wrong takes were
+  replaced in place with their jobs' real outputs (faststart remux, streams
+  identical to the website copies); production document untouched; the
+  replaced files are backed up in `shot-0700-replaced-takes/`.
+- Seen, not touched: two identical takes + two ledger rows at 11:47:40 on shot
+  0700 (one job landed twice?); the OpenArt CLI and Higgsfield CLI transports
+  keep their own blind URL fallbacks (neither can hit this bug today: the
+  OpenArt CLI carries no video references).
+
 # Folder skills (Agent Skills format) in the skills loader (2026-11-25)
 
 Why: Claude-format skills (SKILL.md + references/ + scripts) could not be used in

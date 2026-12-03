@@ -326,26 +326,37 @@ export function openArtCreationStatus(text: string): { status: string; failed: b
 /** Keys whose values are generation INPUTS (prompts, uploaded references, start
  *  frames) — never result media. A creation reply echoes these, so a blind URL
  *  scan once downloaded a reference image as the output (the camera-grid node
- *  got its own source back). */
+ *  got its own source back). Any `input…` key is an input: the live creation
+ *  reply echoes every uploaded reference — VIDEO references included — under
+ *  `inputImages`, ahead of the output, and a video job once stored its own
+ *  input clip as the result because that key wasn't recognized. */
 const OPENART_INPUT_KEY_RX =
-  /^(params?|prompt|inputs?|references?|visual_?references?|reference_?images?|start_?frame|end_?frame|start_?image|end_?image|first_?frame|last_?frame|source_?image|init_?image|mask|control_?image|element_?images?|request|form_?data?|image2image)$/i;
+  /^(params?|prompt|input.*|references?|(visual|video|audio|image)_?references?|reference_?(images?|videos?|audios?|media)|(start|end|first|last)_?(frame|image)|source_?(image|video|audio|media)|init_?(image|video)|mask|control_?image|element_?images?|request|form_?data?|image2image)$/i;
+
+/** Keys holding a PREVIEW of the output (`thumbnailUrl`, a poster, a cover) —
+ *  never the output itself, so never a download candidate: a failed output
+ *  download must not fall through to a low-res thumbnail. */
+const OPENART_PREVIEW_KEY_RX = /thumb|poster|preview|cover/i;
 
 /** Result-bearing keys, tried before the broader scan so the generated output
  *  always precedes a stray URL. */
 const OPENART_RESULT_KEYS = [
   "url", "urls", "result_url", "result_urls", "image_url", "video_url",
   "download_url", "file_url", "result", "results", "output", "outputs",
+  "resources", "resource",
   "images", "image", "videos", "video", "media", "files",
 ];
 
 /** Result keys whose value is unambiguously the job's OUTPUT. A URL under one
  *  of these is accepted even without a media extension (OpenArt's CDN links
  *  often carry none), so an extension-less result URL still beats an echoed
- *  input image. The ambiguous keys (`url`, `images`, `image`, `media`, `files`,
+ *  input image. `resources` is where the live creation reply lists its
+ *  outputs. The ambiguous keys (`url`, `images`, `image`, `media`, `files`,
  *  …) keep the extension requirement — they routinely echo uploaded inputs. */
 const OPENART_AUTHORITATIVE_RESULT_KEYS = new Set([
   "result_url", "result_urls", "image_url", "video_url",
   "download_url", "file_url", "result", "results", "output", "outputs",
+  "resources", "resource",
 ]);
 
 /** Collect result media URLs out of an OpenArt creation reply (MCP text or CLI
@@ -377,7 +388,7 @@ export function openArtCreationResultUrls(text: string, video: boolean): string[
       if (o[key] !== undefined) collect(o[key], fromResult || OPENART_AUTHORITATIVE_RESULT_KEYS.has(key));
     }
     for (const [k, v] of Object.entries(o)) {
-      if (OPENART_RESULT_KEYS.includes(k) || OPENART_INPUT_KEY_RX.test(k)) continue;
+      if (OPENART_RESULT_KEYS.includes(k) || OPENART_INPUT_KEY_RX.test(k) || OPENART_PREVIEW_KEY_RX.test(k)) continue;
       collect(v, fromResult);
     }
   };

@@ -580,7 +580,9 @@ export function normalizeTimeline(raw: unknown): ProductionTimeline | undefined 
 
   // Per track: order by start (id as the tie-break so repair is
   // deterministic), then drop any clip that starts before the previous
-  // kept clip ends — overlaps can never persist.
+  // kept clip ends — overlaps can never persist. A difference the size of a
+  // rounding error is not an overlap: that clip snaps onto the edge (dropping
+  // it made whole frames vanish from seeded and rescaled timelines).
   const clips: TimelineClip[] = [];
   for (const track of tracks) {
     const list = (byTrack.get(track.id) ?? []).sort(
@@ -588,7 +590,8 @@ export function normalizeTimeline(raw: unknown): ProductionTimeline | undefined 
     );
     let end = 0;
     for (const clip of list) {
-      if (clip.timelineStartSec < end) continue;
+      if (clip.timelineStartSec < end - EPS) continue;
+      clip.timelineStartSec = Math.max(clip.timelineStartSec, end);
       clips.push(clip);
       end = clipEndSec(clip);
     }
@@ -2044,13 +2047,29 @@ export function scaleTimelineToDuration(
   return normalizeTimeline(next) ?? next;
 }
 
+/** Clip fields that describe an edit of one particular media file. */
+const MEDIA_EDIT_FIELDS = [
+  "sourceInSec", "sourceOutSec", "holdSec", "muted", "volume", "fadeInSec", "fadeOutSec",
+  "pitchMode", "speed", "speedCurve", "speedInterp", "reversed",
+] as const satisfies readonly (keyof TimelineClip)[];
+
+/** The timeline to show for a production: the saved one, or — until a first
+ *  edit saves one — the storyboard itself, so an unedited animatic always has
+ *  the current frames in the current order. The ids are stable per position,
+ *  so deriving it again does not disturb the editor. */
+export function effectiveTimeline(p: Production): ProductionTimeline {
+  let n = 0;
+  return p.timeline ?? seedTimelineFromProduction(p, (prefix) => `${prefix}-seed-${++n}`);
+}
+
 /** Re-point shot/sequence-seeded clips at each shot's CURRENT selected
- *  output, kind-for-kind (video→video, still→still): regenerating a shot
- *  or a sequence replaces the media its timeline clip plays, while the
- *  clip's trims, timing, and retime survive. Cross-kind changes (a shot
- *  that now shows a still where the clip is video) are left alone —
- *  re-adding is the explicit gesture for those. Returns the SAME object
- *  when nothing changed, so callers can skip the save. */
+ *  output: whatever the storyboard shows for the frame, its clip shows too.
+ *  Another take of the same kind keeps the clip's trims, timing, and retime.
+ *  A change of kind (a still that became a video, a frame that now shows
+ *  nothing) keeps the clip's place and length and starts the new media fresh.
+ *  Which frames have clips, and where, is the edit's own business and is never
+ *  changed here. Returns the SAME object when nothing changed, so callers can
+ *  skip the save. */
 export function reconcileTimelineShotMedia(
   t: ProductionTimeline,
   p: Production
@@ -2067,25 +2086,26 @@ export function reconcileTimelineShotMedia(
 
   let changed = false;
   const clips = t.clips.map((c) => {
-    let wantKind: "video" | "still" | null = null;
-    let wantRel: string | undefined;
-    if (c.shotId && shotById.has(c.shotId)) {
-      const display = resolveShotDisplay(shotById.get(c.shotId)!);
-      if (display.media === "clip" && display.path) { wantKind = "video"; wantRel = display.path; }
-      else if (display.media === "still" && display.path) { wantKind = "still"; wantRel = display.path; }
-    } else if (c.sequenceId && seqItems.has(c.sequenceId)) {
-      const item = seqItems.get(c.sequenceId)!;
-      if (item.videoPath) { wantKind = "video"; wantRel = item.videoPath; }
-      else if (item.artwork) { wantKind = "still"; wantRel = item.artwork; }
-    }
-    if (!wantKind || !wantRel || c.sourceKind !== wantKind) return c;
-    const wantId = mediaIdFor(wantRel);
-    if (c.srcRel === wantRel && (c.mediaId ?? undefined) === (wantId ?? undefined)) return c;
+    if (c.sourceKind === "audio") return c;
+    const shot = c.shotId ? shotById.get(c.shotId) : undefined;
+    const seqItem = !shot && c.sequenceId ? seqItems.get(c.sequenceId) : undefined;
+    const source = shot ?? seqItem;
+    if (!source) return c;
+    const display = shot && resolveShotDisplay(shot);
+    const video = display ? (display.media === "clip" ? display.path : undefined) : seqItem?.videoPath;
+    const wantRel = video ?? (display ? display.path : seqItem?.artwork);
+    const wantKind = video ? "video" : wantRel ? "still" : "blank";
+    const wantId = wantRel ? mediaIdFor(wantRel) : undefined;
+    if (c.sourceKind === wantKind && c.srcRel === wantRel && c.mediaId === wantId) return c;
     changed = true;
-    const nextClip: TimelineClip = { ...c, srcRel: wantRel };
-    if (wantId) nextClip.mediaId = wantId;
-    else delete nextClip.mediaId;
-    return nextClip;
+    const nextClip: TimelineClip = { ...c, sourceKind: wantKind, srcRel: wantRel, mediaId: wantId };
+    if (c.sourceKind === wantKind) return nextClip;
+    // Another kind of media: trims, retime and gain belonged to the old file.
+    for (const key of MEDIA_EDIT_FIELDS) delete nextClip[key];
+    const dur = clipDurationSec(c);
+    if (wantKind !== "video") return { ...nextClip, holdSec: dur };
+    const inSec = sanitizeVideoOffset(source.videoOffsetSec) ?? 0;
+    return { ...nextClip, sourceInSec: inSec, sourceOutSec: inSec + dur, ...(source.muted ? { muted: true } : {}) };
   });
   if (!changed) return t;
   return normalizeTimeline({ ...t, clips }) ?? { ...t, clips };

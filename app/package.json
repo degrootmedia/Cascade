@@ -16,6 +16,7 @@
     "package": "electron-vite build && electron-builder --win nsis"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
     "@modelcontextprotocol/sdk": "^1.10.0",
     "@xyflow/react": "^12.11.5",
     "dompurify": "^3.1.0",

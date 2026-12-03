@@ -14,6 +14,7 @@ import type { AgentTool } from "@core";
 import type { McpManager } from "../src/main/mcp.js";
 import { OpenArtClient, videoRefsAssign } from "../src/main/providers/openart.js";
 import { openArtCreationResultUrls, openArtCreationStatus } from "../src/main/providers/openart-core.js";
+import { ResultUnavailableError } from "../src/main/providers/download.js";
 import { VIDEO_REF_MAX_HEIGHT, ref720pName } from "../src/main/video-ref.js";
 import { resolvePromptRefs } from "../src/main/providers/refs.js";
 import type { PendingImageGen, PendingVideoGen, Production, ProductionShot } from "../src/shared/ipc.js";
@@ -2017,5 +2018,289 @@ describe("openart-core creation grammar", () => {
       image: "https://cdn.example.invalid/job/abc123",
     });
     expect(openArtCreationResultUrls(reply, false)).toEqual([]);
+  });
+});
+
+// ---- video generation with a VIDEO input ------------------------------------
+//
+// Field report (2026-12-02): a Seedance 2.5 Draft run through the OpenArt MCP
+// with a video reference showed the INPUT video as the result; the generated
+// clip existed on OpenArt. The fixtures below mirror the live
+// `openart_creation_get` reply captured that day (URLs replaced): the inputs
+// are echoed under `inputImages` — videos included — BEFORE the output under
+// `resources`, and the output is repeated as a `resource_link` content item.
+
+const VIN = {
+  frame: "https://cdn.example.invalid/openart-uploads/create-video/Shot_0100_frame.jpg",
+  input: "https://cdn.example.invalid/openart-uploads/create-video/Motion_Ref.mp4",
+  output: "https://cdn.example.invalid/openart-ai/create-video/cgt-generated.mp4",
+  thumb: "https://cdn.example.invalid/openart/thumbnail/create-video/cgt-generated.webp",
+};
+
+/** The live COMPLETED creation reply shape. `outputUrl: null` = a finished job
+ *  that lists no output resource. */
+function completedCreationReply(
+  inputs: Array<{ url: string; mediaType?: string }>,
+  outputUrl: string | null,
+  mediaType: "video" | "image" = "video"
+): string {
+  return JSON.stringify({
+    status: "COMPLETED",
+    historyId: "h-vin",
+    projectId: "proj-1",
+    folderId: null,
+    projectName: "Test Production",
+    capabilityId: "byte-plus-seedance-2-5-draft:element2video",
+    modelDisplayName: "Seedance 2.5 Draft",
+    aspectRatio: "16:9",
+    prompt: "animate Clip (reference image 2)",
+    resolution: "480p",
+    inputImages: inputs.map((i) => ({ url: i.url, role: "reference", ...(i.mediaType ? { mediaType: i.mediaType } : {}) })),
+    resources: outputUrl
+      ? [{
+          id: "res-1",
+          mediaType,
+          url: outputUrl,
+          status: "completed",
+          aspectRatio: "16:9",
+          thumbnailUrl: VIN.thumb,
+          metadata: { width: 854, height: 480, duration: 6.041667, fps: 24, hasAudio: true },
+          suggestedActions: [{ kind: "draft_upgrade", call: { tool: "openart_generate_video", mode: "upgrade", params: { sourceResourceId: "res-1" } }, credits: 2085 }],
+        }]
+      : [],
+  });
+}
+
+describe("openart-core creation grammar (live reply shape)", () => {
+  it("returns only the generated video when the input video is echoed first", () => {
+    const reply = completedCreationReply([{ url: VIN.frame }, { url: VIN.input, mediaType: "video" }], VIN.output);
+    expect(openArtCreationResultUrls(reply, true)).toEqual([VIN.output]);
+  });
+
+  it("returns only the generated image: never an echoed input or the thumbnail", () => {
+    const out = "https://cdn.example.invalid/openart-ai/create-image/generated.png";
+    const reply = completedCreationReply([{ url: VIN.frame }], out, "image");
+    expect(openArtCreationResultUrls(reply, false)).toEqual([out]);
+  });
+
+  it("returns nothing when a finished job lists no output — not the echoed input", () => {
+    const reply = completedCreationReply([{ url: VIN.frame }, { url: VIN.input, mediaType: "video" }], null);
+    expect(openArtCreationResultUrls(reply, true)).toEqual([]);
+  });
+});
+
+describe("OpenArt video generation with a video input", () => {
+  const UNAVAILABLE = /could not be downloaded from OpenArt/i;
+  let seq = 0;
+
+  /** One isolated run: its own production folder and unique media bytes (the
+   *  upload cache is keyed by content, so bytes must differ per test). */
+  function setup(opts: { withVideoRef: boolean }) {
+    const tag = `vin-${++seq}`;
+    const folder = path.join(dataDir, tag);
+    fs.mkdirSync(path.join(folder, "boards"), { recursive: true });
+    fs.mkdirSync(path.join(folder, "references"), { recursive: true });
+    const frameBytes = Buffer.from(`frame-jpeg-${tag}`);
+    const inputBytes = Buffer.from(`INPUT-video-${tag}`);
+    const outputBytes = Buffer.from(`GENERATED-video-${tag}`);
+    fs.writeFileSync(path.join(folder, "boards", "shot-0100.jpg"), frameBytes);
+    fs.writeFileSync(path.join(folder, "references", "clip.mp4"), inputBytes);
+    const p = makeProduction({
+      meta: { id: "prod-1", name: "Test Production", folder, createdAt: "", updatedAt: "", stepDone: 0, shotCount: 0 },
+      ...(opts.withVideoRef ? { references: [{ id: "r1", name: "Clip", media: "video", mediaPath: "references/clip.mp4" }] } : {}),
+    });
+    const shot: ProductionShot = { id: "s1", number: "0100", audio: "", visual: "", artwork: "boards/shot-0100.jpg" };
+    const prompt = opts.withVideoRef ? "animate @[Clip]" : "animate";
+    const clips = () => {
+      const dir = path.join(folder, "boards", "0100", "video");
+      return fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+    };
+    return { folder, p, shot, prompt, inputBytes, outputBytes, clips };
+  }
+
+  /** A fake OpenArt server whose finished-job reply is `creation` (the live
+   *  shape). Uploads answer with the CDN URL the creation reply later echoes. */
+  function videoMcp(creation: () => string | FakeReply, submitReply = '{"status":"PENDING","historyId":"h-vin","pollAfterSeconds":0}'): McpManager {
+    return fakeMcp({
+      openart_model_list: () =>
+        JSON.stringify([{ model: "byte-plus-seedance-2-5-draft", displayName: "Seedance 2.5 Draft", modes: { video: [{ mode: "element2video" }] } }]),
+      openart_model_form_get: () =>
+        JSON.stringify({ jsonSchema: { properties: { visualReferences: { type: "array", items: { type: "object" } } } } }),
+      openart_upload_sign: (args) => {
+        const video = args.contentType === "video/mp4";
+        return JSON.stringify({
+          signURL: "https://upload.example.invalid/sign",
+          visualReference: { type: video ? "video" : "image", id: video ? "vr-video" : "vr-frame", url: video ? VIN.input : VIN.frame },
+        });
+      },
+      openart_generate_video: () => submitReply,
+      openart_creation_get: creation,
+    });
+  }
+
+  /** Route `fetch` by URL: a Buffer is served, a number is an HTTP error. */
+  function routeFetch(routes: Record<string, Buffer | number>): typeof fetch {
+    return vi.fn(async (url: unknown, init?: { method?: string }) => {
+      if (init?.method === "PUT") return { ok: true, status: 200 };
+      const hit = routes[String(url)];
+      if (hit === undefined) return { ok: false, status: 404 };
+      if (typeof hit === "number") return { ok: false, status: hit };
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => "video/mp4" },
+        arrayBuffer: async () => hit.buffer.slice(hit.byteOffset, hit.byteOffset + hit.byteLength) as ArrayBuffer,
+      };
+    }) as unknown as typeof fetch;
+  }
+
+  async function withFetch<T>(impl: typeof fetch, run: () => Promise<T>): Promise<T> {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = impl;
+    try {
+      return await run();
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
+
+  /** Run `start()` under fake timers and advance far enough for any wait. */
+  async function settleWithTimers<T>(start: () => Promise<T>, advanceMs: number): Promise<{ value?: T; error?: unknown }> {
+    vi.useFakeTimers();
+    try {
+      const settled = start().then((value) => ({ value }), (error: unknown) => ({ error }));
+      await vi.advanceTimersByTimeAsync(advanceMs);
+      return await settled;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  const draft = (prompt: string) => ({ model: "byte-plus-seedance-2-5-draft", resolution: "480p", durationSec: 6, prompt });
+  const bothInputs = [{ url: VIN.frame }, { url: VIN.input, mediaType: "video" }];
+
+  it("stores the generated video — never the echoed input video", async () => {
+    const t = setup({ withVideoRef: true });
+    const client = new OpenArtClient(videoMcp(() => completedCreationReply(bothInputs, VIN.output)));
+    const { rel } = await withFetch(
+      routeFetch({ [VIN.input]: t.inputBytes, [VIN.output]: t.outputBytes }),
+      () => client.generateVideoClip(t.p, t.shot, draft(t.prompt), () => {})
+    );
+    const stored = fs.readFileSync(path.join(t.folder, rel));
+    expect(stored.equals(t.outputBytes)).toBe(true);
+    expect(stored.equals(t.inputBytes)).toBe(false);
+    expect(t.shot.pendingVideoGen).toBeUndefined();
+  });
+
+  it("excludes an echoed input by identity, whatever key or URL it comes back under", async () => {
+    // An unrecognized reply shape: the input rides an ambiguous `media` list
+    // under a CDN alias (not the uploaded URL) that serves the input's bytes.
+    const t = setup({ withVideoRef: true });
+    const alias = "https://cdn-alias.example.invalid/processed/Motion_Ref.mp4";
+    const client = new OpenArtClient(
+      videoMcp(() => JSON.stringify({ status: "COMPLETED", media: [{ url: alias }, { url: VIN.input }, { url: VIN.output }] }))
+    );
+    const { rel } = await withFetch(
+      routeFetch({ [alias]: t.inputBytes, [VIN.input]: t.inputBytes, [VIN.output]: t.outputBytes }),
+      () => client.generateVideoClip(t.p, t.shot, draft(t.prompt), () => {})
+    );
+    expect(fs.readFileSync(path.join(t.folder, rel)).equals(t.outputBytes)).toBe(true);
+  });
+
+  it("fails visibly when the generated video can't be downloaded — and a later Fetch gets it", async () => {
+    const t = setup({ withVideoRef: true });
+    // Defensive: the live submission reply carries no media today, but if it
+    // ever echoes the inputs, that URL is not a result either.
+    const submit =JSON.stringify({ status: "PENDING", historyId: "h-vin", pollAfterSeconds: 0, inputImages: [{ url: VIN.frame }, { url: VIN.input, mediaType: "video" }] });
+    const client = new OpenArtClient(
+      videoMcp(() => ({ text: completedCreationReply(bothInputs, VIN.output), uris: [VIN.output] }), submit)
+    );
+
+    // The input is downloadable, the generated output is not (CDN says 403).
+    const failed = await withFetch(routeFetch({ [VIN.input]: t.inputBytes, [VIN.output]: 403 }), () =>
+      settleWithTimers(() => client.generateVideoClip(t.p, t.shot, draft(t.prompt), () => {}), 5 * 60_000)
+    );
+    expect(String(failed.error)).toMatch(UNAVAILABLE);
+    expect(failed.error).toBeInstanceOf(ResultUnavailableError);
+    // Nothing was stored as the "result" — in particular not the input.
+    expect(t.clips()).toEqual([]);
+    // The finished job stays reclaimable, and its receipt names the inputs.
+    expect(t.shot.pendingVideoGen).toMatchObject({ historyId: "h-vin", model: "byte-plus-seedance-2-5-draft" });
+    expect(t.shot.pendingVideoGen?.url).toBeUndefined();
+    expect(t.shot.pendingVideoGen?.refUrls).toContain(VIN.input);
+
+    // Still undownloadable: Fetch reports the same visible error (not "still
+    // rendering"), as the reclaimable kind so the receipt is kept.
+    const again = await withFetch(routeFetch({ [VIN.input]: t.inputBytes, [VIN.output]: 403 }), () =>
+      settleWithTimers(() => client.recheckPendingVideo(t.shot.pendingVideoGen!), 5 * 60_000)
+    );
+    expect(String(again.error)).toMatch(UNAVAILABLE);
+    expect(again.error).toBeInstanceOf(ResultUnavailableError);
+
+    // Once the CDN serves it, Fetch returns the generated video.
+    const got = await withFetch(routeFetch({ [VIN.input]: t.inputBytes, [VIN.output]: t.outputBytes }), () =>
+      client.recheckPendingVideo(t.shot.pendingVideoGen!)
+    );
+    expect(got?.buf.equals(t.outputBytes)).toBe(true);
+    expect(got?.ext).toBe("mp4");
+  });
+
+  it("fails visibly when the finished job lists no output — instead of showing the input", async () => {
+    const t = setup({ withVideoRef: true });
+    const client = new OpenArtClient(videoMcp(() => completedCreationReply(bothInputs, null)));
+    const failed = await withFetch(routeFetch({ [VIN.input]: t.inputBytes }), () =>
+      settleWithTimers(() => client.generateVideoClip(t.p, t.shot, draft(t.prompt), () => {}), 5 * 60_000)
+    );
+    expect(String(failed.error)).toMatch(UNAVAILABLE);
+    expect(t.clips()).toEqual([]);
+    expect(t.shot.pendingVideoGen).toMatchObject({ historyId: "h-vin" });
+  });
+
+  it("keeps waiting through in-progress polls that echo the inputs (live RUNNING shape)", async () => {
+    const t = setup({ withVideoRef: true });
+    // Captured live while rendering: the inputs are already echoed and the
+    // output resource exists, but with an empty url.
+    const running = JSON.stringify({
+      status: "RUNNING",
+      historyId: "h-vin",
+      capabilityId: "byte-plus-seedance-2-5-draft:element2video",
+      inputImages: [{ url: VIN.frame, role: "reference" }, { url: VIN.input, role: "reference", mediaType: "video" }],
+      resourceCount: 1,
+      resources: [{ id: "res-1", mediaType: "video", url: "", status: "processing", aspectRatio: "16:9" }],
+      pollAfterSeconds: 10,
+    });
+    let polls = 0;
+    const client = new OpenArtClient(videoMcp(() => (++polls <= 2 ? running : completedCreationReply(bothInputs, VIN.output))));
+    const fetchImpl = routeFetch({ [VIN.input]: t.inputBytes, [VIN.output]: t.outputBytes });
+    const done = await withFetch(fetchImpl, () =>
+      settleWithTimers(() => client.generateVideoClip(t.p, t.shot, draft(t.prompt), () => {}), 60_000)
+    );
+    expect(done.error).toBeUndefined();
+    expect(fs.readFileSync(path.join(t.folder, done.value!.rel)).equals(t.outputBytes)).toBe(true);
+    expect(polls).toBeGreaterThanOrEqual(3);
+    // The echoed input was never even fetched as a candidate result.
+    const fetched = (fetchImpl as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => String(c[0]));
+    expect(fetched).not.toContain(VIN.input);
+  });
+
+  it("control: image-to-video (no video input) still stores the generated video", async () => {
+    const t = setup({ withVideoRef: false });
+    const client = new OpenArtClient(
+      videoMcp(() => ({ text: completedCreationReply([{ url: VIN.frame }], VIN.output), uris: [VIN.output] }))
+    );
+    const { rel } = await withFetch(routeFetch({ [VIN.output]: t.outputBytes }), () =>
+      client.generateVideoClip(t.p, t.shot, draft(t.prompt), () => {})
+    );
+    expect(fs.readFileSync(path.join(t.folder, rel)).equals(t.outputBytes)).toBe(true);
+    expect(t.shot.pendingVideoGen).toBeUndefined();
+  });
+
+  it("control: a reply that echoes no inputs (text-to-video shape) stores the generated video", async () => {
+    const t = setup({ withVideoRef: false });
+    const client = new OpenArtClient(videoMcp(() => completedCreationReply([], VIN.output)));
+    const { rel } = await withFetch(routeFetch({ [VIN.output]: t.outputBytes }), () =>
+      client.generateVideoClip(t.p, t.shot, draft(t.prompt), () => {})
+    );
+    expect(fs.readFileSync(path.join(t.folder, rel)).equals(t.outputBytes)).toBe(true);
   });
 });

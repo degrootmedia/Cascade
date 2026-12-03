@@ -193,6 +193,10 @@ export interface SettingsView {
   /** Selected LLM API provider id (see shared/providers.ts). */
   provider: string;
   hasApiKey: boolean;
+  /** The saved key as it may be shown — vendor prefix, dots, last four
+   *  characters (maskApiKey) — or null when none is saved. The key itself
+   *  never leaves the main process. */
+  apiKeyHint: string | null;
   model: string;
   workspace: string | null;
   /** Default for new chats: follow the active Production Assistant project. */
@@ -232,7 +236,20 @@ export interface ModelInfo {
 /** Result of listing the current provider's models — carries the real failure
  *  reason so Settings can show it instead of an empty dropdown. */
 export type ModelListResult =
-  | { ok: true; models: ModelInfo[] }
+  | {
+      ok: true;
+      models: ModelInfo[];
+      /** The provider's own default chat model, when it can name one
+       *  (Anthropic: the newest active Sonnet). Used instead of the cheapest
+       *  model when nothing is selected yet. */
+      recommended?: string;
+      /** The model in effect for the listed provider once this list has been
+       *  taken into account, when listing can change it (Anthropic: a newer
+       *  recommended model replaces the default until the user picks one). */
+      selected?: string;
+      /** Connection test only: the model that answered the test request. */
+      tested?: string;
+    }
   | { ok: false; error: string };
 
 /** Chat-side account balance for the active provider: credits (gab) or US
@@ -388,6 +405,8 @@ export interface CascadeApi {
   onWorkspaceChanged(cb: () => void): () => void;
   getSettings(): Promise<SettingsView>;
   setApiKey(key: string): Promise<void>;
+  /** Forget the selected provider's saved key (its model choice is kept). */
+  clearApiKey(): Promise<void>;
   setModel(model: string): Promise<void>;
   setProvider(id: string): Promise<void>;
   setAccent(color: string): Promise<void>;
@@ -595,6 +614,10 @@ export interface CascadeApi {
   /** Re-register an existing production folder whose JSON is missing. Returns the existing document when the folder is already registered. */
   importProduction(folder: string): Promise<Production>;
   loadProduction(id: string): Promise<Production | null>;
+  /** The saved project, without marking it as the one the user just opened. */
+  readProduction(id: string): Promise<Production | null>;
+  /** Fires in every window when a background job saved something to a project. */
+  onProductionChanged(cb: (productionId: string) => void): () => void;
   /** Persist a whole renderer snapshot; resolves with the saved document
    *  (its stamped `rev` is how optimistic callers resync their revision). */
   saveProduction(p: Production, meta?: HistoryCommitMeta): Promise<Production>;

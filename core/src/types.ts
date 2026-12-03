@@ -129,10 +129,18 @@ export function toolImageContent(images: string[]): ChatMessage["content"] {
 }
 
 export interface Usage {
+  /** Whole prompt, cached tokens included. */
   prompt_tokens?: number;
   completion_tokens?: number;
   total_tokens?: number;
   credits_used?: number;
+  /** Part of the prompt read from the provider's prompt cache (Anthropic). */
+  cache_read_input_tokens?: number;
+  /** Part of the prompt written to the provider's prompt cache (Anthropic). */
+  cache_creation_input_tokens?: number;
+  /** Cost of this response in USD, when the provider's rates are known
+   *  (Anthropic: priced from the one table in anthropic-rates.ts). */
+  cost_usd?: number;
 }
 
 /** JSON-schema tool definition in OpenAI format. */

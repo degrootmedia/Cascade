@@ -3366,6 +3366,25 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
   cursor: pointer;
 }
 .settings .path { flex: 1; color: var(--text-dim); font-size: 0.88rem; word-break: break-all; }
+/* A saved API key: only its masked hint (prefix, dots, last four) is ever shown. */
+.settings .api-key-mask {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--text-dim);
+  font-family: var(--font-mono, ui-monospace, "Cascadia Mono", Consolas, monospace);
+  font-size: 0.85rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: none;
+}
+.settings .api-key-saved .hint { margin: 0; white-space: nowrap; }
+.settings .row button.danger { color: var(--danger); border-color: var(--danger); }
+.settings .api-key-note { line-height: 1.45; }
 .hint { color: var(--text-dim); font-size: 0.82rem; margin: 6px 0 0; }
 .error-text { color: var(--danger); font-size: 0.85rem; }
 /* Step-level error line: message + a dismiss button so a stale error can be
@@ -3756,6 +3775,14 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .model-button:hover { border-color: var(--border); background: var(--bg-panel); }
 .model-caret { font-size: 0.7rem; }
+/* Active LLM provider, in front of the model name. */
+.model-provider {
+  color: var(--text);
+  font-weight: 600;
+  padding-right: 8px;
+  border-right: 1px solid var(--border);
+  white-space: nowrap;
+}
 .cost-badge {
   display: inline-flex;
   align-items: center;

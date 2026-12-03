@@ -1,12 +1,13 @@
 /**
- * LLM API providers selectable in Settings. Each provider is an
- * OpenAI-compatible endpoint; the selected one drives chat, titles, the model
- * list, and the production pipeline's LLM calls.
+ * LLM API providers selectable in Settings. The selected one drives chat,
+ * titles, the model list, and the production pipeline's LLM calls. Most are
+ * OpenAI-compatible endpoints; Anthropic is called directly on its Messages
+ * API (`protocol`).
  *
  * This file is the one home for provider differences: everything a new
- * provider needs is data here (endpoint, default model, optional balance
- * endpoint) — cost semantics are derived from each model's own fields by
- * detectCost, never from the provider id.
+ * provider needs is data here (endpoint, protocol, default model, optional
+ * balance endpoint, key guidance) — cost semantics are derived from each
+ * model's own fields by detectCost, never from the provider id.
  */
 /** How a provider's balance is denominated when displayed: account credits
  *  (gab) or US dollars (Cheaper Inference). */
@@ -37,6 +38,17 @@ export interface ApiProvider {
   defaultModel: string;
   /** Account balance endpoint, when the provider exposes one. */
   balance?: BalanceSpec;
+  /**
+   * Wire protocol the endpoint speaks. Omitted = OpenAI-compatible chat
+   * completions. The core client derives the same fact from the base URL
+   * (protocolForBaseUrl); a test keeps the two in agreement.
+   */
+  protocol?: "openai" | "anthropic";
+  /** Short guidance shown under the key field in Settings: where a key for
+   *  this provider comes from. */
+  keyNote?: string;
+  /** Test the key as soon as it is saved and show the result in Settings. */
+  validateOnSave?: boolean;
 }
 
 export const API_PROVIDERS: ApiProvider[] = [
@@ -58,10 +70,52 @@ export const API_PROVIDERS: ApiProvider[] = [
     balance: { path: "/account/balance", field: "available_usd", unit: "usd", errorHint: "the API key needs the account:read scope" },
   },
   { id: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", defaultModel: "" },
+  {
+    id: "anthropic",
+    label: "Anthropic",
+    baseUrl: "https://api.anthropic.com",
+    // The current Claude Sonnet release, checked against Anthropic's models
+    // overview on 2026-12-03. This is only the offline fallback: once the key
+    // has listed its models, the newest active Sonnet the Models API reports
+    // is the default (settings.getModel), so a later Sonnet needs no edit here.
+    defaultModel: "claude-sonnet-5-5",
+    protocol: "anthropic",
+    keyNote:
+      "Any Anthropic Console API key works (platform.claude.com → API keys). Claude Max includes $100/mo of API credits, available Dec 2, 2026 — claim them by linking a Console organization in claude.ai → Settings → Billing, then use a key from that organization.",
+    validateOnSave: true,
+  },
 ];
 
 export function getProvider(id: string): ApiProvider | undefined {
   return API_PROVIDERS.find((p) => p.id === id);
+}
+
+/**
+ * A pasted key as it should be stored: without the whitespace and invisible
+ * characters a copy can pick up (a line break, a no-break or zero-width space,
+ * a byte-order mark). No provider's key contains any of them, and one left in
+ * makes the key impossible to send.
+ */
+export function cleanApiKey(raw: string): string {
+  return raw.replace(/[\s\p{Cc}\p{Cf}]/gu, "");
+}
+
+/** Key prefixes that are public vendor markers, not part of the secret.
+ *  Longest first. Anything not listed here is treated as secret. */
+const PUBLIC_KEY_PREFIXES = ["sk-ant-", "sk-proj-", "sk-"];
+
+/**
+ * How a saved API key is shown: never the key. A known public vendor prefix
+ * ("sk-ant-") and the last four characters tell two keys apart, which is the
+ * same hint the provider's own console shows; everything between is dots. A
+ * key too short for that to be safe shows nothing but dots.
+ */
+export function maskApiKey(key: string): string {
+  const k = key.trim();
+  const dots = "•".repeat(8);
+  if (k.length < 20) return dots;
+  const prefix = PUBLIC_KEY_PREFIXES.find((p) => k.startsWith(p)) ?? "";
+  return `${prefix}${dots}${k.slice(-4)}`;
 }
 
 /** Raw /models entry as returned by an OpenAI-compatible endpoint. */
@@ -98,6 +152,33 @@ export function extractModelList(json: unknown): RawModel[] {
   const obj = json as Record<string, unknown>;
   const data = obj?.data ?? obj?.models;
   return Array.isArray(data) ? (data as RawModel[]) : [];
+}
+
+/** The fields of the core's AnthropicModel this file reads — structural, so
+ *  shared code (bundled into the renderer too) does not import the core. */
+export interface AnthropicModelEntry {
+  id: string;
+  lifecycle: "active" | "deprecated" | "retired";
+  vision: boolean;
+  thinking: boolean;
+  /** USD per million tokens from the core rates table; null when unlisted. */
+  rates: { input: number; output: number } | null;
+}
+
+/**
+ * Anthropic's Models API entries in the RawModel shape, so the one
+ * normalizeModelList / detectCost path prices and ranks them like any other
+ * per-token provider. Retired models are left out (requests to them fail).
+ */
+export function rawModelsFromAnthropic(models: AnthropicModelEntry[]): RawModel[] {
+  return models
+    .filter((m) => m.lifecycle !== "retired")
+    .map((m) => ({
+      id: m.id,
+      supports_vision: m.vision,
+      supports_reasoning: m.thinking,
+      pricing: m.rates ? { currency: "USD", input_per_million: String(m.rates.input), output_per_million: String(m.rates.output) } : null,
+    }));
 }
 
 /** A model is usable by the agent (chat + tool calling) unless a flag

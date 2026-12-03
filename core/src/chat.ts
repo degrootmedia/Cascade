@@ -1,11 +1,18 @@
 /**
- * Minimal OpenAI-compatible chat client, raw fetch, streaming. Every LLM
- * provider Cascade talks to (Gab, Cheaper Inference, OpenAI, …) speaks this
- * protocol — the provider registry (app/src/shared/providers.ts) supplies the
- * base URL, so this class stays provider-agnostic.
- * Proven against the live gab.ai API in phase0/test-tool-calling.mjs.
+ * The chat client every LLM call in Cascade goes through. The provider
+ * registry (app/src/shared/providers.ts) supplies the base URL, and the
+ * endpoint decides the wire protocol:
+ *  - OpenAI-compatible chat completions (Gab, Cheaper Inference, OpenAI, …):
+ *    raw fetch, streaming, implemented in this file. Proven against the live
+ *    gab.ai API in phase0/test-tool-calling.mjs.
+ *  - Anthropic's Messages API (api.anthropic.com): the official SDK, in
+ *    anthropic.ts.
+ * Callers see one interface and one conversation format either way.
  */
 import type { ChatMessage, ToolDefinition, ToolCall, Usage } from "./types.js";
+import { AnthropicClient, protocolForBaseUrl, type AnthropicClientOptions, type LlmProtocol } from "./anthropic.js";
+import { LlmError } from "./llm-error.js";
+import { redactSecrets } from "./redact.js";
 
 const DEFAULT_BASE = "https://gab.ai/v1";
 const READ_TIMEOUT_MS = 210_000;
@@ -15,12 +22,7 @@ const RETRY_DELAY_MS = 2000;
 /** Full conversation payloads are only logged when the operator opts in. */
 const CHAT_DEBUG = process.env.CASCADE_DEBUG_CHAT === "1";
 
-const SECRET_RE = /\b(sk-[A-Za-z0-9_-]{16,}|Bearer\s+[A-Za-z0-9._-]{16,}|[A-Za-z0-9+/]{40,}={0,2})\b/g;
-
-/** Mask key-like material so even debug logs are not credential dumps. */
-export function redactSecrets(s: string): string {
-  return s.replace(SECRET_RE, "[REDACTED]");
-}
+export { redactSecrets };
 
 interface ChatLogMessage {
   role: string;
@@ -106,6 +108,8 @@ function providerErrorDetail(msg: string): string {
  *  code) appended — several callers rethrow only this friendly string, so
  *  dropping the detail would destroy the only evidence in the logs. */
 export function friendlyApiError(e: unknown): string {
+  // Already classified by the provider's own client: show it as written.
+  if (e instanceof LlmError) return e.message;
   const msg = String(e);
   const lower = msg.toLowerCase();
   const detail = providerErrorDetail(msg);
@@ -171,6 +175,10 @@ export interface ChatClientOptions {
   maxRetries?: number;
   /** Base backoff between retries, multiplied by attempt number (default 2000). */
   retryDelayMs?: number;
+  /** Wire protocol. Defaults to what the endpoint speaks (protocolForBaseUrl). */
+  protocol?: LlmProtocol;
+  /** Options for the Anthropic Messages API path (ignored on other endpoints). */
+  anthropic?: AnthropicClientOptions;
 }
 
 /** Where a provider exposes an account balance: a path appended to the base
@@ -184,6 +192,9 @@ export interface BalanceEndpoint {
 export class ChatClient {
   private maxRetries: number;
   private retryDelayMs: number;
+  /** Set when the endpoint speaks the Anthropic Messages API; every call is
+   *  then served by it instead of the chat-completions code below. */
+  private anthropic?: AnthropicClient;
 
   constructor(
     private apiKey: string,
@@ -192,6 +203,9 @@ export class ChatClient {
   ) {
     this.maxRetries = opts.maxRetries ?? MAX_RETRY_ATTEMPTS;
     this.retryDelayMs = opts.retryDelayMs ?? RETRY_DELAY_MS;
+    if ((opts.protocol ?? protocolForBaseUrl(baseUrl)) === "anthropic") {
+      this.anthropic = new AnthropicClient(apiKey, baseUrl, opts.anthropic);
+    }
   }
 
   /**
@@ -208,6 +222,13 @@ export class ChatClient {
     onTextDelta: (text: string) => void,
     signal?: AbortSignal
   ): Promise<CompletionResult> {
+    if (this.anthropic) {
+      console.log(`[chat] streaming payload (${model}, ${messages.length} msgs, ${tools?.length ?? 0} tools):`);
+      logChatMetadata("chat.request", messages, { model });
+      // The SDK retries a request that failed before any output; a failure
+      // after that surfaces as it does on every other provider.
+      return this.anthropic.complete(model, messages, tools, onTextDelta, signal);
+    }
     const state: StreamState = { received: false };
     for (let attempt = 1; ; attempt++) {
       try {
@@ -414,6 +435,10 @@ export class ChatClient {
 
   /** Non-streaming completion without tools — used for summarization. Usage data IS present on non-streaming responses. */
   async completeOnce(model: string, messages: ChatMessage[], maxTokens = 1000): Promise<{ text: string; usage: Usage }> {
+    if (this.anthropic) {
+      logChatMetadata("chat.summarize", messages, { model });
+      return this.anthropic.completeOnce(model, messages, maxTokens);
+    }
     const payload = { model, messages, max_tokens: maxTokens };
     logChatMetadata("chat.summarize", messages, { model });
     const res = await fetch(`${this.baseUrl}/chat/completions`, {

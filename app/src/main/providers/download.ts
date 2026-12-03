@@ -51,6 +51,14 @@ export class DownloadError extends Error {
   }
 }
 
+/** A FINISHED vendor job whose generated output could not be fetched: the
+ *  provider's reply named no usable output URL, or every download of it
+ *  failed. The job is not dead — its receipt must be kept so a later Fetch
+ *  can retry the download — and it is never a reason to hand back something
+ *  else (an echoed input, a thumbnail). Providers throw this so the job
+ *  fails visibly instead; the message is user-facing. */
+export class ResultUnavailableError extends Error {}
+
 const RETRYABLE_STATUS = new Set([408, 429]);
 
 function defaultSleep(ms: number): Promise<void> {

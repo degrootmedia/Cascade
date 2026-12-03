@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
 import type { McpManager } from "../mcp.js";
 import { assetPath, writeShotVideo, type ImageGenFn, type GenerationRef } from "../pipeline.js";
 import { citePrompt, isAudioRef, resolvePromptRefs, styleRefNames } from "./refs.js";
-import { downloadBytes, tryDownloadBytes, DownloadError } from "./download.js";
+import { downloadBytes, tryDownloadBytes, DownloadError, ResultUnavailableError } from "./download.js";
 import type { MediaProvider, ProviderEmit } from "./types.js";
 import { uploadDataUrlReference } from "../openart-upload.js";
 import {
@@ -36,12 +36,10 @@ import {
 } from "./openart-core.js";
 import {
   IMAGE_URI_EXT_RX,
-  IMAGE_URL_RX,
   dataUrlToBytes,
   parseJsonLooseArray,
   parseJsonLooseObject,
   VIDEO_URI_EXT_RX,
-  VIDEO_URL_RX,
 } from "../../shared/prompt-grammar.js";
 import { closestResolution, resolutionWeight } from "../../shared/resolution.js";
 import type {
@@ -89,6 +87,21 @@ const IMAGE_RECHECK_DEADLINE_MS = 60_000;
 /** How long one video recheck probes a pending job before reporting it as
  *  still rendering (the Fetch button polls, it never blocks for minutes). */
 const VIDEO_RECHECK_DEADLINE_MS = 60_000;
+
+/** How long a video job may report itself finished without its output being
+ *  fetchable before that is reported as a download failure. Covers the gap
+ *  between the status flipping and the clip reaching the CDN; past it the
+ *  job fails visibly (receipt kept) instead of polling out the whole wait. */
+const VIDEO_RESULT_GRACE_MS = 30_000;
+
+/** The user-facing failure for a finished OpenArt video whose clip couldn't
+ *  be fetched. Never substituted with anything else from the reply. */
+function videoUnavailableError(historyId: string, reason: string): ResultUnavailableError {
+  const job = historyId ? ` (job ${historyId.slice(0, 8)}…)` : "";
+  return new ResultUnavailableError(
+    `The generated video could not be downloaded from OpenArt (${reason}) — it is visible on the OpenArt website. Use Fetch on the shot to try the download again${job}.`
+  );
+}
 
 /** How long to wait between non-blocking image poll passes when the server
  *  doesn't tell us (`pollAfterSeconds`). */
@@ -1054,22 +1067,42 @@ private videoRefsAssign = videoRefsAssign;
   ): Promise<{ buf: Buffer; url?: string } | null> {
     const { status } = openArtCreationStatus(res.text);
     if (status && !OPENART_JOB_DONE_RX.test(status) && !/FAILED|CANCELLED/i.test(status)) return null;
-    const urls = openArtCreationResultUrls(res.text, video).filter((u) => !exclude?.urls.has(u));
-    if (urls.length) {
-      // Try EVERY result URL (one attempt each per poll — the poll loop is
-      // the outer retry): a dead first CDN URL must not strand a finished
-      // job whose bytes another URL can serve.
-      const got = await tryDownloadBytes(urls, { attempts: 1, timeoutMs: 20_000, kind: video ? "video" : "image" });
-      const buf = got?.buf ?? null;
-      if (buf && !this.isExcludedInput(buf, exclude)) return { buf, url: got!.url };
-    }
+    // Try EVERY output candidate, one attempt each per poll (the poll loop is
+    // the outer retry): a dead first CDN URL must not strand a finished job
+    // whose bytes another URL can serve. A candidate that turns out to be an
+    // uploaded input (by its bytes) is skipped, never returned.
+    const fetchFirst = async (urls: string[]): Promise<{ buf: Buffer; url: string } | null> => {
+      for (const url of urls) {
+        const buf = (await tryDownloadBytes([url], { attempts: 1, timeoutMs: 20_000, kind: video ? "video" : "image" }))?.buf;
+        if (buf && !this.isExcludedInput(buf, exclude)) return { buf, url };
+      }
+      return null;
+    };
+    const { listed, linked } = this.resultCandidates(res, video, exclude);
+    const fromReply = await fetchFirst(listed);
+    if (fromReply) return fromReply;
     const image = this.pickResultImage(res.images, exclude);
     if (image) return { buf: image };
-    const direct = (video ? res.text.match(VIDEO_URL_RX)?.[0] : res.text.match(IMAGE_URL_RX)?.[0])
-      ?? res.uris.find((u) => (video ? VIDEO_URI_EXT_RX : IMAGE_URI_EXT_RX).test(u));
-    if (!direct || exclude?.urls.has(direct)) return null;
-    const buf = (await tryDownloadBytes([direct], { attempts: 1, timeoutMs: 20_000, kind: video ? "video" : "image" }))?.buf ?? null;
-    return buf && !this.isExcludedInput(buf, exclude) ? { buf, url: direct } : null;
+    return fetchFirst(linked);
+  }
+
+  /** The URLs one creation reply offers as the job's OUTPUT: those `listed`
+   *  in the structured result fields of the reply text, and those `linked`
+   *  as resource links on the reply. Uploaded inputs are dropped by identity.
+   *  The reply text is never blind-scanned for "some media URL": a creation
+   *  reply echoes its inputs ahead of its outputs, so the first URL in the
+   *  text is routinely an input — a video job once stored its own reference
+   *  clip that way. */
+  private resultCandidates(
+    res: { text: string; uris: string[] },
+    video: boolean,
+    exclude?: InputExclusion
+  ): { listed: string[]; linked: string[] } {
+    const listed = openArtCreationResultUrls(res.text, video).filter((u) => !exclude?.urls.has(u));
+    const linked = res.uris.filter(
+      (u) => (video ? VIDEO_URI_EXT_RX : IMAGE_URI_EXT_RX).test(u) && !exclude?.urls.has(u) && !listed.includes(u)
+    );
+    return { listed, linked };
   }
 
   /** Build the input identity for one submission: the uploaded reference URLs
@@ -1091,7 +1124,7 @@ private videoRefsAssign = videoRefsAssign;
 
   /** Rebuild the submit-time input exclusion from a persisted pending record,
    *  so a recheck excludes the same echoed inputs the original wait did. */
-  private pendingExclusion(rec: PendingImageGen): InputExclusion | undefined {
+  private pendingExclusion(rec: { refUrls?: string[]; refHashes?: string[] }): InputExclusion | undefined {
     const urls = new Set(rec.refUrls ?? []);
     const hashes = new Set(rec.refHashes ?? []);
     return urls.size || hashes.size ? { urls, hashes } : undefined;
@@ -1244,12 +1277,15 @@ private videoRefsAssign = videoRefsAssign;
    * or null when it's still rendering (or the result still can't be fetched).
    * With a `historyId` this re-polls `openart_creation_get`/`wait` (a bounded
    * probe, unlike the submit-time 20-min wait); with just a `url` it re-fetches
-   * that. Throws when the server reports the job FAILED/CANCELLED.
+   * that. Throws when the server reports the job FAILED/CANCELLED, and a
+   * `ResultUnavailableError` when the job finished but its clip still can't
+   * be downloaded (the receipt stays valid — the caller must keep it).
    */
   async recheckPendingVideo(rec: PendingVideoGen): Promise<{ buf: Buffer; ext: string } | null> {
     if (rec.historyId) {
       try {
-        return await this.waitOpenArtVideo(rec.historyId, undefined, VIDEO_RECHECK_DEADLINE_MS);
+        // Same input exclusion as the submit-time wait (see the image path).
+        return await this.waitOpenArtVideo(rec.historyId, undefined, VIDEO_RECHECK_DEADLINE_MS, this.pendingExclusion(rec));
       } catch (e) {
         // Still rendering past the short probe — the user can fetch again.
         if (e instanceof OpenArtVideoPendingError) return null;
@@ -1270,11 +1306,19 @@ private videoRefsAssign = videoRefsAssign;
    * MCP client's per-call timeout on long jobs, so it's only a fallback).
    * A transient per-call timeout is ignored and polling continues — the
    * server-side job isn't cancelled by the client giving up on a response.
+   *
+   * The submission's uploaded inputs are excluded by identity (`exclude`), so
+   * an input the reply echoes — a video reference above all — can never come
+   * back as the clip. A job that reports itself finished while no output can
+   * be fetched gets a short grace (CDN lag) and then throws a
+   * `ResultUnavailableError`: a visible failure with the receipt kept, never
+   * a silent substitute.
    */
   private async waitOpenArtVideo(
     historyId: string,
     onStatus?: (status: string) => void,
-    deadlineMs = VIDEO_WAIT_DEADLINE_MS
+    deadlineMs = VIDEO_WAIT_DEADLINE_MS,
+    exclude?: InputExclusion
   ): Promise<{ buf: Buffer; ext: string } | null> {
     const waitRaw = this.findTool(/^openart_creation_wait$/);
     const getRaw = this.findTool(/^openart_creation_get$/);
@@ -1296,19 +1340,28 @@ private videoRefsAssign = videoRefsAssign;
     };
 
     let lastStatus = "";
+    // Set while the job reports itself finished but nothing could be fetched:
+    // when that began (0 = not in that state), and why (for the error).
+    let unavailableSince = 0;
+    let unavailableReason = "";
     while (Date.now() < deadline) {
       const res = await pollOnce();
       if (res) {
-        const got = await this.creationResult(res, true);
-        if (got) {
-          const ext = got.url
-            ? (path.extname(new URL(got.url).pathname) || ".mp4").replace(/^\./, "").toLowerCase() || "mp4"
-            : "mp4";
-          return { buf: got.buf, ext };
-        }
+        const got = await this.creationResult(res, true, exclude);
+        if (got) return { buf: got.buf, ext: this.videoExtFromUrl(got.url) };
         const { status, failed } = openArtCreationStatus(res.text);
         if (failed) {
           throw new OpenArtVideoFailedError(historyId, status);
+        }
+        if (OPENART_JOB_DONE_RX.test(status)) {
+          const { listed, linked } = this.resultCandidates(res, true, exclude);
+          unavailableReason = listed.length || linked.length
+            ? "the download failed"
+            : "the finished job listed no output video";
+          unavailableSince ||= Date.now();
+          if (Date.now() - unavailableSince >= VIDEO_RESULT_GRACE_MS) throw videoUnavailableError(historyId, unavailableReason);
+        } else {
+          unavailableSince = 0;
         }
         if (status && status !== lastStatus) {
           lastStatus = status;
@@ -1317,6 +1370,9 @@ private videoRefsAssign = videoRefsAssign;
       }
       await sleepMs(5000);
     }
+    // Out of time. A job last seen FINISHED is not "still rendering" — say
+    // what actually went wrong; either way the caller keeps the receipt.
+    if (unavailableSince) throw videoUnavailableError(historyId, unavailableReason);
     throw new OpenArtVideoPendingError(historyId);
   }
 
@@ -1863,9 +1919,15 @@ private videoRefsAssign = videoRefsAssign;
     const { text, images } = await this.mcp.callRawFull(SERVER, toolName, args);
 
     const historyId = this.openArtHistoryId(text);
+    // Identity of everything uploaded with this job. The replies echo the
+    // inputs (a video reference comes back as a perfectly valid video URL),
+    // so every result lookup below excludes them — same rule as the image
+    // path. It rides the pending record so a later Fetch applies it too.
+    const exclude = this.inputExclusion(refs, uploaded);
     // The submission reply may advertise a direct result URL (no job id); keep
-    // it so a failed download can be retried by a recheck.
-    const directUrl = text.match(VIDEO_URL_RX)?.[0];
+    // it so a failed download can be retried by a recheck. Read through the
+    // structured extractor, never a blind scan: an echoed input is not a result.
+    const directUrl = openArtCreationResultUrls(text, true).find((u) => !exclude?.urls.has(u));
 
     // Record the receipt NOW (see the image path): a close or crash during
     // the long video wait must not lose the job id a Fetch would poll.
@@ -1879,6 +1941,7 @@ private videoRefsAssign = videoRefsAssign;
       durationSec: opts.durationSec,
       ...sentParamsField,
       ...(sourcePathOverride?.trim() ? { sourcePath: sourcePathOverride.trim() } : {}),
+      ...OpenArtClient.exclusionArrays(exclude),
     };
     if (historyId || directUrl) {
       const full = this.recordPendingVideo(shot, videoPendingFields);
@@ -1890,16 +1953,20 @@ private videoRefsAssign = videoRefsAssign;
       try {
         if (images.length) return { buf: images[0], ext: "mp4" };
         if (historyId) {
-          const v = await this.waitOpenArtVideo(historyId, (status) =>
-            emit(`Shot ${shot.number}: video ${status.toLowerCase()}… still rendering.`, "info")
+          const v = await this.waitOpenArtVideo(
+            historyId,
+            (status) => emit(`Shot ${shot.number}: video ${status.toLowerCase()}… still rendering.`, "info"),
+            VIDEO_WAIT_DEADLINE_MS,
+            exclude
           );
           if (v) return v;
         }
         if (!directUrl) throw new Error(`OpenArt returned no video (${text.slice(0, 120) || "empty reply"})`);
         const res = await fetch(directUrl);
         if (!res.ok) throw new Error(`Couldn't download the generated video (HTTP ${res.status})`);
-        const ext = this.videoExtFromUrl(directUrl);
-        return { buf: Buffer.from(await res.arrayBuffer()), ext };
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (this.isExcludedInput(buf, exclude)) throw videoUnavailableError(historyId ?? "", "the reply only returned an uploaded input");
+        return { buf, ext: this.videoExtFromUrl(directUrl) };
       } catch (e) {
         // Any failure past submission that isn't a dead job — the wait cap
         // passing, a transient transport error, or a finished clip whose

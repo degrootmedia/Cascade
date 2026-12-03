@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { clipboardText } from "../clipboard.js";
-import { TWEEN_KEY_IMGGEN, TWEEN_KEY_EDITGEN, TWEEN_KEY_EDITGEN_PREFIX, isImageModel, isVideoModel, modelOnSurface, styleFrameOverride, providerSupportsUpscale, unusableRefsMessage, providerSupportsVideoEdit, providerSupportsGenjutsu, isVideoEditFamilyMode, providerSupportsDraftUpgrade, createShotSequence, sequenceOverlapReason, sequenceOutputMedia, sequenceSelectedTake, seedTimelineFromProduction, reconcileTimelineShotMedia, type ProductionTimeline, type MediaProviderId, type Production, type ProductionMeta, type ProductionShot, type ShotColorTag, type OpenArtModelChoice, type SuggestedReference, type ReferenceCategory, type CustomRef, type VideoGenOptions, type RefSwap, type Retry720pAction, type VideoModelOptions, type CliModelSchema, type GenerationCostRequest, type GraphLayout, type GraphLayoutPatch, type GraphEditNode, type GraphVideoNode, type ReferenceImageGenOptions, type CharacterSheetGenOptions, type DetachedCanvasContext, type CanvasBusySnapshot, type CameraGridGenOptions, type CameraGridCutoutRequest, type CameraGridImportResult, type GraphSource, type ShotSequence, type HistoryCommitMeta, type ProductionHistoryState } from "../../../shared/ipc.js";
+import { TWEEN_KEY_IMGGEN, TWEEN_KEY_EDITGEN, TWEEN_KEY_EDITGEN_PREFIX, isImageModel, isVideoModel, modelOnSurface, styleFrameOverride, providerSupportsUpscale, unusableRefsMessage, providerSupportsVideoEdit, providerSupportsGenjutsu, isVideoEditFamilyMode, providerSupportsDraftUpgrade, createShotSequence, sequenceOverlapReason, sequenceOutputMedia, sequenceSelectedTake, effectiveTimeline, reconcileTimelineShotMedia, type ProductionTimeline, type MediaProviderId, type Production, type ProductionMeta, type ProductionShot, type ShotColorTag, type OpenArtModelChoice, type SuggestedReference, type ReferenceCategory, type CustomRef, type VideoGenOptions, type RefSwap, type Retry720pAction, type VideoModelOptions, type CliModelSchema, type GenerationCostRequest, type GraphLayout, type GraphLayoutPatch, type GraphEditNode, type GraphVideoNode, type ReferenceImageGenOptions, type CharacterSheetGenOptions, type DetachedCanvasContext, type CanvasBusySnapshot, type CameraGridGenOptions, type CameraGridCutoutRequest, type CameraGridImportResult, type GraphSource, type ShotSequence, type HistoryCommitMeta, type ProductionHistoryState } from "../../../shared/ipc.js";
 import { addRefTag, composePromptBoxes, parsePromptBoxes, refTagNames } from "../../../shared/prompt-grammar.js";
 import { applySavedRevision, isForCurrentProduction, isFresh, isStaleRevisionError, revOf, sameSnapshotExceptRev } from "../../../shared/snapshot-freshness.js";
 import { findGeneration, generationInUse, generationInUseMessage } from "../../../shared/generations.js";
@@ -935,32 +935,25 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   useEffect(() => {
     if (prod?.meta.id) void refreshProxies(prod.meta.id);
   }, [prod?.meta.id, refreshProxies]);
-  // The production timeline is the ONLY timeline from here on: a
-  // production that predates it is seeded from the shot projection and
-  // persisted on first Step 4 open. Until that save lands, the same seed
-  // is derived locally so preview and editor agree from the first frame.
-  const effectiveTimeline = useMemo(
-    () => prod?.timeline ?? (prod ? seedTimelineFromProduction(prod, uid) : undefined),
-    [prod]
-  );
+  // What the preview and the editor both show. Until a first edit saves a
+  // timeline this is derived from the storyboard, so opening Step 4 never
+  // freezes the frames or their order.
+  const animaticProd = useMemo(() => (prod ? { ...prod, timeline: effectiveTimeline(prod) } : undefined), [prod]);
   const timelineOverride = useMemo(() => {
-    if (!prod || !effectiveTimeline) return undefined;
+    if (!animaticProd) return undefined;
     const shotNumbers = new Map<string, string>();
-    for (const sc of prod.scenes) for (const sh of sc.shots) shotNumbers.set(sh.id, sh.number);
-    return buildTimelineOverride(effectiveTimeline, prod.media, proxyBySrc, shotNumbers);
-  }, [prod, effectiveTimeline, proxyBySrc]);
+    for (const sc of animaticProd.scenes) for (const sh of sc.shots) shotNumbers.set(sh.id, sh.number);
+    return buildTimelineOverride(animaticProd.timeline, animaticProd.media, proxyBySrc, shotNumbers);
+  }, [animaticProd, proxyBySrc]);
 
-  // Step 4 owns timeline upkeep: persist the seed and follow
-  // regenerated shot media. (Legacy VO/music fields migrated to
-  // track clips at load in main; nothing syncs beds here anymore.)
+  // A saved timeline follows each frame's current primary shot/video, in the
+  // animatic and before an export reads it. Not an undo step: undoing it would
+  // only bring the stale clip back for this to replace again. (Legacy VO/music
+  // fields migrated to track clips at load in main.)
   useEffect(() => {
-    if (!prod || prod.currentStep !== 4) return;
-    if (!prod.timeline) {
-      saveField({ timeline: seedTimelineFromProduction(prod, uid) });
-      return;
-    }
+    if (!prod?.timeline || (prod.currentStep !== 4 && prod.currentStep !== 5)) return;
     const next = reconcileTimelineShotMedia(prod.timeline, prod);
-    if (next !== prod.timeline) saveField({ timeline: next });
+    if (next !== prod.timeline) saveField({ timeline: next }, { suppress: true });
     // saveField identity churns per render; prod state is the trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prod]);
@@ -1160,6 +1153,22 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     }
     return true;
   }, []);
+
+  // A background job saved a result (or a pending receipt): show it, whoever
+  // started the job. An edit made here while the read was in flight isn't in
+  // the answer, so read again rather than overwrite it.
+  useEffect(() => {
+    if (typeof window.cascade.onProductionChanged !== "function") return;
+    return window.cascade.onProductionChanged(async (id) => {
+      for (;;) {
+        const before = prodRef.current;
+        if (before?.meta.id !== id) return;
+        const saved = await window.cascade.readProduction(id).catch(() => null);
+        if (!saved) return;
+        if (prodRef.current === before) { applySnapshot(saved); return; }
+      }
+    });
+  }, [applySnapshot]);
 
   /** Adopt the revision a whole-document save stamped on disk. Optimistic
    *  saves (`saveField`, step switches, style toggles) keep rendering their
@@ -5513,14 +5522,14 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                   <header className="prod-animatic-head">
                     <label className="prod-label">Timeline<HelpTip text="The preview plays this timeline; the editor below shares its playhead." label="Timeline" /></label>
                     <div className="prod-animatic-controls">
-                      {effectiveTimeline && <span className="hint">Total runtime ≈ {formatRuntime(timelineTotalSec(effectiveTimeline))}</span>}
+                      {animaticProd && <span className="hint">Total runtime ≈ {formatRuntime(timelineTotalSec(animaticProd.timeline))}</span>}
                     </div>
                   </header>
-                  {timelineOverride && (
+                  {animaticProd && timelineOverride && (
                     <TimelineSection
                       key={prod.meta.id}
                       prodId={prod.meta.id}
-                      production={prod}
+                      production={animaticProd}
                       timelineOverride={timelineOverride}
                       onImportAudio={importTimelineAudioFile}
                       proxyBySrc={proxyBySrc}

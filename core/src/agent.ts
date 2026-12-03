@@ -1,8 +1,8 @@
 /**
  * The Cascade agent loop.
  *
- * Sends the conversation to the configured OpenAI-compatible provider (see
- * shared/providers.ts for the registry), executes any tool calls (routing
+ * Sends the conversation to the configured provider (see shared/providers.ts
+ * for the registry; ChatClient picks the wire protocol), executes any tool calls (routing
  * mutating ones through the approval gate), appends results, and repeats
  * until the model produces a plain text answer or maxIterations is hit.
  */

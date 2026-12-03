@@ -70,6 +70,30 @@ describe("recheck clears pending before best-effort billing", () => {
   }
 });
 
+describe("video recheck keeps the receipt of a finished job it couldn't download", () => {
+  // A FAILED/CANCELLED job is dead and its receipt is dropped. A FINISHED job
+  // whose clip couldn't be fetched (ResultUnavailableError) is reclaimable:
+  // dropping its receipt would strand a paid, finished generation.
+  it("production:recheckVideo only drops the receipt for a dead job", () => {
+    const block = handlerBlock(mainSrc, 'handle("production:recheckVideo"');
+    const recheckAt = block.indexOf("recheckPendingVideo(pending)");
+    expect(recheckAt, "recheck call").toBeGreaterThanOrEqual(0);
+    const catchAt = block.indexOf("catch (e)", recheckAt);
+    const rethrowAt = block.indexOf("throw e;", catchAt);
+    expect(catchAt, "recheck catch").toBeGreaterThan(recheckAt);
+    expect(rethrowAt, "rethrow").toBeGreaterThan(catchAt);
+    const deadJobCatch = block.slice(catchAt, rethrowAt);
+    expect(deadJobCatch).toContain("if (!(e instanceof ResultUnavailableError)) delete shot.pendingVideoGen;");
+    // No second, unconditional delete inside the catch.
+    expect(deadJobCatch.split("delete shot.pendingVideoGen;")).toHaveLength(2);
+  });
+
+  it("the bulk fetch never reports a still-pending shot as a cleared failure", () => {
+    const block = handlerBlock(mainSrc, 'handle("production:fetchPendingVideos"');
+    expect(block).toContain("if (shotNow(shot.id)?.pendingVideoGen) undownloadable++;");
+  });
+});
+
 describe("node Refresh notifies the storyboard", () => {
   it("production:refreshMedia broadcasts board:externalUpdate when it re-encodes", () => {
     const block = handlerBlock(mainSrc, 'handle("production:refreshMedia"');

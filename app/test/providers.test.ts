@@ -15,7 +15,9 @@ vi.mock("../src/main/scripting.js", () => ({
 describe("API_PROVIDERS", () => {
   it("registers gab, cheaperinference, and openai", () => {
     expect(API_PROVIDERS.map((p) => p.id)).toEqual(expect.arrayContaining(["gab", "cheaperinference", "openai"]));
-    expect(API_PROVIDERS.every((p) => p.baseUrl.endsWith("/v1"))).toBe(true);
+    // Every OpenAI-compatible provider is addressed at its /v1 root (Anthropic
+    // speaks its own protocol — see anthropic-provider.test.ts).
+    expect(API_PROVIDERS.filter((p) => (p.protocol ?? "openai") === "openai").every((p) => p.baseUrl.endsWith("/v1"))).toBe(true);
   });
 
   it("looks providers up by id", () => {

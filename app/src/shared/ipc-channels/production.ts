@@ -5,6 +5,8 @@ export const productionChannels = {
   "production:create": { method: "createProduction", kind: "invoke" },
   "production:import": { method: "importProduction", kind: "invoke" },
   "production:load": { method: "loadProduction", kind: "invoke" },
+  "production:read": { method: "readProduction", kind: "invoke" },
+  "production:changed": { method: "onProductionChanged", kind: "send" },
   "production:save": { method: "saveProduction", kind: "invoke" },
   "production:remove": { method: "removeProduction", kind: "invoke" },
   "production:pickScriptFile": { method: "pickScriptFile", kind: "invoke" },

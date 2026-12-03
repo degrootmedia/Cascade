@@ -16,6 +16,7 @@ export function SettingsPanel({
   settings,
   initialSection,
   onClose,
+  onSettingsChanged,
   onOpenAgents,
   onOpenModelCustomizer,
 }: {
@@ -23,6 +24,10 @@ export function SettingsPanel({
   /** Section to open on mount (overrides the hash). */
   initialSection?: string;
   onClose: () => void;
+  /** The provider or its key changed while the panel is open: lets the app
+   *  behind it (the header's provider and model) follow at once instead of
+   *  when the panel closes. */
+  onSettingsChanged?: () => void;
   onOpenAgents?: () => void;
   onOpenModelCustomizer?: () => void;
 }) {
@@ -38,9 +43,12 @@ export function SettingsPanel({
   const [confirmClose, setConfirmClose] = useState(false);
   const savers = useRef(new Map<string, () => Promise<void>>());
 
+  const changed = useRef(onSettingsChanged);
+  changed.current = onSettingsChanged;
   const refresh = useCallback(async () => {
     try {
       setView(await window.cascade.getSettings());
+      changed.current?.();
     } catch (e) {
       setError(String(e));
     }

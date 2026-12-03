@@ -540,6 +540,13 @@ export interface PendingVideoGen {
   /** Set when the orphaned job was a Seedance draft: its vendor job id, so a
    *  reclaimed clip is recorded as an upgradeable draft take. */
   draftJobId?: string;
+  /** SHA-1 hashes of the submitted reference bytes (source frame + image,
+   *  video and audio references). Kept so a recheck excludes an echoed input
+   *  the way the submit-time wait did — a video reference comes back in the
+   *  creation reply as a valid video URL and must never land as the clip. */
+  refHashes?: string[];
+  /** Uploaded reference URLs from the submission (same purpose as refHashes). */
+  refUrls?: string[];
   /** Where a reclaimed clip belongs. Tagged by the call site (the provider
    *  only knows it generated a clip, not which node asked). */
   target?: PendingVideoTarget;

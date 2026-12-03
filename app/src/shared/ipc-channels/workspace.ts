@@ -14,6 +14,7 @@ export const workspaceChannels = {
 export const settingsChannels = {
   "settings:get": { method: "getSettings", kind: "invoke" },
   "settings:setApiKey": { method: "setApiKey", kind: "invoke" },
+  "settings:clearApiKey": { method: "clearApiKey", kind: "invoke" },
   "settings:setModel": { method: "setModel", kind: "invoke" },
   "settings:setProvider": { method: "setProvider", kind: "invoke" },
   "settings:setAccent": { method: "setAccent", kind: "invoke" },

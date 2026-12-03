@@ -9,7 +9,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { prettierFormat, Agent, ChatClient, suggestChatTitle, friendlyApiError, loadWorkspaceInstructions, workspaceInstructionsFile, planContinuation, continuationPrompt, type ChatMessage, type AgentTool, type GoalRecord } from "@core";
+import { prettierFormat, Agent, ChatClient, LlmError, suggestChatTitle, friendlyApiError, listAnthropicModels, overrideAnthropicEndpoint, recommendedAnthropicModel, loadWorkspaceInstructions, workspaceInstructionsFile, planContinuation, continuationPrompt, type ChatMessage, type AgentTool, type GoalRecord } from "@core";
 import * as settings from "./settings.js";
 import * as sessions from "./sessions.js";
 import { searchSessions } from "./session-search.js";
@@ -40,6 +40,7 @@ import { resolvePromptRefs } from "./providers/refs.js";
 import { styleTaggedRefIds } from "../shared/magic-refs.js";
 import { applyRefSwapsToIds, applyRefSwapsToPrompt, mergeRefSwaps, proactive720pSwaps, probeVideoInputs, resolveRefSwaps, retry720pOffer, unionVideoInputs, videoRefForEditSource, videoRefsForIds, videoRefsForPromptTags, type ResolvedRefSwap, type VideoInputRef } from "./video-retry.js";
 import type { MediaProvider, MediaProviderId } from "./providers/types.js";
+import { ResultUnavailableError } from "./providers/download.js";
 import * as ledger from "./ledger.js";
 import { assemble, renderAnimatic, assemblyPlan, sendAssetToAssembly } from "./assembly.js";
 import { generateProxies, listReadyProxies, timelineVideoSources } from "./proxies.js";
@@ -66,7 +67,7 @@ import { dataUrlToBytes, parsePromptBoxes, refTagNames, stripReferenceClause, ad
 import { appendNoMusicInstruction } from "../shared/no-music.js";
 import type { RefSwap, Retry720pAction } from "../shared/ipc.js";
 import { stripSharedSections } from "../shared/graph/render.js";
-import { extractModelList, getProvider, normalizeModelList } from "../shared/providers.js";
+import { cleanApiKey, extractModelList, getProvider, normalizeModelList, rawModelsFromAnthropic } from "../shared/providers.js";
 import { loadSuiteSession, saveSuiteSession, removeSuiteEntry, upsertSuiteEntry, suiteDirRel, uniqueSuiteRel, imageExtFor, unlinkSuiteFile } from "./suite.js";
 import { cutoutCameraGrid } from "./camera-grid.js";
 import { shrinkImageToJpeg, imageDataUrlToBuffer } from "./image-downsample.js";
@@ -76,7 +77,7 @@ import type { AgentEventIpc, ApprovalDecisionIpc, VerificationDecisionIpc, Verif
 import type { SelectGraphTakeRequest } from "../shared/selected-output.js";
 import type { McpStatusIpc } from "../shared/ipc.js";
 import { resolveShotDisplay, shotStillRel } from "../shared/selected-output.js";
-import { isActiveJobState, jobForChannel, jobLabel } from "../shared/ipc.js";
+import { effectiveTimeline, isActiveJobState, jobForChannel, jobLabel } from "../shared/ipc.js";
 import { defaultGenjutsuModelId, genjutsuModeForModelId, isGenjutsuMode } from "../shared/ipc.js";
 
 let win: BrowserWindow | null = null;
@@ -158,6 +159,18 @@ if (process.env.CASCADE_USER_DATA) app.setPath("userData", process.env.CASCADE_U
 if (process.env.CASCADE_DEBUG_PORT) {
   app.commandLine.appendSwitch("remote-debugging-port", process.env.CASCADE_DEBUG_PORT);
   app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
+}
+// Same kind of hook for the Anthropic provider (scripts/anthropic-verify.mjs):
+// send its requests to a local stand-in for the API. Unpackaged builds only,
+// and the core accepts nothing but a loopback address, so an installed app can
+// never be made to send a real key anywhere but api.anthropic.com.
+if (process.env.CASCADE_ANTHROPIC_BASE_URL && !app.isPackaged) {
+  try {
+    overrideAnthropicEndpoint(process.env.CASCADE_ANTHROPIC_BASE_URL);
+    console.warn(`[dev] Anthropic requests are redirected to ${process.env.CASCADE_ANTHROPIC_BASE_URL}`);
+  } catch (e) {
+    console.warn(`[dev] CASCADE_ANTHROPIC_BASE_URL ignored: ${String(e)}`);
+  }
 }
 
 // Keep the app alive and diagnosable instead of dying on an uncaught error.
@@ -1374,6 +1387,7 @@ function registerIpc() {
   // Same broadcast pattern for undo/redo availability (main emits on
   // every history change; renderers only subscribe).
   on("production:historyChanged", () => {});
+  on("production:changed", () => {});
 
   // Detached canvas window (Spec 03): a single window, retargeted on reopen.
   // `detached` is assigned in `whenReady` before registerIpc() runs, so these
@@ -1673,6 +1687,7 @@ function registerIpc() {
   handle("settings:get", () => ({
     provider: settings.getProviderId(),
     hasApiKey: settings.hasApiKey(),
+    apiKeyHint: settings.getApiKeyHint(),
     model: settings.getModel(),
     workspace: settings.getWorkspace(),
     followProduction: settings.getFollowProduction(),
@@ -1684,7 +1699,14 @@ function registerIpc() {
   }));
 
   handle("settings:setApiKey", (_e, key: string) => {
-    settings.setApiKey(key.trim());
+    const cleaned = cleanApiKey(key);
+    if (!cleaned) throw new Error("The API key is empty.");
+    settings.setApiKey(cleaned);
+    resetAllAgents();
+  });
+
+  handle("settings:clearApiKey", () => {
+    settings.clearApiKey();
     resetAllAgents();
   });
 
@@ -2019,6 +2041,27 @@ function registerIpc() {
   handle("models:list", async (): Promise<import("../shared/ipc.js").ModelListResult> => {
     const apiKey = settings.getApiKey();
     if (!apiKey) return { ok: false, error: "No API key saved for this provider." };
+    const provider = getProvider(settings.getProviderId());
+    if (provider?.protocol === "anthropic") {
+      // The Models API through the SDK; prices come from the one rates table.
+      try {
+        const listed = await listAnthropicModels(apiKey, provider.baseUrl);
+        const models = normalizeModelList(rawModelsFromAnthropic(listed));
+        if (models.length === 0) return { ok: false, error: "Anthropic listed no models for this API key." };
+        for (const m of models) modelVisionCache.set(m.id, m.vision);
+        const ranked = [...models].sort((a, b) => a.baseCost - b.baseCost || a.id.localeCompare(b.id));
+        settings.setHelperModel(ranked[0].id, provider.id);
+        // The newest active Sonnet becomes the default until the user picks.
+        const recommended = recommendedAnthropicModel(listed) ?? undefined;
+        if (recommended) settings.setRecommendedModel(recommended, provider.id);
+        // `selected` is read after the recommendation is recorded: recording
+        // it can change which model is in effect, and the caller shows that.
+        return { ok: true, models, ...(recommended ? { recommended } : {}), selected: settings.getModel(provider.id) };
+      } catch (e) {
+        if (e instanceof LlmError) console.warn(`[models] anthropic model list failed (${e.kind}): ${e.detail}`);
+        return { ok: false, error: friendlyApiError(e) };
+      }
+    }
     try {
       const res = await fetch(`${settings.getBaseUrl()}/models`, {
         headers: { Authorization: `Bearer ${apiKey}` },
@@ -2045,8 +2088,10 @@ function registerIpc() {
       // Remember the cheapest usable model as this provider's background
       // model (compaction, chat titles). When no pricing is advertised
       // (baseCost unknown across the list), the first listed model serves.
+      // Recorded for the provider that was listed: by now the user may have
+      // switched, and another provider must never get this one's model.
       const ranked = [...models].sort((a, b) => a.baseCost - b.baseCost || a.id.localeCompare(b.id));
-      settings.setHelperModel(ranked[0].id);
+      settings.setHelperModel(ranked[0].id, provider?.id);
       return { ok: true, models };
     } catch (e) {
       return { ok: false, error: String(e) };
@@ -2074,8 +2119,14 @@ function registerIpc() {
         [{ role: "user", content: "Reply with the word ok." }],
         1
       );
-      return listed;
+      return { ...listed, tested: model };
     } catch (e) {
+      if (e instanceof LlmError) {
+        // Already in the user's terms (bad key, no credits, rate limited, no
+        // network…) — shown as it is; the diagnostic detail goes to the log.
+        console.warn(`[settings] connection test: ${model} probe failed (${e.kind}): ${e.detail}`);
+        return { ok: false, error: e.message };
+      }
       console.warn(`[settings] connection test: models listed but ${model} probe failed: ${String(e)}`);
       return { ok: false, error: `Models listed, but a test request to ${model} failed — ${friendlyApiError(e)}` };
     }
@@ -2407,6 +2458,9 @@ function registerIpc() {
     return p;
   });
 
+  // The saved project, without `production:load`'s "the user opened this" side effects.
+  handle("production:read", (_e, id: string) => productions.loadProduction(id));
+
   handle("production:save", (_e, p: Production, meta?: HistoryCommitMeta) => {
     // Persist renderer-owned state (edited shots, step focus, style…). The id
     // must exist already; new productions go through production:create. The
@@ -2691,7 +2745,7 @@ function registerIpc() {
             if (!fresh || !st) return;
             if (rec) st.pendingImageGen = rec;
             else delete st.pendingImageGen;
-            productions.saveProduction(fresh);
+            saveJobResult(fresh);
           }).catch(() => {});
         });
       } catch (e) {
@@ -2984,6 +3038,19 @@ function registerIpc() {
     return next;
   }
 
+  /** Save what a background job produced and tell every window. The job's IPC
+   *  reply only reaches the caller that awaited it - a queue retry, a resumed
+   *  job, the agent's tools, a reloaded window or the other canvas window would
+   *  otherwise keep showing the frame as it was before the job. */
+  function saveJobResult(p: Production): void {
+    productions.saveProduction(p);
+    for (const w of BrowserWindow.getAllWindows()) {
+      try {
+        if (!w.isDestroyed()) w.webContents.send("production:changed", p.meta.id);
+      } catch { /* a destroyed window must not break the broadcast */ }
+    }
+  }
+
   /** Rebase a finished generation onto the latest on-disk production. Long
    *  jobs (board generation, board edits) hold their own copy of the
    *  production for minutes; meanwhile the user may edit prompts, switch the
@@ -3130,7 +3197,7 @@ function registerIpc() {
         if (!fresh || !shot) return;
         if (rec) shot.pendingImageGen = wrap ? wrap(rec) : rec;
         else delete shot.pendingImageGen;
-        productions.saveProduction(fresh);
+        saveJobResult(fresh);
       }).catch(() => {});
     };
   }
@@ -3144,7 +3211,7 @@ function registerIpc() {
         if (!fresh || !shot) return;
         if (rec) shot.pendingVideoGen = target ? { ...rec, target } : rec;
         else delete shot.pendingVideoGen;
-        productions.saveProduction(fresh);
+        saveJobResult(fresh);
       }).catch(() => {});
     };
   }
@@ -3247,7 +3314,7 @@ function registerIpc() {
         // The commit rides the shared queue (rebase is synchronous), so a
         // concurrent prompt save can't be lost.
         await enqueueProduction(id, async () => {
-          productions.saveProduction(rebaseProduction(before, pq));
+          saveJobResult(rebaseProduction(before, pq));
         });
         if (failure) throw failure;
       });
@@ -3286,7 +3353,7 @@ function registerIpc() {
         // pending record (which must stick), and a job that records one must
         // keep it. Dropping the save left the shot stuck showing as pending.
         await enqueueProduction(id, async () => {
-          productions.saveProduction(rebaseProduction(before, pq));
+          saveJobResult(rebaseProduction(before, pq));
         });
         if (failure) throw failure;
       });
@@ -3322,7 +3389,7 @@ function registerIpc() {
     // record on the shot that a later Fetch must see — dropping the save would
     // lose the only handle on the still-rendering vendor job.
     await enqueueProduction(id, async () => {
-      productions.saveProduction(rebaseProduction(before, snap));
+      saveJobResult(rebaseProduction(before, snap));
     });
     if (failure) throw new Error(friendlyApiError(failure));
     return productions.loadProduction(id) ?? snap;
@@ -3533,8 +3600,10 @@ function registerIpc() {
         got = await mediaFor(pending.model).recheckPendingVideo(pending);
       } catch (e) {
         // The job is dead (FAILED/CANCELLED) — drop the stale record so the
-        // shot stops showing as pending; the user regenerates instead.
-        delete shot.pendingVideoGen;
+        // shot stops showing as pending; the user regenerates instead. A
+        // FINISHED job whose clip couldn't be downloaded is not dead: keep
+        // its receipt so the next Fetch can retry (the error still surfaces).
+        if (!(e instanceof ResultUnavailableError)) delete shot.pendingVideoGen;
         throw e;
       }
       if (!got) {
@@ -3608,20 +3677,24 @@ function registerIpc() {
     let recovered = 0;
     let stillRendering = 0;
     let dead = 0;
+    let undownloadable = 0;
     if (pendingShots.length) {
       productionEmit(id, `Fetching ${pendingShots.length} pending video${pendingShots.length === 1 ? "" : "s"}…`);
       const recheck = ipcListeners.get("production:recheckVideo");
       if (!recheck) throw new Error("Video fetch is unavailable (no recheck handler registered).");
+      const shotNow = (shotId: string) => productions.loadProduction(id)?.scenes.flatMap((s) => s.shots).find((s) => s.id === shotId);
       await Promise.all(pendingShots.map(async (shot) => {
         try {
           await runWithJobLedger(jobLedger, "production:recheckVideo", [id, shot.id], async () => { await recheck(undefined, id, shot.id); });
-          const now = productions.loadProduction(id)?.scenes.flatMap((s) => s.shots).find((s) => s.id === shot.id);
+          const now = shotNow(shot.id);
           if (now && !now.pendingVideoGen) recovered++;
           else stillRendering++;
         } catch {
-          // The vendor job is dead — the recheck already cleared its receipt
-          // and logged the failure per shot; just tally it for the summary.
-          dead++;
+          // The recheck logged the failure per shot; just tally it for the
+          // summary. A dead vendor job had its receipt cleared; a finished
+          // job whose clip couldn't be downloaded keeps it for another Fetch.
+          if (shotNow(shot.id)?.pendingVideoGen) undownloadable++;
+          else dead++;
         }
       }));
     }
@@ -3630,15 +3703,16 @@ function registerIpc() {
       const fresh = productions.loadProduction(id);
       if (!fresh) return;
       adopted = refreshShotVideos(fresh);
-      if (adopted > 0) productions.saveProduction(fresh);
+      if (adopted > 0) saveJobResult(fresh);
     });
-    if (recovered + stillRendering + dead + adopted === 0) {
+    if (recovered + stillRendering + dead + undownloadable + adopted === 0) {
       productionEmit(id, "Fetch videos: nothing pending and no unrecorded clips on disk — every video is already applied.", "info");
     } else {
       const parts: string[] = [];
       if (recovered) parts.push(`recovered ${recovered}`);
       if (adopted) parts.push(`applied ${adopted} already-downloaded`);
       if (stillRendering) parts.push(`${stillRendering} still rendering (fetch again in a minute)`);
+      if (undownloadable) parts.push(`${undownloadable} finished but couldn't be downloaded (still pending — fetch again)`);
       if (dead) parts.push(`${dead} failed job${dead === 1 ? "" : "s"} cleared (regenerate those)`);
       productionEmit(id, `Fetch videos: ${parts.join(", ")}.`, recovered + adopted > 0 ? "done" : "info");
     }
@@ -3949,7 +4023,7 @@ function registerIpc() {
         const before = structuredClone(pq);
         await generateMagicPrompts(pq, apiKey, settings.getModel(), (m, l) => productionEmit(id, m, l), settings.getBaseUrl());
         await enqueueProduction(id, async () => {
-          productions.saveProduction(rebaseProduction(before, pq));
+          saveJobResult(rebaseProduction(before, pq));
         });
       });
     } catch (e) {
@@ -3977,7 +4051,7 @@ function registerIpc() {
         const before = structuredClone(pq);
         await generateMagicPrompts(pq, apiKey, settings.getModel(), (m, l) => productionEmit(id, m, l), settings.getBaseUrl(), [shotId]);
         await enqueueProduction(id, async () => {
-          productions.saveProduction(rebaseProduction(before, pq));
+          saveJobResult(rebaseProduction(before, pq));
         });
       });
     } catch (e) {
@@ -6093,7 +6167,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
         const before = structuredClone(pq);
         await generateMagicPrompts(pq, apiKey, settings.getModel(), (m, l) => productionEmit(id, m, l), settings.getBaseUrl(), undefined, { bibleOnly: true });
         await enqueueProduction(id, async () => {
-          productions.saveProduction(rebaseProduction(before, pq));
+          saveJobResult(rebaseProduction(before, pq));
         });
       });
     } catch (e) {
@@ -6594,7 +6668,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     }
     const rels = Array.isArray(srcRels) && srcRels.length
       ? [...new Set(srcRels.filter((r) => typeof r === "string" && r))]
-      : timelineVideoSources(p.timeline);
+      : timelineVideoSources(effectiveTimeline(p));
     productionEmit(id, `Generating preview proxies for ${rels.length} source(s).`);
     const result = await generateProxies(
       p,

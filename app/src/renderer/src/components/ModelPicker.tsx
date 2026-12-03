@@ -43,12 +43,16 @@ function CostBadge({ info }: { info: ModelInfo }) {
 }
 
 export function ModelPicker({
+  provider,
   models,
   hidden,
   current,
   disabled,
   onChange,
 }: {
+  /** Display name of the active LLM provider ("Anthropic", "Gab.ai", …),
+   *  shown in front of the model so it is always clear who serves the chat. */
+  provider?: string;
   models: ModelInfo[];
   /** LLM ids hidden in the Model Customizer: left out of the menu. The
    *  button still names the current model even if it is hidden. */
@@ -74,7 +78,17 @@ export function ModelPicker({
 
   return (
     <div className="model-picker" ref={ref}>
-      <button className="model-button" disabled={disabled} onClick={() => setOpen(!open)} title="Choose model">
+      <button
+        className="model-button"
+        disabled={disabled}
+        onClick={() => setOpen(!open)}
+        title={provider ? `Provider: ${provider} (change it in Settings → Providers). Click to choose a model.` : "Choose model"}
+      >
+        {provider && (
+          <span className="model-provider" data-testid="active-provider">
+            {provider}
+          </span>
+        )}
         <span className="model-current">{current}</span>
         {currentInfo && <CostBadge info={currentInfo} />}
         <span className="model-caret">▴</span>

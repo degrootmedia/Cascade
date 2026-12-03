@@ -28,6 +28,7 @@ import { AutoTextarea } from "./components/AutoTextarea.js";
 import { clipboardText } from "./clipboard.js";
 import { AttachFileIcon, XIcon } from "./components/icons.js";
 import { expandCommand } from "../../shared/commands.js";
+import { getProvider } from "../../shared/providers.js";
 
 import { applyAccent, applyIconSet, applyTheme, normalizeIconSet, normalizeTheme } from "./theme.js";
 
@@ -78,6 +79,8 @@ export function App() {
   const [sessionList, setSessionList] = useState<SessionMeta[]>([]);
   const [credits, setCredits] = useState<ChatBalance | null>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
+  /** The provider the `models` list belongs to (see refreshMeta). */
+  const modelsProviderRef = useRef<string | null>(null);
   const hiddenLlmModels = useHiddenLlmModels();
   /** Top-bar media dial: active vendor, per-vendor balances + availability. */
   const [mediaProvider, setMediaProvider] = useState<MediaProviderId>("openart");
@@ -281,7 +284,24 @@ export function App() {
       void window.cascade.getSessionTodos(id).then((t) => setTodos((p) => ({ ...p, [id]: t }))).catch(() => {});
       void window.cascade.getSessionGoal(id).then((g) => setGoals((p) => ({ ...p, [id]: g }))).catch(() => {});
     }
-    if (s.hasApiKey) void window.cascade.listModels().then((r) => { if (r.ok) setModels(r.models); }).catch(() => {});
+    // A model list belongs to one provider: drop it as soon as the provider
+    // changes (or its key is removed), so the picker never offers another
+    // provider's models, and ignore a list that arrives after a later switch.
+    if (modelsProviderRef.current !== s.provider || !s.hasApiKey) setModels([]);
+    modelsProviderRef.current = s.provider;
+    if (s.hasApiKey) {
+      void window.cascade
+        .listModels()
+        .then((r) => {
+          if (!r.ok || modelsProviderRef.current !== s.provider) return;
+          setModels(r.models);
+          // Listing can change the model in effect (a newer recommended one):
+          // show the model chats will actually use.
+          const selected = r.selected;
+          if (selected) setSettings((cur) => (cur && cur.provider === s.provider && cur.model !== selected ? { ...cur, model: selected } : cur));
+        })
+        .catch(() => {});
+    }
   }, [refreshActiveAgent, refreshWorkspace]);
 
   useEffect(() => {
@@ -635,6 +655,7 @@ export function App() {
         rightContent={
           <>
             <ModelPicker
+              provider={settings ? (getProvider(settings.provider)?.label ?? settings.provider) : undefined}
               models={models}
               hidden={hiddenLlmModels}
               current={effectiveModel}
@@ -951,6 +972,7 @@ export function App() {
             setShowSettings(false);
             void refreshMeta();
           }}
+          onSettingsChanged={() => void refreshMeta()}
           onOpenAgents={() => { setShowSettings(false); setShowAgents(true); }}
           onOpenModelCustomizer={() => { setShowSettings(false); setShowModelCustomizer(true); }}
         />

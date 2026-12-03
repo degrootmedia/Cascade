@@ -8,7 +8,7 @@
 import { app, safeStorage } from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { getProvider } from "../shared/providers.js";
+import { getProvider, maskApiKey } from "../shared/providers.js";
 import { normalizeSandboxMode, type SandboxMode } from "@core";
 import { normalizeModelSurfaces, resolveAspectRatio, type ModelParamDefaultValue, type ModelSurface, type UiIconSet, type UiTheme, type VerifyCommandIpc } from "../shared/ipc.js";
 import { coerceWhisperModel, isWhisperModel, type WhisperModel } from "../shared/voice.js";
@@ -28,6 +28,13 @@ interface SettingsFile {
    * model. Falls back to the selected model when unknown.
    */
   helpers: Record<string, string>;
+  /**
+   * The provider's own recommended chat model per provider id, auto-recorded
+   * from models:list when the provider can name one (Anthropic: the newest
+   * active Sonnet). Used until the user picks a model, ahead of the registry's
+   * built-in default.
+   */
+  recommendedModels: Record<string, string>;
   workspace: string | null;
   /**
    * Default for new chats: when true, a new chat's folder mirrors the active
@@ -193,6 +200,7 @@ const DEFAULTS: SettingsFile = {
   encryptedApiKeys: {},
   models: {},
   helpers: {},
+  recommendedModels: {},
   workspace: null,
   followProduction: false,
   autonomousByDefault: false,
@@ -356,12 +364,39 @@ export function setApiKey(key: string, provider?: string): void {
   save();
 }
 
+/** Forget the provider's saved key. Its model choice is kept. */
+export function clearApiKey(provider?: string): void {
+  const s = load();
+  const id = provider ?? currentProvider();
+  if (!(id in s.encryptedApiKeys)) return;
+  // A fresh object, never `delete` in place: with no settings file yet the
+  // map is still the shared DEFAULTS object.
+  s.encryptedApiKeys = Object.fromEntries(Object.entries(s.encryptedApiKeys).filter(([k]) => k !== id));
+  save();
+}
+
+/** The saved key as it may be shown (see maskApiKey) — never the key itself.
+ *  Null when no key is saved. */
+export function getApiKeyHint(provider?: string): string | null {
+  const key = getApiKey(provider);
+  return key === null ? null : maskApiKey(key);
+}
+
 export function getModel(provider?: string): string {
   const s = load();
   const id = provider ?? currentProvider();
   const model = s.models[id];
   if (model) return model;
-  return getProvider(id)?.defaultModel ?? "";
+  return s.recommendedModels?.[id] || (getProvider(id)?.defaultModel ?? "");
+}
+
+/** Record the provider's recommended chat model (called from models:list). */
+export function setRecommendedModel(model: string, provider?: string): void {
+  const s = load();
+  const id = provider ?? currentProvider();
+  if (!model || s.recommendedModels?.[id] === model) return;
+  s.recommendedModels = { ...s.recommendedModels, [id]: model };
+  save();
 }
 
 export function setModel(model: string, provider?: string): void {

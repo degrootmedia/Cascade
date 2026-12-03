@@ -5,17 +5,18 @@
  *   (the legacy strip rescaled shot windows; here every clip's timeline
  *   span scales proportionally, speeds unchanged).
  * - reconcileTimelineShotMedia: clips seeded from shots follow the shot's
- *   CURRENT selected output when it changes kind-for-kind, so regenerating
- *   a shot's video updates the edit instead of leaving stale media behind
- *   once the shot-driven strip is gone.
+ *   CURRENT selected output — another take, or another kind of media (a
+ *   still that became a video) — so the edit never shows stale media.
  */
 import { describe, it, expect } from "vitest";
 import type { Production, ProductionTimeline } from "../src/shared/ipc.js";
 import {
   clipDurationSec,
   clipEndSec,
+  normalizeTimeline,
   reconcileTimelineShotMedia,
   scaleTimelineToDuration,
+  seedTimelineFromProduction,
   syncTimelineBeds,
   validateTimeline,
 } from "../src/shared/ipc.js";
@@ -155,17 +156,82 @@ describe("reconcileTimelineShotMedia", () => {
     expect(byId(r, "c2").holdSec).toBe(2);
   });
 
-  it("never converts across kinds (a shot that now shows a still leaves its video clip alone)", () => {
+  it("turns a still into the shot's video, keeping its place and length", () => {
     const prod = prodWithShot({
-      id: "s1",
-      number: "01",
-      graphOutputSource: "imagegen",
-      graphImageGenIndex: 0,
-      graphImageGens: [{ path: "stills/new.jpg" }],
+      id: "s2",
+      number: "02",
+      muted: true,
+      videoOffsetSec: 1.5,
+      graphOutputSource: "videogen",
+      graphVideoNodes: [{ id: "vid0", genIndex: 0, gens: [{ path: "clips/new.mp4" }] }],
     });
     const t = baseTimeline();
-    t.clips[0] = { ...t.clips[0], shotId: "s1", srcRel: "clips/old.mp4" };
-    expect(reconcileTimelineShotMedia(t, prod)).toBe(t);
+    t.clips[1] = { ...t.clips[1], shotId: "s2" };
+    const r = reconcileTimelineShotMedia(t, prod);
+    expect(validateTimeline(r)).toEqual([]);
+    expect(byId(r, "c2")).toEqual({
+      id: "c2", trackId: "v1", shotId: "s2", sourceKind: "video", timelineStartSec: 4,
+      srcRel: "clips/new.mp4", mediaId: "m-new", sourceInSec: 1.5, sourceOutSec: 3.5, muted: true,
+    });
+  });
+
+  it("turns a video into the shot's still, or a slate when the shot shows nothing", () => {
+    const t = baseTimeline();
+    t.clips[0] = { ...t.clips[0], shotId: "s1", srcRel: "clips/old.mp4", mediaId: "m-old", speed: 2 };
+    const still = reconcileTimelineShotMedia(t, prodWithShot({
+      id: "s1", number: "01", graphOutputSource: "imagegen", graphImageGens: [{ path: "stills/new.jpg" }],
+    }));
+    expect(byId(still, "c1")).toEqual({
+      id: "c1", trackId: "v1", shotId: "s1", sourceKind: "still", timelineStartSec: 0,
+      srcRel: "stills/new.jpg", mediaId: "m-still", holdSec: 2,
+    });
+    const slate = reconcileTimelineShotMedia(t, prodWithShot({ id: "s1", number: "01" }));
+    expect(byId(slate, "c1")).toEqual({ id: "c1", trackId: "v1", shotId: "s1", sourceKind: "blank", timelineStartSec: 0, holdSec: 2 });
+  });
+
+  it("leaves audio clips, the user's own clips and clips of deleted shots alone", () => {
+    const t = baseTimeline();
+    t.clips[0] = { ...t.clips[0], shotId: "deleted" };
+    t.clips[2] = { ...t.clips[2], shotId: "s1" };
+    expect(reconcileTimelineShotMedia(t, prodWithShot({ id: "s1", number: "01" }))).toBe(t);
+  });
+});
+
+describe("rounding never costs a frame", () => {
+  // Durations and slip offsets in tenths, as the app stores them: their sums
+  // differ by ~1e-16, which used to read as an overlap and drop the next clip.
+  const storyboard = (k: number): Production => ({
+    scenes: [{
+      shots: Array.from({ length: 30 }, (_, i) => ({
+        id: `s${i}`, number: String(i), audio: "", visual: "", videoPath: `clips/${i}.mp4`,
+        durationSec: 1 + ((i * 7 + k * 5) % 43) / 10,
+        videoOffsetSec: ((i * 3 + k * 11) % 31) / 10,
+      })),
+    }],
+    references: [], media: [],
+  }) as unknown as Production;
+
+  it("seeds a clip for every frame", () => {
+    for (let k = 0; k < 20; k++) {
+      const t = seedTimelineFromProduction(storyboard(k), newBedId);
+      expect(t.clips.map((c) => c.shotId)).toEqual(Array.from({ length: 30 }, (_, i) => `s${i}`));
+      expect(validateTimeline(t)).toEqual([]);
+    }
+  });
+
+  it("keeps every clip when the edit is rescaled", () => {
+    const t = seedTimelineFromProduction(storyboard(0), newBedId);
+    for (const target of [17.3, 41.7, 60, 93.1]) {
+      const s = scaleTimelineToDuration(t, target);
+      expect(s.clips.length).toBe(30);
+      expect(validateTimeline(s)).toEqual([]);
+    }
+  });
+
+  it("still drops a clip that really overlaps", () => {
+    const t = baseTimeline();
+    t.clips[1] = { ...t.clips[1], timelineStartSec: 3.9 };
+    expect(normalizeTimeline(t)?.clips.map((c) => c.id)).toEqual(["c1", "vo"]);
   });
 });
 

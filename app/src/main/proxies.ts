@@ -14,7 +14,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { Production, ProductionTimeline, ProxyGenerationResult } from "../shared/ipc.js";
+import { effectiveTimeline, type Production, type ProductionTimeline, type ProxyGenerationResult } from "../shared/ipc.js";
 import { assetPath } from "./pipeline.js";
 
 export const PROXY_DIR = "out/proxies";
@@ -68,7 +68,7 @@ export function proxyIsFresh(p: Production, srcRel: string): boolean {
 /** Ready proxies for the given sources (or the timeline's, by default). */
 export function listReadyProxies(p: Production, srcRels?: readonly string[]): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const rel of srcRels ?? timelineVideoSources(p.timeline)) {
+  for (const rel of srcRels ?? timelineVideoSources(effectiveTimeline(p))) {
     if (proxyIsFresh(p, rel)) out[rel] = proxyRelFor(rel);
   }
   return out;

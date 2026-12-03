@@ -24,6 +24,7 @@ import { applyIconSet } from "../src/renderer/src/theme.js";
 const ALL_SETTINGS_KEYS: Record<keyof SettingsView, true> = {
   provider: true,
   hasApiKey: true,
+  apiKeyHint: true,
   model: true,
   workspace: true,
   followProduction: true,
@@ -102,6 +103,7 @@ const writes: Array<[string, unknown]> = [];
 const VIEW: SettingsView = {
   provider: "gab",
   hasApiKey: false,
+  apiKeyHint: null,
   model: "arya",
   workspace: null,
   followProduction: false,

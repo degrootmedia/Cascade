@@ -37,7 +37,7 @@ export function ViewTabs({ value, onChange, rightContent, chatAttention = null }
         title="Motion graphics and software demo videos"
         onClick={() => onChange("mograph")}
       >
-        Mograph Assistant
+        Mograph Assistant (beta)
       </button>
       {rightContent && <div className="view-tabs-right">{rightContent}</div>}
     </nav>

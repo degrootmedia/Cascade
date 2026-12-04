@@ -185,3 +185,7 @@ Append a few lines at the end of every session: completed, blocked, next.
 - Evidence: `mograph-verify.mjs` 133/133 at `--scale 1` (`tasks/screenshots/2026-12-04T17-33-38-516Z-mograph/`), `--scale 1.5` in `tasks/todo.md`; `ui-verify` clean; app 3,046 tests passed, core 264; `check:fast` 0 errors. An independent read-only review (no `GAB_API_KEY`) found twelve defects, all fixed with tests.
 - Blocked: no model key was used and the two Metro 2033 scripts are not on this machine, so the acceptance run is shown with stand-in scenes and a stand-in model. One limit not fixed: a 2D export repeated is the same frame for frame in most runs, and in the others one frame differs in a few antialiased edge pixels (Chromium's rasterizer; details in `tasks/todo.md`).
 - Next: restart Cascade and run `npm install` in `app/` if it was not run (five new packages); then give the Mograph tab the two Metro scripts with a real model. The gsap block and `post` are read-only in the editor: say so if hand editing is wanted.
+
+## 2026-12-04 - Mograph Assistant goes to master, labelled beta
+- Completed: the tab reads "Mograph Assistant (beta)"; `feature/mograph-assistant` pushed and merged into `master` by fast-forward, as the operator asked. Everything going public was scanned first for keys, private addresses and client names: none.
+- Next: anyone pulling `master` runs `npm install` in `app/` (new packages). The open points from the Mograph entries above still stand: no run yet with a real model on the Metro scripts.

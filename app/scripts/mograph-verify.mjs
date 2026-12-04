@@ -411,7 +411,7 @@ try {
 
   /* ---------- the three tabs ---------- */
   const tabNames = await page.locator(".view-tabs [role=tab]").allTextContents();
-  check("2", "Mograph Assistant is a third tab after Chat and Production Assistant", JSON.stringify(tabNames.map((t) => t.trim())) === JSON.stringify(["Chat", "Production Assistant", "Mograph Assistant"]), tabNames.join(" | "));
+  check("2", "Mograph Assistant is a third tab after Chat and Production Assistant", JSON.stringify(tabNames.map((t) => t.trim())) === JSON.stringify(["Chat", "Production Assistant", "Mograph Assistant (beta)"]), tabNames.join(" | "));
   await page.locator(".composer textarea").first().waitFor({ timeout: 10_000 });
   await sleep(600);
   // A real screenshot of real software: this app's own Chat view. It becomes the demo's source pixels.
@@ -422,7 +422,7 @@ try {
   const sendBox = await page.locator(".composer .send, .composer button").last().boundingBox();
   demoTarget = { x: Math.round(sendBox.x * dpr), y: Math.round(sendBox.y * dpr), width: Math.round(sendBox.width * dpr), height: Math.round(sendBox.height * dpr) };
 
-  await tab(page, "Mograph Assistant").click();
+  await tab(page, "Mograph Assistant (beta)").click();
   await page.locator('[data-testid="mograph-timeline"]').waitFor({ timeout: 15_000 });
   await sleep(800);
   await shot(page, "02-mograph-first-open");
@@ -1037,7 +1037,7 @@ try {
   check("6", "Mograph keeps its projects in its own folder and adds nothing to the user's skills", dirs.includes("mographs") && !fs.existsSync(path.join(userData, "skills", "mograph")) && !fs.existsSync(path.join(userData, "skills", "surface-skills")), `mographs/ holds ${fs.readdirSync(path.join(userData, "mographs")).filter((f) => f.endsWith(".json")).length} projects; productions written by Mograph: ${productions}`);
 
   // The view is remembered, and the app still quits (the hidden recorder window must not keep it alive).
-  await tab(page, "Mograph Assistant").click();
+  await tab(page, "Mograph Assistant (beta)").click();
   await sleep(500);
   await quit(run);
   run = await launch();
@@ -1045,7 +1045,7 @@ try {
   await sleep(1200);
   const reopened = await run.page.evaluate(() => ({ selected: document.querySelector('.view-tab[aria-selected="true"]')?.textContent?.trim(), title: document.querySelector(".mg-head h2")?.textContent, chat: document.querySelector(".mg-chat")?.textContent ?? "" }));
   const canvasAfterRestart = await stageFrame(run.page).evaluate(() => document.querySelectorAll("canvas[data-mograph3d]").length);
-  check("2", "after a restart the app reopens on Mograph with the same project, its conversation and its 3D preview", reopened.selected === "Mograph Assistant" && reopened.title === "Built in 3D" && /three, because/.test(reopened.chat) && canvasAfterRestart === 1, `${reopened.selected} / ${reopened.title}`);
+  check("2", "after a restart the app reopens on Mograph with the same project, its conversation and its 3D preview", reopened.selected === "Mograph Assistant (beta)" && reopened.title === "Built in 3D" && /three, because/.test(reopened.chat) && canvasAfterRestart === 1, `${reopened.selected} / ${reopened.title}`);
   await shot(run.page, "13-after-restart");
   await quit(run);
   run = null;

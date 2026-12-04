@@ -231,6 +231,9 @@ body {
 }
 .view-tabs-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
 .view-tabs-right .model-menu { top: calc(100% + 6px); right: 0; bottom: auto; left: auto; }
+/* A newer Cascade has been downloaded. */
+.update-ready { background: var(--bg-raised); border: 1px solid var(--accent); border-radius: 999px; padding: 4px 12px; cursor: pointer; color: var(--text); font-size: 0.8rem; white-space: nowrap; }
+.update-ready:hover { box-shadow: 0 0 0 1px var(--accent); }
 /* Vertical separator between the LLM picker and the media-provider dial. */
 .view-tabs-divider { width: 1px; align-self: stretch; margin: 2px 0; background: var(--border); }
 /* Segmented OA â†” Higgsfield dial: pill container, two logo+balance halves. */

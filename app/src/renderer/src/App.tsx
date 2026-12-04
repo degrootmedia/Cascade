@@ -23,6 +23,7 @@ import { AgentPicker } from "./components/AgentPicker.js";
 import { AgentsPanel } from "./components/AgentsPanel.js";
 import { ViewTabs, storedView, type AppView } from "./components/ViewTabs.js";
 import { MographWorkspace } from "./mograph/MographWorkspace.js";
+import { UpdateButton } from "./components/UpdateButton.js";
 import { chatAttentionAfterEvent, type ChatAttention } from "./components/chat-attention.js";
 import { ProductionWorkspace } from "./components/ProductionWorkspace.js";
 import { AutoTextarea } from "./components/AutoTextarea.js";
@@ -664,6 +665,7 @@ export function App() {
         chatAttention={chatAttention}
         rightContent={
           <>
+            <UpdateButton />
             <ModelPicker
               provider={settings ? (getProvider(settings.provider)?.label ?? settings.provider) : undefined}
               models={models}

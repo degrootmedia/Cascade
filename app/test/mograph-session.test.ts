@@ -272,9 +272,10 @@ describe("a GPT-style model over the OpenRouter wire produces a valid spec", () 
     const second = sessions.send(project.id, "Another one.");
     await vi.waitFor(() => expect(requests).toHaveLength(3));
     await new Promise((r) => setTimeout(r, 50));
+    expect(sessions.anyBusy()).toBe(true); // an update waits for it
     sessions.stop(project.id);
     await second;
-    expect(sessions.isBusy(project.id)).toBe(false);
+    expect([sessions.isBusy(project.id), sessions.anyBusy()]).toEqual([false, false]);
     expect(requests).toHaveLength(3); // the model was not called again
     expect(store.loadProject(project.id).costs[1].images).toEqual({ count: 1, by: "OpenArt" }); // paid for all the same
   });

@@ -20,6 +20,7 @@ test-workspace/
 
 # Scratch / probe files
 _*
+!app/test/fixtures/**/_*
 probe-*.mjs
 
 # Editor / OS

@@ -17,6 +17,7 @@ import { voiceChannels } from "./ipc-channels/voice.js";
 import { mographChannels } from "./ipc-channels/mograph.js";
 import type { MographSpec } from "./mograph/spec.js";
 import type { MographAsset, MographEventIpc, MographExport, MographMeta, MographProjectView, MographSaveResult, MographVersion, MographVersionMeta, TtsStatus, TtsVoice, VoiceoverOutcome } from "./mograph/types.js";
+import { updateChannels } from "./ipc-channels/updates.js";
 import type { VoiceStatusIpc, VoiceProgressIpc, WhisperModel } from "./voice.js";
 import type { PromptSnippet } from "./prompt-snippets.js";
 import type { HistoryCommitMeta, ProductionHistoryState } from "./production-history.js";
@@ -595,6 +596,13 @@ export interface CascadeApi {
   setVoiceCliBinary(path: string | null): Promise<void>;
   /** Fired while the Whisper model downloads on first use. */
   onVoiceProgress(cb: (e: VoiceProgressIpc) => void): () => void;
+
+  /** The newer version of Cascade that is downloaded and waiting for a restart, if any. */
+  getReadyUpdate(): Promise<string | null>;
+  /** Restart into it; resolves `false` while a chat or a generation is running. */
+  restartToUpdate(): Promise<boolean>;
+  /** Fired with its version when a newer Cascade has been downloaded. */
+  onUpdateReady(cb: (version: string) => void): () => void;
 
   listAgents(): Promise<AgentMeta[]>;
   getAgent(id: string): Promise<AgentDetail | null>;
@@ -1376,6 +1384,7 @@ export const ipcContract = {
   ...cameraGridChannels,
   ...voiceChannels,
   ...mographChannels,
+  ...updateChannels,
 } as const satisfies Record<string, IpcChannelSpec>;
 
 /** The subscription methods on CascadeApi, which preload wires by hand. */
@@ -1399,6 +1408,7 @@ type SubscriptionMethod =
   | "onDetachedClosed"
   | "onVoiceProgress"
   | "onMographEvent"
+  | "onUpdateReady"
   | "onModelsChanged"
   | "onUndoRequest"
   | "onRedoRequest";

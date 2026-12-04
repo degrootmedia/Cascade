@@ -156,6 +156,11 @@ function buildApi(): CascadeApi {
   };
   // Only the preload can tell where a dropped file is on disk; main gets the paths.
   api.addMographAssetFiles = (id: string, files: File[]) => ipcRenderer.invoke("mograph:addAssetFiles", id, files.map((f) => webUtils.getPathForFile(f)));
+  api.onUpdateReady = (cb: (version: string) => void) => {
+    const listener = (_e: unknown, version: string) => cb(version);
+    ipcRenderer.on("update:ready", listener);
+    return () => ipcRenderer.removeListener("update:ready", listener);
+  };
   // The contract↔CascadeApi drift guard in shared/ipc.ts guarantees every
   // method this object carries is a real CascadeApi member, so the cast is
   // safe by construction.

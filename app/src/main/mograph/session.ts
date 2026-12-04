@@ -210,6 +210,7 @@ export function createMographSessions(deps: MographSessionDeps) {
 
   return {
     isBusy: (projectId: string): boolean => live.get(projectId)?.busy === true,
+    anyBusy: (): boolean => [...live.values()].some((e) => e.busy),
 
     async send(projectId: string, text: string): Promise<void> {
       const e = entry(projectId);

@@ -189,3 +189,8 @@ Append a few lines at the end of every session: completed, blocked, next.
 ## 2026-12-04 - Mograph Assistant goes to master, labelled beta
 - Completed: the tab reads "Mograph Assistant (beta)"; `feature/mograph-assistant` pushed and merged into `master` by fast-forward, as the operator asked. Everything going public was scanned first for keys, private addresses and client names: none.
 - Next: anyone pulling `master` runs `npm install` in `app/` (new packages). The open points from the Mograph entries above still stand: no run yet with a real model on the Metro scripts.
+
+## 2026-12-04 - Cascade updates itself
+- Completed: `app/src/main/updater.ts` (electron-updater) and the "Restart to update" button; written outside this folder and brought in on the operator's request. It waits for chats, the Mograph Assistant, ledger jobs and the requests in `LOST_BY_RESTART`; `build/installer.nsh` no longer closes another open Cascade during an update. The skills fixture `_README.md` was git-ignored, so `skills.test.ts` failed in a fresh clone: it is in Git now.
+- Evidence: real updates of a separately named test app on this machine, from a local server (by the button, on closing, and with a second window open). Releases are made with Publisher (`D:\Publisher`), which tests and builds a committed branch in a copy.
+- Next: anyone pulling `master` runs `npm install` in `app/` (one new package). The first release is installed by hand; after that Cascade updates itself.

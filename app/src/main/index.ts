@@ -48,6 +48,8 @@ import { buildStoryboardPdf, buildStyleFramePdf, detectImageKind, loadLogoImage,
 import { probeMedia, probeVideoSize, resolveFfmpeg, runFfmpeg } from "./ffmpeg.js";
 import { resolveWhisperBinary, ensureWhisperModel, isModelReady, whisperModelPath, pcm16ToWav, transcribeWav } from "./voice.js";
 import type { VoiceStatusIpc, WhisperModel } from "../shared/voice.js";
+import { autoUpdater } from "electron-updater";
+import { canUpdate, startUpdater, trackRequests } from "./updater.js";
 import { makeVisionTools, type VisionHost } from "./vision-tools.js";
 import { makeVerificationResolver, type VerificationConsentStore } from "./verify-consent.js";
 import { capturePrimaryDisplay } from "./screen-capture.js";
@@ -1362,6 +1364,7 @@ function registerIpc() {
     });
   }, 2000);
 
+  const requests = trackRequests();
   function handle(channel: string, listener: (event: import("electron").IpcMainInvokeEvent, ...args: any[]) => unknown): void {
     if (!(channel in ipcContract)) throw new Error(`Undeclared IPC channel "${channel}" — add it to ipcContract in shared/ipc.ts`);
     ipcHandlers.add(channel);
@@ -1378,7 +1381,7 @@ function registerIpc() {
       }
       // Record generation jobs on the ledger — the wrapper, not the call
       // site, so a generation can't ship without a job record.
-      return await runWithJobLedger(jobLedger, channel, args, () => listener(event, ...args));
+      return await requests.run(channel, () => runWithJobLedger(jobLedger, channel, args, () => listener(event, ...args)));
     });
   }
   function on(channel: string, listener: (event: import("electron").IpcMainEvent, ...args: any[]) => void): void {
@@ -1857,6 +1860,17 @@ function registerIpc() {
   // and persist settings.
   const voiceModelDir = (): string => path.join(app.getPath("userData"), "whisper");
   let voiceDownloading = false;
+  const updater = startUpdater(canUpdate(app.isPackaged, process.resourcesPath) ? autoUpdater : null, {
+    isBusy: () =>
+      jobLedger.snapshot().jobs.some((j) => isActiveJobState(j.state)) ||
+      [...chats.values()].some((c) => c.running) ||
+      !!mograph?.assistantBusy() ||
+      requests.any(),
+    onReady: (version) => safeSend("update:ready", version),
+  });
+  handle("update:getReady", () => updater.ready());
+  handle("update:restart", () => updater.restart());
+
   const voiceStatus = (): VoiceStatusIpc => {
     const binary = resolveWhisperBinary(settings.getWhisperCliBinary());
     const model = settings.getWhisperModel();

@@ -82,7 +82,7 @@ const friendly = (e: unknown): string => {
   return /abort/i.test(m) ? "Stopped." : `The Mograph Assistant ran into a problem: ${m}`;
 };
 
-export function registerMograph(deps: MographHostDeps): { resetAgents(): void; mediaFolderForHost(host: string): string | null; dispose(): void } {
+export function registerMograph(deps: MographHostDeps): { resetAgents(): void; assistantBusy(): boolean; mediaFolderForHost(host: string): string | null; dispose(): void } {
   const stage = createStageWindow({ stagePage: deps.stagePage, log: deps.log });
   const emit = (projectId: string, event: MographEvent): void => deps.send("mograph:event", { projectId, event });
   const assetsOf = (id: string): MographAsset[] => store.listAssets(id, sizeOfFile);
@@ -574,6 +574,7 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
 
   return {
     resetAgents: () => sessions.resetAll(),
+    assistantBusy: () => sessions.anyBusy(),
     mediaFolderForHost: store.mediaFolderForHost,
     dispose: () => {
       // The app is closing: an export in progress stops instead of running on without a window.

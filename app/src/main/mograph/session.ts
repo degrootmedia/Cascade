@@ -193,6 +193,7 @@ export function createMographSessions(deps: MographSessionDeps) {
     const assets = all.filter((a) => a.kind === "image");
     const clips = all.filter((a) => a.kind === "video");
     const models = all.filter((a) => a.kind === "model");
+    const lotties = all.filter((a) => a.kind === "lottie");
     const art = deps.art?.status();
     return [
       "[Project state, added by the app]",
@@ -201,6 +202,7 @@ export function createMographSessions(deps: MographSessionDeps) {
       assets.length ? `Image assets: ${assets.map((a) => `${a.rel}${a.width ? ` ${a.width}x${a.height}` : ""}`).join(", ")}` : "Image assets: none.",
       ...(clips.length ? [`Video assets: ${clips.map((a) => `${a.rel}${a.width ? ` ${a.width}x${a.height}` : ""}${a.durationMs ? ` ${a.durationMs} ms` : ""}`).join(", ")}`] : []),
       ...(models.length ? [`3D model assets: ${models.map((a) => a.rel).join(", ")}`] : []),
+      ...(lotties.length ? [`Lottie animation assets: ${lotties.map((a) => `${a.rel}${a.width ? ` ${a.width}x${a.height}` : ""}${a.durationMs ? ` ${a.durationMs} ms` : ""}`).join(", ")}`] : []),
       ...(art ? [art.ready ? `Art generator: ${art.name}, ready to make images.` : `Art generator: ${art.name} is not connected, so no images can be generated.`] : []),
       ...(p.imageJobs.length ? [`Images still being made (they will appear in the assets by themselves): ${p.imageJobs.map((j) => j.name).join(", ")}`] : []),
     ].join("\n");

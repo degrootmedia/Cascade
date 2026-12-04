@@ -121,6 +121,11 @@
 .mg-clip.locked { cursor: default; }
 .mg-clip-end { position: absolute; top: 0; bottom: 0; width: 7px; background: var(--accent); opacity: 0.6; cursor: ew-resize; touch-action: none; }
 .mg-clip.locked .mg-clip-end { cursor: default; }
+/* A step of the gsap sequence: shown, not edited here. */
+.mg-gsap-bar { position: absolute; top: 8px; height: 10px; box-sizing: border-box; background: var(--text-dim); opacity: 0.55; border-radius: 5px; }
+.mg-tl-gsap .mg-tl-label .mg-dim { margin-left: 6px; font-size: 0.72rem; white-space: nowrap; }
+.mg-builtin { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin: 0 0 8px; font-size: 0.8rem; }
+.mg-builtin .mg-btn { padding: 2px 8px; font-size: 0.78rem; }
 .mg-tl-playhead { position: absolute; top: 0; bottom: 0; left: 0; width: 1px; background: var(--danger); pointer-events: none; z-index: 1; }
 .mg-tl-playhead::before { content: ""; position: sticky; top: 0; display: block; width: 9px; height: 9px; margin-left: -4px; background: var(--danger); border-radius: 0 0 5px 5px; }
 

@@ -14,6 +14,7 @@ import { askName } from "../components/NamePromptDialog.js";
 import { clipTiming, moveClip, trimClip } from "../../../shared/mograph/clip.js";
 import { easeLabel } from "../../../shared/mograph/easing.js";
 import { removeElements, setFolder, setHidden } from "../../../shared/mograph/elements.js";
+import { gsapSteps } from "../../../shared/mograph/gsap-block.js";
 import { addTrack, freeProperties, moveKeyframes, removeTrack, sameKeyframe, snapToFrame, upsertKeyframe, type KeyframeRef } from "../../../shared/mograph/ops.js";
 import { normalizeLoop, type LoopRegion } from "../../../shared/mograph/playback.js";
 import { folderKey, foldersOf, moments, objectKey, timelineRows } from "../../../shared/mograph/rows.js";
@@ -45,6 +46,8 @@ const LABEL_W = 210;
 const TICK_STEPS = [100, 250, 500, 1000, 2000, 5000, 10_000, 30_000, 60_000];
 const NEW_FOLDER = "\u0000new";
 
+/** What has a bar of its own on the timeline: it is on screen for a stretch of the video. */
+const isClip = (el: MographElement): boolean => el.type === "video" || el.type === "lottie";
 const tickLabel = (ms: number): string => (ms % 1000 === 0 ? `${ms / 1000}s` : `${(ms / 1000).toFixed(ms % 100 === 0 ? 1 : 2)}s`);
 const adds = (e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }): boolean => e.shiftKey || e.ctrlKey || e.metaKey;
 const refName = (r: KeyframeRef): string => `${r.track}:${r.index}`;
@@ -123,6 +126,8 @@ export function Timeline({ projectId, spec, assets, clock, readOnly, selected, o
   }, [duration, laneW]);
 
   const rows = useMemo(() => timelineRows(spec, closed), [spec, closed]);
+  /** The steps of the spec's gsap block: when each runs, and what it does, in words. */
+  const gsapRows = useMemo(() => (spec.gsap ? gsapSteps(spec.gsap, spec.elements) : []), [spec.gsap, spec.elements]);
   const folders = useMemo(() => foldersOf(spec), [spec]);
   const anyOpen = spec.elements.some((e) => !closed.has(objectKey(e.id)));
 
@@ -263,19 +268,20 @@ export function Timeline({ projectId, spec, assets, clock, readOnly, selected, o
     e.stopPropagation();
     onSelect([]);
     pick(el.id);
-    const { start, length } = clipTiming(el);
-    const fileMs = assets.find((a) => a.rel === el.src)?.durationMs;
+    const { start, length } = clipTiming(el, duration);
+    // A video ends where its file ends. A Lottie animation holds its last frame or repeats, so its bar can be any length.
+    const fileMs = el.type === "video" ? assets.find((a) => a.rel === el.src)?.durationMs : undefined;
     dragInLane(e, `clip:${el.id}`, (s, ms) => (part === "move" ? moveClip(s, el.id, start + ms) : trimClip(s, el.id, part, (part === "start" ? start : start + length) + ms, fileMs)));
   };
 
   const clipBar = (el: MographElement) => {
-    const { start, length } = clipTiming(el);
+    const { start, length } = clipTiming(el, duration);
     return (
       <div
         className={"mg-clip" + (readOnly ? " locked" : "")}
         style={{ left: xOf(start), width: Math.max(4, xOf(Math.min(length, duration - start))) }}
         data-clip={el.id}
-        title="Drag to move the clip. Drag an end to trim it."
+        title={el.type === "lottie" ? "Drag to move the animation. Drag an end to change when it shows." : "Drag to move the clip. Drag an end to trim it."}
         onPointerDown={(e) => onClipDown(e, el, "move")}
       >
         <i className="mg-clip-end" style={{ left: 0 }} data-clip-end="start" onPointerDown={(e) => onClipDown(e, el, "start")} />
@@ -394,7 +400,7 @@ export function Timeline({ projectId, spec, assets, clock, readOnly, selected, o
                   )}
                 </div>
                 <div className="mg-tl-lane mg-tl-el-lane" style={{ width: laneW }}>
-                  {!open && el.type === "video" && clipBar(el)}
+                  {!open && isClip(el) && clipBar(el)}
                   {!open && combined([el.id], name, el.id)}
                   {open && !readOnly && (
                     <div className="mg-tl-tools">
@@ -429,10 +435,10 @@ export function Timeline({ projectId, spec, assets, clock, readOnly, selected, o
                   )}
                 </div>
               </div>
-              {open && el.type === "video" && (
+              {open && isClip(el) && (
                 <div className="mg-tl-row">
                   <div className="mg-tl-label mg-tl-prop">
-                    <span>clip</span>
+                    <span>{el.type === "lottie" ? "shown" : "clip"}</span>
                   </div>
                   <div className="mg-tl-lane" style={{ width: laneW }}>
                     {clipBar(el)}
@@ -494,6 +500,27 @@ export function Timeline({ projectId, spec, assets, clock, readOnly, selected, o
             </div>
           );
         })}
+        {gsapRows.length > 0 && (
+          <div className="mg-tl-group mg-tl-gsap" data-testid="mograph-gsap-rows">
+            <div className="mg-tl-row mg-tl-el-row">
+              <div className="mg-tl-label" title="Sequenced motion the assistant wrote for GSAP. Ask the assistant to change it; the rows here show when each step runs.">
+                <span className="mg-tl-el">GSAP sequence</span>
+                <span className="mg-dim">{gsapRows.length} step{gsapRows.length === 1 ? "" : "s"} · read only</span>
+              </div>
+              <div className="mg-tl-lane mg-tl-el-lane" style={{ width: laneW }} />
+            </div>
+            {gsapRows.map((r, i) => (
+              <div key={i} className="mg-tl-row" data-gsap={i}>
+                <div className="mg-tl-label mg-tl-prop">
+                  <span title={r.what}>{r.label}</span>
+                </div>
+                <div className="mg-tl-lane" style={{ width: laneW }}>
+                  <div className="mg-gsap-bar" style={{ left: xOf(r.startMs), width: Math.max(3, xOf(r.endMs) - xOf(r.startMs)) }} title={r.what} />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
         {box && <div className="mg-tl-box" style={{ left: box.x, top: box.y, width: box.w, height: box.h }} />}
         <div className="mg-tl-playhead" ref={playheadRef} aria-hidden="true" />
       </div>

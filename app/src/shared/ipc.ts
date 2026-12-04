@@ -1328,7 +1328,7 @@ export interface CascadeApi {
   addMographAssetFiles(id: string, files: File[]): Promise<MographAsset[]>;
   deleteMographAsset(id: string, rel: string): Promise<MographAsset[]>;
   /** Record the video and write an MP4. Progress arrives as Mograph "export" events. */
-  exportMograph(id: string): Promise<MographExport>;
+  exportMograph(id: string, quality?: "final" | "draft"): Promise<MographExport>;
   /** Save the frame the video shows at `timeMs` as a PNG next to the exports. */
   exportMographFrame(id: string, timeMs: number): Promise<{ file: string; bytes: number }>;
   cancelMographExport(id: string): void;

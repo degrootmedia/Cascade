@@ -8,6 +8,8 @@
 import { loadSpec, is3dElement, type MographElement, type MographSpec } from "../../../shared/mograph/spec.js";
 import { compileTimeline, type CompiledTimeline } from "../../../shared/mograph/timeline.js";
 import type { MeasureSample, MeasuredElement } from "../../../shared/mograph/check.js";
+import type { RenderQuality } from "../../../shared/mograph/post.js";
+import { buildGsap, loadGsap, type GsapRunner } from "./gsap-timeline.js";
 import { createStage2d, type Stage2d } from "./render2d.js";
 
 export interface StageLoadResult {
@@ -26,14 +28,19 @@ export interface StageRect {
 
 /** What a 3D renderer has to offer the stage (three.js, loaded on demand). */
 export interface Stage3d {
-  apply(state: CompiledTimeline["state"]): void;
+  /** `timeMs`: the instant of the video being drawn (film grain is a new pattern on every frame). */
+  apply(state: CompiledTimeline["state"], timeMs?: number): void;
   /** Each mesh's box on screen at the applied instant, for the render check. */
   measure(state: CompiledTimeline["state"]): MeasuredElement[];
   /** Resolves when every 3D model has loaded, with what went wrong in plain words. */
   ready: Promise<string[]>;
   dispose(): void;
-  info(): { defaultLights: boolean; drawn: boolean };
+  /** `post`: the post-processing passes that run, in order (empty without a `post` block). */
+  info(): { defaultLights: boolean; drawn: boolean; post: string[] };
 }
+
+/** Starts the 3D renderer for a spec (three.js, in a file of its own). */
+export type Load3d = (host: HTMLElement, spec: MographSpec, density: number, assetUrl: (rel: string) => string, quality: RenderQuality) => Promise<Stage3d>;
 
 export interface StageApi {
   /** `rebuild` redraws from scratch even when only keyframes changed (an asset file was replaced). */
@@ -49,7 +56,13 @@ export interface StageApi {
   hit(x: number, y: number): string | null;
   /** A stage-space drag converted into the element's own parent space. */
   localDelta(id: string, dx: number, dy: number): { dx: number; dy: number };
-  info(): { loaded: boolean; durationMs: number; timeMs: number };
+  /** `post`: the 3D post-processing passes in use. `gsap`: whether a gsap timeline is running the spec's `gsap` block. */
+  info(): { loaded: boolean; durationMs: number; timeMs: number; quality: RenderQuality; post: string[]; gsap: boolean };
+  /**
+   * "draft" is the quick look: no bloom in the 3D post-processing and half the
+   * particles. "final" (the default) is everything. Takes effect on the next load.
+   */
+  setQuality(quality: RenderQuality): void;
   /**
    * Shrink (or enlarge) the whole page by `zoom`. The recorder passes
    * 1 / display scale, so one spec pixel is exactly one pixel of the frame on
@@ -64,12 +77,17 @@ export interface StageApi {
 /** Below this an element is too faint to be picked with a click in the preview. */
 const MIN_PICK_OPACITY = 0.05;
 
-export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HTMLElement, spec: MographSpec, density: number, assetUrl: (rel: string) => string) => Promise<Stage3d>): StageApi {
+export function createStage(doc: Document, host: HTMLElement, load3d?: Load3d): StageApi {
   let spec: MographSpec | null = null;
   let timeline: CompiledTimeline | null = null;
   let stage2d: Stage2d | null = null;
   let stage3d: Stage3d | null = null;
+  /** The spec's `gsap` block as a paused GSAP timeline, set to the video's time on every seek. */
+  let gsapRun: GsapRunner | null = null;
+  let quality: RenderQuality = "final";
   let timeMs = 0;
+  /** The instant the timeline is at (not always `timeMs`: measuring visits others). */
+  let shownMs = 0;
   let playing = false;
   let loadSeq = 0;
   /** Recorded pixels per spec pixel (see setZoom). The 3D canvas is drawn at this density. */
@@ -82,12 +100,55 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
 
   /** Everything that decides which nodes exist and which values tracks own (not keyframe times or values). */
   const structureOf = (s: MographSpec, assetBase: string): string =>
-    JSON.stringify([assetBase, density, s.meta.width, s.meta.height, s.meta.background, s.elements.map(built), s.tracks.map((t) => [t.target, t.part ?? "", t.property, t.stagger ?? -1])]);
+    JSON.stringify([
+      assetBase,
+      density,
+      quality,
+      s.meta.width,
+      s.meta.height,
+      s.meta.background,
+      s.elements.map(built),
+      s.tracks.map((t) => [t.target, t.part ?? "", t.property, t.stagger ?? -1]),
+      // A particle layer is made for one speed and one size, and the gsap block and the post-processing decide what is built.
+      s.elements.filter((e) => e.type === "particles").map((e) => [e.speed ?? 1, e.props?.width ?? 0, e.props?.height ?? 0]),
+      s.gsap ?? null,
+      s.post ? [s.post, s.meta.fps] : null,
+    ]);
+
+  /** Put the timeline at an instant and draw it. The gsap block's values go into the same state the tracks write. */
+  const show = (ms: number): void => {
+    if (!timeline) return;
+    timeline.seek(ms);
+    shownMs = Math.max(0, Math.min(timeline.durationMs, ms));
+    render();
+  };
 
   const render = () => {
     if (!timeline) return;
-    stage3d?.apply(timeline.state);
+    gsapRun?.seek(shownMs / 1000, timeline.state);
+    stage3d?.apply(timeline.state, shownMs);
     stage2d?.apply(timeline.state);
+  };
+
+  /** Build the gsap timeline for the spec on the stage. On every load: a tween starts from the values the spec has now. */
+  const startGsap = async (): Promise<string[]> => {
+    gsapRun?.dispose();
+    gsapRun = null;
+    if (!spec?.gsap || !timeline || !stage2d) return [];
+    const [forSpec, forTimeline, on] = [spec, timeline, stage2d];
+    try {
+      const lib = await loadGsap();
+      if (spec !== forSpec || timeline !== forTimeline || stage2d !== on) return [];
+      // Built from the video's first instant, whatever the playhead shows: where a text's lines break,
+      // how large a part is and where a rider starts are measured on the nodes, and a frame must not
+      // depend on where the playhead stood when the spec was loaded. (The caller shows the playhead's instant next.)
+      forTimeline.seek(0);
+      on.apply(forTimeline.state);
+      gsapRun = buildGsap(lib, forSpec, forTimeline.state, on.dom);
+      return gsapRun.warnings;
+    } catch (e) {
+      return [`The gsap timeline could not be built: ${e instanceof Error ? e.message : String(e)}`];
+    }
   };
 
   /** Browser units per spec pixel (see setZoom). The browser reports boxes in those units; they are turned back into spec pixels. */
@@ -136,11 +197,14 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
         // Only keyframes changed (a drag in the timeline): keep every node, swap the timeline.
         spec = loaded.spec;
         timeline = compileTimeline(spec);
-        timeline.seek(Math.min(timeMs, timeline.durationMs));
-        render();
-        return { ok: true, errors: [], warnings: [] };
+        const gsapWarnings = await startGsap();
+        if (seq !== loadSeq) return { ok: false, errors: ["Superseded by a newer load."], warnings: [] };
+        show(timeMs);
+        return { ok: true, errors: [], warnings: gsapWarnings };
       }
       builtFrom = "";
+      gsapRun?.dispose();
+      gsapRun = null;
       stage2d?.dispose();
       stage3d?.dispose();
       stage3d = null;
@@ -155,7 +219,7 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
       if (!load3d && spec.elements.some(is3dElement)) warnings.push("This spec has 3D elements (mesh, model, light, camera), and this stage has no 3D renderer, so they are not drawn.");
       if (load3d && spec.elements.some(is3dElement)) {
         try {
-          stage3d = await load3d(host, spec, density, assetUrl);
+          stage3d = await load3d(host, spec, density, assetUrl, quality);
         } catch (e) {
           warnings.push(`The 3D scene could not start: ${e instanceof Error ? e.message : String(e)}`);
         }
@@ -164,23 +228,23 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
           return { ok: false, errors: ["Superseded by a newer load."], warnings: [] };
         }
       }
-      stage2d = createStage2d(doc, host, spec, { assetUrl });
-      timeline.seek(Math.min(timeMs, timeline.durationMs));
+      stage2d = createStage2d(doc, host, spec, { assetUrl, pixels: density, quality });
       stage2d.setPlaying(playing);
-      render();
+      show(timeMs);
       const ready = [stage2d.ready, ...(stage3d ? [stage3d.ready] : [])];
       warnings.push(...(await Promise.all(ready)).flat());
       if (seq !== loadSeq) return { ok: false, errors: ["Superseded by a newer load."], warnings: [] };
-      render();
+      // Once the fonts are in: where a text's lines break is known only then.
+      warnings.push(...(await startGsap()));
+      if (seq !== loadSeq) return { ok: false, errors: ["Superseded by a newer load."], warnings: [] };
+      show(timeMs);
       // A stage with a missing image is rebuilt next time, so a fixed asset shows up.
       builtFrom = warnings.length ? "" : structure;
       return { ok: true, errors: [], warnings };
     },
     seek(ms) {
       timeMs = ms;
-      if (!timeline) return;
-      timeline.seek(ms);
-      render();
+      show(ms);
     },
     async settle() {
       await stage2d?.settle();
@@ -194,14 +258,14 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
       const keep = timeMs;
       const parentOf = new Map(spec.elements.map((e) => [e.id, e.parent]));
       const samples = times.map((t) => {
-        timeline!.seek(t);
-        render();
+        show(t);
         const elements: MeasuredElement[] = [];
         for (const [id, node] of stage2d!.nodes) elements.push({ id, ...rectOf(node), opacity: shownOpacity(id, parentOf) });
         // Meshes and models are measured where the camera projects them.
         if (stage3d) elements.push(...stage3d.measure(timeline!.state));
         // What is turned off is not part of the video, so there is nothing to judge.
-        return { t, elements: elements.filter((e) => !timeline!.state[e.id]?.off), stateHash: JSON.stringify(timeline!.state) };
+        // The state, and what gsap moves on the nodes themselves (letters, a drawn line), which the state does not hold.
+        return { t, elements: elements.filter((e) => !timeline!.state[e.id]?.off), stateHash: JSON.stringify(timeline!.state) + (gsapRun?.signature() ?? "") };
       });
       api.seek(keep);
       return samples;
@@ -240,7 +304,11 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
       return { dx: inv.a * dx + inv.c * dy, dy: inv.b * dx + inv.d * dy };
     },
     info() {
-      return { loaded: !!timeline, durationMs: timeline?.durationMs ?? 0, timeMs };
+      return { loaded: !!timeline, durationMs: timeline?.durationMs ?? 0, timeMs, quality, post: stage3d?.info().post ?? [], gsap: !!gsapRun };
+    },
+    setQuality(next) {
+      if (next !== "final" && next !== "draft") throw new Error(`The stage quality is "final" or "draft", not ${String(next)}.`);
+      quality = next;
     },
     setZoom(next, nextDensity = 1) {
       for (const v of [next, nextDensity]) if (!Number.isFinite(v) || v <= 0) throw new Error(`The stage zoom must be a number above 0, not ${v}.`);

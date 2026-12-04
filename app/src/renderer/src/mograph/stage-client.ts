@@ -4,6 +4,7 @@
  * what the editor shows is what gets recorded.
  */
 import type { MeasureSample } from "../../../shared/mograph/check.js";
+import type { RenderQuality } from "../../../shared/mograph/post.js";
 import type { MographSpec } from "../../../shared/mograph/spec.js";
 import type { StageLoadResult, StageRect, StageReply, StageRequest } from "../mograph-stage/stage.js";
 
@@ -14,6 +15,8 @@ export interface StageClient {
   /** Fire-and-forget: used on every animation frame. */
   seek(ms: number): void;
   setPlaying(on: boolean): Promise<void>;
+  /** "draft": no bloom and half the particles, from the next load on. */
+  setQuality(quality: RenderQuality): Promise<void>;
   rects(): Promise<Record<string, StageRect>>;
   hit(x: number, y: number): Promise<string | null>;
   localDelta(id: string, dx: number, dy: number): Promise<{ dx: number; dy: number }>;
@@ -63,6 +66,7 @@ export function createStageClient(iframe: HTMLIFrameElement): StageClient {
     load: (spec, assetBase, rebuild = false) => call<StageLoadResult>("load", spec, assetBase, rebuild),
     seek: (ms) => post("seek", [ms], 0),
     setPlaying: (on) => call("setPlaying", on),
+    setQuality: (quality) => call("setQuality", quality),
     rects: () => call("rects"),
     hit: (x, y) => call("hit", x, y),
     localDelta: (id, dx, dy) => call("localDelta", id, dx, dy),

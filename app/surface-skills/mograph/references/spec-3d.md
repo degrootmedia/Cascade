@@ -19,7 +19,7 @@ A spec with any `mesh`, `model` or `light` needs **exactly one** `camera`.
 
 | type | Own fields | Properties (in `props` and animatable) |
 |---|---|---|
-| `mesh` | `geometry` (required), `size` | `x` `y` `z` `rotX` `rotY` `rotZ` `scale` `scaleX` `scaleY` `scaleZ` `color` `opacity` `metalness` `roughness` |
+| `mesh` | `geometry` (required), `size` | `x` `y` `z` `rotX` `rotY` `rotZ` `scale` `scaleX` `scaleY` `scaleZ` `color` `opacity` `metalness` `roughness` `glow` |
 | `model` | `src` (required): an asset path such as `"assets/robot.glb"`; `animation`, `speed` | `x` `y` `z` `rotX` `rotY` `rotZ` `scale` `scaleX` `scaleY` `scaleZ` `opacity` |
 | `light` | `light` (required): `ambient`, `directional`, `point`, `spot` | `x` `y` `z` `intensity` `color` |
 | `camera` | none | `x` `y` `z` `targetX` `targetY` `targetZ` `fov` |
@@ -37,10 +37,12 @@ A spec with any `mesh`, `model` or `light` needs **exactly one** `camera`.
 
 Details:
 
-- **mesh** `metalness` and `roughness` run from 0 to 1. Low roughness is glossy. `opacity` below 1 makes it see-through. `scale` multiplies `scaleX`, `scaleY`, `scaleZ`.
+- **mesh** `metalness` and `roughness` run from 0 to 1. Low roughness is glossy. `opacity` below 1 makes it see-through. `scale` multiplies `scaleX`, `scaleY`, `scaleZ`. `glow` makes the mesh give off its own `color` as light (0 = none, the default; 2 to 4 for a bare bulb, a screen, a flame). It lights nothing else: put a `point` light at the same place for that.
 - **model** shows a 3D file the user added (`mograph_list_assets` lists them with their animations). Whatever the file's own size, its longest side is 2 units at `scale` 1, and its middle is at `x, y, z`. It keeps its own colors and materials. When the file has animations, the first one plays and repeats; `animation` names another, `"none"` holds it still, and `speed` is 0.25 to 4 (default 1). Call `mograph_view_asset` to see which way it faces before you turn it.
-- A mesh or model can have a `parent` that is another mesh or model. It then moves, turns and scales with the parent. Use this for an object made of parts.
-- **light**: `ambient` lights everything evenly and ignores position. `directional` shines from its position toward the origin, like the sun. `point` shines in all directions from its position. `spot` is a cone from its position toward the origin. `intensity` 1 shows a surface that faces the light at its full color. A good start is one `ambient` at 0.4 to 0.5 and one `directional` at 1 placed up, right and in front (`x: 4, y: 6, z: 5`).
+- A mesh or model can have a `parent` that is another mesh or model. It then moves, turns and scales with the parent, and its own `x, y, z` are measured from the parent's middle. Use this for an object made of parts.
+- How shapes lie before you turn them: a `plane` stands upright facing the camera and is seen from both sides; a `torus` is a ring facing the camera (you look through it); a `cylinder` and a `cone` stand upright. A `box`, `sphere`, `cylinder`, `cone` and `torus` are seen from outside only.
+- **Interiors** (a tunnel, a room): build the walls, floor and roof from long `box` or `plane` meshes around the camera's path. They run past the edges of the frame; that is right, and the checklist's "inside its view" is for objects, not walls.
+- **light**: `ambient` lights everything evenly and ignores position. `directional` shines from its position toward the origin, like the sun. `point` shines in all directions from its position, as strongly far away as near. `spot` is a cone from its position toward the origin. `intensity` 1 shows a surface that faces the light at its full color. A good start is one `ambient` at 0.4 to 0.5 and one `directional` at 1 placed up, right and in front (`x: 4, y: 6, z: 5`).
 - With no `light` element the app adds a soft default light. Add your own lights for any look you care about.
 - **camera** looks from `x, y, z` at the point `targetX, targetY, targetZ`. Defaults: position `0, 0, 6`, target `0, 0, 0`, `fov` 50. Move the camera by animating its position; keep the target on the subject. A smaller `fov` (30 to 40) looks like a long lens; a larger one (60 to 70) looks wide.
 
@@ -51,6 +53,10 @@ Details:
 - Move the camera slowly: a few units over several seconds with `inOutSine`. A slow arc (animate camera `x` and `z` together) shows depth better than a fast move.
 - Put a `plane` under the objects as a floor, in a color close to the background, so they do not float in nothing.
 - Colors are lit: a surface turned away from the light is darker than the `color` you set. Check the screenshots.
+
+## The filmed look: post-processing
+
+Add `"post": {}` at the top level of every 3D spec, unless the user wants a clean, flat picture. It adds bloom (bright things glow), film grain and a vignette. Give the glow something to work on: a mesh with `glow` 2 to 4 in a dark scene. For atmosphere add a `particles` element (`embers`, `snow`, `dust`, `ash`) as the last element. The settings, and when to change them, are in `references/animation-tools.md` (sections 4 and 5).
 
 ## A complete example
 

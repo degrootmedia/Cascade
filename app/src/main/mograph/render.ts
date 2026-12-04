@@ -13,6 +13,7 @@ import * as path from "node:path";
 import { analyzeLayout, sampleTimes, screenshotTimes, type RenderReport } from "../../shared/mograph/check.js";
 import { clipTiming } from "../../shared/mograph/clip.js";
 import { outputSize } from "../../shared/mograph/output.js";
+import type { RenderQuality } from "../../shared/mograph/post.js";
 import { offElements, type MographSpec } from "../../shared/mograph/spec.js";
 import type { MographAsset } from "../../shared/mograph/types.js";
 import type { StageDriver } from "./stage-window.js";
@@ -46,11 +47,13 @@ export const frameName = (i: number): string => `f-${String(i).padStart(6, "0")}
 export interface RecordOptions {
   isCancelled?: () => boolean;
   onFrame?: (done: number, total: number) => void;
+  /** "draft": no bloom, half the particles (post.ts). Left out: everything. */
+  quality?: RenderQuality;
 }
 
 /** Seek, render and save every frame of the video into `dir`. Returns the frame count. */
 export async function recordFrames(stage: StageDriver, spec: MographSpec, assetBase: string, dir: string, opts: RecordOptions = {}): Promise<number> {
-  const loaded = await stage.load(spec, assetBase, outputSize(spec));
+  const loaded = await stage.load(spec, assetBase, outputSize(spec), opts.quality);
   if (!loaded.ok) throw new Error(`The spec could not be rendered: ${loaded.errors.join("; ")}`);
   if (loaded.warnings.length) throw new Error(`Export stopped: ${loaded.warnings.join(" ")}`);
   const total = frameCount(spec);
@@ -140,12 +143,18 @@ export interface ExportDeps {
   tempRoot?: string;
   isCancelled?: () => boolean;
   onProgress?: (phase: "frames" | "encode", done: number, total: number) => void;
+  quality?: RenderQuality;
+  /** The clock render time is measured with (tests pass their own). */
+  now?: () => number;
 }
 
 export interface ExportResult {
   outAbs: string;
   frames: number;
   hasAudio: boolean;
+  /** How long the whole export took, and how much of that went into drawing and capturing the frames. */
+  renderMs: number;
+  framesMs: number;
 }
 
 /** Also the prefix of the folder a video is converted in (register.ts), so the sweep below covers both. */
@@ -185,8 +194,11 @@ export async function exportVideo(stage: StageDriver, spec: MographSpec, assetBa
   const dir = await fs.promises.mkdtemp(path.join(deps.tempRoot ?? os.tmpdir(), EXPORT_DIR_PREFIX));
   const silent = path.join(dir, "video.mp4");
   const final = path.join(dir, "final.mp4");
+  const now = deps.now ?? Date.now;
+  const began = now();
   try {
-    const frames = await recordFrames(stage, spec, assetBase, dir, { isCancelled: deps.isCancelled, onFrame: (d, t) => deps.onProgress?.("frames", d, t) });
+    const frames = await recordFrames(stage, spec, assetBase, dir, { isCancelled: deps.isCancelled, onFrame: (d, t) => deps.onProgress?.("frames", d, t), quality: deps.quality });
+    const framesMs = now() - began;
     deps.onProgress?.("encode", 0, 1);
     await deps.runFfmpeg(deps.ffmpegBin, buildEncodeArgs({ dir, fps: spec.meta.fps, outAbs: silent }), undefined, { isCancelled: deps.isCancelled });
     let result = silent;
@@ -197,7 +209,7 @@ export async function exportVideo(stage: StageDriver, spec: MographSpec, assetBa
     await fs.promises.mkdir(path.dirname(outAbs), { recursive: true });
     await fs.promises.copyFile(result, outAbs);
     deps.onProgress?.("encode", 1, 1);
-    return { outAbs, frames, hasAudio: sound.length > 0 };
+    return { outAbs, frames, hasAudio: sound.length > 0, renderMs: now() - began, framesMs };
   } finally {
     await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }

@@ -49,6 +49,8 @@ const AUDIO_EXT = /\.(mp3|wav|m4a)$/i;
 /** Imported videos are MP4 (clip-import.ts) and 3D models GLB (model-import.ts). What is known about one sits beside it in `<name>.json`. */
 const VIDEO_EXT = /\.mp4$/i;
 const MODEL_EXT = /\.glb$/i;
+/** A Lottie animation keeps its JSON under a name of its own, so it is never taken for the notes beside another file. */
+const LOTTIE_EXT = /\.lottie\.json$/i;
 
 function normalize(p: MographProject): MographProject {
   const loaded = loadSpec(p.spec);
@@ -197,7 +199,7 @@ function freeAssetName(id: string, name: string): string {
   const dir = assetsDir(id);
   fs.mkdirSync(dir, { recursive: true });
   const safe = safeAssetName(name);
-  const ext = path.extname(safe);
+  const ext = LOTTIE_EXT.exec(safe)?.[0] ?? path.extname(safe);
   const stem = safe.slice(0, safe.length - ext.length) || "file";
   let candidate = safe;
   for (let n = 2; fs.existsSync(path.join(dir, candidate)); n++) candidate = `${stem} (${n})${ext}`;
@@ -217,9 +219,9 @@ export function writeAsset(id: string, name: string, bytes: Buffer, info?: FileI
   return `assets/${free}`;
 }
 
-/** Put an imported video or 3D model in the project's assets: its own name with `ext`, and what is known about it beside it. */
-export async function addImported(id: string, sourceName: string, ext: ".mp4" | ".glb", file: { abs: string } | { bytes: Buffer }, info: FileInfo): Promise<string> {
-  const free = freeAssetName(id, `${safeAssetName(sourceName).replace(/\.[A-Za-z0-9]+$/, "") || "file"}${ext}`);
+/** Put an imported video, 3D model or Lottie animation in the project's assets: its own name with `ext`, and what is known about it beside it. */
+export async function addImported(id: string, sourceName: string, ext: ".mp4" | ".glb" | ".lottie.json", file: { abs: string } | { bytes: Buffer }, info: FileInfo): Promise<string> {
+  const free = freeAssetName(id, `${safeAssetName(sourceName).replace(/(\.lottie)?\.[A-Za-z0-9]+$/i, "") || "file"}${ext}`);
   const abs = path.join(assetsDir(id), free);
   fs.writeFileSync(`${abs}.json`, JSON.stringify(info));
   if ("abs" in file) await fs.promises.copyFile(file.abs, abs);
@@ -261,7 +263,7 @@ export function listAssets(id: string, sizeOf?: (abs: string) => { width: number
   }
   const out: MographAsset[] = [];
   for (const name of names.sort()) {
-    const kind = IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : MODEL_EXT.test(name) ? "model" : AUDIO_EXT.test(name) ? "audio" : null;
+    const kind = IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : MODEL_EXT.test(name) ? "model" : AUDIO_EXT.test(name) ? "audio" : LOTTIE_EXT.test(name) ? "lottie" : null;
     if (!kind) continue;
     const abs = path.join(dir, name);
     let bytes = 0;
@@ -292,7 +294,7 @@ export function deleteAsset(id: string, rel: string): boolean {
   if (!abs) return false;
   fs.rmSync(abs, { force: true });
   fs.rmSync(`${abs}.json`, { force: true });
-  if (MODEL_EXT.test(abs)) fs.rmSync(thumbAbs(id, path.basename(abs)), { force: true });
+  if (MODEL_EXT.test(abs) || LOTTIE_EXT.test(abs)) fs.rmSync(thumbAbs(id, path.basename(abs)), { force: true });
   return true;
 }
 

@@ -63,9 +63,10 @@ export function compileTimeline(spec: MographSpec): CompiledTimeline {
   }
   const durationMs = spec.meta.durationMs;
   for (const id of offElements(spec)) state[id].off = 1;
-  const clips = spec.elements.filter((e) => e.type === "video");
-  // A 3D model's own animation runs on the video's clock.
-  const models = spec.elements.filter((e) => e.type === "model");
+  // Video clips and Lottie animations are on screen for a stretch of the video and show a moment of their own.
+  const clips = spec.elements.filter((e) => e.type === "video" || e.type === "lottie");
+  // A 3D model's own animation and a particle layer run on the video's clock.
+  const models = spec.elements.filter((e) => e.type === "model" || e.type === "particles");
   for (const el of [...clips, ...models]) {
     const { speed, volume } = clipTiming(el);
     Object.assign(state[el.id], { speed, volume });

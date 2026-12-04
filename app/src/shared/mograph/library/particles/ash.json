@@ -1,0 +1,11 @@
+{
+  "particles": {
+    "number": { "value": 80 },
+    "color": { "value": ["#8d8d8d", "#6f6f6f", "#a8a8a8"] },
+    "shape": { "type": "circle" },
+    "opacity": { "value": { "min": 0.12, "max": 0.42 } },
+    "size": { "value": { "min": 0.8, "max": 3.4 } },
+    "move": { "enable": true, "speed": { "min": 0.12, "max": 0.45 }, "direction": "bottom", "random": false, "straight": false, "outModes": { "default": "out" } },
+    "wobble": { "enable": true, "distance": 10, "speed": { "angle": 1.2, "move": 1.5 } }
+  }
+}

@@ -4,6 +4,7 @@
  * and is shrunk with a CSS transform.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { RenderQuality } from "../../../shared/mograph/post.js";
 import type { MographSpec } from "../../../shared/mograph/spec.js";
 import type { Clock } from "./clock.js";
 import { createStageClient, type StageClient } from "./stage-client.js";
@@ -21,13 +22,15 @@ interface Props {
   caption?: string;
   /** Video clips run with their sound while this is set (leave it out where a second preview would double the sound). */
   playing?: boolean;
+  /** "draft": a quicker preview with no bloom and half the particles. Exports do not use this. */
+  quality?: RenderQuality;
   testId?: string;
 }
 
 /** The stage page sits beside index.html in both the dev server and the built app. */
 const STAGE_URL = new URL("mograph-stage.html", window.location.href).toString();
 
-export function StageView({ spec, assetBase, clock, assetsKey, onWarnings, overlay, caption, playing = false, testId = "mograph-stage" }: Props) {
+export function StageView({ spec, assetBase, clock, assetsKey, onWarnings, overlay, caption, playing = false, quality = "final", testId = "mograph-stage" }: Props) {
   /** Goes up each time the stage has drawn a spec, so an overlay can re-measure. */
   const [drawn, setDrawn] = useState(0);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -64,7 +67,9 @@ export function StageView({ spec, assetBase, clock, assetsKey, onWarnings, overl
     const rebuild = drawnAssets.current !== assetsKey;
     drawnAssets.current = assetsKey;
     void client
-      .load(spec, assetBase, rebuild)
+      // (The stage rebuilds by itself when the quality is not the one it was built with.)
+      .setQuality(quality)
+      .then(() => client.load(spec, assetBase, rebuild))
       .then((r) => {
         if (!alive) return;
         client.seek(clock.get());
@@ -77,7 +82,7 @@ export function StageView({ spec, assetBase, clock, assetsKey, onWarnings, overl
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, spec, assetBase, assetsKey]);
+  }, [client, spec, assetBase, assetsKey, quality]);
 
   useEffect(() => {
     if (!client) return;

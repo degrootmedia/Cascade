@@ -5,6 +5,7 @@
  * vision model also gets the screenshots). Pure: the measuring happens in the
  * stage page, the judging here.
  */
+import { resolveGsap } from "./gsap-block.js";
 import type { MographSpec } from "./spec.js";
 
 export interface MeasuredElement {
@@ -47,7 +48,9 @@ export function sampleTimes(spec: MographSpec): number[] {
   for (let i = 0; i < even; i++) times.add(Math.round((d * i) / (even - 1)));
   for (const track of spec.tracks) for (const k of track.keyframes) times.add(Math.round(Math.max(0, Math.min(d, k.t))));
   // The middle of every video clip, for the same reason: it is only on screen while it plays.
-  for (const el of spec.elements) if (el.type === "video") times.add(Math.round(((el.start ?? 0) + Math.min(d, (el.start ?? 0) + (el.length ?? 0))) / 2));
+  for (const el of spec.elements) if (el.type === "video" || el.type === "lottie") times.add(Math.round(((el.start ?? 0) + Math.min(d, (el.start ?? 0) + (el.length ?? d))) / 2));
+  // Where each gsap tween starts, ends and is halfway: the same reason again.
+  if (spec.gsap) for (const t of resolveGsap(spec.gsap, new Map(spec.elements.map((e) => [e.id, e]))).timings) for (const s of [t.start, (t.start + t.end) / 2, t.end]) times.add(Math.round(Math.max(0, Math.min(d, s * 1000))));
   const sorted = [...times].sort((a, b) => a - b);
   if (sorted.length <= MAX_SAMPLES) return sorted;
   // Too many: keep an even spread of them, still with both ends.

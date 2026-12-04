@@ -3,7 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import { AutoTextarea } from "../components/AutoTextarea.js";
 import { Transcript } from "../components/Transcript.js";
 import { confirmDestructive } from "../components/ConfirmDialog.js";
+import { LIBRARY } from "../../../shared/mograph/library.js";
 import { outputSize } from "../../../shared/mograph/output.js";
+import type { RenderQuality } from "../../../shared/mograph/post.js";
 import type { MographSpec } from "../../../shared/mograph/spec.js";
 import type { GenerationCost, MographAsset, TtsStatus, TtsVoice } from "../../../shared/mograph/types.js";
 import type { MographController } from "./useMographProject.js";
@@ -15,6 +17,8 @@ const EXAMPLES = [
 ];
 
 const n = (v: number): string => v.toLocaleString("en-US");
+/** How long an export took, as a person says it: "8.4 s", "2 min 05 s". */
+export const renderTime = (ms: number): string => (ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} min ${String(Math.round((ms % 60_000) / 1000)).padStart(2, "0")} s`);
 
 export function costLine(c: GenerationCost): string {
   const usd = c.costUsd !== undefined ? `$${c.costUsd < 0.01 ? c.costUsd.toFixed(4) : c.costUsd.toFixed(2)}` : null;
@@ -105,9 +109,11 @@ export function ChatPanel({ ctl, model }: { ctl: MographController; model: strin
 }
 
 /** Files that go to the app by their place on disk: too big to send through the page, or with other files beside them. */
-const BY_PATH = /\.(mp4|mov|m4v|webm|mkv|avi|wmv|mpe?g|svg|glb|gltf)$/i;
+const BY_PATH = /\.(mp4|mov|m4v|webm|mkv|avi|wmv|mpe?g|svg|glb|gltf|json)$/i;
+/** Assets that are drawn, not decoded: the app keeps a picture of each beside the project's files. */
+const hasThumb = (a: MographAsset): boolean => a.kind === "model" || a.kind === "lottie";
 
-export function AssetsPanel({ ctl, onInsert }: { ctl: MographController; onInsert(asset: MographAsset): void }) {
+export function AssetsPanel({ ctl, onInsert, onInsertBuiltIn }: { ctl: MographController; onInsert(asset: MographAsset): void; onInsertBuiltIn(kind: "lottie" | "particles", name: string): void }) {
   const [error, setError] = useState<string | null>(null);
   const id = ctl.meta?.id;
   const base = ctl.meta?.assetBase ?? "";
@@ -149,13 +155,27 @@ export function AssetsPanel({ ctl, onInsert }: { ctl: MographController; onInser
         </button>
         <span className="mg-dim">or paste / drop them here</span>
       </div>
-      <p className="mg-dim">Images (SVG too), videos, and 3D models (GLB, GLTF). Real screenshots and recordings of your product go here. The assistant animates them as they are: pan, zoom, highlight and a cursor on top. Pictures it makes with your art generator appear here too.</p>
+      <p className="mg-dim">Images (SVG too), videos, 3D models (GLB, GLTF) and Lottie animations (JSON). Real screenshots and recordings of your product go here. The assistant animates them as they are: pan, zoom, highlight and a cursor on top. Pictures it makes with your art generator appear here too.</p>
       {ctl.importing && (
         <p role="status" data-testid="mograph-importing">
           Preparing {ctl.importing}… A long video can take a few minutes.
         </p>
       )}
       {error && <p className="mg-error">{error}</p>}
+      <div className="mg-builtin" data-testid="mograph-builtin">
+        <span className="mg-dim">Built in:</span>
+        {LIBRARY.lottie.map((e) => (
+          <button key={e.id} className="mg-btn" disabled={ctl.busy} title={`${e.what} Added at the playhead, in the middle of the frame.`} onClick={() => onInsertBuiltIn("lottie", e.id)}>
+            {e.id}
+          </button>
+        ))}
+        <span className="mg-dim">Particles:</span>
+        {LIBRARY.particles.map((e) => (
+          <button key={e.id} className="mg-btn" disabled={ctl.busy} title={`${e.what} Added over the whole frame.`} onClick={() => onInsertBuiltIn("particles", e.id)}>
+            {e.id}
+          </button>
+        ))}
+      </div>
       {shown.length === 0 && !ctl.importing && <p className="mg-dim">No files yet.</p>}
       <div className="mg-asset-grid">
         {shown.map((a) => (
@@ -164,7 +184,7 @@ export function AssetsPanel({ ctl, onInsert }: { ctl: MographController; onInser
               // Half a second in: many videos start on black.
               <video src={`${base}${encodeURIComponent(a.rel)}#t=0.5`} aria-label={a.name} preload="metadata" muted />
             ) : (
-              <img src={`${base}${encodeURIComponent(a.kind === "model" ? `thumbs/${a.name}.png` : a.rel)}`} alt={a.name} loading="lazy" />
+              <img src={`${base}${encodeURIComponent(hasThumb(a) ? `thumbs/${a.name}.png` : a.rel)}`} alt={a.name} loading="lazy" />
             )}
             <button className="mg-btn mg-asset-add" disabled={ctl.busy} title={a.kind === "video" ? "Put this video in at the playhead" : "Put this in the video, in the middle of the frame"} onClick={() => onInsert(a)}>
               Add to video
@@ -174,7 +194,7 @@ export function AssetsPanel({ ctl, onInsert }: { ctl: MographController; onInser
                 {a.rel}
               </span>
               <span className="mg-dim" title={a.prompt}>
-                {[a.width && a.height ? `${a.width} × ${a.height}` : "", a.durationMs ? `${(a.durationMs / 1000).toFixed(1)} s` : "", a.kind === "model" ? "3D model" : "", a.prompt ? "generated" : ""].filter(Boolean).join(" · ")}
+                {[a.width && a.height ? `${a.width} × ${a.height}` : "", a.durationMs ? `${(a.durationMs / 1000).toFixed(1)} s` : "", a.kind === "model" ? "3D model" : "", a.kind === "lottie" ? "Lottie animation" : "", a.prompt ? "generated" : ""].filter(Boolean).join(" · ")}
               </span>
               <button
                 className="mg-tl-x"
@@ -208,6 +228,8 @@ export function ExportPanel({ ctl, spec, clock }: { ctl: MographController; spec
   const [error, setError] = useState<string | null>(null);
   const [still, setStill] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  /** "draft": a quick export with no bloom and half the particles. */
+  const [quality, setQuality] = useState<RenderQuality>("final");
   const [tts, setTts] = useState<TtsStatus | null>(null);
   const [keyDraft, setKeyDraft] = useState("");
   const [voices, setVoices] = useState<TtsVoice[] | null>(null);
@@ -242,6 +264,8 @@ export function ExportPanel({ ctl, spec, clock }: { ctl: MographController; spec
   const narration = narrationOf(spec);
   const stale = !!spec.voiceover && spec.voiceover.text !== narration;
   const frames = Math.max(1, Math.round((spec.meta.durationMs / 1000) * spec.meta.fps));
+  /** What "draft" leaves out is only there with post-processing or particles. */
+  const hasHeavy = !!spec.post || spec.elements.some((e) => e.type === "particles");
 
   return (
     <div className="mg-export">
@@ -266,13 +290,22 @@ export function ExportPanel({ ctl, spec, clock }: { ctl: MographController; spec
                 setStarting(true);
                 void ctl
                   .flush()
-                  .then(() => window.cascade.exportMograph(id))
+                  .then(() => window.cascade.exportMograph(id, hasHeavy ? quality : "final"))
                   .catch((e: unknown) => setError(clean(e)))
                   .finally(() => setStarting(false));
               }}
             >
               Export MP4
             </button>
+          )}
+          {!running && hasHeavy && (
+            <label className="mg-field mg-inline" title="Final: everything. Draft: no glow (bloom) and half the particles, for a quicker look.">
+              <span>Quality</span>
+              <select value={quality} data-testid="mograph-export-quality" onChange={(e) => setQuality(e.target.value === "draft" ? "draft" : "final")}>
+                <option value="final">Final</option>
+                <option value="draft">Draft (faster)</option>
+              </select>
+            </label>
           )}
           {!running && (
             <button
@@ -314,6 +347,8 @@ export function ExportPanel({ ctl, spec, clock }: { ctl: MographController; spec
                 <span title={e.file}>{e.file}</span>
                 <span className="mg-dim">
                   {(e.durationMs / 1000).toFixed(1)} s · {(e.bytes / 1024 / 1024).toFixed(1)} MB{e.hasAudio ? " · voiceover" : ""}
+                  {e.quality === "draft" ? " · draft" : ""}
+                  {e.renderMs !== undefined ? ` · rendered in ${renderTime(e.renderMs)}` : ""}
                 </span>
                 <button className="mg-btn" onClick={() => void window.cascade.revealMographExport(id, e.file)}>
                   Show in folder

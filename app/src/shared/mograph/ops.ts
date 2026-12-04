@@ -218,7 +218,7 @@ export function setDuration(spec: MographSpec, durationMs: number): MographSpec 
   const narration = spec.narration?.map((cue) => (cue.t > next.meta.durationMs ? { ...cue, t: next.meta.durationMs } : cue));
   // A video clip that started past the new end starts on the last frame instead.
   const lastFrame = Math.round((frames - 1) * f * 1000) / 1000;
-  const elements = spec.elements.map((e) => (e.type === "video" && (e.start ?? 0) > lastFrame ? { ...e, start: lastFrame } : e));
+  const elements = spec.elements.map((e) => ((e.type === "video" || e.type === "lottie") && (e.start ?? 0) > lastFrame ? { ...e, start: lastFrame } : e));
   return { ...next, elements, tracks, ...(narration ? { narration } : {}) };
 }
 

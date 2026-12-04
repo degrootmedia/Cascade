@@ -1,0 +1,16 @@
+{
+  "note": "Everything the Mograph renderer ships with: starter Lottie animations and particle presets. Each entry names its file, where it came from, and its licence. A test loads every one.",
+  "lottie": [
+    { "id": "loader", "file": "lottie/loader.json", "size": [200, 200], "ms": 2000, "loops": true,"what": "A ring segment that turns once; set loop for a spinner.", "source": "Made for Cascade by app/scripts/make-lottie-starters.mjs", "license": "Original work, part of Cascade; no third-party terms." },
+    { "id": "checkmark", "file": "lottie/checkmark.json", "size": [200, 200], "ms": 1500,"what": "A circle draws on, then a check mark inside it.", "source": "Made for Cascade by app/scripts/make-lottie-starters.mjs", "license": "Original work, part of Cascade; no third-party terms." },
+    { "id": "sparkle", "file": "lottie/sparkle.json", "size": [200, 200], "ms": 1500, "loops": true,"what": "Three four-point stars pop in and fade out.", "source": "Made for Cascade by app/scripts/make-lottie-starters.mjs", "license": "Original work, part of Cascade; no third-party terms." },
+    { "id": "arrow", "file": "lottie/arrow.json", "size": [200, 200], "ms": 1333,"what": "An arrow pointing right draws on: shaft first, then the head.", "source": "Made for Cascade by app/scripts/make-lottie-starters.mjs", "license": "Original work, part of Cascade; no third-party terms." },
+    { "id": "underline", "file": "lottie/underline.json", "size": [400, 80], "ms": 1200,"what": "A hand-drawn underline stroke, drawn from left to right.", "source": "Made for Cascade by app/scripts/make-lottie-starters.mjs", "license": "Original work, part of Cascade; no third-party terms." }
+  ],
+  "particles": [
+    { "id": "dust", "file": "particles/dust.json", "what": "Slow drifting motes, low opacity, warm gray.", "source": "Made for Cascade; options for tsParticles 3", "license": "Original work, part of Cascade; no third-party terms." },
+    { "id": "embers", "file": "particles/embers.json", "what": "Rising orange sparks that flicker and glow.", "source": "Made for Cascade; options for tsParticles 3", "license": "Original work, part of Cascade; no third-party terms." },
+    { "id": "snow", "file": "particles/snow.json", "what": "Falling flakes of varied sizes with a slight sway.", "source": "Made for Cascade; options for tsParticles 3", "license": "Original work, part of Cascade; no third-party terms." },
+    { "id": "ash", "file": "particles/ash.json", "what": "Gray flakes drifting slowly down, low opacity.", "source": "Made for Cascade; options for tsParticles 3", "license": "Original work, part of Cascade; no third-party terms." }
+  ]
+}

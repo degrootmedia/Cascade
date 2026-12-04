@@ -101,7 +101,10 @@ const validators: Record<string, (args: unknown[]) => void> = {
   "mograph:delete": mographIdOnly,
   "mograph:stop": mographIdOnly,
   "mograph:addAssets": mographIdOnly,
-  "mograph:export": mographIdOnly,
+  "mograph:export": (args) => {
+    checkMographId(args[0]);
+    if (args[1] !== undefined && args[1] !== "final" && args[1] !== "draft") throw new Error("The export quality is \"final\" or \"draft\".");
+  },
   "mograph:cancelExport": mographIdOnly,
   "mograph:removeVoiceover": mographIdOnly,
   "mograph:rename": (args) => {

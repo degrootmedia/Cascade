@@ -10,18 +10,25 @@ import DOMPurify from "dompurify";
 import { is3dElement, splitUnits, type MographElement, type MographSpec, type PropValue } from "../../../shared/mograph/spec.js";
 import { partKey, unitKey, type TimelineState } from "../../../shared/mograph/timeline.js";
 import { iconSvg } from "../../../shared/mograph/icons.js";
+import { particleOptions, particleRegion, type ParticleRegion } from "../../../shared/mograph/particles.js";
+import type { RenderQuality } from "../../../shared/mograph/post.js";
 import { createClipPlayer, type ClipPlayer } from "./clip-player.js";
+import type { GsapDom } from "./gsap-timeline.js";
+import { createLottieLayer, lottieData, type LottieLayer } from "./lottie-layer.js";
+import { createParticleLayer, particlePreset, type ParticleLayer } from "./particle-layer.js";
 
 export interface Stage2d {
   root: HTMLElement;
   /** Element id -> its outer node. */
   nodes: Map<string, HTMLElement>;
   apply(state: TimelineState): void;
-  /** Resolves when every image and video clip has loaded (or failed) and fonts are ready. */
+  /** Resolves when every image, video clip, Lottie animation and particle layer has loaded (or failed) and fonts are ready. */
   ready: Promise<string[]>;
+  /** The nodes GSAP animates directly (the letters of a text, a line being drawn, the parts of an html element). */
+  dom: GsapDom;
   /** Video clips run by themselves while the preview plays (see clip-player.ts). */
   setPlaying(on: boolean): void;
-  /** Resolves when every video clip shows the frame of the applied instant. */
+  /** Resolves when every video clip and particle layer shows the applied instant. */
   settle(): Promise<void>;
   dispose(): void;
 }
@@ -29,6 +36,30 @@ export interface Stage2d {
 export interface Stage2dOptions {
   /** Turns a project asset path ("assets/a.png") into a loadable URL. */
   assetUrl: (rel: string) => string;
+  /** Drawn pixels per spec pixel: a particle layer is drawn that much finer, so a video recorded larger stays sharp. */
+  pixels?: number;
+  /** "draft" halves the particles (particles.ts). */
+  quality?: RenderQuality;
+}
+
+/** What building an element needs besides the element. */
+interface BuildContext extends Stage2dOptions {
+  frame: { width: number; height: number };
+  pending: Array<Promise<string | null>>;
+  /** Set when the stage is thrown away: what finishes loading after that is thrown away too. */
+  life: { gone: boolean };
+}
+
+const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** Any CSS color as 0..1 red, green and blue (the browser does the parsing). */
+function rgbOf(doc: Document, color: string): { r: number; g: number; b: number } {
+  const ctx = doc.createElement("canvas").getContext("2d");
+  if (!ctx) return { r: 1, g: 1, b: 1 };
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, 1, 1);
+  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+  return { r: r / 255, g: g / 255, b: b / 255 };
 }
 
 const DEFAULT_FONT = 'Inter, "Segoe UI", system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif';
@@ -62,6 +93,13 @@ interface Built {
   hidden?: HTMLElement;
   parts?: Map<string, HTMLElement>;
   clip?: ClipPlayer;
+  lottie?: LottieLayer;
+  particles?: ParticleLayer;
+  /** particles: the box the layer fills, and whether the element gave it one. */
+  region?: ParticleRegion;
+  sized?: boolean;
+  /** A path that a gsap drawSVG tween draws: its dashes are GSAP's, not the `draw` property's. */
+  drawn?: boolean;
   last: Record<string, string>;
 }
 
@@ -77,7 +115,8 @@ function transformOf(bag: Record<string, PropValue>): string {
   return `translate(${px(num(bag.x))}, ${px(num(bag.y))}) rotate(${num(bag.rotate)}deg) scale(${sx}, ${sy})`;
 }
 
-function buildElement(doc: Document, el: MographElement, opts: Stage2dOptions, pending: Array<Promise<string | null>>): Built {
+function buildElement(doc: Document, el: MographElement, opts: BuildContext): Built {
+  const { pending } = opts;
   const node = doc.createElement("div");
   node.dataset.el = el.id;
   node.className = `m-el m-${el.type}`;
@@ -162,6 +201,53 @@ function buildElement(doc: Document, el: MographElement, opts: Stage2dOptions, p
       built.clip = clip;
       break;
     }
+    case "lottie": {
+      const holder = doc.createElement("div");
+      holder.style.cssText = "width:100%;height:100%;";
+      node.appendChild(holder);
+      built.inner = holder;
+      const src = el.src ?? "";
+      pending.push(
+        lottieData(src, opts.assetUrl)
+          .then((data) => createLottieLayer(holder, data, el.tint ? rgbOf(doc, el.tint) : undefined))
+          .then((layer) => {
+            if (opts.life.gone) layer.dispose();
+            else built.lottie = layer;
+            return null;
+          })
+          .catch((e: unknown) => `Lottie animation "${el.id}" could not load ${src}: ${why(e)}`)
+      );
+      break;
+    }
+    case "particles": {
+      // A layer of atmosphere: it never takes a click, and nothing of it shows outside its box.
+      node.style.pointerEvents = "none";
+      node.style.overflow = "hidden";
+      node.style.transformOrigin = "top left";
+      const values = el.props ?? {};
+      const region = particleRegion(opts.frame, values);
+      built.region = region;
+      built.sized = Number(values.width) > 0 && Number(values.height) > 0;
+      node.style.width = px(region.width);
+      node.style.height = px(region.height);
+      // Drawn `pixels` times finer and shown that much smaller: one canvas pixel per pixel of the recording.
+      const pixels = opts.pixels ?? 1;
+      const holder = doc.createElement("div");
+      holder.style.cssText = `position:absolute;left:0;top:0;width:${px(region.width * pixels)};height:${px(region.height * pixels)};transform-origin:0 0;transform:scale(${1 / pixels});`;
+      node.appendChild(holder);
+      built.inner = holder;
+      pending.push(
+        particlePreset(el.preset ?? "")
+          .then((preset) => createParticleLayer(holder, particleOptions(preset, el, region, pixels, opts.quality ?? "final"), el.seed ?? 1))
+          .then((layer) => {
+            if (opts.life.gone) layer.dispose();
+            else built.particles = layer;
+            return null;
+          })
+          .catch((e: unknown) => `Particle layer "${el.id}" could not start: ${why(e)}`)
+      );
+      break;
+    }
     case "html": {
       node.style.overflow = "hidden";
       const shadow = node.attachShadow({ mode: "open" });
@@ -217,6 +303,14 @@ function buildElement(doc: Document, el: MographElement, opts: Stage2dOptions, p
 
 function applyElement(b: Built, bag: Record<string, PropValue>, state: TimelineState): void {
   const { el, node } = b;
+  if (el.type === "particles") {
+    // Never `display: none`: the layer's canvas takes its size from its box, also while the layer is turned off.
+    setStyle(b, "off", node, "visibility", bag.off ? "hidden" : "inherit");
+    setStyle(b, "transform", node, "transform", b.sized ? `translate(${px(num(bag.x))}, ${px(num(bag.y))})` : "none");
+    setStyle(b, "opacity", node, "opacity", String(num(bag.opacity, 1)));
+    if (!bag.off) b.particles?.seek(num(bag.time));
+    return;
+  }
   setStyle(b, "off", node, "display", bag.off ? "none" : "block");
   setStyle(b, "transform", node, "transform", transformOf(bag));
   setStyle(b, "opacity", node, "opacity", String(num(bag.opacity, 1)));
@@ -257,8 +351,7 @@ function applyElement(b: Built, bag: Record<string, PropValue>, state: TimelineS
           fill: String(bag.fill),
           stroke: String(bag.stroke),
           "stroke-width": String(num(bag.strokeWidth)),
-          "stroke-dasharray": "1",
-          "stroke-dashoffset": String(1 - Math.max(0, Math.min(1, num(bag.draw, 1)))),
+          ...(b.drawn ? {} : { "stroke-dasharray": "1", "stroke-dashoffset": String(1 - Math.max(0, Math.min(1, num(bag.draw, 1)))) }),
         };
         for (const [k, v] of Object.entries(attrs)) {
           if (b.last[k] === v) continue;
@@ -285,6 +378,18 @@ function applyElement(b: Built, bag: Record<string, PropValue>, state: TimelineS
         setStyle(b, "shown", node, "visibility", shown ? "inherit" : "hidden");
         b.clip.show({ shown, timeMs: num(bag.time), speed: num(bag.speed, 1), volume: num(bag.volume) });
       }
+      break;
+    }
+    case "lottie": {
+      // With one side given the other follows the animation's shape; with neither it has its own size.
+      const info = b.lottie;
+      const lw = w > 0 ? w : info ? (h > 0 ? (h * info.width) / info.height : info.width) : 0;
+      const lh = h > 0 ? h : info ? (w > 0 ? (w * info.height) / info.width : info.height) : 0;
+      setStyle(b, "width", node, "width", px(lw));
+      setStyle(b, "height", node, "height", px(lh));
+      const shown = num(bag.shown) > 0 && !bag.off;
+      setStyle(b, "shown", node, "visibility", shown ? "inherit" : "hidden");
+      if (shown) info?.show(num(bag.time), el.loop === true);
       break;
     }
     case "html": {
@@ -354,10 +459,12 @@ export function createStage2d(doc: Document, host: HTMLElement, spec: MographSpe
   root.className = "m-stage";
   root.style.cssText = `position:absolute;left:0;top:0;width:${spec.meta.width}px;height:${spec.meta.height}px;overflow:hidden;`;
   const pending: Array<Promise<string | null>> = [];
+  const life = { gone: false };
+  const context: BuildContext = { ...opts, frame: { width: spec.meta.width, height: spec.meta.height }, pending, life };
   const built = new Map<string, Built>();
   for (const el of spec.elements) {
     if (is3dElement(el)) continue;
-    built.set(el.id, buildElement(doc, el, opts, pending));
+    built.set(el.id, buildElement(doc, el, context));
   }
   // Attach in spec order (later = in front), each into its group or the stage.
   for (const b of built.values()) {
@@ -368,15 +475,46 @@ export function createStage2d(doc: Document, host: HTMLElement, spec: MographSpe
   const fonts = (doc as Document & { fonts?: { ready: Promise<unknown> } }).fonts;
   const ready = Promise.all([...pending, fonts ? fonts.ready.then(() => null) : Promise.resolve(null)]).then((r) => r.filter((x): x is string => typeof x === "string"));
   const clips = [...built.values()].flatMap((b) => (b.clip ? [b.clip] : []));
+  /** The page's own zoom (stage.ts setZoom): layout sizes come back multiplied by it. */
+  const pageZoom = (): number => parseFloat(doc.documentElement.style.zoom) || 1;
+  const dom: GsapDom = {
+    text(id) {
+      const b = built.get(id);
+      if (!b || b.el.type !== "text" || !b.inner) return undefined;
+      // Its own block, so its lines can be told apart.
+      const holder = b.inner as HTMLElement;
+      holder.style.display = "block";
+      return holder;
+    },
+    path(id, drawn) {
+      const b = built.get(id);
+      if (!b || b.el.type !== "shape" || b.el.shape !== "path" || !b.inner) return undefined;
+      if (!drawn) return b.inner as SVGElement;
+      // From here on GSAP owns this line's dashes, in the line's real length.
+      b.drawn = true;
+      for (const attr of ["pathLength", "stroke-dasharray", "stroke-dashoffset"]) {
+        b.inner.removeAttribute(attr);
+        delete b.last[attr];
+      }
+      return b.inner as SVGElement;
+    },
+    part: (id, name) => built.get(id)?.parts?.get(name),
+    root: (id) => (built.get(id)?.node.shadowRoot?.querySelector(".m-html-root") as HTMLElement | null) ?? undefined,
+    size(id) {
+      const node = built.get(id)?.node;
+      return node ? { w: node.offsetWidth / pageZoom(), h: node.offsetHeight / pageZoom() } : { w: 0, h: 0 };
+    },
+  };
   return {
     root,
     nodes: new Map([...built].map(([id, b]) => [id, b.node])),
     ready,
+    dom,
     setPlaying(on) {
       for (const c of clips) c.setPlaying(on);
     },
     async settle() {
-      await Promise.all(clips.map((c) => c.settle()));
+      await Promise.all([...clips.map((c) => c.settle()), ...[...built.values()].map((b) => b.particles?.settle())]);
     },
     apply(state) {
       for (const [id, b] of built) {
@@ -385,7 +523,12 @@ export function createStage2d(doc: Document, host: HTMLElement, spec: MographSpe
       }
     },
     dispose() {
+      life.gone = true;
       for (const c of clips) c.dispose();
+      for (const b of built.values()) {
+        b.lottie?.dispose();
+        b.particles?.dispose();
+      }
       root.remove();
     },
   };

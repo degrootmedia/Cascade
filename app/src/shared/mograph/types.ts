@@ -52,10 +52,10 @@ export interface MographAsset {
   bytes: number;
   /** When the file was last written. A file replaced under the same name (a new voiceover take) has a new one. */
   mtimeMs?: number;
-  kind: "image" | "video" | "audio" | "model";
+  kind: "image" | "video" | "audio" | "model" | "lottie";
   width?: number;
   height?: number;
-  /** Videos only. */
+  /** Videos and Lottie animations: how long one run of the file is. */
   durationMs?: number;
   hasAudio?: boolean;
   /** 3D models only: the names of the animations in the file. */
@@ -70,6 +70,12 @@ export interface MographExport {
   bytes: number;
   durationMs: number;
   hasAudio: boolean;
+  /** How long the export took, from the first frame to the finished file (exports made before this was recorded have none). */
+  renderMs?: number;
+  /** Of that, the time spent drawing and capturing the frames. */
+  framesMs?: number;
+  /** Set on a draft: no bloom, half the particles. */
+  quality?: "draft";
 }
 
 /** A project as the renderer sees it (the model's own message history stays in main). */

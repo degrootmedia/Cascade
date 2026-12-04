@@ -172,6 +172,10 @@ export function buildScene3d(spec: MographSpec): Scene3d {
         mesh.visible = opacity > 0 && !bag.off;
         mesh.material.metalness = clamp01(num(bag.metalness));
         mesh.material.roughness = clamp01(num(bag.roughness, 0.6));
+        // A mesh that gives off light of its own color (a bulb, a screen, fire): what bloom has to work with. 0 is none, as before.
+        const glow = Math.max(0, num(bag.glow));
+        mesh.material.emissive.setRGB(c.r, c.g, c.b, THREE.SRGBColorSpace);
+        mesh.material.emissiveIntensity = glow;
       } else if (el.type === "light") {
         const light = obj as THREE.Light;
         const c = parseColor(bag.color);
@@ -222,8 +226,14 @@ export function buildScene3d(spec: MographSpec): Scene3d {
   }
 
   const corner = new THREE.Vector3();
+  const edgePoint = new THREE.Vector3();
+  const corners = Array.from({ length: 8 }, () => new THREE.Vector3());
+  /** The 12 edges of a box, as pairs of its corners (corner i has bit 0 for x, 1 for y, 2 for z). */
+  const EDGES = [0, 1, 2, 3, 4, 5, 6, 7, 0, 2, 1, 3, 4, 6, 5, 7, 0, 4, 1, 5, 2, 6, 3, 7];
   function measure(state: TimelineState): ReturnType<Scene3d["measure"]> {
     const out: ReturnType<Scene3d["measure"]> = [];
+    // In the camera's own space it looks down -z: a point is in front of it when its z is below this.
+    const front = -camera.near * 1.001;
     for (const el of elements) {
       if (el.type !== "mesh" && el.type !== "model") continue;
       const obj = objects.get(el.id)!;
@@ -235,9 +245,9 @@ export function buildScene3d(spec: MographSpec): Scene3d {
       let r = -Infinity;
       let b = -Infinity;
       let inFront = 0;
-      for (let i = 0; i < 8; i++) {
-        corner.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).applyMatrix4(obj.matrixWorld).project(camera);
-        if (corner.z < -1 || corner.z > 1) continue;
+      const add = (p: THREE.Vector3): void => {
+        corner.copy(p).applyMatrix4(camera.projectionMatrix);
+        if (corner.z > 1) return; // beyond what the camera draws
         inFront++;
         const px = ((corner.x + 1) / 2) * width;
         const py = ((1 - corner.y) / 2) * height;
@@ -245,6 +255,18 @@ export function buildScene3d(spec: MographSpec): Scene3d {
         r = Math.max(r, px);
         t = Math.min(t, py);
         b = Math.max(b, py);
+      };
+      for (let i = 0; i < 8; i++) corners[i].set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).applyMatrix4(obj.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
+      // Edge by edge, keeping the part in front of the camera: a floor or a wall that runs past the
+      // camera (a tunnel, a room) is as large on screen as that part, not as its far corners alone.
+      for (let e = 0; e < EDGES.length; e += 2) {
+        const p = corners[EDGES[e]];
+        const q = corners[EDGES[e + 1]];
+        const pIn = p.z <= front;
+        const qIn = q.z <= front;
+        if (!pIn && !qIn) continue;
+        add(pIn ? p : edgePoint.lerpVectors(q, p, (front - q.z) / (p.z - q.z)));
+        add(qIn ? q : edgePoint.lerpVectors(p, q, (front - p.z) / (q.z - p.z)));
       }
       const opacity = clamp01(num(state[el.id]?.opacity, 1) * (el.type === "mesh" ? parseColor(state[el.id]?.color).a : 1));
       out.push(inFront ? { id: el.id, x: l, y: t, w: r - l, h: b - t, opacity } : { id: el.id, x: 0, y: 0, w: 0, h: 0, opacity });

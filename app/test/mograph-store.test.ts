@@ -17,7 +17,7 @@ vi.mock("electron", () => ({ app: { getPath: () => dataDir } }));
 
 import * as store from "../src/main/mograph/store.js";
 import { moveKeyframe } from "../src/shared/mograph/ops.js";
-import { starterSpec } from "../src/shared/mograph/spec.js";
+import { starterSpec, validateSpec } from "../src/shared/mograph/spec.js";
 import { validateIpcArgs } from "../src/shared/ipc-schemas.js";
 import { ipcContract } from "../src/shared/ipc.js";
 
@@ -70,6 +70,25 @@ describe("mograph project store", () => {
     expect(() => store.importAssetFile(p.id, "C:/Windows/system.ini")).toThrow(/Only image files/);
     expect(store.deleteAsset(p.id, "assets/shot.png")).toBe(true);
     expect(store.listAssets(p.id).map((a) => a.rel)).toEqual(["assets/shot (2).png"]);
+  });
+
+  it("keeps a Lottie file under a name the spec accepts, lists it as an animation, and never as an image", async () => {
+    const p = store.createProject("L");
+    const info = { width: 200, height: 100, durationMs: 1500 };
+    const rel = await store.addImported(p.id, "My Confetti.json", ".lottie.json", { bytes: Buffer.from("{}") }, info);
+    expect(rel).toBe("assets/My Confetti.lottie.json");
+    // A second one of the same name, and one already named *.lottie.json, both keep the compound ending.
+    expect(await store.addImported(p.id, "My Confetti.lottie.json", ".lottie.json", { bytes: Buffer.from("{}") }, info)).toBe("assets/My Confetti (2).lottie.json");
+    const listed = store.listAssets(p.id);
+    expect(listed.map((a) => [a.rel, a.kind, a.width, a.height, a.durationMs])).toEqual([
+      ["assets/My Confetti (2).lottie.json", "lottie", 200, 100, 1500],
+      ["assets/My Confetti.lottie.json", "lottie", 200, 100, 1500],
+    ]);
+    const spec = starterSpec("L");
+    spec.elements.push({ id: "anim", type: "lottie", src: rel });
+    expect(validateSpec(spec).ok).toBe(true);
+    expect(store.deleteAsset(p.id, rel)).toBe(true);
+    expect(store.listAssets(p.id).map((a) => a.rel)).toEqual(["assets/My Confetti (2).lottie.json"]);
   });
 
   it("serves media only for its own host names", () => {

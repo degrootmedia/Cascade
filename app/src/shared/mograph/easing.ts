@@ -12,7 +12,7 @@ export type EaseFn = (t: number) => number;
 const linear: EaseFn = (t) => t;
 
 /** Small deterministic generator (mulberry32). */
-function seeded(seed: number): () => number {
+export function seeded(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;

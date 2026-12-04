@@ -12,6 +12,7 @@ import { BrowserWindow, nativeImage } from "electron";
 import type { OutputSize } from "../../shared/mograph/output.js";
 import { fitStage, frameAction, pngSize } from "./stage-fit.js";
 import type { MeasureSample } from "../../shared/mograph/check.js";
+import type { RenderQuality } from "../../shared/mograph/post.js";
 import type { MographSpec } from "../../shared/mograph/spec.js";
 
 export interface StageLoad {
@@ -22,8 +23,11 @@ export interface StageLoad {
 
 /** What rendering needs from a stage. Tests supply a fake; the app supplies the hidden window. */
 export interface StageDriver {
-  /** `output`: the size frames are captured at. Left out, it is the layout's own size. */
-  load(spec: MographSpec, assetBase: string, output?: OutputSize): Promise<StageLoad>;
+  /**
+   * `output`: the size frames are captured at. Left out, it is the layout's own size.
+   * `quality`: "draft" for a quick look (no bloom, half the particles). Left out, everything is drawn.
+   */
+  load(spec: MographSpec, assetBase: string, output?: OutputSize, quality?: RenderQuality): Promise<StageLoad>;
   seek(ms: number): Promise<void>;
   screenshotPng(): Promise<Buffer>;
   measure(times: number[]): Promise<MeasureSample[]>;
@@ -44,6 +48,12 @@ export interface StageWindowDeps {
 export const STAGE_PARTITION = "mograph-stage";
 
 const CALL_TIMEOUT_MS = 20_000;
+/**
+ * Extra waiting time for a seek, per millisecond of video before it, when the
+ * spec has particle layers. Measured: two layers at the particle cap take
+ * about 0.07 s for each second of video; this allows four times that.
+ */
+const SIMULATION_ALLOWANCE = 0.3;
 
 function within<T>(p: Promise<T>, what: string, ms = CALL_TIMEOUT_MS): Promise<T> {
   let timer: NodeJS.Timeout;
@@ -89,7 +99,9 @@ export function createStageWindow(deps: StageWindowDeps): { withStage<T>(fn: (st
     return win;
   }
 
-  const call = <T>(w: BrowserWindow, expr: string, what: string): Promise<T> => within(w.webContents.executeJavaScript(expr, true) as Promise<T>, what);
+  const call = <T>(w: BrowserWindow, expr: string, what: string, ms = CALL_TIMEOUT_MS): Promise<T> => within(w.webContents.executeJavaScript(expr, true) as Promise<T>, what, ms);
+  /** Whether the spec on the stage has particle layers: those are worked out step by step from the start of the video. */
+  let simulated = false;
 
   /**
    * Size the window for the recorded frame. The display's scale is read from
@@ -109,13 +121,16 @@ export function createStageWindow(deps: StageWindowDeps): { withStage<T>(fn: (st
   }
 
   const driver = (w: BrowserWindow): StageDriver => ({
-    async load(spec, assetBase, output = { width: spec.meta.width, height: spec.meta.height, scale: 1 }) {
+    async load(spec, assetBase, output = { width: spec.meta.width, height: spec.meta.height, scale: 1 }, quality = "final") {
       await resize(w, output);
-      return call<StageLoad>(w, `window.__mographStage.load(${JSON.stringify(spec)}, ${JSON.stringify(assetBase)})`, "loading the spec");
+      simulated = spec.elements.some((e) => e.type === "particles");
+      // The window is shared: every load says which quality it wants, so a draft never leaks into the next export.
+      return call<StageLoad>(w, `(window.__mographStage.setQuality(${JSON.stringify(quality === "draft" ? "draft" : "final")}), window.__mographStage.load(${JSON.stringify(spec)}, ${JSON.stringify(assetBase)}))`, "loading the spec");
     },
     async seek(ms) {
       // Settled, not just seeked: a video clip's frame has to be on the stage before it is captured.
-      await call(w, `window.__mographStage.seek(${Number(ms)}), window.__mographStage.settle()`, "seeking");
+      // A jump far into a long video with particle layers has all of that time to work through first.
+      await call(w, `window.__mographStage.seek(${Number(ms)}), window.__mographStage.settle()`, "seeking", CALL_TIMEOUT_MS + (simulated ? Math.max(0, Number(ms)) * SIMULATION_ALLOWANCE : 0));
     },
     async screenshotPng() {
       const r = (await within(w.webContents.debugger.sendCommand("Page.captureScreenshot", { format: "png" }), "capturing a frame")) as { data: string };

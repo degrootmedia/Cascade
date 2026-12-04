@@ -17,6 +17,7 @@ A video here is ONE JSON document, the **timeline spec**. The app renders it to 
 5. Read the result. It contains a render check, and screenshots if you can see images. Fix what it reports (section 6).
 6. Reply to the user in this form:
    - **Approach:** the approach id and one sentence on why.
+   - **Tools:** each animation tool used besides tracks, and why.
    - **What it shows:** two to four sentences, in order of time.
    - **Length:** seconds, size, frame rate.
    - **Still wrong:** any problem the last render check reported, or "nothing".
@@ -53,6 +54,18 @@ When the project state says the art generator is ready, you may make pictures wi
 - Describe the same style and colors in every prompt, so the pictures belong together.
 - Give a picture motion: a slow zoom or pan on a backdrop, a transparent object moving over it. Keep text readable on it (a dark shape between them).
 - You can make still images only. If the user wants generated video clips, say that this is not available here.
+
+### Which animation tool
+
+Tracks (section 3) are the default: the artist can drag their keyframes. Use another tool where it does the job better. Read `references/animation-tools.md` before you use one.
+
+| The job | Tool |
+|---|---|
+| A simple move or fade; anything the artist will retime by hand | tracks |
+| A sequence of steps, text revealed letter by letter, a line drawing on, travel along a curve, complex easing | the `gsap` block |
+| A small ready-made animation (check mark, loader, sparkle, arrow, underline) | a `lottie` element |
+| Atmosphere: dust, embers, snow, ash | a `particles` element |
+| Any 3D scene: glow, film grain, vignette | the `post` block |
 
 ## 3. The spec
 
@@ -213,3 +226,4 @@ Load one only when the approach needs it.
 - `references/demo-video.md`: demo videos from real screenshots: the screen group, pan and zoom, highlights, cursor moves, a worked example.
 - `references/spec-3d.md`: 3D scenes: `mesh`, `model`, `light` and `camera` elements, their properties, a worked example.
 - `references/explainer.md`: explainer videos: the scene templates and the `mograph_build_explainer` tool.
+- `references/animation-tools.md`: the `gsap` block, `lottie` and `particles` elements, the `post` block: fields, rules, common mistakes, an example.

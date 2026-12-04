@@ -14,6 +14,7 @@ import type { AgentTool, ToolRunResult } from "@core";
 import type { ImageGenAspectRatio } from "../../shared/ipc.js";
 import { formatReport, type RenderReport } from "../../shared/mograph/check.js";
 import { keepFiling } from "../../shared/mograph/elements.js";
+import { LIBRARY, LOTTIE_PREFIX } from "../../shared/mograph/library.js";
 import { keepResolution } from "../../shared/mograph/output.js";
 import { applyPatch } from "../../shared/mograph/patch.js";
 import { describeSpec, validateSpec, type MographSpec } from "../../shared/mograph/spec.js";
@@ -83,8 +84,10 @@ const def = (name: string, description: string, properties: Record<string, unkno
   function: { name, description, parameters: { type: "object", properties, required, additionalProperties: false } },
 });
 
-const assetLine = (a: MographAsset): string => `${a.rel}${a.width && a.height ? `  ${a.width}x${a.height}` : ""}${a.kind === "video" && a.durationMs ? `  ${a.durationMs} ms, ${a.hasAudio ? "with sound" : "no sound"}` : ""}${a.animations?.length ? `  animations: ${a.animations.join(", ")}` : ""}  (${a.kind === "model" ? "3D model" : a.prompt ? "generated image" : a.kind})`;
+const assetLine = (a: MographAsset): string => `${a.rel}${a.width && a.height ? `  ${a.width}x${a.height}` : ""}${a.kind === "video" && a.durationMs ? `  ${a.durationMs} ms, ${a.hasAudio ? "with sound" : "no sound"}` : ""}${a.kind === "lottie" && a.durationMs ? `  ${a.durationMs} ms` : ""}${a.animations?.length ? `  animations: ${a.animations.join(", ")}` : ""}  (${a.kind === "model" ? "3D model" : a.kind === "lottie" ? "Lottie animation" : a.prompt ? "generated image" : a.kind})`;
 const assetList = (assets: MographAsset[]): string => (assets.length ? assets.map(assetLine).join("\n") : "(no assets yet)");
+/** What every project has without a file: the starter animations and the particle presets (library/manifest.json). */
+const BUILT_IN = `Built in, no file needed:\n  Lottie animations (white; "tint" colors them): ${LIBRARY.lottie.map((e) => `${LOTTIE_PREFIX}${e.id}`).join(", ")}\n  Particle presets: ${LIBRARY.particles.map((e) => e.id).join(", ")}`;
 
 /** Some models send a JSON document as a string; accept that. */
 function asObject(v: unknown): unknown {
@@ -125,7 +128,8 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
     if (checked.ok) {
       const have = new Set(host.listAssets().map((a) => a.rel));
       for (const el of checked.spec.elements) {
-        if ((el.type === "image" || el.type === "video" || el.type === "model") && el.src && !el.src.startsWith("data:") && !have.has(el.src)) errors.push(`Element "${el.id}" uses ${el.src}, which is not in this project. Assets:\n${assetList(host.listAssets())}`);
+        // (A built-in animation, "lottie:<name>", is not a project file: the validator has already checked its name.)
+        if ((el.type === "image" || el.type === "video" || el.type === "model" || el.type === "lottie") && el.src && !el.src.startsWith("data:") && !el.src.startsWith(LOTTIE_PREFIX) && !have.has(el.src)) errors.push(`Element "${el.id}" uses ${el.src}, which is not in this project. Assets:\n${assetList(host.listAssets())}`);
       }
     }
     if (!checked.ok || errors.length) {
@@ -161,9 +165,9 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
       run: async () => `Current spec:\n${JSON.stringify(host.getSpec())}\n\nAssets:\n${assetList(host.listAssets())}`,
     },
     mograph_list_assets: {
-      definition: def("mograph_list_assets", "List the project's files: images (screenshots, logos, drawings) with their pixel sizes, video clips with their lengths, 3D models with their animations. An element's src must be one of these paths.", {}),
+      definition: def("mograph_list_assets", "List the project's files: images (screenshots, logos, drawings) with their pixel sizes, video clips with their lengths, 3D models with their animations, Lottie animations with their lengths. An element's src must be one of these paths. Also lists what is built in: the starter Lottie animations and the particle presets.", {}),
       requiresApproval: false,
-      run: async () => assetList(host.listAssets()),
+      run: async () => `${assetList(host.listAssets())}\n${BUILT_IN}`,
     },
     mograph_set_spec: {
       definition: def(
@@ -267,7 +271,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
         const asset = host.listAssets().find((a) => a.rel === rel && a.kind !== "audio");
         if (!asset) return `There is no asset "${rel}". Assets:\n${assetList(host.listAssets())}`;
         // The last moment of a file has no frame after it: stop just short.
-        const atMs = asset.kind === "video" ? Math.max(0, Math.min(Number(args.timeMs) || 0, (asset.durationMs ?? 0) - 50)) : 0;
+        const atMs = asset.kind === "video" || asset.kind === "lottie" ? Math.max(0, Math.min(Number(args.timeMs) || 0, (asset.durationMs ?? 0) - 50)) : 0;
         if (!opts.vision) return `This model cannot see images. ${assetLine(asset)}. Ask the user where the controls are (in pixels from the top-left of the image), or keep the camera on the whole screenshot.`;
         const seen = await viewAsset(rel, atMs);
         if (!seen) return `"${rel}" could not be read.`;

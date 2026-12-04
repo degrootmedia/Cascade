@@ -1,0 +1,10 @@
+{
+  "particles": {
+    "number": { "value": 90 },
+    "color": { "value": ["#b8ad9e", "#9c9388", "#cfc6b8"] },
+    "shape": { "type": "circle" },
+    "opacity": { "value": { "min": 0.08, "max": 0.34 }, "animation": { "enable": true, "speed": 0.2, "sync": false, "startValue": "random" } },
+    "size": { "value": { "min": 0.8, "max": 3 } },
+    "move": { "enable": true, "speed": { "min": 0.06, "max": 0.3 }, "direction": "none", "random": true, "straight": false, "outModes": { "default": "out" } }
+  }
+}

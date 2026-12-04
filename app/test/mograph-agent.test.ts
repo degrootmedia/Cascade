@@ -313,7 +313,19 @@ describe("recorder", () => {
       const out = path.join(root, "out", "final.mp4");
       const phases: string[] = [];
       const r = await exportVideo(fakeStage().stage, spec, "", out, [{ abs: path.join(root, "vo.m4a") }], { ffmpegBin: "ffmpeg", runFfmpeg, tempRoot: root, onProgress: (p) => phases.push(p) });
-      expect(r).toEqual({ outAbs: out, frames: 5, hasAudio: true });
+      // The export reports how long it took: the frames alone, and everything.
+      expect(r).toEqual({ outAbs: out, frames: 5, hasAudio: true, framesMs: expect.any(Number), renderMs: expect.any(Number) });
+      expect(r.renderMs).toBeGreaterThanOrEqual(r.framesMs);
+
+      // With its own clock: the frames took 2 ticks, the whole export 5. A draft is asked of the stage, not worked out later.
+      let tick = 0;
+      const loads: unknown[][] = [];
+      const draft = fakeStage({ load: async (...args) => (loads.push(args), { ok: true, errors: [], warnings: [] }) });
+      const encode = async (_bin: string, argv: string[]): Promise<void> => fs.writeFileSync(argv[argv.length - 1], "draft");
+      const timed = await exportVideo(draft.stage, spec, "", path.join(root, "out", "draft.mp4"), [], { ffmpegBin: "ffmpeg", runFfmpeg: encode, tempRoot: root, quality: "draft", now: () => tick++ * 1000 });
+      expect(timed.framesMs).toBe(1000);
+      expect(timed.renderMs).toBeGreaterThan(timed.framesMs);
+      expect(loads[0][3]).toBe("draft");
       expect(calls).toHaveLength(2);
       expect(calls[1]).toEqual(expect.arrayContaining(["-t", "0.500"]));
       expect(fs.readFileSync(out, "utf8")).toBe("video-2");

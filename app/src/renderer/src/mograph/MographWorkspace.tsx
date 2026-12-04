@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./mograph.css";
 import { askName } from "../components/NamePromptDialog.js";
 import { confirmDestructive } from "../components/ConfirmDialog.js";
-import { addAsset, newElementId } from "../../../shared/mograph/elements.js";
+import { addAsset, addBuiltIn, newElementId } from "../../../shared/mograph/elements.js";
 import { followKeyframes, removeKeyframes, setDuration, type KeyframeRef } from "../../../shared/mograph/ops.js";
 import { FRAME_RATES, outputSize, resolutionChoices, setFps, setResolution } from "../../../shared/mograph/output.js";
 import { advance, formatTime, type LoopRegion } from "../../../shared/mograph/playback.js";
@@ -20,6 +20,7 @@ import type { MographAsset, MographVersion } from "../../../shared/mograph/types
 import { ClipInspector } from "./ClipInspector.js";
 import { Gizmo } from "./Gizmo.js";
 import { KeyframeInspector } from "./KeyframeInspector.js";
+import { LayerInspector } from "./LayerInspector.js";
 import { Object3dInspector } from "./Object3dInspector.js";
 import { AssetsPanel, ChatPanel, ExportPanel } from "./panels.js";
 import { StageView } from "./StageView.js";
@@ -71,6 +72,8 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
   const [zoom, setZoom] = useState(1);
   const [side, setSide] = useState<SideTab>("chat");
   const [warnings, setWarnings] = useState<string[]>([]);
+  /** A quicker preview: no bloom, half the particles. Only the preview; an export chooses for itself. */
+  const [draft, setDraft] = useState(false);
   /** A saved version shown beside the current video. */
   const [compare, setCompare] = useState<MographVersion | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -253,15 +256,21 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
 
   if (ctl.loading || !spec || !ctl.meta) return <div className="mg-root mg-loading">Loading…</div>;
 
-  const insert = (asset: MographAsset): void => {
-    const id = newElementId(spec, asset.name);
+  /** Put something new in the video at the playhead and select it. */
+  const place = (name: string, add: (s: MographSpec, id: string, atMs: number) => MographSpec): void => {
+    const id = newElementId(spec, name);
     const at = clock.get();
     setPlaying(false);
-    edit((s) => addAsset(s, id, asset, at));
+    edit((s) => add(s, id, at));
     seal();
     setSelected([]);
     setSelectedElement(id);
   };
+  const insert = (asset: MographAsset): void => place(asset.name, (s, id, at) => addAsset(s, id, asset, at));
+  const insertBuiltIn = (kind: "lottie" | "particles", name: string): void => place(name, (s, id, at) => addBuiltIn(s, id, kind, name, at));
+  /** What "draft" leaves out is only there with post-processing or particles. */
+  const hasHeavy = !!spec.post || spec.elements.some((e) => e.type === "particles");
+  const quality = draft && hasHeavy ? "draft" : "final";
   const object = selected.length ? undefined : spec.elements.find((e) => e.id === selectedElement);
   const file = ctl.assets.find((a) => object && a.rel === object.src);
 
@@ -293,7 +302,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
           </span>
         </header>
         <div className={"mg-stages" + (compare ? " compare" : "")}>
-          {compare && <StageView key="compare" spec={compare.spec} assetBase={ctl.meta.assetBase} clock={clock} assetsKey={assetsKey} onWarnings={noWarnings} caption={`Version: ${compare.label}`} testId="mograph-stage-compare" />}
+          {compare && <StageView key="compare" spec={compare.spec} assetBase={ctl.meta.assetBase} clock={clock} assetsKey={assetsKey} onWarnings={noWarnings} caption={`Version: ${compare.label}`} quality={quality} testId="mograph-stage-compare" />}
           <StageView
             key="current"
             spec={spec}
@@ -303,6 +312,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
             onWarnings={setWarnings}
             caption={compare ? "Current" : undefined}
             playing={playing}
+            quality={quality}
             overlay={(client, scale, drawn) => (
               <Gizmo client={client} scale={scale} drawn={drawn} spec={spec} clock={clock} selected={selectedElement} onSelect={setSelectedElement} readOnly={readOnly} edit={edit} seal={seal} onGrab={() => setPlaying(false)} />
             )}
@@ -334,6 +344,11 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
             </button>
           ) : (
             <span className="mg-dim">Shift-drag on the ruler to loop a section</span>
+          )}
+          {hasHeavy && (
+            <label className="mg-check-inline" title="A quicker preview: no glow (bloom) and half the particles. Exports are not affected: choose their quality in the Export tab.">
+              <input type="checkbox" checked={draft} data-testid="mograph-draft" onChange={(e) => setDraft(e.target.checked)} /> Draft preview
+            </label>
           )}
           <span className="mg-spacer" />
           <button className="mg-btn" onClick={undo} disabled={!ctl.canUndo || readOnly} title="Undo (Ctrl+Z)" data-testid="mograph-undo">
@@ -440,6 +455,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
         />
         {selected.length > 0 && <KeyframeInspector spec={spec} selected={selected} readOnly={readOnly} edit={edit} seal={seal} onSelect={setSelected} />}
         {object?.type === "video" && <ClipInspector clip={object} hasAudio={!!file?.hasAudio} readOnly={readOnly} edit={edit} seal={seal} />}
+        {(object?.type === "lottie" || object?.type === "particles") && <LayerInspector el={object} durationMs={durationMs} readOnly={readOnly} edit={edit} seal={seal} />}
         {object && is3dElement(object) && <Object3dInspector el={object} spec={spec} animations={file?.animations ?? []} clock={clock} readOnly={readOnly} edit={edit} seal={seal} />}
         {voiceFile && <audio ref={audioRef} src={`${ctl.meta.assetBase}${encodeURIComponent(voiceFile)}?v=${voiceStamp}`} preload="auto" />}
       </section>
@@ -457,7 +473,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
         </div>
         {side === "assets" && (
           <div className="mg-side-body">
-            <AssetsPanel ctl={ctl} onInsert={insert} />
+            <AssetsPanel ctl={ctl} onInsert={insert} onInsertBuiltIn={insertBuiltIn} />
           </div>
         )}
         {side === "versions" && (

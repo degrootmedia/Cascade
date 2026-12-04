@@ -24,14 +24,19 @@ export const CLIP_SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4];
 const round = (ms: number): number => Math.round(ms * 1000) / 1000;
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 
-export const clipTiming = (el: MographElement): ClipTiming => ({ start: el.start ?? 0, length: el.length ?? 0, trim: el.trim ?? 0, speed: el.speed ?? 1, volume: el.volume ?? 0 });
+/** A Lottie animation with no `length` is shown from its `start` to the end of the video (`durationMs`). */
+export const clipTiming = (el: MographElement, durationMs?: number): ClipTiming => {
+  const start = el.start ?? 0;
+  const toEnd = el.type === "lottie" && durationMs !== undefined ? Math.max(0, durationMs - start) : 0;
+  return { start, length: el.length ?? toEnd, trim: el.trim ?? 0, speed: el.speed ?? 1, volume: el.volume ?? 0 };
+};
 
 /** Keyframe times are rounded to a thousandth of a ms, frame times are not: half a ms keeps a clip from starting one frame late. */
 const SLACK_MS = 0.5;
 
 /** Whether a clip is on screen at an instant of the video, and the moment of the file it shows (it waits on its first frame and holds its last). */
 export function clipAt(el: MographElement, ms: number, durationMs: number): { shown: boolean; time: number } {
-  const { start, length, trim, speed } = clipTiming(el);
+  const { start, length, trim, speed } = clipTiming(el, durationMs);
   const end = start + length;
   // A clip that runs to the end of the video still shows with the playhead parked on that end.
   const shown = ms >= start - SLACK_MS && (ms < end - SLACK_MS || end >= durationMs - SLACK_MS);
@@ -50,14 +55,17 @@ export function fitted(spec: MographSpec, asset: MographAsset, grow: number): { 
 }
 
 const patch = (spec: MographSpec, id: string, next: Partial<MographElement>): MographSpec => ({ ...spec, elements: spec.elements.map((e) => (e.id === id ? { ...e, ...next } : e)) });
-const find = (spec: MographSpec, id: string): MographElement | undefined => spec.elements.find((e) => e.id === id && e.type === "video");
+/** What has a bar on the timeline: a video clip or a Lottie animation. */
+const find = (spec: MographSpec, id: string): MographElement | undefined => spec.elements.find((e) => e.id === id && (e.type === "video" || e.type === "lottie"));
 
 /** Slide a clip along the timeline. It may hang over the end of the video (that part is not shown), but it always starts inside it. */
 export function moveClip(spec: MographSpec, id: string, toMs: number): MographSpec {
   const el = find(spec, id);
   if (!el) return spec;
   const start = snapToFrame(spec, clamp(toMs, 0, spec.meta.durationMs - frameMs(spec)));
-  return start === clipTiming(el).start ? spec : patch(spec, id, { start });
+  if (start === clipTiming(el).start) return spec;
+  // A Lottie animation that ran to the end of the video keeps the length it had, as a moved bar should.
+  return patch(spec, id, el.type === "lottie" && el.length === undefined ? { start, length: clipTiming(el, spec.meta.durationMs).length } : { start });
 }
 
 /**
@@ -68,13 +76,15 @@ export function moveClip(spec: MographSpec, id: string, toMs: number): MographSp
 export function trimClip(spec: MographSpec, id: string, edge: "start" | "end", toMs: number, fileMs?: number): MographSpec {
   const el = find(spec, id);
   if (!el) return spec;
-  const { start, length, trim, speed } = clipTiming(el);
+  const { start, length, trim, speed } = clipTiming(el, spec.meta.durationMs);
   const end = start + length;
   const f = frameMs(spec);
   if (edge === "start") {
-    const at = clamp(snapToFrame(spec, toMs), Math.max(0, start - trim / speed), end - f);
+    // A Lottie animation always plays from its first frame: its left edge only moves when it begins.
+    const earliest = el.type === "lottie" ? 0 : Math.max(0, start - trim / speed);
+    const at = clamp(snapToFrame(spec, toMs), earliest, end - f);
     if (Math.abs(at - start) < 0.001) return spec;
-    return patch(spec, id, { start: round(at), trim: round(Math.max(0, trim + (at - start) * speed)), length: round(end - at) });
+    return patch(spec, id, { start: round(at), ...(el.type === "lottie" ? {} : { trim: round(Math.max(0, trim + (at - start) * speed)) }), length: round(end - at) });
   }
   const last = fileMs === undefined ? LIMITS.maxDurationMs : start + (fileMs - trim) / speed;
   const at = clamp(snapToFrame(spec, toMs), start + f, Math.max(start + f, last));
@@ -87,6 +97,8 @@ export function setClipSpeed(spec: MographSpec, id: string, speed: number): Mogr
   if (!el) return spec;
   const now = clipTiming(el);
   if (now.speed === speed) return spec;
+  // A Lottie animation is shown for as long as its bar says, however fast it runs (it holds its last frame, or loops).
+  if (el.type === "lottie") return patch(spec, id, { speed });
   const length = clamp((now.length * now.speed) / speed, frameMs(spec), LIMITS.maxDurationMs);
   return patch(spec, id, { speed, length: round(length) });
 }

@@ -1,5 +1,91 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Mograph: animation libraries - GSAP, Lottie, tsParticles, 3D post-processing (2026-12-04)
+
+Asked for: the "Mograph Assistant - animation libraries" spec (11 items). Four
+renderer libraries, bundled from npm, driven by the video's time and never by a
+clock. No new provider, no change to existing spec fields.
+
+Where the spec and the repo differ, and what was decided:
+
+- The Mograph skill is already a folder skill, so the tool rules go in
+  `references/animation-tools.md` and SKILL.md gets a short decision section.
+- `tsparticles` 3.x is pinned as asked (3.9.1; npm's latest is 4.6). Its slim
+  bundle is the package `@tsparticles/slim`; snow also needs `updater-wobble`.
+- Lottie animations and particle layers are element types (`lottie`,
+  `particles`), as Items 2 and 3 describe them, not separate lists: they need a
+  place in the draw order, a row on the timeline, and tracks to move and fade.
+  `gsap` and `post` are top-level blocks. All four are optional.
+- A Lottie source is a bundled id or a project file. A web address is not
+  loaded at render time (offline rule; the app cannot check a licence).
+- Inside the `gsap` block, times are seconds and eases are GSAP's names, as in
+  GSAP's own documentation. Everywhere else stays in milliseconds.
+- GSAP animates copies of the timeline's values, never the shared state (it
+  tags every object it touches), so the editor, the check and the recorder
+  still read one state.
+- The two Metro 2033 scripts are not on this machine; stand-in scenes that show
+  what the spec lists for each are built into the end-to-end check.
+
+- [x] Spec: `lottie` and `particles` elements, `gsap` and `post` blocks, validation, old specs unchanged.
+- [x] GSAP 3.15: one paused timeline per video; SplitText, DrawSVG, MotionPath, MorphSVG, Flip.
+- [x] Lottie (light build, no expressions): bundled starters and project `.json` files, seeked by frame.
+- [x] tsParticles: dust, embers, snow, ash; fixed steps from a seed, so a frame repeats.
+- [x] three.js post-processing: bloom, film grain, vignette, grade; draft quality without bloom.
+- [x] Bundled starter animations and presets as files with a manifest (source, licence); GSAP licence notice.
+- [x] Export reports its render time.
+- [x] Editor: rows, bars and inspectors for the new objects; draft preview.
+- [x] Skill: "which animation tool" section, GSAP mistakes, reference file.
+- [x] Tests, offline end-to-end checks at two display scales, frame-for-frame repeat, independent review.
+
+## Review (2026-12-04)
+
+- `mograph-verify.mjs` (now 133 checks, 45 of them for this work, the whole run offline):
+  133/133 at `--scale 1` (`tasks/screenshots/2026-12-04T17-33-38-516Z-mograph/`) and at
+  `--scale 1.5` (`...18-01-58-833Z-mograph/`; there the 2D export pair passed on the
+  "as near as that" rule below, 75 dB, not as identical frames).
+  `ui-verify` on all three tabs, no errors (`...18-01-29-501Z/`).
+- App: 3,046 tests passed, 15 skipped; core 264 passed; typecheck clean; `check:fast`
+  0 errors. (`test/skills.test.ts` only loads in the main checkout.)
+- Repeating frames (Item 9). Everything the app draws comes from the timeline's time:
+  stills of the same instant taken in shuffled order are byte for byte the same (2D and
+  3D), and the 3D scene exported twice gave the same 300 frames in every run. The 2D
+  scene exported twice is not always the same frame for frame. At display scale 1 it
+  was in two of three full runs and in six exports on their own; at scale 1.5 about
+  one export in five differs from the others, in one to three frames at the same
+  instant (frame 145, where the smallest sparkle star starts to shrink): the edge
+  pixels of that one small turned shape, a few percent off, which the codec then
+  carries to its next keyframe (least alike pair of frames: 74 to 75 dB; nothing an
+  eye can tell). The page's state at those frames is character for character the
+  same whatever was shown before (checked in the recorder window), so the difference
+  is in how Chromium draws the edge, and switching GPU rasterization off does not
+  remove it. Cause inside Chromium not found. Not fixed. The check asks for the same
+  frames or at least 60 dB, and says which it was.
+- Not run with a real model or the two Metro 2033 scripts (they are not on this
+  machine; no model key was used). Item 6 was shown with a fresh agent that had only
+  the skill files (`tasks/screenshots/2026-12-04-skill-only-agent/`: its two specs load
+  and render); Item 10 with stand-in scenes and a stand-in model, through the real
+  assistant loop, render check and fix pass.
+- An independent review found twelve defects and six risks. Fixed, each with a test:
+  a frame depended on where the playhead was when the spec loaded (line breaks were
+  measured then); a staggered tween that repeats was planned shorter than GSAP plays
+  it; Flip ignored stagger and repeat in the plan; a `from` held all of its values or
+  none; two rides of one element fought; MorphSVG switched off a `draw` track; a build
+  that failed left the page changed; a Lottie file could make the player fetch a web
+  address; deleting an object was refused when the gsap block named it; a particle
+  layer's size could be animated; a broken Lottie file never finished loading. Also
+  found while verifying: the render check called a floor that runs past the camera
+  "never visible"; a still far into a long video with particles timed out (now sliced,
+  with a longer allowance: 590 s into a 10-minute video takes about 19 s); tsParticles
+  keeps a resize watcher even with resizing switched off (taken away).
+- Limits: the gsap block and `post` are written by the assistant, not edited by hand
+  (the editor shows them, read-only); the video cannot be made shorter than its gsap
+  sequence by hand; a Flip part and a rider cannot have other motion on the same
+  values; how many lines a wrapped text has is known only on the stage; a Lottie
+  source is a bundled id or a project file, never a web address; `tsparticles` stays
+  on 3.x as asked (4.x exists). Skill gaps left: no texture materials for a "grunge"
+  look, and SKILL.md's own tables do not list the new element types (it is at its
+  20,000-character cap; they are in `references/animation-tools.md`).
+
 # Mograph: the assistant makes images with the active art generator (2026-12-04)
 
 Asked for: the Mograph Assistant may generate images, with whichever generator is

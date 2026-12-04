@@ -13,7 +13,9 @@ import * as path from "node:path";
 import type { AgentTool, ApprovalDecision, ApprovalRequest } from "@core";
 import { staysOnApprovedSite } from "../../shared/mograph/capture-rules.js";
 import { assetPortrait } from "../../shared/mograph/elements.js";
+import { inspectLottie, MAX_LOTTIE_BYTES } from "../../shared/mograph/lottie-file.js";
 import { usesAsset } from "../../shared/mograph/ops.js";
+import type { RenderQuality } from "../../shared/mograph/post.js";
 import { validateSpec, type MographSpec } from "../../shared/mograph/spec.js";
 import type { MographAsset, MographEvent, MographExport, MographMeta, MographProjectView, MographSaveResult, TtsStatus, VoiceoverOutcome } from "../../shared/mograph/types.js";
 import { imagePixelSize } from "../providers/image-size.js";
@@ -106,9 +108,35 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
     return bin;
   }
 
-  /** A picture of an asset that is drawn rather than decoded (an SVG, a 3D model), from the recorder's own stage. */
-  function portraitOf(id: string, asset: MographAsset): Promise<Buffer> {
-    return stage.withStage((s) => captureFrame(s, assetPortrait(asset), store.assetBaseFor(id), 0));
+  /** A picture of an asset that is drawn rather than decoded (an SVG, a 3D model, a Lottie animation), from the recorder's own stage. */
+  function portraitOf(id: string, asset: MographAsset, atMs = 0): Promise<Buffer> {
+    return stage.withStage((s) => captureFrame(s, assetPortrait(asset), store.assetBaseFor(id), atMs));
+  }
+
+  /** The moment of a Lottie animation that shows what it is: most begin on an empty frame. */
+  const lottieLook = (asset: MographAsset): number => Math.round((asset.durationMs ?? 0) * 0.6);
+
+  /** A Lottie animation file (JSON). Checked before it is kept: only what the player can show, and nothing it would fetch. */
+  async function addLottie(id: string, file: string): Promise<void> {
+    if (fs.statSync(file).size > MAX_LOTTIE_BYTES) throw new Error(`${path.basename(file)} is larger than ${MAX_LOTTIE_BYTES / (1024 * 1024)} MB.`);
+    const bytes = await fs.promises.readFile(file);
+    let data: unknown;
+    try {
+      data = JSON.parse(bytes.toString("utf8"));
+    } catch {
+      throw new Error(`${path.basename(file)} is not a Lottie animation (it is not valid JSON).`);
+    }
+    const info = inspectLottie(data);
+    if (!info.ok) throw new Error(`${path.basename(file)}: ${info.error}`);
+    const rel = await store.addImported(id, path.basename(file), ".lottie.json", { bytes }, { width: info.width, height: info.height, durationMs: info.durationMs });
+    try {
+      const asset = assetsOf(id).find((a) => a.rel === rel)!;
+      store.writeThumb(id, rel, await portraitOf(id, asset, lottieLook(asset)));
+    } catch (e) {
+      // An animation that cannot be drawn is of no use in the project.
+      store.deleteAsset(id, rel);
+      throw e;
+    }
   }
 
   async function addModel(id: string, file: string): Promise<void> {
@@ -135,6 +163,11 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
         if (isModelFile(file)) {
           emit(id, { type: "importing", name: path.basename(file) });
           await addModel(id, file);
+          continue;
+        }
+        if (/\.json$/i.test(file)) {
+          emit(id, { type: "importing", name: path.basename(file) });
+          await addLottie(id, file);
           continue;
         }
         if (!isVideoFile(file)) {
@@ -293,8 +326,8 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
       const asset = assetsOf(projectId).find((a) => a.rel === rel);
       if (!abs || !asset) return null;
       // (Electron's own decoder reads PNG and JPEG only.)
-      if (asset.kind === "model" || /\.(svg|webp)$/i.test(rel)) {
-        const png = await portraitOf(projectId, asset);
+      if (asset.kind === "model" || asset.kind === "lottie" || /\.(svg|webp)$/i.test(rel)) {
+        const png = await portraitOf(projectId, asset, asset.kind === "lottie" ? (atMs > 0 ? atMs : lottieLook(asset)) : 0);
         const drawn = nativeImage.createFromBuffer(png).getSize();
         return { dataUrl: `data:image/png;base64,${png.toString("base64")}`, scale: asset.width ? drawn.width / asset.width : 1 };
       }
@@ -393,13 +426,14 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
     const win = deps.mainWindow();
     const images = ["png", "jpg", "jpeg", "webp", "gif", "svg"];
     const opts: Electron.OpenDialogOptions = {
-      title: "Add images, videos or 3D models",
+      title: "Add images, videos, 3D models or Lottie animations",
       properties: ["openFile", "multiSelections"],
       filters: [
-        { name: "Images, videos and 3D models", extensions: [...images, ...VIDEO_EXTENSIONS, ...MODEL_EXTENSIONS] },
+        { name: "Images, videos, 3D models and Lottie animations", extensions: [...images, ...VIDEO_EXTENSIONS, ...MODEL_EXTENSIONS, "json"] },
         { name: "Images", extensions: images },
         { name: "Videos", extensions: VIDEO_EXTENSIONS },
         { name: "3D models", extensions: MODEL_EXTENSIONS },
+        { name: "Lottie animations", extensions: ["json"] },
       ],
     };
     const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
@@ -431,7 +465,7 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
     return assets;
   });
 
-  handle("mograph:export", async (_e, id: string): Promise<MographExport> => {
+  handle("mograph:export", async (_e, id: string, quality?: RenderQuality): Promise<MographExport> => {
     if (exporting.has(id)) throw new Error("This video is already being exported.");
     if (sessions.isBusy(id)) throw new Error("The assistant is changing this video. Export when it has finished.");
     const p = store.loadProject(id);
@@ -453,9 +487,20 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
           runFfmpeg: deps.runFfmpeg,
           isCancelled: () => job.cancelled,
           onProgress: (phase, done, total) => emit(id, { type: "export", phase, done, total }),
+          quality: quality === "draft" ? "draft" : "final",
         })
       );
-      const exp: MographExport = { file, at: new Date().toISOString(), bytes: fs.statSync(outAbs).size, durationMs: Math.round((result.frames / spec.meta.fps) * 1000), hasAudio: result.hasAudio };
+      const exp: MographExport = {
+        file,
+        at: new Date().toISOString(),
+        bytes: fs.statSync(outAbs).size,
+        durationMs: Math.round((result.frames / spec.meta.fps) * 1000),
+        hasAudio: result.hasAudio,
+        renderMs: Math.round(result.renderMs),
+        framesMs: Math.round(result.framesMs),
+        ...(quality === "draft" ? { quality: "draft" as const } : {}),
+      };
+      deps.log?.(`[mograph] export of ${result.frames} frames took ${(exp.renderMs! / 1000).toFixed(1)} s (${(exp.framesMs! / 1000).toFixed(1)} s drawing frames${quality === "draft" ? ", draft quality" : ""})`);
       const fresh = store.loadProject(id);
       store.addExport(fresh, exp);
       store.saveProject(fresh);

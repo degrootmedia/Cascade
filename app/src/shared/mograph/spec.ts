@@ -1,8 +1,8 @@
 /**
  * The Mograph timeline spec: the one JSON document the agent writes, the
  * editor edits and the renderer plays. Plain data only: no functions, no
- * script. Everything that moves is a track of keyframes; everything else is
- * static description.
+ * script. What moves is a track of keyframes or a tween of the optional `gsap`
+ * block (gsap-block.ts); everything else is static description.
  *
  * Versioned: `version` is bumped only for a change an older reader would
  * misread, and `loadSpec` migrates older documents forward (MIGRATIONS).
@@ -12,7 +12,11 @@
  * renderer, the stage page and tests all share it.
  */
 
+import { describeGsap, validateGsap, type GsapBlock } from "./gsap-block.js";
 import { ICON_NAMES } from "./icons.js";
+import { LOTTIE_PREFIX, LOTTIE_STARTERS, PARTICLE_PRESETS } from "./library.js";
+import { PARTICLE_DIRECTIONS, PARTICLE_LIMITS } from "./particles.js";
+import { postErrors, type PostBlock } from "./post.js";
 import { MAX_SIDE, MIN_SIDE, outputSize, resolutionError } from "./output.js";
 
 export const MOGRAPH_SPEC_VERSION = 1;
@@ -21,7 +25,7 @@ export type MographKind = "2d" | "3d" | "explainer";
 export type ApproachId = "recreate-html" | "screenshots" | "capture" | "three" | "explainer";
 export const APPROACH_IDS: ApproachId[] = ["recreate-html", "screenshots", "capture", "three", "explainer"];
 
-export type ElementType = "text" | "shape" | "image" | "video" | "html" | "group" | "cursor" | "highlight" | "icon" | "mesh" | "model" | "light" | "camera";
+export type ElementType = "text" | "shape" | "image" | "video" | "lottie" | "particles" | "html" | "group" | "cursor" | "highlight" | "icon" | "mesh" | "model" | "light" | "camera";
 
 export type EaseSpec =
   | string
@@ -78,14 +82,23 @@ export interface MographElement {
   // shape
   shape?: "rect" | "ellipse" | "path";
   d?: string;
-  // image, video, model
+  // image, video, model, lottie ("lottie:<starter>" or a project file)
   src?: string;
-  // video (all in ms; see clip.ts): shown from `start` for `length`, beginning `trim` into the file
+  // video and lottie (all in ms; see clip.ts): shown from `start` for `length`; a video begins `trim` into its file
   start?: number;
   length?: number;
   trim?: number;
-  /** How fast the clip, or a model's own animation, runs (1 = as recorded). */
+  /** How fast the clip, a Lottie animation, a model's own animation or a particle layer runs (1 = as made). */
   speed?: number;
+  // lottie: start again when it ends; one color for every fill and stroke
+  loop?: boolean;
+  tint?: string;
+  // particles: which preset, how many (1 = the preset's own count), their colors, where they head, and the seed of their random numbers
+  preset?: string;
+  density?: number;
+  colors?: string[];
+  direction?: string;
+  seed?: number;
   /** Loudness of the clip's own sound, 0 to 1. Absent: silent. */
   volume?: number;
   // html
@@ -101,6 +114,7 @@ export interface MographElement {
   icon?: string;
   // mesh
   geometry?: "box" | "sphere" | "plane" | "cylinder" | "cone" | "torus";
+  /** mesh: what the shape needs (1 to 3 numbers). particles: smallest and largest particle, in pixels. */
   size?: number[];
   // model: which of the file's own animations plays (absent: the first; "none": it stands still)
   animation?: string;
@@ -131,6 +145,10 @@ export interface MographSpec {
   narration?: Array<{ t: number; text: string }>;
   /** Set by the app when a voiceover has been generated; the agent never writes it. */
   voiceover?: { file: string; text: string; voiceId: string; durationMs: number };
+  /** Sequenced motion on one GSAP timeline (gsap-block.ts). Absent: tracks only. */
+  gsap?: GsapBlock;
+  /** What is done to the picture of the 3D scene after it is drawn (post.ts). Absent: nothing. */
+  post?: PostBlock;
 }
 
 // ---- property catalog ------------------------------------------------------
@@ -147,12 +165,14 @@ export const ELEMENT_PROPS: Record<ElementType, Record<string, PropKind>> = {
   shape: { ...BOX, width: N, height: N, radius: N, fill: C, stroke: C, strokeWidth: N, draw: N },
   image: { ...BOX, width: N, height: N, radius: N },
   video: { ...BOX, width: N, height: N, radius: N },
+  lottie: { ...BOX, width: N, height: N },
+  particles: { x: N, y: N, width: N, height: N, opacity: N },
   html: { ...BOX, width: N, height: N },
   group: { ...BOX, width: N, height: N },
   cursor: { x: N, y: N, scale: N, rotate: N, opacity: N, press: N },
   highlight: { x: N, y: N, width: N, height: N, scale: N, rotate: N, opacity: N, radius: N, stroke: C, strokeWidth: N, fill: C, dim: N },
   icon: { ...BOX, width: N, height: N, color: C, strokeWidth: N, draw: N },
-  mesh: { x: N, y: N, z: N, rotX: N, rotY: N, rotZ: N, scale: N, scaleX: N, scaleY: N, scaleZ: N, color: C, opacity: N, metalness: N, roughness: N },
+  mesh: { x: N, y: N, z: N, rotX: N, rotY: N, rotZ: N, scale: N, scaleX: N, scaleY: N, scaleZ: N, color: C, opacity: N, metalness: N, roughness: N, glow: N },
   model: { x: N, y: N, z: N, rotX: N, rotY: N, rotZ: N, scale: N, scaleX: N, scaleY: N, scaleZ: N, opacity: N },
   light: { x: N, y: N, z: N, intensity: N, color: C },
   camera: { x: N, y: N, z: N, targetX: N, targetY: N, targetZ: N, fov: N },
@@ -162,6 +182,9 @@ export const ELEMENT_PROPS: Record<ElementType, Record<string, PropKind>> = {
 export const PART_PROPS: Record<string, PropKind> = { x: N, y: N, scale: N, scaleX: N, scaleY: N, rotate: N, opacity: N, width: N, height: N, color: C, fill: C };
 
 /** Properties a staggered track may animate on each unit of a split text. */
+/** Properties that are set once, in `props`, and cannot be animated: a particle layer's box is what its particles are made for. */
+export const FIXED_PROPS: Partial<Record<ElementType, string[]>> = { particles: ["width", "height"] };
+
 export const UNIT_PROPS: Record<string, PropKind> = { x: N, y: N, scale: N, rotate: N, opacity: N, blur: N, color: C };
 
 /** The value a property has when neither `props` nor a track sets it. */
@@ -193,19 +216,21 @@ export const LIMITS = {
 
 // ---- validation ------------------------------------------------------------
 
-const ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+export const ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const COLOR_RE = /^(#[0-9a-fA-F]{3,8}|rgba?\([\d\s.,%/]+\)|hsla?\([\d\s.,%/deg]+\)|transparent)$/;
 const FONT_RE = /^[A-Za-z0-9 ,'"_-]{1,200}$/;
-const PATH_RE = /^[MmLlHhVvCcSsQqTtAaZz0-9\s,.eE+-]+$/;
+export const PATH_RE = /^[MmLlHhVvCcSsQqTtAaZz0-9\s,.eE+-]+$/;
 const ASSET_RE = /^assets\/[A-Za-z0-9 _.()-]+\.(png|jpe?g|webp|gif|svg)$/i;
 const VIDEO_RE = /^assets\/[A-Za-z0-9 _.()-]+\.mp4$/i;
 const MODEL_RE = /^assets\/[A-Za-z0-9 _.()-]+\.glb$/i;
+/** A Lottie animation of the project. The double extension keeps it apart from the notes the app stores beside other files (`clip.mp4.json`). */
+export const LOTTIE_FILE_RE = /^assets\/[A-Za-z0-9 _.()-]+\.lottie\.json$/i;
 const DATA_IMAGE_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 /** A catalog entry by name. Names every object has ("constructor", "toString") are not entries. */
-const own = <T>(table: Record<string, T>, key: unknown): T | undefined => (typeof key === "string" && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined);
+export const own = <T>(table: Record<string, T>, key: unknown): T | undefined => (typeof key === "string" && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined);
 
 /** What makes markup or a stylesheet unsafe or untimed. Returns the reason, or null. */
 export function unsafeMarkupReason(html: string): string | null {
@@ -254,7 +279,7 @@ function easeError(e: unknown): string | null {
 /** Whether a text is a color the spec accepts (what the editor checks before applying a typed color). */
 export const isColor = (v: unknown): boolean => typeof v === "string" && COLOR_RE.test(v.trim());
 
-function valueError(kind: PropKind, v: unknown): string | null {
+export function valueError(kind: PropKind, v: unknown): string | null {
   if (kind === "number") return isNum(v) ? null : `must be a number, got ${JSON.stringify(v)}`;
   return typeof v === "string" && COLOR_RE.test(v.trim()) ? null : `must be a color like "#1a2b3c" or "rgba(0,0,0,0.5)", got ${JSON.stringify(v)}`;
 }
@@ -367,6 +392,35 @@ export function validateSpec(raw: unknown): ValidationResult {
           range("volume", 0, 1, "must be from 0 (silent) to 1");
           break;
         }
+        case "lottie": {
+          const starter = typeof el.src === "string" && el.src.startsWith(LOTTIE_PREFIX) ? el.src.slice(LOTTIE_PREFIX.length) : null;
+          if (starter !== null ? !LOTTIE_STARTERS.includes(starter) : typeof el.src !== "string" || !LOTTIE_FILE_RE.test(el.src)) {
+            err(`${at}.src must be a built-in animation (${LOTTIE_STARTERS.map((n) => `"${LOTTIE_PREFIX}${n}"`).join(", ")}) or a Lottie file in this project, like "assets/confetti.lottie.json" (see the asset list); web URLs are not allowed.`);
+          }
+          range("start", 0, Math.max(0, durationMs - 1), "must be when the animation begins, in ms, inside the video");
+          range("length", 1, LIMITS.maxDurationMs, "must be how long the animation is shown, in ms");
+          range("trim", 0, LIMITS.maxTrimMs, "must be how far into the animation it begins, in ms");
+          range("speed", LIMITS.minSpeed, LIMITS.maxSpeed, `must be from ${LIMITS.minSpeed} to ${LIMITS.maxSpeed}`);
+          if (el.loop !== undefined && typeof el.loop !== "boolean") err(`${at}.loop must be true (start again when it ends) or false.`);
+          if (el.tint !== undefined && valueError("color", el.tint)) err(`${at}.tint ${valueError("color", el.tint)}.`);
+          break;
+        }
+        case "particles": {
+          if (typeof el.preset !== "string" || !PARTICLE_PRESETS.includes(el.preset)) err(`${at}.preset must be one of: ${PARTICLE_PRESETS.join(", ")}.`);
+          range("density", PARTICLE_LIMITS.minDensity, PARTICLE_LIMITS.maxDensity, `must be from ${PARTICLE_LIMITS.minDensity} to ${PARTICLE_LIMITS.maxDensity} (1 is the preset's own amount)`);
+          range("speed", LIMITS.minSpeed, LIMITS.maxSpeed, `must be from ${LIMITS.minSpeed} to ${LIMITS.maxSpeed} (1 is the preset's own speed)`);
+          range("seed", 0, PARTICLE_LIMITS.maxSeed, "must be a whole number, 0 or more");
+          if (isNum(el.seed) && !Number.isInteger(el.seed)) err(`${at}.seed must be a whole number, 0 or more.`);
+          if (el.direction !== undefined && !own(PARTICLE_DIRECTIONS, el.direction)) err(`${at}.direction must be one of: ${Object.keys(PARTICLE_DIRECTIONS).join(", ")}.`);
+          if (el.colors !== undefined && !(Array.isArray(el.colors) && el.colors.length >= 1 && el.colors.length <= PARTICLE_LIMITS.maxColors && el.colors.every((c) => !valueError("color", c) && c !== "transparent"))) {
+            err(`${at}.colors must be 1 to ${PARTICLE_LIMITS.maxColors} colors, for example ["#ff7a18", "#ffd27a"].`);
+          }
+          if (el.size !== undefined && !(Array.isArray(el.size) && el.size.length === 2 && el.size.every((n) => isNum(n) && n >= PARTICLE_LIMITS.minSize && n <= PARTICLE_LIMITS.maxSize) && el.size[0] <= el.size[1])) {
+            err(`${at}.size must be the smallest and the largest particle in pixels, for example [1, 3] (${PARTICLE_LIMITS.minSize} to ${PARTICLE_LIMITS.maxSize}).`);
+          }
+          if (el.parent !== undefined) err(`${at}.parent: a particle layer is not put inside a group; give it x, y, width and height for a region.`);
+          break;
+        }
         case "model":
           if (typeof el.src !== "string" || !MODEL_RE.test(el.src)) err(`${at}.src must be a 3D model in this project, like "assets/robot.glb" (see the asset list).`);
           if (el.animation !== undefined && (typeof el.animation !== "string" || !el.animation || el.animation.length > 200)) err(`${at}.animation must be the name of one of the model's animations, or "none".`);
@@ -446,6 +500,7 @@ export function validateSpec(raw: unknown): ValidationResult {
       const property = tr.property as string;
       const propKind = own(catalog, property);
       if (!propKind) return err(`${at}.property "${String(property)}" cannot be animated on ${tr.part !== undefined ? "an html part" : staggered ? "split text units" : `a ${el.type} element`} (${Object.keys(catalog).join(", ")}).`);
+      if (tr.part === undefined && !staggered && FIXED_PROPS[el.type]?.includes(property)) return err(`${at}.property "${property}" of a ${el.type} element is set once, in its props, and cannot be animated.`);
       const key = `${el.id}\u0000${tr.part ?? ""}\u0000${property}\u0000${staggered ? "s" : ""}`;
       if (seen.has(key)) return err(`${at} is a second track for ${el.id}.${property}; put all its keyframes in one track.`);
       seen.add(key);
@@ -481,6 +536,11 @@ export function validateSpec(raw: unknown): ValidationResult {
         if (!isObj(n) || !isNum(n.t) || n.t < 0 || typeof n.text !== "string" || !n.text.trim()) err(`narration[${i}] must be { t: ms, text: "..." }.`);
         else if (durationMs && n.t > durationMs) err(`narration[${i}].t (${n.t}) is past the end of the video.`);
       });
+  }
+  if (raw.gsap !== undefined) validateGsap(raw.gsap, { byId, tracks: raw.tracks, durationMs }, err);
+  if (raw.post !== undefined) {
+    postErrors(raw.post).forEach(err);
+    if (![...byId.values()].some((e) => e.type === "mesh" || e.type === "model")) err("post changes the picture of the 3D scene, and this spec has no mesh or model element. Remove post, or build the scene in 3D.");
   }
   if (raw.voiceover !== undefined) {
     const v = raw.voiceover;
@@ -566,5 +626,7 @@ export function describeSpec(spec: MographSpec): string {
   const lines = [`"${m.title}" ${m.width}x${m.height}${recorded} @ ${m.fps} fps, ${m.durationMs} ms, ${spec.kind}, approach ${spec.approach.id}`];
   lines.push(`${spec.elements.length} elements: ${spec.elements.map((e) => `${e.id}(${e.type}${e.folder ? `, in "${e.folder}"` : ""}${e.hidden ? ", turned off" : ""})`).join(", ")}`);
   lines.push(`${spec.tracks.length} tracks, ${spec.tracks.reduce((n, t) => n + t.keyframes.length, 0)} keyframes`);
+  if (spec.gsap) lines.push(describeGsap(spec.gsap, spec.elements));
+  if (spec.post) lines.push(`post-processing on the 3D scene: ${["bloom", "grain", "vignette", "grade"].filter((k) => k !== "bloom" || spec.post?.bloom !== false).join(", ")}`);
   return lines.join("\n");
 }

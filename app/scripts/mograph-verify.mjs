@@ -37,6 +37,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { answerKites, startArt, verifyImages } from "./mograph-verify-images.mjs";
+import { answerMetro, verifyLibs } from "./mograph-verify-libs.mjs";
 import { verifyObjects } from "./mograph-verify-objects.mjs";
 
 const require = createRequire(import.meta.url);
@@ -79,6 +80,8 @@ const TTS_KEY = `sk_${randomBytes(24).toString("hex")}`;
 
 const checks = [];
 const problems = [];
+/** Log lines a check provoked on purpose (a refusal the app writes down): patterns, added by the check itself. */
+const expectedLog = [];
 const shots = [];
 const processOutput = [];
 function check(id, name, ok, detail = "") {
@@ -183,6 +186,7 @@ function respond(body) {
     return { blocks: [{ type: "text", text: "Chat is still here, answering as before." }], usage: usage(900, 12) };
   }
   if (/kites/.test(turn.text)) return answerKites(turn, use, usage);
+  if (/Metro 2033/.test(turn.text)) return answerMetro(turn, use, usage);
   if (/Northwind/.test(turn.text)) {
     seen.title.push({ body, turn });
     if (turn.results.length === 0) return { blocks: [{ type: "text", text: "I'll build this as a title card." }, use("mograph_set_spec", { spec: titleSpec })], usage: usage(5200, 640) };
@@ -260,7 +264,10 @@ fs.writeFileSync(path.join(userData, "settings.json"), JSON.stringify(art.settin
 async function launch() {
   const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port), CASCADE_ANTHROPIC_BASE_URL: stub.url, CASCADE_ELEVENLABS_BASE_URL: voiceUrl };
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(electronPath, [...(displayScale ? [`--force-device-scale-factor=${displayScale}`] : []), launchDir], { cwd: art.cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+  // No page of the app can look up a name on the internet (this machine's own stand-in servers are reached by number):
+  // whatever the renderer shows, it shows from the app's own files.
+  const offline = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost";
+  const child = spawn(electronPath, [offline, ...(displayScale ? [`--force-device-scale-factor=${displayScale}`] : []), launchDir], { cwd: art.cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", (d) => processOutput.push(d));
   child.stderr.on("data", (d) => processOutput.push(d));
   let browser;
@@ -999,6 +1006,9 @@ try {
 
   /* ---------- 5k. images from the art generator ---------- */
   await verifyImages({ page, check, shot, sleep, project, art, sendPrompt, stageFrame, scrubTo });
+
+  /* ---------- 5l. animation libraries: GSAP, Lottie, particles, post-processing ---------- */
+  await verifyLibs({ page, check, shot, sleep, project, stageFrame, sendPrompt, stillAt, dropFiles, scrubTo, outDir, scratch, ffmpegBin, userData, problems, expectedLog });
   await page.locator(".mg-project", { hasText: "Built in 3D" }).click();
   await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent === "Built in 3D", null, { timeout: 10_000 });
 
@@ -1076,7 +1086,7 @@ for (const f of ["main.log", "crash.log"]) {
   const p = path.join(userData, f);
   if (!fs.existsSync(p)) continue;
   for (const line of fs.readFileSync(p, "utf8").split("\n")) {
-    if (/\[renderer:error\]|uncaughtException|unhandledRejection|ERROR /.test(line)) problems.push(`${f}: ${line}`);
+    if (/\[renderer:error\]|uncaughtException|unhandledRejection|ERROR /.test(line) && !expectedLog.some((re) => re.test(line))) problems.push(`${f}: ${line}`);
   }
 }
 try { fs.copyFileSync(path.join(userData, "main.log"), path.join(outDir, "main.log")); } catch { /* none */ }

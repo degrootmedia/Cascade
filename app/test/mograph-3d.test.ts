@@ -261,6 +261,30 @@ describe("the render check sees meshes", () => {
     expect(analyzeLayout(spec, samplesOf(spec)).issues).toEqual(['"ring" is never visible: it has no size at every checked instant.']);
   });
 
+  it("measures a floor and walls that run past the camera (a tunnel) by the part in front of it", () => {
+    const spec = example();
+    spec.elements = [
+      { id: "cam", type: "camera", props: { x: 0, y: 0, z: 6, targetX: 0, targetY: 0, targetZ: -20, fov: 50 } },
+      // Both run from 14 units behind the camera to 34 in front of it.
+      { id: "floor", type: "mesh", geometry: "plane", size: [3, 48], props: { y: -1.5, z: -4, rotX: -90, color: "#333333" } },
+      { id: "left", type: "mesh", geometry: "box", size: [0.2, 3, 48], props: { x: -1.6, z: -4, color: "#333333" } },
+      { id: "bulb", type: "mesh", geometry: "sphere", size: [0.2], props: { y: 0.8, z: 0, color: "#ffffff" } },
+    ];
+    spec.tracks = [{ target: "cam", property: "z", keyframes: [{ t: 0, value: 6 }, { t: 5000, value: 4 }] }];
+    const { tl, built } = at(spec, 2500);
+    const boxes = Object.fromEntries(built.measure(tl.state).map((m) => [m.id, m]));
+    // The floor fills the frame from its far end, near the middle, down past the bottom edge.
+    expect(boxes.floor.y).toBeGreaterThan(360);
+    expect(boxes.floor.y).toBeLessThan(450);
+    expect(boxes.floor.y + boxes.floor.h).toBeGreaterThan(720);
+    expect(boxes.floor.w).toBeGreaterThan(1280);
+    // The wall reaches from the far end out past the left edge.
+    expect(boxes.left.x).toBeLessThan(0);
+    expect(boxes.left.x + boxes.left.w).toBeGreaterThan(500);
+    expect(boxes.left.h).toBeGreaterThan(720);
+    expect(analyzeLayout(spec, samplesOf(spec)).issues).toEqual([]);
+  });
+
   it("retiming a 3D keyframe in the editor changes the pose, exactly as in 2D", () => {
     const spec = example();
     const ti = spec.tracks.findIndex((t) => t.target === "cube" && t.property === "scale");

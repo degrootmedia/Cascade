@@ -12,6 +12,7 @@
  */
 import type { AgentTool, ToolRunResult } from "@core";
 import { formatReport, type RenderReport } from "../../shared/mograph/check.js";
+import { keepResolution } from "../../shared/mograph/output.js";
 import { applyPatch } from "../../shared/mograph/patch.js";
 import { describeSpec, validateSpec, type MographSpec } from "../../shared/mograph/spec.js";
 import { EXPLAINER_TEMPLATES, buildExplainer } from "../../shared/mograph/templates.js";
@@ -144,7 +145,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
         ["spec"]
       ),
       requiresApproval: false,
-      run: (args) => write(args.spec),
+      run: (args) => write(keepResolution(host.getSpec(), asObject(args.spec))),
     },
     mograph_patch_spec: {
       definition: def(
@@ -204,9 +205,9 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
       ),
       requiresApproval: false,
       run: async (args) => {
-        const built = buildExplainer({ ...args, scenes: asObject(args.scenes) });
+        const built = buildExplainer({ fps: host.getSpec().meta.fps, ...args, scenes: asObject(args.scenes) });
         if (!built.ok) return refuse(`Not built: fix these and call the tool again (nothing was saved, no fix pass used).\n${built.errors.map((m, i) => `${i + 1}. ${m}`).join("\n")}`);
-        return write(built.spec);
+        return write(keepResolution(host.getSpec(), built.spec));
       },
     },
     mograph_render_check: {

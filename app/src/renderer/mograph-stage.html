@@ -12,8 +12,12 @@
       body {
         margin: 0;
         padding: 0;
-        overflow: hidden;
         background: transparent;
+      }
+      /* Only the viewport clips. The body is as tall as the layout, and a video
+        recorded at a higher resolution is drawn larger than that. */
+      html {
+        overflow: hidden;
       }
       #stage {
         position: relative;

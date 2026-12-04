@@ -11,6 +11,7 @@ import "./mograph.css";
 import { askName } from "../components/NamePromptDialog.js";
 import { confirmDestructive } from "../components/ConfirmDialog.js";
 import { removeKeyframe, setDuration } from "../../../shared/mograph/ops.js";
+import { FRAME_RATES, outputSize, resolutionChoices, setFps, setResolution } from "../../../shared/mograph/output.js";
 import { advance, formatTime, type LoopRegion } from "../../../shared/mograph/playback.js";
 import { createClock } from "./clock.js";
 import type { MographSpec } from "../../../shared/mograph/spec.js";
@@ -260,7 +261,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
         <header className="mg-head">
           <h2 title={spec.approach.reason}>{ctl.meta.title}</h2>
           <span className="mg-dim">
-            {spec.meta.width} × {spec.meta.height} · {spec.meta.fps} fps · approach: {spec.approach.id}
+            {outputSize(spec).width} × {outputSize(spec).height} · {spec.meta.fps} fps · approach: {spec.approach.id}
           </span>
         </header>
         <div className={"mg-stages" + (compare ? " compare" : "")}>
@@ -339,6 +340,48 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
                 seal();
               }}
             />
+          </label>
+          <label className="mg-field mg-inline" title="The size of the recorded video. The layout stays the same; a higher resolution is sharper and takes longer to export.">
+            <span>Resolution</span>
+            <select
+              disabled={readOnly}
+              value={spec.meta.resolution ?? Math.min(spec.meta.width, spec.meta.height)}
+              data-testid="mograph-resolution"
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                edit((s) => setResolution(s, v));
+                seal();
+                e.currentTarget.blur(); // Space plays again instead of reopening the list
+              }}
+            >
+              {resolutionChoices(spec).map((c) => (
+                <option key={c.value} value={c.value}>
+                  {c.width} × {c.height}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="mg-field mg-inline" title="Frames per second of the recorded video">
+            <span>Frame rate</span>
+            <select
+              disabled={readOnly}
+              value={spec.meta.fps}
+              data-testid="mograph-fps"
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                edit((s) => setFps(s, v));
+                seal();
+                e.currentTarget.blur();
+              }}
+            >
+              {[...new Set([...FRAME_RATES, spec.meta.fps])]
+                .sort((a, b) => a - b)
+                .map((v) => (
+                  <option key={v} value={v}>
+                    {v} fps
+                  </option>
+                ))}
+            </select>
           </label>
           <label className="mg-field mg-inline">
             <span>Zoom</span>

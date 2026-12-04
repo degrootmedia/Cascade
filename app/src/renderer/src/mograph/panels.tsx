@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { AutoTextarea } from "../components/AutoTextarea.js";
 import { Transcript } from "../components/Transcript.js";
 import { confirmDestructive } from "../components/ConfirmDialog.js";
+import { outputSize } from "../../../shared/mograph/output.js";
 import type { MographSpec } from "../../../shared/mograph/spec.js";
 import type { GenerationCost, TtsStatus, TtsVoice } from "../../../shared/mograph/types.js";
 import type { MographController } from "./useMographProject.js";
@@ -226,7 +227,7 @@ export function ExportPanel({ ctl, spec, clock }: { ctl: MographController; spec
       <section>
         <h4>Export</h4>
         <p className="mg-dim">
-          Records the preview frame by frame ({frames} frames at {spec.meta.width} × {spec.meta.height}, {spec.meta.fps} fps) and assembles an MP4{spec.voiceover ? " with the voiceover" : ""}.
+          Records the preview frame by frame ({frames} frames at {outputSize(spec).width} × {outputSize(spec).height}, {spec.meta.fps} fps) and assembles an MP4{spec.voiceover ? " with the voiceover" : ""}.
         </p>
         <div className="mg-panel-head">
           {running ? (

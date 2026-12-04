@@ -81,7 +81,8 @@ Rules that hold for every approach:
 | `version` | Always `1`. |
 | `kind` | `"2d"`, `"3d"` (has mesh, light and camera elements) or `"explainer"`. |
 | `approach` | `{ "id", "reason" }`. `id` is one of `recreate-html`, `screenshots`, `capture`, `three`, `explainer`. `reason` is a full sentence. |
-| `meta` | `title`; `width` and `height` in pixels (even numbers, 16 to 4096); `fps` (1 to 60, normally 30); `durationMs` (100 to 600000); `background` (a color). |
+| `meta` | `title`; `width` and `height` of the layout in pixels (even numbers, 16 to 4096); `fps` (1 to 60, normally 30); `durationMs` (100 to 600000); `background` (a color); optional `resolution`. Keep the project's `fps` unless the user asks for another. |
+| `meta.resolution` | The short side of the recorded video in pixels. For "make it 1080p" or "4K", set only this (1080, 2160): the same layout is recorded sharper and nothing moves. Change `width` and `height` only for another shape (square, vertical), and lay the video out again. |
 | `elements` | The things on screen. **Order is depth: later elements are in front.** |
 | `tracks` | The motion. One track animates one property of one element. |
 | `narration` | Optional voiceover script: `[{ "t": ms, "text": "..." }]`. |

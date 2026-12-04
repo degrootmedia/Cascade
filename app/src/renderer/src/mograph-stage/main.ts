@@ -8,7 +8,7 @@ import { createStage, type StageApi, type StageReply, type StageRequest } from "
 
 const host = document.getElementById("stage") as HTMLElement;
 // A dynamic import, so three.js is its own file and only a 3D spec fetches it.
-const stage = createStage(document, host, (el, spec) => import("./render3d.js").then((m) => m.createStage3d(el, spec)));
+const stage = createStage(document, host, (el, spec, density) => import("./render3d.js").then((m) => m.createStage3d(el, spec, density)));
 
 (window as unknown as { __mographStage: StageApi }).__mographStage = stage;
 

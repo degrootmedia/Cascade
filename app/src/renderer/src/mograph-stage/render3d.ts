@@ -10,12 +10,13 @@ import type { TimelineState } from "../../../shared/mograph/timeline.js";
 import { buildScene3d } from "./scene3d.js";
 import type { Stage3d } from "./stage.js";
 
-export function createStage3d(host: HTMLElement, spec: MographSpec): Stage3d {
+/** `density`: drawn pixels per spec pixel, so a video recorded at a higher resolution has a sharp 3D scene too. */
+export function createStage3d(host: HTMLElement, spec: MographSpec, density = 1): Stage3d {
   const { width, height } = spec.meta;
   // preserveDrawingBuffer: the frame must still be in the canvas when the
   // recorder screenshots the page after the script that drew it has returned.
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true, powerPreference: "high-performance" });
-  renderer.setPixelRatio(1);
+  renderer.setPixelRatio(density);
   renderer.setSize(width, height, false);
   renderer.setClearColor(0x000000, 0);
   renderer.outputColorSpace = THREE.SRGBColorSpace;

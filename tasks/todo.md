@@ -1,5 +1,34 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Mograph: cropped review frames, resolution and frame rate (2026-12-03)
+
+Cause of the "renderer errors": the recorder's hidden window shared Cascade's
+browser session, so it inherited the window zoom (142% in the reported project).
+First the review pictures were cropped; since `4683553` the render stopped with
+"produced a 900 x 506 frame for a 1280 x 720 video".
+
+- [x] Hidden window gets its own session (page policy + media protocol attached).
+- [x] `meta.resolution`: same layout, recorded at a higher density.
+- [x] Resolution and Frame rate controls next to Length.
+- [x] Skill tells the assistant about both; its rewrites keep the artist's choice.
+- [x] End-to-end check runs with the window zoomed; new checks for both controls.
+- [x] Full suites, built app at scales 1 and 1.5.
+
+## Review (2026-12-03)
+
+- Reproduced first: an isolated window at the reported zoom gave the same
+  900 x 506 frame. After the fix: 1280 x 720 at 142%, 100% and 83%.
+- A copy of the reported project, in a throwaway profile at 142% zoom, renders
+  whole at four instants.
+- App: 277 files, 2,943 tests passed, 15 skipped; typecheck clean; `check:fast`
+  0 errors; `ui-verify` on all three tabs, no errors.
+- `mograph-verify.mjs` 63/63 at `--scale 1.5` and `--scale 1`
+  (`tasks/screenshots/2026-12-04T01-57-41-661Z-mograph/`, `...01-59-33-687Z-mograph/`).
+- The check caught a bug in the new feature before it shipped: 1080p frames were
+  cut off at the layout's height (the stage page's body clipped them).
+- Not covered: shapes other than the video's own (square, vertical) need a new
+  layout, so that stays a request to the assistant.
+
 # Mograph Assistant: third assistant surface (2026-12-03, branch `feature/mograph-assistant`)
 
 Spec: the 10-item request (prompt -> agent writes a timeline spec -> artist tunes

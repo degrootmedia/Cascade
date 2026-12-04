@@ -13,6 +13,7 @@
  */
 
 import { ICON_NAMES } from "./icons.js";
+import { MAX_SIDE, MIN_SIDE, outputSize, resolutionError } from "./output.js";
 
 export const MOGRAPH_SPEC_VERSION = 1;
 
@@ -98,7 +99,17 @@ export interface MographSpec {
   kind: MographKind;
   /** Which way of making the video the agent chose, and why. */
   approach: { id: ApproachId; reason: string };
-  meta: { title: string; width: number; height: number; fps: number; durationMs: number; background: string };
+  meta: {
+    title: string;
+    /** The layout: every position and size in the spec is in these pixels. */
+    width: number;
+    height: number;
+    /** Short side of the recorded video, in pixels. Absent: recorded at the layout's own size. See output.ts. */
+    resolution?: number;
+    fps: number;
+    durationMs: number;
+    background: string;
+  };
   /** Draw order: later elements are in front. */
   elements: MographElement[];
   tracks: MographTrack[];
@@ -159,7 +170,7 @@ export const NAMED_EASES = [
 export const ORIGINS = ["center", "top left", "top", "top right", "left", "right", "bottom left", "bottom", "bottom right"];
 
 export const LIMITS = {
-  minSize: 16, maxSize: 4096, minFps: 1, maxFps: 60, minDurationMs: 100, maxDurationMs: 600_000,
+  minSize: MIN_SIDE, maxSize: MAX_SIDE, minFps: 1, maxFps: 60, minDurationMs: 100, maxDurationMs: 600_000,
   maxElements: 300, maxTracks: 1200, maxKeyframes: 240, maxText: 4000, maxHtml: 60_000, maxCss: 40_000, maxPath: 8000, maxErrors: 25,
 };
 
@@ -265,6 +276,10 @@ export function validateSpec(raw: unknown): ValidationResult {
     for (const k of ["width", "height"] as const) {
       const v = meta[k];
       if (!isNum(v) || !Number.isInteger(v) || v < LIMITS.minSize || v > LIMITS.maxSize || v % 2 !== 0) err(`meta.${k} must be an even whole number from ${LIMITS.minSize} to ${LIMITS.maxSize}.`);
+    }
+    if (meta.resolution !== undefined && isNum(meta.width) && isNum(meta.height)) {
+      const why = resolutionError({ width: meta.width, height: meta.height }, meta.resolution);
+      if (why) err(`meta.resolution ${why}.`);
     }
     if (!isNum(meta.fps) || !Number.isInteger(meta.fps) || meta.fps < LIMITS.minFps || meta.fps > LIMITS.maxFps) err(`meta.fps must be a whole number from ${LIMITS.minFps} to ${LIMITS.maxFps}.`);
     if (!isNum(meta.durationMs) || meta.durationMs < LIMITS.minDurationMs || meta.durationMs > LIMITS.maxDurationMs) err(`meta.durationMs must be from ${LIMITS.minDurationMs} to ${LIMITS.maxDurationMs}.`);
@@ -498,7 +513,9 @@ export function staticValue(el: MographElement, property: string): PropValue {
 /** One line per element and track: what a model or a log needs to see of a spec. */
 export function describeSpec(spec: MographSpec): string {
   const m = spec.meta;
-  const lines = [`"${m.title}" ${m.width}x${m.height} @ ${m.fps} fps, ${m.durationMs} ms, ${spec.kind}, approach ${spec.approach.id}`];
+  const out = outputSize(spec);
+  const recorded = out.scale === 1 ? "" : ` (recorded at ${out.width}x${out.height})`;
+  const lines = [`"${m.title}" ${m.width}x${m.height}${recorded} @ ${m.fps} fps, ${m.durationMs} ms, ${spec.kind}, approach ${spec.approach.id}`];
   lines.push(`${spec.elements.length} elements: ${spec.elements.map((e) => `${e.id}(${e.type})`).join(", ")}`);
   lines.push(`${spec.tracks.length} tracks, ${spec.tracks.reduce((n, t) => n + t.keyframes.length, 0)} keyframes`);
   return lines.join("\n");

@@ -17,7 +17,7 @@
  */
 
 export interface StageFit {
-  /** Device pixels per CSS pixel in the window (the display's scale, times any page zoom). */
+  /** Device pixels per CSS pixel in the window: the display's scale. (The window has its own session, so the app's zoom is not in it.) */
   scale: number;
   /** The zoom the stage page needs so that one spec pixel is one device pixel. */
   zoom: number;

@@ -47,27 +47,32 @@ export interface StageApi {
   /**
    * Shrink (or enlarge) the whole page by `zoom`. The recorder passes
    * 1 / display scale, so one spec pixel is exactly one pixel of the frame on
-   * every display. Everything this API reports stays in spec pixels.
+   * every display. `density` then enlarges the finished picture (1.5 records a
+   * 1280 x 720 layout at 1920 x 1080): a transform, so the layout itself, and
+   * where every line of text wraps, stays the same. Everything this API
+   * reports stays in spec pixels. Takes full effect on the next load.
    */
-  setZoom(zoom: number): void;
+  setZoom(zoom: number, density?: number): void;
 }
 
 /** Below this an element is too faint to be picked with a click in the preview. */
 const MIN_PICK_OPACITY = 0.05;
 
-export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HTMLElement, spec: MographSpec) => Promise<Stage3d>): StageApi {
+export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HTMLElement, spec: MographSpec, density: number) => Promise<Stage3d>): StageApi {
   let spec: MographSpec | null = null;
   let timeline: CompiledTimeline | null = null;
   let stage2d: Stage2d | null = null;
   let stage3d: Stage3d | null = null;
   let timeMs = 0;
   let loadSeq = 0;
+  /** Recorded pixels per spec pixel (see setZoom). The 3D canvas is drawn at this density. */
+  let density = 1;
   /** What the current DOM was built from; a load that only retimes keeps the DOM. */
   let builtFrom = "";
 
   /** Everything that decides which nodes exist and which values tracks own (not keyframe times or values). */
   const structureOf = (s: MographSpec, assetBase: string): string =>
-    JSON.stringify([assetBase, s.meta.width, s.meta.height, s.meta.background, s.elements, s.tracks.map((t) => [t.target, t.part ?? "", t.property, t.stagger ?? -1])]);
+    JSON.stringify([assetBase, density, s.meta.width, s.meta.height, s.meta.background, s.elements, s.tracks.map((t) => [t.target, t.part ?? "", t.property, t.stagger ?? -1])]);
 
   const render = () => {
     if (!timeline) return;
@@ -75,7 +80,7 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
     stage2d?.apply(timeline.state);
   };
 
-  /** The page's zoom (see setZoom). The browser reports boxes in zoomed units; they are turned back into spec pixels. */
+  /** Browser units per spec pixel (see setZoom). The browser reports boxes in those units; they are turned back into spec pixels. */
   let zoom = 1;
   const rectOf = (node: HTMLElement): StageRect => {
     const r = zoomedRectOf(node);
@@ -138,7 +143,7 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
       if (!load3d && spec.elements.some(is3dElement)) warnings.push("This spec has 3D elements (mesh, light, camera), and this stage has no 3D renderer, so they are not drawn.");
       if (load3d && spec.elements.some(is3dElement)) {
         try {
-          stage3d = await load3d(host, spec);
+          stage3d = await load3d(host, spec, density);
         } catch (e) {
           warnings.push(`The 3D scene could not start: ${e instanceof Error ? e.message : String(e)}`);
         }
@@ -215,10 +220,13 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
     info() {
       return { loaded: !!timeline, durationMs: timeline?.durationMs ?? 0, timeMs };
     },
-    setZoom(next) {
-      if (!Number.isFinite(next) || next <= 0) throw new Error(`The stage zoom must be a number above 0, not ${next}.`);
-      zoom = next;
+    setZoom(next, nextDensity = 1) {
+      for (const v of [next, nextDensity]) if (!Number.isFinite(v) || v <= 0) throw new Error(`The stage zoom must be a number above 0, not ${v}.`);
+      zoom = next * nextDensity;
+      density = nextDensity;
       doc.documentElement.style.zoom = next === 1 ? "" : String(next);
+      host.style.transformOrigin = density === 1 ? "" : "0 0";
+      host.style.transform = density === 1 ? "" : `scale(${density})`;
     },
   };
   return api;

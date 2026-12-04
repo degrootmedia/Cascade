@@ -11,6 +11,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { analyzeLayout, sampleTimes, screenshotTimes, type RenderReport } from "../../shared/mograph/check.js";
+import { outputSize } from "../../shared/mograph/output.js";
 import type { MographSpec } from "../../shared/mograph/spec.js";
 import type { StageDriver } from "./stage-window.js";
 
@@ -47,7 +48,7 @@ export interface RecordOptions {
 
 /** Seek, render and save every frame of the video into `dir`. Returns the frame count. */
 export async function recordFrames(stage: StageDriver, spec: MographSpec, assetBase: string, dir: string, opts: RecordOptions = {}): Promise<number> {
-  const loaded = await stage.load(spec, assetBase);
+  const loaded = await stage.load(spec, assetBase, outputSize(spec));
   if (!loaded.ok) throw new Error(`The spec could not be rendered: ${loaded.errors.join("; ")}`);
   if (loaded.warnings.length) throw new Error(`Export stopped: ${loaded.warnings.join(" ")}`);
   const total = frameCount(spec);
@@ -62,7 +63,7 @@ export async function recordFrames(stage: StageDriver, spec: MographSpec, assetB
 
 /** One frame of the video as PNG bytes, rendered exactly as the recorder renders it. */
 export async function captureFrame(stage: StageDriver, spec: MographSpec, assetBase: string, timeMs: number): Promise<Buffer> {
-  const loaded = await stage.load(spec, assetBase);
+  const loaded = await stage.load(spec, assetBase, outputSize(spec));
   if (!loaded.ok) throw new Error(`The spec could not be rendered: ${loaded.errors.join("; ")}`);
   if (loaded.warnings.length) throw new Error(loaded.warnings.join(" "));
   // The frame the video shows at that moment: time snapped down to a whole frame.

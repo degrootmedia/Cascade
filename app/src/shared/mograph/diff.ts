@@ -3,6 +3,7 @@
  * version compare panel. "from" is the older version, "to" the one it is
  * compared with (normally the current spec).
  */
+import { outputSize } from "./output.js";
 import type { MographElement, MographSpec, MographTrack } from "./spec.js";
 
 const seconds = (ms: number): string => `${Math.round(ms / 10) / 100} s`;
@@ -16,6 +17,10 @@ export function describeChanges(from: MographSpec, to: MographSpec): string[] {
   if (from.meta.title !== to.meta.title) out.push(`Title: "${from.meta.title}" became "${to.meta.title}".`);
   if (from.meta.durationMs !== to.meta.durationMs) out.push(`Length: ${seconds(from.meta.durationMs)} became ${seconds(to.meta.durationMs)}.`);
   if (from.meta.width !== to.meta.width || from.meta.height !== to.meta.height) out.push(`Size: ${from.meta.width} × ${from.meta.height} became ${to.meta.width} × ${to.meta.height}.`);
+  else {
+    const [a, b] = [outputSize(from), outputSize(to)];
+    if (a.width !== b.width || a.height !== b.height) out.push(`Resolution: ${a.width} × ${a.height} became ${b.width} × ${b.height}.`);
+  }
   if (from.meta.fps !== to.meta.fps) out.push(`Frame rate: ${from.meta.fps} became ${to.meta.fps} fps.`);
   if (from.meta.background !== to.meta.background) out.push(`Background: ${from.meta.background} became ${to.meta.background}.`);
   if (from.approach.id !== to.approach.id) out.push(`Approach: ${from.approach.id} became ${to.approach.id}.`);

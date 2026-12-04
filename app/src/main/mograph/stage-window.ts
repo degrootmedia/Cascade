@@ -9,6 +9,7 @@
  * One window, reused, and one user at a time (`withStage` queues callers).
  */
 import { BrowserWindow, nativeImage } from "electron";
+import type { OutputSize } from "../../shared/mograph/output.js";
 import { fitStage, frameAction, pngSize } from "./stage-fit.js";
 import type { MeasureSample } from "../../shared/mograph/check.js";
 import type { MographSpec } from "../../shared/mograph/spec.js";
@@ -21,7 +22,8 @@ export interface StageLoad {
 
 /** What rendering needs from a stage. Tests supply a fake; the app supplies the hidden window. */
 export interface StageDriver {
-  load(spec: MographSpec, assetBase: string): Promise<StageLoad>;
+  /** `output`: the size frames are captured at. Left out, it is the layout's own size. */
+  load(spec: MographSpec, assetBase: string, output?: OutputSize): Promise<StageLoad>;
   seek(ms: number): Promise<void>;
   screenshotPng(): Promise<Buffer>;
   measure(times: number[]): Promise<MeasureSample[]>;
@@ -32,6 +34,14 @@ export interface StageWindowDeps {
   stagePage: () => { url: string } | { file: string };
   log?: (line: string) => void;
 }
+
+/**
+ * The hidden window's own browser session (in memory). Chromium keeps one zoom
+ * level per site for a whole session, so in the app's session this window took
+ * on whatever zoom the person had set in Cascade, and every frame was cropped.
+ * The app attaches the page policy and the media protocol to this session too.
+ */
+export const STAGE_PARTITION = "mograph-stage";
 
 const CALL_TIMEOUT_MS = 20_000;
 
@@ -48,7 +58,7 @@ function within<T>(p: Promise<T>, what: string, ms = CALL_TIMEOUT_MS): Promise<T
 export function createStageWindow(deps: StageWindowDeps): { withStage<T>(fn: (stage: StageDriver) => Promise<T>): Promise<T>; dispose(): void } {
   let win: BrowserWindow | null = null;
   /** The video the window is sized for, and the display scale it was sized against. */
-  let size = { width: 0, height: 0, scale: 0 };
+  let size = { width: 0, height: 0, density: 0, scale: 0 };
   let queue: Promise<unknown> = Promise.resolve();
   let disposed = false;
 
@@ -63,9 +73,9 @@ export function createStageWindow(deps: StageWindowDeps): { withStage<T>(fn: (st
       useContentSize: true,
       frame: false,
       skipTaskbar: true,
-      webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
+      webPreferences: { partition: STAGE_PARTITION, offscreen: true, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
     });
-    size = { width: 0, height: 0, scale: 0 };
+    size = { width: 0, height: 0, density: 0, scale: 0 };
     const wc = win.webContents;
     // The stage page never navigates and never opens anything.
     wc.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -82,23 +92,25 @@ export function createStageWindow(deps: StageWindowDeps): { withStage<T>(fn: (st
   const call = <T>(w: BrowserWindow, expr: string, what: string): Promise<T> => within(w.webContents.executeJavaScript(expr, true) as Promise<T>, what);
 
   /**
-   * Size the window for a video. The display's scale is read from the page
-   * every time (a display can change while the app is open) and cancelled
-   * inside the page, so one spec pixel is one pixel of the frame: see stage-fit.ts.
+   * Size the window for the recorded frame. The display's scale is read from
+   * the page every time (a display can change while the app is open) and
+   * cancelled inside the page, so one spec pixel is one pixel of the frame, or
+   * `output.scale` of them at a higher resolution: see stage-fit.ts.
    */
-  async function resize(w: BrowserWindow, width: number, height: number): Promise<void> {
+  async function resize(w: BrowserWindow, output: OutputSize): Promise<void> {
+    const { width, height, scale: density } = output;
     const fit = fitStage(width, height, await call<number>(w, "window.devicePixelRatio", "reading the display scale"));
-    if (size.width === width && size.height === height && size.scale === fit.scale) return;
+    if (size.width === width && size.height === height && size.density === density && size.scale === fit.scale) return;
     w.setContentSize(fit.viewWidth, fit.viewHeight);
     // 0 leaves the device scale as the display has it: only the size is set here.
     await within(w.webContents.debugger.sendCommand("Emulation.setDeviceMetricsOverride", { width: fit.viewWidth, height: fit.viewHeight, deviceScaleFactor: 0, mobile: false }), "sizing the stage");
-    await call(w, `window.__mographStage.setZoom(${fit.zoom}), true`, "sizing the stage");
-    size = { width, height, scale: fit.scale };
+    await call(w, `window.__mographStage.setZoom(${fit.zoom}, ${density}), true`, "sizing the stage");
+    size = { width, height, density, scale: fit.scale };
   }
 
   const driver = (w: BrowserWindow): StageDriver => ({
-    async load(spec, assetBase) {
-      await resize(w, spec.meta.width, spec.meta.height);
+    async load(spec, assetBase, output = { width: spec.meta.width, height: spec.meta.height, scale: 1 }) {
+      await resize(w, output);
       return call<StageLoad>(w, `window.__mographStage.load(${JSON.stringify(spec)}, ${JSON.stringify(assetBase)})`, "loading the spec");
     },
     async seek(ms) {

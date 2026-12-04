@@ -53,6 +53,7 @@ import { makeVerificationResolver, type VerificationConsentStore } from "./verif
 import { capturePrimaryDisplay } from "./screen-capture.js";
 import { loadSkills, makeReadSkillTool, ensureSkillsDir, seedSkills, parseFrontmatter, MAX_SKILL_CHARS } from "./skills.js";
 import { registerMograph } from "./mograph/register.js";
+import { STAGE_PARTITION } from "./mograph/stage-window.js";
 import { overrideTtsEndpoint } from "./mograph/voiceover.js";
 import { loadSessionTasks, makeSessionTodoTools } from "./session-tasks.js";
 import { loadSessionGoal, makeSessionGoalTools, patchSessionGoal } from "./session-goals.js";
@@ -359,8 +360,8 @@ import { setFastStartDeps, queueVideoFilePostProcess } from "./video-faststart.j
 import { validateExternalEditor, openWithExternalEditor } from "./external-editor.js";
 export { mediaMimeForPath, parseCascadeMediaRange, CSP_PROD, cspForEnv, validateExternalEditor, openWithExternalEditor };
 
-function installCsp(): void {
-  session.defaultSession.webRequest.onHeadersReceived((details, cb) => {
+function installCsp(ses: Electron.Session = session.defaultSession): void {
+  ses.webRequest.onHeadersReceived((details, cb) => {
     cb({
       responseHeaders: {
         ...details.responseHeaders,
@@ -379,8 +380,8 @@ function installCsp(): void {
  * or a video's middle-frame 720p poster — the node graph and moodboard tiles
  * use it; zoom/lightbox URLs keep the original.
  */
-function registerMediaProtocol(): void {
-  protocol.handle("cascade-media", async (req) => {
+function registerMediaProtocol(ses: Electron.Session = session.defaultSession): void {
+  ses.protocol.handle("cascade-media", async (req) => {
     let abs: string;
     let thumbEdge: number | null = null;
     try {
@@ -7275,6 +7276,11 @@ app.whenReady().then(async () => {
   });
   registerIpc();
   installCsp();
+  // The Mograph recorder's hidden window has a session of its own (see STAGE_PARTITION):
+  // it gets the same page policy and the same media protocol.
+  const stageSession = session.fromPartition(STAGE_PARTITION);
+  installCsp(stageSession);
+  registerMediaProtocol(stageSession);
   createWindow();
   // Connect MCP servers in the background; don't block window startup.
   void mcp.reload().catch(() => {});

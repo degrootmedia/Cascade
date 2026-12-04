@@ -100,3 +100,22 @@ describe("stage on a scaled display", () => {
     expect(() => stage.setZoom(Number.NaN)).toThrow(/zoom/i);
   });
 });
+
+describe("stage at a higher resolution", () => {
+  it("enlarges the finished picture without touching the layout, and still measures in spec pixels", async () => {
+    const stage = await stageWith(twoScenes());
+    const host = document.getElementById("host") as HTMLElement;
+    const layout = host.innerHTML;
+    stage.setZoom(0.8, 1.5);
+    expect(host.style.transform).toBe("scale(1.5)");
+    expect(host.innerHTML).toBe(layout);
+    const k = 0.8 * 1.5;
+    const rect = (x: number, y: number, w: number, h: number) => ({ x, y, left: x, top: y, width: w, height: h, right: x + w, bottom: y + h, toJSON: () => ({}) }) as DOMRect;
+    host.getBoundingClientRect = () => rect(0, 0, 1280 * k, 720 * k);
+    (host.querySelector('[data-el="s1-heading"]') as HTMLElement).getBoundingClientRect = () => rect(100 * k, 300 * k, 1000 * k, 96 * k);
+    const r = stage.rects()["s1-heading"];
+    expect([r.x, r.y, r.w, r.h].map(Math.round)).toEqual([100, 300, 1000, 96]);
+    stage.setZoom(1);
+    expect(host.style.transform).toBe("");
+  });
+});

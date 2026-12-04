@@ -809,9 +809,67 @@ try {
   const colored = await project(page, pid);
   check("6", "a half-typed color changes nothing; the finished one is applied, with the undo history intact", ci >= 0 && halfTyped.spec.tracks[ci].keyframes[0].value === withColor.spec.tracks[ci].keyframes[0].value && refusedNote.length === 0 && colored.spec.tracks[ci].keyframes[0].value === "#ff0000" && (await page.locator('[data-testid="mograph-undo"]').isEnabled()), `"${withColor.spec.tracks[ci]?.keyframes[0].value}" while "#f" was in the field, then "${colored.spec.tracks[ci]?.keyframes[0].value}"; messages shown: ${refusedNote.length}`);
 
+  /* ---------- 5g. the app's own zoom does not reach the recording ---------- */
+  const stillAt = async (id, ms) => fs.readFileSync(outFile(id, (await page.evaluate(({ id, t }) => window.cascade.exportMographFrame(id, t), { id, t: ms })).file));
+  const asUsual = [await stillAt(eid, 8500), await stillAt(tid, 1500)];
+  const dprBefore = await page.evaluate(() => devicePixelRatio);
+  for (const [level, name] of [[1.94, "zoomed in"], [-1, "zoomed out"]]) {
+    await page.evaluate((l) => window.cascade.zoomPageBy(l), level);
+    await sleep(500);
+    const dprNow = await page.evaluate(() => devicePixelRatio);
+    const got = [await stillAt(eid, 8500), await stillAt(tid, 1500)];
+    const review = await page.evaluate((id) => window.cascade.exportMographFrame(id, 0).then(() => "ok", (e) => String(e)), did);
+    await page.evaluate((l) => window.cascade.zoomPageBy(-l), level);
+    await sleep(500);
+    const diffs = [await comparePngs(page, asUsual[0], got[0]), await comparePngs(page, asUsual[1], got[1])];
+    check("7", `with Cascade ${name}, the recorder still gives the whole frame, pixel for pixel`, Math.abs(dprNow - dprBefore) > 0.1 && review === "ok" && diffs.every((d) => d.b.join() === "1280,720" && d.differing === 0), `window at ${Math.round((dprNow / dprBefore) * 100)}%: ${diffs.map((d) => `${d.b.join("x")}, ${d.differing} pixels differ`).join("; ")}; ${review}`);
+  }
+
+  /* ---------- 5h. resolution and frame rate ---------- */
+  await page.locator(".mg-project", { hasText: "How sync works" }).click();
+  await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent === "How sync works", null, { timeout: 10_000 });
+  await sleep(600);
+  const beforeRes = await project(page, eid);
+  await page.locator('[data-testid="mograph-resolution"]').selectOption("1080");
+  await sleep(1100);
+  const hd = await project(page, eid);
+  const hdFrame = await stillAt(eid, 8500);
+  fs.writeFileSync(path.join(outDir, "23-explainer-steps-1080p.png"), hdFrame);
+  // The same picture at 720p: shrink the 1080p frame and compare. A moved element or a line that wraps differently would show.
+  const shrink = (png) => {
+    const from = path.join(scratch, "large.png");
+    const to = path.join(scratch, "shrunk.png");
+    fs.writeFileSync(from, png);
+    spawnSync(ffmpegBin, ["-y", "-i", from, "-vf", "scale=1280:720:flags=area", to]);
+    return fs.readFileSync(to);
+  };
+  const layoutSame = await comparePngs(page, asUsual[0], shrink(hdFrame));
+  check("6", "choosing 1080p records 1920x1080 with the same layout", hd.spec.meta.resolution === 1080 && JSON.stringify(hd.spec.elements) === JSON.stringify(beforeRes.spec.elements) && (await comparePngs(page, hdFrame, hdFrame)).a.join() === "1920,1080" && layoutSame.meanDiff < 1.5, `frame ${(await comparePngs(page, hdFrame, hdFrame)).a.join("x")}; mean difference from the 720p frame, shrunk to its size: ${layoutSame.meanDiff.toFixed(2)} of 255`);
+  await shot(page, "24-resolution-and-frame-rate");
+  await page.locator('[data-testid="mograph-undo"]').click();
+  await sleep(1100);
+  check("6", "and undo puts the resolution back", JSON.stringify((await project(page, eid)).spec) === JSON.stringify(beforeRes.spec));
+
   await page.locator(".mg-project", { hasText: "Built in 3D" }).click();
   await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent === "Built in 3D", null, { timeout: 10_000 });
   await sleep(800);
+  await page.locator('[data-testid="mograph-resolution"]').selectOption("1080");
+  await page.locator('[data-testid="mograph-fps"]').selectOption("60");
+  await sleep(1100);
+  await page.locator(".mg-side-tab", { hasText: "Export" }).click();
+  await page.locator('[data-testid="mograph-export"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="mograph-exports"] li').length === 2, null, { timeout: 300_000 });
+  const pHd = await project(page, tid);
+  const probeHd = pHd.exports.map((x) => spawnSync(ffmpegBin, ["-hide_banner", "-i", outFile(tid, x.file)], { encoding: "utf8" }).stderr ?? "").map((t) => /Video: h264.*?(\d{3,5})x(\d{3,5}).*?([\d.]+) fps/.exec(t)).filter(Boolean).map((m) => `${m[1]}x${m[2]} ${m[3]} fps`);
+  const hd3d = await stillAt(tid, 1500);
+  // A frame out of the 1080p MP4 itself, shrunk, against the 720p frame: the whole scene must be there.
+  const hdPulled = path.join(scratch, "pulled-hd.png");
+  spawnSync(ffmpegBin, ["-y", "-ss", "1.5", "-i", outFile(tid, pHd.exports[pHd.exports.length - 1].file), "-frames:v", "1", hdPulled]);
+  const sceneSame = await comparePngs(page, asUsual[1], shrink(fs.readFileSync(hdPulled)));
+  check("9", "a video set to 1080p and 60 fps exports as 1920x1080 at 60 fps, with the whole 3D scene in it", probeHd.includes("1920x1080 60 fps") && probeHd.includes("1280x720 30 fps") && sceneSame.meanDiff < 3, `this video's exports: ${probeHd.join(", ")}; mean difference from the 720p frame: ${sceneSame.meanDiff.toFixed(2)} of 255`);
+  fs.writeFileSync(path.join(outDir, "25-3d-1080p.png"), hd3d);
+  shots.push(path.join(outDir, "23-explainer-steps-1080p.png"), path.join(outDir, "25-3d-1080p.png"));
+  await page.locator(".mg-side-tab", { hasText: "Assistant" }).click();
 
   /* ---------- 6. the other two surfaces ---------- */
   // Give the chat a folder, as a user working on files has: its tools only exist with one.

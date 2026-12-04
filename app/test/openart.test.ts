@@ -856,7 +856,7 @@ describe("OpenArtClient.imageGenFn", () => {
     }
   });
 
-  it("honors a requested aspect ratio (4:3 / 1:1) instead of the 16:9 default", async () => {
+  it("honors a requested aspect ratio (4:3 / 1:1 / upright) instead of the 16:9 default", async () => {
     const generated: Record<string, unknown>[] = [];
     const mcp = fakeMcp({
       openart_model_list: () => JSON.stringify([{ model: "grok-imagine-1-5", displayName: "Grok Imagine", media: ["image"], modes: [] }]),
@@ -864,7 +864,7 @@ describe("OpenArtClient.imageGenFn", () => {
         JSON.stringify({
           jsonSchema: {
             properties: {
-              aspectRatio: { type: "string", enum: ["1:1", "4:3", "16:9"] },
+              aspectRatio: { type: "string", enum: ["1:1", "4:3", "16:9", "3:4", "9:16"] },
               resolution: { type: "string", enum: ["1k", "2k", "4k"] },
             },
           },
@@ -877,7 +877,7 @@ describe("OpenArtClient.imageGenFn", () => {
     });
     const client = new OpenArtClient(mcp);
 
-    for (const ratio of ["1:1", "4:3", "16:9"] as const) {
+    for (const ratio of ["1:1", "4:3", "16:9", "3:4", "9:16"] as const) {
       generated.length = 0;
       const gen = client.imageGenFn(makeProduction(), undefined, undefined, undefined, ratio)!;
       const out = await gen("A reference image", []);

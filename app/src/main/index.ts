@@ -68,7 +68,7 @@ import { DetachedCanvasController } from "./detached-window.js";
 import { pathToFileURL } from "node:url";
 import { dataUrlToBytes, parsePromptBoxes, refTagNames, stripReferenceClause, addStyleParagraph } from "../shared/prompt-grammar.js";
 import { appendNoMusicInstruction } from "../shared/no-music.js";
-import type { RefSwap, Retry720pAction } from "../shared/ipc.js";
+import type { OpenArtModelChoice, RefSwap, Retry720pAction } from "../shared/ipc.js";
 import { stripSharedSections } from "../shared/graph/render.js";
 import { cleanApiKey, extractModelList, getProvider, normalizeModelList, rawModelsFromAnthropic, tokenRates } from "../shared/providers.js";
 import { loadSuiteSession, saveSuiteSession, removeSuiteEntry, upsertSuiteEntry, suiteDirRel, uniqueSuiteRel, imageExtFor, unlinkSuiteFile } from "./suite.js";
@@ -6929,7 +6929,17 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       const dataUrl = await capturePrimaryDisplay();
       return Buffer.from(dataUrl.slice(dataUrl.indexOf(",") + 1), "base64");
     },
-    getTtsKey: () => settings.getApiKey("elevenlabs"),
+    art: {
+      active: media,
+      byId: (id) => providers[resolveProviderId(id)],
+      models: async () => (await ipcListeners.get("production:openArtModels")!(null)) as OpenArtModelChoice[],
+      lastUsed: () => {
+        const chosen = settings.getMediaDefaults();
+        return (["image", "reference", "character", "edit"] as const).flatMap((ctx) => chosen[ctx]?.model ?? []);
+      },
+      bill: (meta) => ledger.recordGeneration(meta, settings.getHiggsfieldCreditUsd()),
+    },
+    getTtsKey:() => settings.getApiKey("elevenlabs"),
     setTtsKey: (key) => (key ? settings.setApiKey(key, "elevenlabs") : settings.clearApiKey("elevenlabs")),
     log: (line) => mainLog(line),
   });

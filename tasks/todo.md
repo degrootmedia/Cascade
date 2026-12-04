@@ -1,5 +1,38 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Mograph: the assistant makes images with the active art generator (2026-12-04)
+
+Asked for: the Mograph Assistant may generate images, with whichever generator is
+active (OpenArt or Higgsfield), when it wants to. Images only, no video.
+
+Decisions: no approval per image (that is the leeway asked for), but at most 8 per
+request, because each one costs credits. Sending one of the user's own files to the
+generator as a reference does ask first. A paid image is never lost: its receipt is
+in the project before the wait begins. Stop works at once; the image still arrives.
+
+- [x] One tool, `mograph_generate_images`, over the same `MediaProvider` as the rest of Cascade.
+- [x] Shapes for vertical videos too; transparent backgrounds where the model can.
+- [x] Receipts saved, and collected after a timeout, Stop or restart.
+- [x] Generated images are marked in the Assets tab and counted in the cost line.
+- [x] Skill text, tests, end-to-end check with a stand-in generator (no credits).
+
+## Review (2026-12-04)
+
+- `mograph-verify.mjs` 88/88 at `--scale 1` and `--scale 1.5`
+  (`tasks/screenshots/2026-12-04T14-44-54-159Z-mograph/`, `...14-47-33-289Z-mograph/`);
+  `ui-verify` on all three tabs, no errors (`...14-50-26-431Z/`).
+- App: 2,987 tests passed, 15 skipped; core 264 passed; typecheck clean; `check:fast`
+  0 errors. (`test/skills.test.ts` only loads in the main checkout, see below.)
+- The generator was a stand-in throughout: no credits were spent, so no picture has
+  been made by the real OpenArt or Higgsfield for a Mograph project yet. The OpenArt
+  path is tested through the real `OpenArtClient` against recorded reply shapes.
+- An independent review found nine defects, all fixed. The two that mattered: a paid
+  image could be lost when saving it failed, or when the connection dropped during
+  the wait (the CLI providers then report the job as failed). The receipt is now kept
+  until the picture is saved or the generator itself says the job failed.
+- Limits: spending is in the project's own ledger file but on no Expenses page; the
+  OpenArt CLI ignores shape and size, and cannot make transparent backgrounds.
+
 # Mograph: a tidier timeline, SVG and 3D models (2026-12-03)
 
 Asked for while the clips below were being built. `hidden` and `folder` are plain

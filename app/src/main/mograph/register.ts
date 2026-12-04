@@ -18,6 +18,7 @@ import { validateSpec, type MographSpec } from "../../shared/mograph/spec.js";
 import type { MographAsset, MographEvent, MographExport, MographMeta, MographProjectView, MographSaveResult, TtsStatus, VoiceoverOutcome } from "../../shared/mograph/types.js";
 import { imagePixelSize } from "../providers/image-size.js";
 import { buildStillArgs, convertClip, isVideoFile, VIDEO_EXTENSIONS } from "./clip-import.js";
+import { createImageMaker, type ArtHost } from "./image-maker.js";
 import { isModelFile, loadModelFile, MODEL_EXTENSIONS } from "./model-import.js";
 import { captureFrame, clipSound, EXPORT_DIR_PREFIX, exportVideo, renderCheck, sweepStaleExportDirs } from "./render.js";
 import { createMographSessions } from "./session.js";
@@ -49,6 +50,8 @@ export interface MographHostDeps {
   runFfmpeg(bin: string, argv: string[], emit?: (line: string) => void, opts?: { isCancelled?: () => boolean }): Promise<void>;
   probeDurationSec(bin: string, abs: string): Promise<number | null>;
   captureScreenPng(): Promise<Buffer>;
+  /** The art generator the rest of Cascade uses (images only). */
+  art: ArtHost;
   getTtsKey(): string | null;
   setTtsKey(key: string | null): void;
   log(line: string): void;
@@ -81,6 +84,7 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
   const stage = createStageWindow({ stagePage: deps.stagePage, log: deps.log });
   const emit = (projectId: string, event: MographEvent): void => deps.send("mograph:event", { projectId, event });
   const assetsOf = (id: string): MographAsset[] => store.listAssets(id, sizeOfFile);
+  const images = createImageMaker(deps.art, { landed: (id) => emit(id, { type: "assets", assets: assetsOf(id) }), log: deps.log });
   const exporting = new Map<string, { cancelled: boolean }>();
   /** Projects that files are being added to (converting a video takes a while). */
   const importing = new Set<string>();
@@ -280,11 +284,16 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
       }),
     captureUrl,
     captureScreen,
-    viewAsset: async (projectId, rel, atMs) => {
+    art: {
+      status: () => ({ name: deps.art.active().displayName, ready: deps.art.active().isAvailable() }),
+      generate: images.make,
+    },
+    viewAsset: async (projectId, rel, atMs, longEdge = 1568) => {
       const abs = store.assetAbs(projectId, rel);
       const asset = assetsOf(projectId).find((a) => a.rel === rel);
       if (!abs || !asset) return null;
-      if (asset.kind === "model" || /\.svg$/i.test(rel)) {
+      // (Electron's own decoder reads PNG and JPEG only.)
+      if (asset.kind === "model" || /\.(svg|webp)$/i.test(rel)) {
         const png = await portraitOf(projectId, asset);
         const drawn = nativeImage.createFromBuffer(png).getSize();
         return { dataUrl: `data:image/png;base64,${png.toString("base64")}`, scale: asset.width ? drawn.width / asset.width : 1 };
@@ -299,8 +308,8 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
             });
       const { width, height } = img.getSize();
       if (!width || !height) return null;
-      // Long edge 1568 px: enough to read an interface, small enough to send.
-      const scale = Math.min(1, 1568 / Math.max(width, height));
+      // 1568 px is enough to read an interface, and small enough to send.
+      const scale = Math.min(1, longEdge / Math.max(width, height));
       const shown = scale < 1 ? img.resize({ width: Math.round(width * scale), quality: "best" }) : img;
       return { dataUrl: `data:image/png;base64,${shown.toPNG().toString("base64")}`, scale };
     },
@@ -315,7 +324,9 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
   handle("mograph:create", (_e, title?: string) => view(store.createProject(title ?? undefined)));
   handle("mograph:open", (_e, id: string) => {
     try {
-      return view(store.loadProject(id));
+      const opened = view(store.loadProject(id));
+      void images.collect(id); // images that were still being made when Cascade was closed
+      return opened;
     } catch {
       return null;
     }
@@ -328,6 +339,7 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
   handle("mograph:delete", (_e, id: string) => {
     if (sessions.isBusy(id) || exporting.has(id)) throw new Error("This project is busy. Stop the assistant or the export first.");
     if (importing.has(id)) throw new Error("A video is still being added to this project. Delete it when that is done.");
+    if (images.isMaking(id)) throw new Error("Images are still being made for this project. Delete it when they have arrived.");
     sessions.forget(id);
     store.removeProject(id);
     return metas();

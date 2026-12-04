@@ -781,14 +781,14 @@ export class OpenArtClient implements MediaProvider {
 
   /** Map a requested aspect ratio onto whatever sizing param the model's
    *  schema declares. Only sets a value when the schema accepts it: either an
-   *  enum carrying a matching "16:9"/"4:3"/"1:1" string, or a boolean
-   *  cinematic/landscape toggle (16:9 → on, 1:1 → off; 4:3 has no boolean
-   *  representation so it falls back to the model default). Returns null when
+   *  enum carrying the matching "16:9"-style string, or a boolean
+   *  cinematic/landscape toggle (16:9 → on, 1:1 → off; the others have no boolean
+   *  representation so they fall back to the model default). Returns null when
    *  the model has no supported option — its default then applies rather than
    *  us guessing a malformed value. Defaults to 16:9 so storyboards stay
    *  widescreen unless a caller (reference generation) picks another ratio. */
   private aspectRatioAssign(props: Record<string, unknown>, aspectRatio: ImageGenAspectRatio = "16:9"): Record<string, unknown> | null {
-    const ratioRx = aspectRatio === "16:9" ? /^16[:xX]9$/ : aspectRatio === "4:3" ? /^4[:xX]3$/ : /^1[:xX]1$/;
+    const ratioRx = new RegExp(`^${aspectRatio.replace(":", "[:xX]")}$`);
     for (const key of Object.keys(props)) {
       if (!/aspect|orient|format/i.test(key)) continue;
       const p = props[key] as { type?: string; enum?: unknown[] } | undefined;

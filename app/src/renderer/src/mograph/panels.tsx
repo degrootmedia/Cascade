@@ -19,7 +19,8 @@ const n = (v: number): string => v.toLocaleString("en-US");
 export function costLine(c: GenerationCost): string {
   const usd = c.costUsd !== undefined ? `$${c.costUsd < 0.01 ? c.costUsd.toFixed(4) : c.costUsd.toFixed(2)}` : null;
   const money = usd ? (c.estimated ? `about ${usd} (estimate)` : usd) : c.credits ? `${n(c.credits)} credits` : "price not reported";
-  return `${money} · ${n(c.inputTokens)} tokens in, ${n(c.outputTokens)} out · ${c.fixPasses} fix pass${c.fixPasses === 1 ? "" : "es"}`;
+  const images = c.images ? ` · ${c.images.count} image${c.images.count === 1 ? "" : "s"} billed by ${c.images.by}` : "";
+  return `${money}${images} · ${n(c.inputTokens)} tokens in, ${n(c.outputTokens)} out · ${c.fixPasses} fix pass${c.fixPasses === 1 ? "" : "es"}`;
 }
 
 export function ChatPanel({ ctl, model }: { ctl: MographController; model: string }) {
@@ -148,7 +149,7 @@ export function AssetsPanel({ ctl, onInsert }: { ctl: MographController; onInser
         </button>
         <span className="mg-dim">or paste / drop them here</span>
       </div>
-      <p className="mg-dim">Images (SVG too), videos, and 3D models (GLB, GLTF). Real screenshots and recordings of your product go here. The assistant animates them as they are: pan, zoom, highlight and a cursor on top.</p>
+      <p className="mg-dim">Images (SVG too), videos, and 3D models (GLB, GLTF). Real screenshots and recordings of your product go here. The assistant animates them as they are: pan, zoom, highlight and a cursor on top. Pictures it makes with your art generator appear here too.</p>
       {ctl.importing && (
         <p role="status" data-testid="mograph-importing">
           Preparing {ctl.importing}… A long video can take a few minutes.
@@ -172,7 +173,9 @@ export function AssetsPanel({ ctl, onInsert }: { ctl: MographController; onInser
               <span className="mg-asset-name" title={a.rel}>
                 {a.rel}
               </span>
-              <span className="mg-dim">{[a.width && a.height ? `${a.width} × ${a.height}` : "", a.durationMs ? `${(a.durationMs / 1000).toFixed(1)} s` : "", a.kind === "model" ? "3D model" : ""].filter(Boolean).join(" · ")}</span>
+              <span className="mg-dim" title={a.prompt}>
+                {[a.width && a.height ? `${a.width} × ${a.height}` : "", a.durationMs ? `${(a.durationMs / 1000).toFixed(1)} s` : "", a.kind === "model" ? "3D model" : "", a.prompt ? "generated" : ""].filter(Boolean).join(" · ")}
+              </span>
               <button
                 className="mg-tl-x"
                 aria-label={`Remove ${a.name}`}

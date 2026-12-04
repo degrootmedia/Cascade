@@ -37,6 +37,8 @@ export interface GenerationCost {
   estimated?: boolean;
   /** Provider credits, for providers that bill in credits. */
   credits?: number;
+  /** Pictures made for this request, and the art generator that bills for them (not part of the costs above). */
+  images?: { count: number; by: string };
   /** Spec writes after the first one (0 to 3). */
   fixPasses: number;
   /** Problems the last render check still reported. */
@@ -58,6 +60,8 @@ export interface MographAsset {
   hasAudio?: boolean;
   /** 3D models only: the names of the animations in the file. */
   animations?: string[];
+  /** Images the art generator made: what was asked for. */
+  prompt?: string;
 }
 
 export interface MographExport {

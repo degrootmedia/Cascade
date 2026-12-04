@@ -15,6 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { replaceFile } from "../replace-file.js";
 import { createStore } from "../store.js";
+import type { ImageJob } from "./image-maker.js";
 import { sizedSvg } from "./svg-size.js";
 import type { DisplayItem } from "../../shared/ipc.js";
 import { loadSpec, starterSpec, type MographSpec } from "../../shared/mograph/spec.js";
@@ -34,6 +35,8 @@ export interface MographProject {
   history: unknown[];
   costs: GenerationCost[];
   exports: MographExport[];
+  /** Generated images that are paid for and not in the assets yet (image-maker.ts). */
+  imageJobs: ImageJob[];
   /** A stored spec from a newer app that this one could not read, kept as it was. */
   unreadableSpec?: unknown;
 }
@@ -64,6 +67,7 @@ function normalize(p: MographProject): MographProject {
     history: Array.isArray(p.history) ? p.history : [],
     costs: Array.isArray(p.costs) ? p.costs : [],
     exports: Array.isArray(p.exports) ? p.exports : [],
+    imageJobs: Array.isArray(p.imageJobs) ? p.imageJobs : [],
   };
 }
 
@@ -116,7 +120,7 @@ export function listProjects(): MographMeta[] {
 export function createProject(title?: string): MographProject {
   const now = new Date().toISOString();
   const name = title?.trim() || "Untitled";
-  const p: MographProject = { id: store.newId(), title: name, createdAt: now, updatedAt: now, rev: 0, spec: starterSpec(name), versions: [], display: [], history: [], costs: [], exports: [] };
+  const p: MographProject = { id: store.newId(), title: name, createdAt: now, updatedAt: now, rev: 0, spec: starterSpec(name), versions: [], display: [], history: [], costs: [], exports: [], imageJobs: [] };
   fs.mkdirSync(assetsDir(p.id), { recursive: true });
   store.save(p);
   return p;
@@ -197,18 +201,21 @@ function freeAssetName(id: string, name: string): string {
   const stem = safe.slice(0, safe.length - ext.length) || "file";
   let candidate = safe;
   for (let n = 2; fs.existsSync(path.join(dir, candidate)); n++) candidate = `${stem} (${n})${ext}`;
+  fs.rmSync(path.join(dir, `${candidate}.json`), { force: true }); // about a file that was deleted outside Cascade
   return candidate;
 }
 
+/** What is known about a video, a 3D model or a generated image that the file itself does not say. */
+type FileInfo = Pick<MographAsset, "width" | "height" | "durationMs" | "hasAudio" | "animations" | "prompt">;
+
 /** Copy bytes into the project's assets under a free name; returns the spec path ("assets/x.png"). */
-export function writeAsset(id: string, name: string, bytes: Buffer): string {
+export function writeAsset(id: string, name: string, bytes: Buffer, info?: FileInfo): string {
   const free = freeAssetName(id, name);
-  fs.writeFileSync(path.join(assetsDir(id), free), bytes);
+  const abs = path.join(assetsDir(id), free);
+  if (info) fs.writeFileSync(`${abs}.json`, JSON.stringify(info));
+  fs.writeFileSync(abs, bytes);
   return `assets/${free}`;
 }
-
-/** What an imported video or 3D model says about itself. */
-type FileInfo = Pick<MographAsset, "width" | "height" | "durationMs" | "hasAudio" | "animations">;
 
 /** Put an imported video or 3D model in the project's assets: its own name with `ext`, and what is known about it beside it. */
 export async function addImported(id: string, sourceName: string, ext: ".mp4" | ".glb", file: { abs: string } | { bytes: Buffer }, info: FileInfo): Promise<string> {
@@ -222,8 +229,8 @@ export async function addImported(id: string, sourceName: string, ext: ".mp4" | 
 
 function fileInfo(abs: string): FileInfo {
   try {
-    const { width, height, durationMs, hasAudio, animations } = JSON.parse(fs.readFileSync(`${abs}.json`, "utf8")) as FileInfo;
-    return { width, height, durationMs, hasAudio, animations };
+    const { width, height, durationMs, hasAudio, animations, prompt } = JSON.parse(fs.readFileSync(`${abs}.json`, "utf8")) as FileInfo;
+    return { width, height, durationMs, hasAudio, animations, prompt };
   } catch {
     return {};
   }
@@ -267,7 +274,7 @@ export function listAssets(id: string, sizeOf?: (abs: string) => { width: number
       continue;
     }
     const size = kind === "image" ? (sizeOf?.(abs) ?? null) : null;
-    out.push({ rel: `assets/${name}`, name, bytes, mtimeMs, kind, ...(size ? { width: size.width, height: size.height } : {}), ...(kind === "video" || kind === "model" ? fileInfo(abs) : {}) });
+    out.push({ rel: `assets/${name}`, name, bytes, mtimeMs, kind, ...fileInfo(abs), ...(size ? { width: size.width, height: size.height } : {}) });
   }
   return out;
 }
@@ -284,7 +291,7 @@ export function deleteAsset(id: string, rel: string): boolean {
   const abs = assetAbs(id, rel);
   if (!abs) return false;
   fs.rmSync(abs, { force: true });
-  if (VIDEO_EXT.test(abs) || MODEL_EXT.test(abs)) fs.rmSync(`${abs}.json`, { force: true });
+  fs.rmSync(`${abs}.json`, { force: true });
   if (MODEL_EXT.test(abs)) fs.rmSync(thumbAbs(id, path.basename(abs)), { force: true });
   return true;
 }

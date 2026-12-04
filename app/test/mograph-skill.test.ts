@@ -87,7 +87,7 @@ describe("mograph skill", () => {
   });
 
   it("names only tools the agent really has", () => {
-    const host = { getSpec: () => ({}) as never, commitSpec: () => {}, listAssets: () => [], renderCheck: async () => ({ report: { issues: [], times: [] }, images: [] }), onCheck: () => {}, captureUrl: async () => ({}) as never, captureScreen: async () => ({}) as never, viewAsset: async () => null };
+    const host = { getSpec: () => ({}) as never, commitSpec: () => {}, listAssets: () => [], renderCheck: async () => ({ report: { issues: [], times: [] }, images: [] }), onCheck: () => {}, captureUrl: async () => ({}) as never, captureScreen: async () => ({}) as never, viewAsset: async () => null, generateImages: async () => [] };
     const real = new Set([...Object.keys(makeMographTools(host, newGenerationState, { vision: true })), "read_skill"]);
     for (const f of files) for (const name of read(f).match(/\bmograph_[a-z_]+\b/g) ?? []) expect([f, name, real.has(name)]).toEqual([f, name, true]);
   });
@@ -100,8 +100,9 @@ describe("mograph skill", () => {
     for (const f of files) expect([f, /\b(claude|anthropic|gpt|openai|gemini|artifact|xml tag|<thinking>)\b/i.test(read(f))]).toEqual([f, false]);
   });
 
-  it("forbids drawing real software and AI video for software", () => {
+  it("forbids drawing or generating real software, and AI video for software", () => {
     expect(skill).toMatch(/Never draw real software from memory/);
+    expect(skill).toMatch(/Never generate a real product's interface, a screenshot or a logo/);
     expect(skill).toMatch(/Never suggest AI video generation for showing software/);
   });
 });

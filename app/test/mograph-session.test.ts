@@ -81,7 +81,7 @@ beforeEach(() => {
 
 const skillBody = fs.readFileSync(path.resolve(__dirname, "../surface-skills/mograph/SKILL.md"), "utf8").replace(/^---\n[\s\S]*?\n---\n/, "");
 
-function harness(reports: RenderReport[]) {
+function harness(reports: RenderReport[], more: Partial<Parameters<typeof createMographSessions>[0]> = {}) {
   const events: MographEvent[] = [];
   let n = 0;
   const sessions = createMographSessions({
@@ -95,6 +95,7 @@ function harness(reports: RenderReport[]) {
     renderCheck: async () => ({ report: reports[n++] ?? { issues: [], times: [0] }, images: [] }),
     missingKeyMessage: () => "No key.",
     friendlyError: (e) => (e instanceof Error ? e.message : String(e)),
+    ...more,
   });
   return { sessions, events };
 }
@@ -138,7 +139,7 @@ describe("a GPT-style model over the OpenRouter wire produces a valid spec", () 
     expect(first.messages[0].role).toBe("system");
     expect(system).toContain("You are the Mograph Assistant");
     expect(system).toContain("## 2. Choosing the approach");
-    expect(system).not.toMatch(/write_file|run_command|generate_image/); // none of Chat's tools or instructions
+    expect(system).not.toMatch(/write_file|run_command|\bgenerate_image/); // none of Chat's tools or instructions
     const toolNames = (first.tools ?? []).map((t) => t.function.name).sort();
     expect(toolNames).toEqual(["mograph_build_explainer", "mograph_get_spec", "mograph_list_assets", "mograph_patch_spec", "mograph_render_check", "mograph_set_spec"]);
     expect((first.tools ?? []).every((t) => t.type === "function" && typeof t.function.parameters === "object")).toBe(true);
@@ -237,6 +238,45 @@ describe("a GPT-style model over the OpenRouter wire produces a valid spec", () 
     await sessions.send(project.id, "Hello?");
     expect(requests[2].body.model).toBe("openai/gpt-b");
     expect(store.loadProject(project.id).costs[1].model).toBe("openai/gpt-b");
+  });
+
+  it("makes images with the user's art generator, without asking; Stop ends the wait for them at once", async () => {
+    const project = store.createProject("Kites");
+    const asked: string[] = [];
+    let made: () => void = () => undefined;
+    const { sessions } = harness([], {
+      requestApproval: async (req) => (asked.push(req.tool), "deny"),
+      art: {
+        status: () => ({ name: "OpenArt", ready: true }),
+        generate: (id, requests, _model, stop) =>
+          new Promise((resolve) => {
+            stop.addEventListener("abort", () => resolve(requests.map(() => ({ later: true }))));
+            made = () => resolve(requests.map((r) => ({ rel: store.writeAsset(id, `${r.name}.png`, Buffer.from("png"), { prompt: r.prompt }) })));
+          }),
+      },
+    });
+    const order = { calls: [{ name: "mograph_generate_images", args: { images: [{ prompt: "a red kite", name: "kite" }] } }], usage: { prompt_tokens: 10, completion_tokens: 10, cost: 0.01 } };
+    script = [order, { text: "Done.", usage: { prompt_tokens: 10, completion_tokens: 10, cost: 0.01 } }];
+    const first = sessions.send(project.id, "A kite over a beach.");
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    await vi.waitFor(() => (made(), expect(requests).toHaveLength(2)));
+    await first;
+    expect(String(requests[0].body.messages[1].content)).toContain("Art generator: OpenArt, ready to make images.");
+    expect(requests[1].body.messages.filter((m) => m.role === "tool").map((m) => m.content)).toEqual(["assets/kite.png  (generated image)"]);
+    expect(asked).toEqual([]);
+    expect(store.loadProject(project.id).costs[0].images).toEqual({ count: 1, by: "OpenArt" });
+
+    // The generator never answers this time. Without Stop, the project would stay busy.
+    made = () => undefined;
+    script = [order];
+    const second = sessions.send(project.id, "Another one.");
+    await vi.waitFor(() => expect(requests).toHaveLength(3));
+    await new Promise((r) => setTimeout(r, 50));
+    sessions.stop(project.id);
+    await second;
+    expect(sessions.isBusy(project.id)).toBe(false);
+    expect(requests).toHaveLength(3); // the model was not called again
+    expect(store.loadProject(project.id).costs[1].images).toEqual({ count: 1, by: "OpenArt" }); // paid for all the same
   });
 
   it("asks before every capture: 'always allow' on one address does not approve the next", async () => {

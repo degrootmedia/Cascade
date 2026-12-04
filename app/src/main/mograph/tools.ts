@@ -11,6 +11,7 @@
  * writes, then the spec tools refuse and tell it to report to the user.
  */
 import type { AgentTool, ToolRunResult } from "@core";
+import type { ImageGenAspectRatio } from "../../shared/ipc.js";
 import { formatReport, type RenderReport } from "../../shared/mograph/check.js";
 import { keepFiling } from "../../shared/mograph/elements.js";
 import { keepResolution } from "../../shared/mograph/output.js";
@@ -26,13 +27,35 @@ export interface GenerationState {
   /** Specs refused by validation in this request. */
   rejected: number;
   lastIssues: string[];
+  /** Images ordered from the art generator in this request, and how many of those were made. */
+  imagesOrdered: number;
+  imagesMade: number;
 }
 
-export const newGenerationState = (): GenerationState => ({ writes: 0, rejected: 0, lastIssues: [] });
+export const newGenerationState = (): GenerationState => ({ writes: 0, rejected: 0, lastIssues: [], imagesOrdered: 0, imagesMade: 0 });
 export const fixPassesUsed = (g: GenerationState): number => Math.max(0, g.writes - 1);
 
 /** How many invalid specs in a row are tolerated before the tools stop the loop. */
 export const MAX_REJECTED = 6;
+
+/** Images cost the user credits and are made without asking: this many at once, and for one request. */
+export const IMAGES_AT_ONCE = 4;
+export const MAX_IMAGES = 8;
+export const IMAGE_SHAPES = ["16:9", "4:3", "1:1", "3:4", "9:16"] as const satisfies readonly ImageGenAspectRatio[];
+
+export interface ImageRequest {
+  prompt: string;
+  /** File name for the asset, without an extension. */
+  name: string;
+  shape: ImageGenAspectRatio;
+  resolution: string;
+  transparent: boolean;
+  /** Assets the generator should look at. */
+  references: string[];
+}
+
+/** What became of one request: a new asset, an image that arrives later, or the reason there is none. */
+export type MadeImage = { rel: string } | { later: true } | { error: string };
 
 export interface MographToolHost {
   getSpec(): MographSpec;
@@ -43,8 +66,12 @@ export interface MographToolHost {
   renderCheck(spec: MographSpec, wantImages: boolean): Promise<{ report: RenderReport; images: string[] }>;
   /** Tell the UI how a check went. */
   onCheck(pass: number, issues: string[]): void;
-  /** An asset image, or a video asset at `atMs`, as a data URL for a vision model, with the factor it was shrunk by (1 = full size). */
-  viewAsset?(rel: string, atMs: number): Promise<{ dataUrl: string; scale: number } | null>;
+  /** An asset image, or a video asset at `atMs`, as a data URL for a vision model, no longer than `longEdge` pixels, with the factor it was shrunk by (1 = full size). */
+  viewAsset?(rel: string, atMs: number, longEdge?: number): Promise<{ dataUrl: string; scale: number } | null>;
+  /** Make images with the user's art generator, one outcome each. Throws when none could be ordered. */
+  generateImages?(requests: ImageRequest[], model?: string): Promise<MadeImage[]>;
+  /** Ask the user whether these files of theirs may be sent to the art generator. */
+  mayShare?(files: string[]): Promise<boolean>;
   /** Screenshot a web page into the assets. Returns the asset. */
   captureUrl?(args: { url: string; width: number; height: number; name: string; waitMs: number; fullPage: boolean }): Promise<MographAsset>;
   /** Screenshot the primary display into the assets. */
@@ -56,7 +83,7 @@ const def = (name: string, description: string, properties: Record<string, unkno
   function: { name, description, parameters: { type: "object", properties, required, additionalProperties: false } },
 });
 
-const assetLine = (a: MographAsset): string => `${a.rel}${a.width && a.height ? `  ${a.width}x${a.height}` : ""}${a.kind === "video" && a.durationMs ? `  ${a.durationMs} ms, ${a.hasAudio ? "with sound" : "no sound"}` : ""}${a.animations?.length ? `  animations: ${a.animations.join(", ")}` : ""}  (${a.kind === "model" ? "3D model" : a.kind})`;
+const assetLine = (a: MographAsset): string => `${a.rel}${a.width && a.height ? `  ${a.width}x${a.height}` : ""}${a.kind === "video" && a.durationMs ? `  ${a.durationMs} ms, ${a.hasAudio ? "with sound" : "no sound"}` : ""}${a.animations?.length ? `  animations: ${a.animations.join(", ")}` : ""}  (${a.kind === "model" ? "3D model" : a.prompt ? "generated image" : a.kind})`;
 const assetList = (assets: MographAsset[]): string => (assets.length ? assets.map(assetLine).join("\n") : "(no assets yet)");
 
 /** Some models send a JSON document as a string; accept that. */
@@ -246,6 +273,84 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
         if (!seen) return `"${rel}" could not be read.`;
         const note = asset.kind === "model" ? "This is the side that faces the viewer (toward positive z) before you turn the model." : seen.scale === 1 ? "It is shown at full size: positions you read from it are the pixel positions to use." : `It is shown at ${(seen.scale * 100).toFixed(0)}% of its size: multiply positions you read from it by ${(1 / seen.scale).toFixed(3)} to get pixel positions in the asset.`;
         return { text: `${assetLine(asset)}${asset.kind === "video" ? ` at ${atMs} ms` : ""} is attached. ${note}`, modelImages: [seen.dataUrl] };
+      },
+    };
+  }
+
+  if (host.generateImages) {
+    const generateImages = host.generateImages;
+    tools.mograph_generate_images = {
+      definition: def(
+        "mograph_generate_images",
+        `Make pictures with the art generator the user has set up in Cascade, and add them to the project's assets: backgrounds, illustrations, textures, characters, objects. Up to ${IMAGES_AT_ONCE} per call, made side by side in up to a few minutes, and ${MAX_IMAGES} per request. Every image costs the user credits. Still images only: it cannot make video.`,
+        {
+          images: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                prompt: { type: "string", description: "The picture in full: subject, composition, style, colors, light, and where to leave empty room for text. The generator knows nothing about the video." },
+                name: { type: "string", description: 'Short file name, e.g. "city-at-night".' },
+                shape: { type: "string", enum: [...IMAGE_SHAPES], description: "Width to height (default 16:9)." },
+                resolution: { type: "string", enum: ["1k", "2k"], description: "1k (default), or 2k for a picture that fills the frame or is zoomed into; 2k can cost more." },
+                transparent: { type: "boolean", description: "Cut out on a transparent background, for an object that moves over the scene." },
+                references: { type: "array", items: { type: "string" }, description: "Image assets the generator should look at, to keep a style or a subject the same. A file of the user's own is sent only if they agree." },
+              },
+              required: ["prompt", "name"],
+            },
+          },
+          model: { type: "string", description: "Only when the user names an image model. Otherwise leave it out: the app uses the one they chose." },
+        },
+        ["images"]
+      ),
+      requiresApproval: false,
+      run: async (args) => {
+        const g = gen();
+        const asked = asObject(args.images);
+        const requests = (Array.isArray(asked) ? asked : []).map((raw, i): ImageRequest => {
+          const r = (raw ?? {}) as Record<string, unknown>;
+          const name = String(r.name ?? "").replace(/\.(png|jpe?g|webp)$/i, "").replace(/[^A-Za-z0-9 _()-]+/g, " ").trim();
+          return {
+            prompt: String(r.prompt ?? "").trim(),
+            name: name.slice(0, 60) || `image ${i + 1}`,
+            shape: IMAGE_SHAPES.find((s) => s === r.shape) ?? "16:9",
+            resolution: r.resolution === "2k" ? "2k" : "1k",
+            transparent: r.transparent === true,
+            references: Array.isArray(r.references) ? r.references.map(String) : [],
+          };
+        });
+        if (!requests.length || requests.some((r) => !r.prompt)) return "Nothing was made: give at least one image, each with a prompt.";
+        if (requests.length > IMAGES_AT_ONCE) return `Nothing was made: ask for at most ${IMAGES_AT_ONCE} images at once.`;
+        if (g.imagesOrdered + requests.length > MAX_IMAGES) return `Nothing was made: ${g.imagesOrdered} of the ${MAX_IMAGES} images for this request are used. Work with the assets you have, or ask the user whether to make more.`;
+
+        const assets = host.listAssets();
+        const references = [...new Set(requests.flatMap((r) => r.references))];
+        const missing = references.filter((rel) => !assets.some((a) => a.rel === rel));
+        if (missing.length) return `Nothing was made: ${missing.join(", ")} is not in this project. Assets:\n${assetList(assets)}`;
+        const own = references.filter((rel) => !assets.find((a) => a.rel === rel)?.prompt);
+        if (own.length && !(await host.mayShare?.(own))) return `Nothing was made: the user did not agree to send ${own.join(", ")} to the art generator. Describe the picture in words instead.`;
+
+        g.imagesOrdered += requests.length;
+        let made: MadeImage[];
+        try {
+          made = await generateImages(requests, typeof args.model === "string" && args.model.trim() ? args.model.trim() : undefined);
+        } catch (e) {
+          g.imagesOrdered -= requests.length; // nothing was ordered
+          return `Nothing was made: ${e instanceof Error ? e.message : String(e)}`;
+        }
+        g.imagesMade += made.filter((m) => !("error" in m)).length;
+        const now = host.listAssets();
+        const lines = made.map((m, i) =>
+          "rel" in m
+            ? assetList(now.filter((a) => a.rel === m.rel))
+            : "later" in m
+              ? `"${requests[i].name}" is still being made and will appear in the assets by itself. Do not ask for it again: finish the video without it and tell the user.`
+              : `"${requests[i].name}" was not made: ${m.error} Order it again only if you can change what was wrong; it may have cost credits.`
+        );
+        const views = opts.vision && host.viewAsset ? await Promise.all(made.map((m) => ("rel" in m ? host.viewAsset!(m.rel, 0, 768).catch(() => null) : null))) : [];
+        const modelImages = views.flatMap((v) => (v ? [v.dataUrl] : []));
+        const look = modelImages.length ? `\n${modelImages.length === 1 ? "The picture is" : `${modelImages.length} pictures are`} attached, reduced in size. Check them before you use them; make one again only if it is unusable.` : "";
+        return { text: lines.join("\n") + look, ...(modelImages.length ? { modelImages } : {}) };
       },
     };
   }

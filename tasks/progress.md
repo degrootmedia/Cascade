@@ -174,3 +174,8 @@ Append a few lines at the end of every session: completed, blocked, next.
 - Completed: video, SVG, GLB and GLTF files import in the Assets tab and go into the video; objects collapse, turn off and file into folders (by hand or by the assistant); keyframes are box / Shift / Ctrl selected and dragged, eased or deleted together. Local commits on `feature/mograph-assistant`, not pushed. Evidence and limits in `tasks/todo.md`.
 - Blocked: nothing new. Live model and ElevenLabs runs still need keys (see above).
 - Next: restart Cascade to load the new main and preload. Seen, not touched: `app/test/fixtures/skills-before/_README.md` is git-ignored (`_*`), so `skills.test.ts` fails in a fresh clone.
+
+## 2026-12-04 - Mograph: images from the active art generator
+- Completed: the Mograph Assistant has `mograph_generate_images` (images only), over the active `MediaProvider`; up to 8 per request without asking, user files as references only after asking; paid images are collected after a timeout, Stop or restart (`app/src/main/mograph/image-maker.ts`). Evidence in `tasks/todo.md`.
+- Blocked: not run against the real generators (each image costs credits). Fresh-eyes reviewer needs `GAB_API_KEY`; an independent read-only review was run instead, nine findings, all fixed.
+- Next: restart Cascade, ask the Mograph tab for a video with a generated backdrop. Video generation for Mograph is deliberately left out until the operator asks.

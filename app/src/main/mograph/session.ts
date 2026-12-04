@@ -14,7 +14,7 @@ import type { RenderReport } from "../../shared/mograph/check.js";
 import { describeSpec, type MographSpec } from "../../shared/mograph/spec.js";
 import { MAX_FIX_PASSES, type GenerationCost, type MographAsset, type MographEvent } from "../../shared/mograph/types.js";
 import * as store from "./store.js";
-import { fixPassesUsed, makeMographTools, newGenerationState, type GenerationState, type MographToolHost } from "./tools.js";
+import { fixPassesUsed, makeMographTools, newGenerationState, type GenerationState, type ImageRequest, type MadeImage, type MographToolHost } from "./tools.js";
 
 export interface MographSessionDeps {
   provider(): { id: string; apiKey: string | null; model: string; baseUrl: string; helperModel: string; maxIterations: number };
@@ -28,7 +28,9 @@ export interface MographSessionDeps {
   renderCheck(projectId: string, spec: MographSpec, wantImages: boolean): Promise<{ report: RenderReport; images: string[] }>;
   captureUrl?: (projectId: string, args: Parameters<NonNullable<MographToolHost["captureUrl"]>>[0]) => Promise<MographAsset>;
   captureScreen?: (projectId: string, name: string) => Promise<MographAsset>;
-  viewAsset?: (projectId: string, rel: string, atMs: number) => Promise<{ dataUrl: string; scale: number } | null>;
+  viewAsset?: (projectId: string, rel: string, atMs: number, longEdge?: number) => Promise<{ dataUrl: string; scale: number } | null>;
+  /** The user's art generator: what it is called, whether it can be used right now, and making images with it. */
+  art?: { status(): { name: string; ready: boolean }; generate(projectId: string, requests: ImageRequest[], model: string | undefined, stop: AbortSignal): Promise<MadeImage[]> };
   missingKeyMessage(): string;
   /** Called with a failure to make a friendly sentence of it. */
   friendlyError(e: unknown): string;
@@ -42,6 +44,8 @@ interface Live {
   busy: boolean;
   /** Settings changed while a request was running: build a new agent once it has finished. */
   stale?: boolean;
+  /** The Stop button, for the request that is running: the core agent does not interrupt a tool. */
+  stop: AbortController;
   usage: { calls: number; input: number; output: number; cached: number; costUsd: number; hasCost: boolean; credits: number };
 }
 
@@ -79,7 +83,7 @@ export function addUsage(total: Live["usage"], usage: Usage): void {
   }
 }
 
-export function costOf(total: Live["usage"], gen: GenerationState, provider: string, model: string, rates?: { input: number | null; output: number } | null): GenerationCost {
+export function costOf(total: Live["usage"], gen: GenerationState, provider: string, model: string, rates?: { input: number | null; output: number } | null, artGenerator = "the art generator"): GenerationCost {
   // No charge reported: price the tokens from the model's listed rates and say it is an estimate.
   const estimate = !total.hasCost && rates && rates.input !== null ? (total.input * rates.input + total.output * rates.output) / 1e6 : null;
   return {
@@ -92,6 +96,7 @@ export function costOf(total: Live["usage"], gen: GenerationState, provider: str
     cachedTokens: total.cached,
     ...(total.hasCost ? { costUsd: Math.round(total.costUsd * 1e6) / 1e6 } : estimate !== null ? { costUsd: Math.round(estimate * 1e6) / 1e6, estimated: true } : {}),
     ...(total.credits > 0 ? { credits: total.credits } : {}),
+    ...(gen.imagesMade > 0 ? { images: { count: gen.imagesMade, by: artGenerator } } : {}),
     fixPasses: fixPassesUsed(gen),
     issuesLeft: gen.lastIssues.length,
   };
@@ -103,12 +108,13 @@ export function formatCost(c: GenerationCost): string {
   const usd = c.costUsd !== undefined ? `$${c.costUsd < 0.01 ? c.costUsd.toFixed(4) : c.costUsd.toFixed(2)}` : null;
   const money = usd ? (c.estimated ? `about ${usd} (estimated from list prices)` : usd) : c.credits ? `${n(c.credits)} credits` : "price not reported by this provider";
   const cached = c.cachedTokens ? ` (${n(c.cachedTokens)} from cache)` : "";
-  return `${money} · ${n(c.inputTokens)} tokens in${cached}, ${n(c.outputTokens)} out · ${c.modelCalls} model call${c.modelCalls === 1 ? "" : "s"} · ${c.fixPasses} of ${MAX_FIX_PASSES} fix passes · ${c.model}`;
+  const images = c.images ? ` · ${c.images.count} image${c.images.count === 1 ? "" : "s"} billed by ${c.images.by}` : "";
+  return `${money}${images} · ${n(c.inputTokens)} tokens in${cached}, ${n(c.outputTokens)} out · ${c.modelCalls} model call${c.modelCalls === 1 ? "" : "s"} · ${c.fixPasses} of ${MAX_FIX_PASSES} fix passes · ${c.model}`;
 }
 
 export function createMographSessions(deps: MographSessionDeps) {
   const live = new Map<string, Live>();
-  const entry = (id: string): Live => live.get(id) ?? live.set(id, { agent: null, gen: newGenerationState(), busy: false, usage: zeroUsage() }).get(id)!;
+  const entry = (id: string): Live => live.get(id) ?? live.set(id, { agent: null, gen: newGenerationState(), busy: false, stop: new AbortController(), usage: zeroUsage() }).get(id)!;
 
   function toolHost(projectId: string): MographToolHost {
     return {
@@ -120,7 +126,17 @@ export function createMographSessions(deps: MographSessionDeps) {
       listAssets: () => deps.listAssets(projectId),
       renderCheck: (spec, wantImages) => deps.renderCheck(projectId, spec, wantImages),
       onCheck: (pass, issues) => deps.emit(projectId, { type: "check", pass, maxFixPasses: MAX_FIX_PASSES, issues }),
-      ...(deps.viewAsset ? { viewAsset: (rel: string, atMs: number) => deps.viewAsset!(projectId, rel, atMs) } : {}),
+      ...(deps.viewAsset ? { viewAsset: (rel: string, atMs: number, longEdge?: number) => deps.viewAsset!(projectId, rel, atMs, longEdge) } : {}),
+      ...(deps.art
+        ? {
+            generateImages: (requests: ImageRequest[], model?: string) => deps.art!.generate(projectId, requests, model, entry(projectId).stop.signal),
+            mayShare: async (files: string[]) => {
+              const { name } = deps.art!.status();
+              const what = files.length === 1 ? "this file" : `these ${files.length} files`;
+              return (await deps.requestApproval({ tool: "mograph_generate_images", summary: `Send ${what} of yours to ${name}, as an example for new images`, detail: files.join("\n") })) !== "deny";
+            },
+          }
+        : {}),
       ...(deps.captureUrl ? { captureUrl: (args) => deps.captureUrl!(projectId, args).then((a) => (deps.emit(projectId, { type: "assets", assets: deps.listAssets(projectId) }), a)) } : {}),
       ...(deps.captureScreen ? { captureScreen: (name) => deps.captureScreen!(projectId, name).then((a) => (deps.emit(projectId, { type: "assets", assets: deps.listAssets(projectId) }), a)) } : {}),
     };
@@ -177,6 +193,7 @@ export function createMographSessions(deps: MographSessionDeps) {
     const assets = all.filter((a) => a.kind === "image");
     const clips = all.filter((a) => a.kind === "video");
     const models = all.filter((a) => a.kind === "model");
+    const art = deps.art?.status();
     return [
       "[Project state, added by the app]",
       `Current spec: ${describeSpec(p.spec).replace(/\n/g, "; ")}`,
@@ -184,6 +201,8 @@ export function createMographSessions(deps: MographSessionDeps) {
       assets.length ? `Image assets: ${assets.map((a) => `${a.rel}${a.width ? ` ${a.width}x${a.height}` : ""}`).join(", ")}` : "Image assets: none.",
       ...(clips.length ? [`Video assets: ${clips.map((a) => `${a.rel}${a.width ? ` ${a.width}x${a.height}` : ""}${a.durationMs ? ` ${a.durationMs} ms` : ""}`).join(", ")}`] : []),
       ...(models.length ? [`3D model assets: ${models.map((a) => a.rel).join(", ")}`] : []),
+      ...(art ? [art.ready ? `Art generator: ${art.name}, ready to make images.` : `Art generator: ${art.name} is not connected, so no images can be generated.`] : []),
+      ...(p.imageJobs.length ? [`Images still being made (they will appear in the assets by themselves): ${p.imageJobs.map((j) => j.name).join(", ")}`] : []),
     ].join("\n");
   }
 
@@ -199,6 +218,7 @@ export function createMographSessions(deps: MographSessionDeps) {
       store.saveProject(project);
       e.busy = true;
       e.gen = newGenerationState();
+      e.stop = new AbortController();
       e.usage = zeroUsage();
       deps.emit(projectId, { type: "busy", busy: true });
       const prov = deps.provider();
@@ -218,7 +238,7 @@ export function createMographSessions(deps: MographSessionDeps) {
           if (agent) p.history = stripImages(agent.getHistory());
           p.display = clearStreaming(p.display);
           if (e.usage.calls > 0) {
-            const cost = costOf(e.usage, e.gen, prov.id, prov.model, deps.modelRates?.(prov.model));
+            const cost = costOf(e.usage, e.gen, prov.id, prov.model, deps.modelRates?.(prov.model), deps.art?.status().name);
             store.addCost(p, cost);
             // An ordinary message, not a notice: notices are styled as errors.
             p.display = [...p.display, { kind: "assistant", text: `Generation cost: ${formatCost(cost)}` }];
@@ -242,6 +262,7 @@ export function createMographSessions(deps: MographSessionDeps) {
 
     stop(projectId: string): void {
       live.get(projectId)?.agent?.stop();
+      live.get(projectId)?.stop.abort();
     },
 
     /** Forget every live agent (model, provider, key or skills changed). Histories are on disk. */

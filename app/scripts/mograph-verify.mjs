@@ -15,6 +15,7 @@
  *   6. Chat still answers with its own tools and Production Assistant opens
  *   7. video clips, SVG drawings and 3D models go into a video, and the timeline
  *      folds, files, turns off and edits several keyframes at once
+ *   8. the assistant makes images with the active art generator (a stand-in, no credits)
  *
  *   npm run build                       (first; or build elsewhere and pass --app)
  *   node scripts/mograph-verify.mjs [--app <dir with package.json + main>] [--scale 1.5] [--out ../tasks/screenshots] [--port 9341]
@@ -35,6 +36,7 @@ import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { answerKites, startArt, verifyImages } from "./mograph-verify-images.mjs";
 import { verifyObjects } from "./mograph-verify-objects.mjs";
 
 const require = createRequire(import.meta.url);
@@ -180,6 +182,7 @@ function respond(body) {
     seen.chat.push(body);
     return { blocks: [{ type: "text", text: "Chat is still here, answering as before." }], usage: usage(900, 12) };
   }
+  if (/kites/.test(turn.text)) return answerKites(turn, use, usage);
   if (/Northwind/.test(turn.text)) {
     seen.title.push({ body, turn });
     if (turn.results.length === 0) return { blocks: [{ type: "text", text: "I'll build this as a title card." }, use("mograph_set_spec", { spec: titleSpec })], usage: usage(5200, 640) };
@@ -249,11 +252,15 @@ const voiceServer = http.createServer(async (req, res) => {
 await new Promise((r) => voiceServer.listen(0, "127.0.0.1", r));
 const voiceUrl = `http://127.0.0.1:${voiceServer.address().port}`;
 
+/* ---------- the stand-in art generator, selected in the profile as the user would in Settings ---------- */
+const art = await startArt(path.join(scratch, "art"), ffmpegBin);
+fs.writeFileSync(path.join(userData, "settings.json"), JSON.stringify(art.settings));
+
 /* ---------- app control ---------- */
 async function launch() {
   const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port), CASCADE_ANTHROPIC_BASE_URL: stub.url, CASCADE_ELEVENLABS_BASE_URL: voiceUrl };
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(electronPath, [...(displayScale ? [`--force-device-scale-factor=${displayScale}`] : []), launchDir], { cwd: appDir, env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(electronPath, [...(displayScale ? [`--force-device-scale-factor=${displayScale}`] : []), launchDir], { cwd: art.cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", (d) => processOutput.push(d));
   child.stderr.on("data", (d) => processOutput.push(d));
   let browser;
@@ -989,6 +996,9 @@ try {
 
   /* ---------- 5j. tidy timeline, several keyframes at once, SVG and 3D models ---------- */
   await verifyObjects({ page, check, shot, shots, sleep, project, stageFrame, centerOf, dragMouse, comparePngs, stillAt, dropFiles, scrubTo, outDir, scratch, ffmpegBin });
+
+  /* ---------- 5k. images from the art generator ---------- */
+  await verifyImages({ page, check, shot, sleep, project, art, sendPrompt, stageFrame, scrubTo });
   await page.locator(".mg-project", { hasText: "Built in 3D" }).click();
   await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent === "Built in 3D", null, { timeout: 10_000 });
 
@@ -1035,6 +1045,7 @@ try {
   if (run) await quit(run);
 }
 await stub.close();
+art.close();
 voiceServer.closeAllConnections?.();
 await new Promise((r) => voiceServer.close(() => r()));
 

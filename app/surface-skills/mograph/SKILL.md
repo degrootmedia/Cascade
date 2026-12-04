@@ -44,6 +44,16 @@ Rules that hold for every approach:
 - Never suggest AI video generation for showing software. It invents interface details.
 - To load a reference file, call `read_skill` with `name: "mograph"` and `file: "references/<file>.md"`.
 
+### Generated images
+
+When the project state says the art generator is ready, you may make pictures with `mograph_generate_images` in any approach, without asking, if they make the video better: a backdrop, an illustration, a texture, a character, an object.
+
+- Every picture costs the user credits. Decide first what the video needs, make it before you write the spec, and make only what you will use.
+- Never generate a real product's interface, a screenshot or a logo. Leave words out of pictures; text elements are sharp and can be edited.
+- Describe the same style and colors in every prompt, so the pictures belong together.
+- Give a picture motion: a slow zoom or pan on a backdrop, a transparent object moving over it. Keep text readable on it (a dark shape between them).
+- You can make still images only. If the user wants generated video clips, say that this is not available here.
+
 ## 3. The spec
 
 ```json
@@ -182,6 +192,7 @@ Defaults when a property is not set: `x y rotate blur radius strokeWidth letterS
 | `mograph_render_check` | Render again and report, without changing anything. |
 | `mograph_capture_url` | Screenshot a web page into the assets (asks the user first). |
 | `mograph_capture_screen` | Screenshot the user's screen into the assets (asks the user first). |
+| `mograph_generate_images` | Make pictures with the user's art generator (section 2). |
 | `mograph_build_explainer` | Build a complete explainer from a list of scenes (templates do the layout and motion). See `references/explainer.md`. |
 | `read_skill` | Load a reference file of this skill. |
 

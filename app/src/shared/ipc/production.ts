@@ -545,8 +545,8 @@ export function sortByModelOrder<T>(items: T[], order: string[], id: (t: T) => s
   return [...items].sort((a, b) => (rank.get(id(a)) ?? Infinity) - (rank.get(id(b)) ?? Infinity));
 }
 
-/** Aspect ratios offered when generating reference images (Design, Step 2). */
-export type ImageGenAspectRatio = "1:1" | "4:3" | "16:9";
+/** Aspect ratios offered when generating reference images (Design, Step 2); the upright ones are for Mograph's vertical videos. */
+export type ImageGenAspectRatio = "1:1" | "4:3" | "16:9" | "3:4" | "9:16";
 
 /** Choices made in the reference-image generation/edit modal (Step 2). */
 export interface ReferenceImageGenOptions {

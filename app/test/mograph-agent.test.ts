@@ -196,7 +196,7 @@ describe("cost readout", () => {
     const total = { calls: 0, input: 0, output: 0, cached: 0, costUsd: 0, hasCost: false, credits: 0 };
     addUsage(total, { prompt_tokens: 1000, completion_tokens: 200, cost_usd: 0.012, cache_read_input_tokens: 400 } as never);
     addUsage(total, { prompt_tokens: 1500, completion_tokens: 300, cost_usd: 0.02 } as never);
-    const gen = { writes: 3, rejected: 0, lastIssues: ["x"] };
+    const gen = { ...newGenerationState(), writes: 3, lastIssues: ["x"] };
     const cost = costOf(total, gen, "anthropic", "claude-sonnet-5-5");
     expect(cost).toMatchObject({ modelCalls: 2, inputTokens: 2500, outputTokens: 500, cachedTokens: 400, costUsd: 0.032, fixPasses: 2, issuesLeft: 1 });
     expect(cost.estimated).toBeUndefined();

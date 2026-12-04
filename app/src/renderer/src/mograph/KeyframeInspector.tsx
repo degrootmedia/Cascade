@@ -3,10 +3,10 @@
  * arrives at it. The ease picker offers presets (including spring, steps and
  * irregular) and the numbers behind each, with a drawing of the curve.
  */
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { EASE_PRESETS, easeFn, easeLabel } from "../../../shared/mograph/easing.js";
 import { moveKeyframe, propKindOf, removeKeyframe, setKeyframeEase, setKeyframeValue } from "../../../shared/mograph/ops.js";
-import { NAMED_EASES, type EaseSpec, type MographSpec } from "../../../shared/mograph/spec.js";
+import { NAMED_EASES, isColor, type EaseSpec, type MographSpec } from "../../../shared/mograph/spec.js";
 import type { KeyframeRef } from "./Timeline.js";
 
 interface Props {
@@ -68,6 +68,34 @@ function Num({ label, value, min, max, step, disabled, onChange, onDone }: { lab
   );
 }
 
+/**
+ * A color is typed as a draft: "#", "#1", "rgb(" are on the way to a color but
+ * are not one, so the video only changes once the text is a valid color.
+ */
+function ColorField({ value, disabled, onChange, onDone }: { value: string; disabled: boolean; onChange(v: string): void; onDone(): void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <label className="mg-field">
+      <span>Color</span>
+      <input
+        type="text"
+        value={draft ?? value}
+        disabled={disabled}
+        aria-invalid={draft !== null && !isColor(draft)}
+        data-testid="mograph-color"
+        onChange={(e) => {
+          setDraft(e.target.value);
+          if (isColor(e.target.value)) onChange(e.target.value.trim());
+        }}
+        onBlur={() => {
+          setDraft(null);
+          onDone();
+        }}
+      />
+    </label>
+  );
+}
+
 export function KeyframeInspector({ spec, selected, readOnly, edit, seal, onSelect }: Props) {
   const track = spec.tracks[selected.track];
   const kf = track?.keyframes[selected.index];
@@ -98,16 +126,7 @@ export function KeyframeInspector({ spec, selected, readOnly, edit, seal, onSele
       <div className="mg-inspector-row">
         <Num label="Time (ms)" value={Math.round(kf.t)} min={0} max={spec.meta.durationMs} step={Math.round(1000 / spec.meta.fps)} disabled={readOnly} onChange={(v) => edit((s) => moveKeyframe(s, ti, ki, v), `${key}:t`)} onDone={seal} />
         {isColor ? (
-          <label className="mg-field">
-            <span>Color</span>
-            <input
-              type="text"
-              value={String(kf.value)}
-              disabled={readOnly}
-              onChange={(e) => edit((s) => setKeyframeValue(s, ti, ki, e.target.value), `${key}:v`)}
-              onBlur={seal}
-            />
-          </label>
+          <ColorField value={String(kf.value)} disabled={readOnly} onChange={(v) => edit((s) => setKeyframeValue(s, ti, ki, v), `${key}:v`)} onDone={seal} />
         ) : (
           <Num label="Value" value={typeof kf.value === "number" ? Math.round(kf.value * 1000) / 1000 : 0} min={-100000} max={100000} step={1} disabled={readOnly} onChange={(v) => edit((s) => setKeyframeValue(s, ti, ki, v), `${key}:v`)} onDone={seal} />
         )}

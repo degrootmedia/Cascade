@@ -70,7 +70,7 @@ export function VersionsPanel({ ctl, spec, compare, onCompare }: Props) {
     <div className="mg-export mg-versions" data-testid="mograph-versions">
       <section>
         <h4>Versions</h4>
-        <p className="mg-dim">Each version the assistant writes is kept. Your own edits are saved as a version before the assistant changes them, and before you go back to an older one, so nothing is lost.</p>
+        <p className="mg-dim">Each version the assistant writes is kept. Your own edits are saved as a version before the assistant changes them, and before you go back to an older one. The newest 40 versions are kept.</p>
         <div className="mg-panel-head">
           <button className="mg-btn" onClick={() => void save()} disabled={ctl.busy} data-testid="mograph-version-save">
             Save a version now

@@ -2098,12 +2098,13 @@ function registerIpc() {
         return { ok: false, error: `Non-JSON response from ${settings.getBaseUrl()}/models: ${text.slice(0, 200)}` };
       }
       const rawModels = extractModelList(json);
-      const models = normalizeModelList(rawModels);
+      const providerId = settings.getProviderId();
+      const models = normalizeModelList(rawModels, providerId);
       // Record each model's vision flag so agent construction can decide
       // whether the on-demand vision tools apply (see modelVisionCache).
       for (const m of models) modelVisionCache.set(m.id, m.vision);
       for (const m of rawModels) {
-        const rates = tokenRates(m);
+        const rates = tokenRates(m, providerId);
         if (rates) modelRatesCache.set(m.id, rates);
       }
       if (models.length === 0) {

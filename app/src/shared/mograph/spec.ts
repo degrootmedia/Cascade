@@ -174,6 +174,8 @@ const DATA_IMAGE_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+/** A catalog entry by name. Names every object has ("constructor", "toString") are not entries. */
+const own = <T>(table: Record<string, T>, key: unknown): T | undefined => (typeof key === "string" && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined);
 
 /** What makes markup or a stylesheet unsafe or untimed. Returns the reason, or null. */
 export function unsafeMarkupReason(html: string): string | null {
@@ -218,6 +220,9 @@ function easeError(e: unknown): string | null {
       return `unknown ease type "${String(e.type)}" (use a name, or bezier, spring, steps, irregular, hold)`;
   }
 }
+
+/** Whether a text is a color the spec accepts (what the editor checks before applying a typed color). */
+export const isColor = (v: unknown): boolean => typeof v === "string" && COLOR_RE.test(v.trim());
 
 function valueError(kind: PropKind, v: unknown): string | null {
   if (kind === "number") return isNum(v) ? null : `must be a number, got ${JSON.stringify(v)}`;
@@ -279,20 +284,21 @@ export function validateSpec(raw: unknown): ValidationResult {
       if (typeof id !== "string" || !ID_RE.test(id)) return err(`${at}.id must start with a letter and use only letters, digits, _ and -.`);
       if (byId.has(id)) return err(`${at}.id "${id}" is used twice; ids must be unique.`);
       const type = el.type as ElementType;
-      const catalog = ELEMENT_PROPS[type];
+      const catalog = own(ELEMENT_PROPS, type);
       if (!catalog) return err(`${at}.type "${String(el.type)}" is not an element type (${Object.keys(ELEMENT_PROPS).join(", ")}).`);
       byId.set(id, el as unknown as MographElement);
       if (el.origin !== undefined && !ORIGINS.includes(el.origin as string)) err(`${at}.origin must be one of: ${ORIGINS.join(", ")}.`);
       // A value written beside "props" instead of inside it would be ignored
       // without a word, and the element would sit at its default. Name it.
-      const misplaced = Object.keys(el).filter((k) => !!catalog[k]);
+      const misplaced = Object.keys(el).filter((k) => !!own(catalog, k));
       if (misplaced.length) err(`${at}: ${misplaced.join(", ")} must be inside "props", for example "props": { "${misplaced[0]}": ${JSON.stringify(el[misplaced[0]])} }.`);
       if (el.props !== undefined) {
         if (!isObj(el.props)) err(`${at}.props must be an object.`);
         else
           for (const [k, v] of Object.entries(el.props)) {
-            if (!catalog[k]) err(`${at}.props.${k} is not a property of a ${type} element (${Object.keys(catalog).join(", ")}).`);
-            else if (valueError(catalog[k], v)) err(`${at}.props.${k} ${valueError(catalog[k], v)}.`);
+            const kind = own(catalog, k);
+            if (!kind) err(`${at}.props.${k} is not a property of a ${type} element (${Object.keys(catalog).join(", ")}).`);
+            else if (valueError(kind, v)) err(`${at}.props.${k} ${valueError(kind, v)}.`);
           }
       }
       switch (type) {
@@ -383,7 +389,7 @@ export function validateSpec(raw: unknown): ValidationResult {
       if (staggered && (!isNum(tr.stagger) || (tr.stagger as number) < 0 || (tr.stagger as number) > 5000)) return err(`${at}.stagger must be from 0 to 5000 ms.`);
       const catalog = tr.part !== undefined ? PART_PROPS : staggered ? UNIT_PROPS : ELEMENT_PROPS[el.type];
       const property = tr.property as string;
-      const propKind = typeof property === "string" ? catalog[property] : undefined;
+      const propKind = own(catalog, property);
       if (!propKind) return err(`${at}.property "${String(property)}" cannot be animated on ${tr.part !== undefined ? "an html part" : staggered ? "split text units" : `a ${el.type} element`} (${Object.keys(catalog).join(", ")}).`);
       const key = `${el.id}\u0000${tr.part ?? ""}\u0000${property}\u0000${staggered ? "s" : ""}`;
       if (seen.has(key)) return err(`${at} is a second track for ${el.id}.${property}; put all its keyframes in one track.`);

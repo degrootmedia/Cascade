@@ -57,3 +57,46 @@ describe("stage picking", () => {
     expect(stage.hit(600, 340)).toBeNull();
   });
 });
+
+describe("stage on a scaled display", () => {
+  // The recorder shrinks the page by the display's scale so one spec pixel is one
+  // device pixel. The browser then reports every box in shrunken units.
+  const box = (x: number, y: number, w: number, h: number): DOMRect => ({ x, y, left: x, top: y, width: w, height: h, right: x + w, bottom: y + h, toJSON: () => ({}) }) as DOMRect;
+
+  it("still measures in spec pixels, so the layout check judges the same numbers on every display", async () => {
+    const stage = await stageWith(twoScenes());
+    const zoom = 1 / 1.5;
+    const host = document.getElementById("host") as HTMLElement;
+    host.getBoundingClientRect = () => box(0, 0, 1280 * zoom, 720 * zoom);
+    const heading = host.querySelector('[data-el="s1-heading"]') as HTMLElement;
+    heading.getBoundingClientRect = () => box(100 * zoom, 300 * zoom, 1000 * zoom, 96 * zoom);
+    stage.setZoom(zoom);
+    const r = stage.rects()["s1-heading"];
+    expect([r.x, r.y, r.w, r.h].map((v) => Math.round(v * 1000) / 1000)).toEqual([100, 300, 1000, 96]);
+    expect(document.documentElement.style.zoom).toBe(String(zoom));
+    const measured = stage.measure([500])[0].elements.find((e) => e.id === "s1-heading")!;
+    expect(Math.round(measured.w)).toBe(1000);
+  });
+
+  it("looks under the right point when picking", async () => {
+    const stage = await stageWith(twoScenes());
+    const asked: number[][] = [];
+    const pick = document.elementsFromPoint;
+    document.elementsFromPoint = (x: number, y: number) => {
+      asked.push([x, y]);
+      return pick.call(document, x, y);
+    };
+    stage.setZoom(0.5);
+    stage.seek(500);
+    expect(stage.hit(600, 340)).toBe("s1-heading");
+    expect(asked).toEqual([[300, 170]]);
+  });
+
+  it("is unchanged at scale 1, and refuses a zoom that makes no sense", async () => {
+    const stage = await stageWith(twoScenes());
+    stage.setZoom(1);
+    expect(document.documentElement.style.zoom).toBe("");
+    expect(() => stage.setZoom(0)).toThrow(/zoom/i);
+    expect(() => stage.setZoom(Number.NaN)).toThrow(/zoom/i);
+  });
+});

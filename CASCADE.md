@@ -33,7 +33,7 @@ A read-only reviewer (`reviewerMode` in core; instructions in `tasks/reviewer.md
 
 ## Verify a UI change
 
-1. From `app/`: `npm run build`, then `npm run ui:verify [-- --views "Chat,Production Assistant"]`.
+1. From `app/`: `npm run build`, then `npm run ui:verify [-- --views "Chat,Production Assistant,Mograph Assistant"]`. For a change to the Mograph Assistant also run `node scripts/mograph-verify.mjs`: it drives the built app end to end against a local stand-in model (generate, edit, record, export) and needs no API key. After touching the recorder run it twice, with `--scale 1` and `--scale 1.5`: a video must record the same pixels on every display. All three checks take `--app <folder>` for a side build when the dev app is using `out/` (see `tasks/lessons.md`).
 2. It launches the built app with a throwaway profile (`CASCADE_USER_DATA`, a temp dir) and a local-only debug port (`CASCADE_DEBUG_PORT`), clicks each named view tab, and writes PNGs plus `report.json` and a copy of `main.log` to `tasks/screenshots/<timestamp>/`. Real user data is never touched.
 3. A fresh profile has no API key, so Settings opens on its own; `first-run-modal.png` shows that, and the modal is then hidden so the other views can be captured.
 4. Exit code 1 means a renderer error, page error or crash was logged; each is listed in the output and `report.json`.

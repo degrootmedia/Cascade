@@ -185,6 +185,7 @@ export function ExportPanel({ ctl, spec, clock }: { ctl: MographController; spec
   const id = ctl.meta?.id;
   const [error, setError] = useState<string | null>(null);
   const [still, setStill] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
   const [tts, setTts] = useState<TtsStatus | null>(null);
   const [keyDraft, setKeyDraft] = useState("");
   const [voices, setVoices] = useState<TtsVoice[] | null>(null);
@@ -236,10 +237,16 @@ export function ExportPanel({ ctl, spec, clock }: { ctl: MographController; spec
             <button
               className="mg-btn primary"
               data-testid="mograph-export"
-              disabled={ctl.busy}
+              disabled={ctl.busy || starting}
               onClick={() => {
                 setError(null);
-                void ctl.flush().then(() => window.cascade.exportMograph(id).catch((e: unknown) => setError(clean(e))));
+                // Off at once: the first progress event arrives a moment later, and a second click must not start a second export.
+                setStarting(true);
+                void ctl
+                  .flush()
+                  .then(() => window.cascade.exportMograph(id))
+                  .catch((e: unknown) => setError(clean(e)))
+                  .finally(() => setStarting(false));
               }}
             >
               Export MP4

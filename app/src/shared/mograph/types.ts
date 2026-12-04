@@ -48,6 +48,8 @@ export interface MographAsset {
   rel: string;
   name: string;
   bytes: number;
+  /** When the file was last written. A file replaced under the same name (a new voiceover take) has a new one. */
+  mtimeMs?: number;
   kind: "image" | "audio";
   width?: number;
   height?: number;
@@ -76,6 +78,8 @@ export interface MographProjectView {
   assets: MographAsset[];
   /** Base URL assets are served from: `${assetBase}${encodeURIComponent(rel)}`. */
   assetBase: string;
+  /** The assistant is working on this project right now (the editor is read-only until it finishes). */
+  busy: boolean;
 }
 
 export type MographEvent =

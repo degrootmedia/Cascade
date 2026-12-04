@@ -10,10 +10,12 @@ import { BrowserWindow, dialog, nativeImage, session as electronSession, shell }
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentTool, ApprovalDecision, ApprovalRequest } from "@core";
+import { staysOnApprovedSite } from "../../shared/mograph/capture-rules.js";
+import { usesAsset } from "../../shared/mograph/ops.js";
 import { validateSpec, type MographSpec } from "../../shared/mograph/spec.js";
 import type { MographAsset, MographEvent, MographExport, MographMeta, MographProjectView, MographSaveResult, TtsStatus, VoiceoverOutcome } from "../../shared/mograph/types.js";
 import { imagePixelSize } from "../providers/image-size.js";
-import { captureFrame, exportVideo, renderCheck } from "./render.js";
+import { captureFrame, exportVideo, renderCheck, sweepStaleExportDirs } from "./render.js";
 import { createMographSessions } from "./session.js";
 import { createStageWindow } from "./stage-window.js";
 import * as store from "./store.js";
@@ -75,6 +77,8 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
   const emit = (projectId: string, event: MographEvent): void => deps.send("mograph:event", { projectId, event });
   const assetsOf = (id: string): MographAsset[] => store.listAssets(id, sizeOfFile);
   const exporting = new Map<string, { cancelled: boolean }>();
+  // Frame folders from an export that was cut short by a quit or a crash.
+  void sweepStaleExportDirs().catch(() => undefined);
 
   const view = (p: store.MographProject): MographProjectView => ({
     id: p.id,
@@ -88,6 +92,7 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
     exports: p.exports,
     assets: assetsOf(p.id),
     assetBase: store.assetBaseFor(p.id),
+    busy: sessions.isBusy(p.id),
   });
 
   /** Shrink a stage screenshot to what a vision model needs to judge layout. */
@@ -102,26 +107,61 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
   async function captureUrl(projectId: string, a: { url: string; width: number; height: number; name: string; waitMs: number; fullPage: boolean }): Promise<MographAsset> {
     const ses = electronSession.fromPartition("mograph-capture");
     ses.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
-    ses.on("will-download", (e) => e.preventDefault());
+    // One listener for the life of the app, not one more per capture.
+    if (ses.listenerCount("will-download") === 0) ses.on("will-download", (e) => e.preventDefault());
     const win = new BrowserWindow({ show: false, width: a.width, height: a.height, webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, nodeIntegration: false, session: ses } });
+    /** Nothing in a capture may wait forever: a page that hangs would leave the project busy. */
+    const within = <T>(ms: number, what: string, p: Promise<T>): Promise<T> => {
+      let timer: NodeJS.Timeout | undefined;
+      return Promise.race([
+        p,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(what)), ms);
+        }),
+      ]).finally(() => clearTimeout(timer));
+    };
+    // The user approved one address. The page may move within that site, not to another one.
+    const left = { url: null as string | null };
+    const guard = (e: { preventDefault(): void }, url: string): void => {
+      if (staysOnApprovedSite(a.url, url)) return;
+      left.url = url;
+      e.preventDefault();
+    };
+    const stopIfLeft = (): void => {
+      if (!left.url) return;
+      let host = "another address";
+      try {
+        host = new URL(left.url).host;
+      } catch {
+        /* keep the general wording */
+      }
+      throw new Error(`The page sent the capture to another site (${host}), which is not the one that was approved. If that is the page wanted, capture its address directly.`);
+    };
     try {
       win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       win.webContents.setAudioMuted(true);
-      await Promise.race([
-        win.loadURL(a.url),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("The page took more than 45 seconds to load.")), 45_000)),
-      ]);
+      win.webContents.on("will-redirect", guard);
+      win.webContents.on("will-navigate", guard);
+      try {
+        await within(45_000, "The page took more than 45 seconds to load.", win.loadURL(a.url));
+      } catch (e) {
+        stopIfLeft(); // a blocked redirect ends the load with an error of its own; say the real reason
+        throw e;
+      }
+      stopIfLeft();
       const dbg = win.webContents.debugger;
       dbg.attach("1.3");
-      await dbg.sendCommand("Emulation.setDeviceMetricsOverride", { width: a.width, height: a.height, deviceScaleFactor: 1, mobile: false });
+      const send = <T>(method: string, params?: Record<string, unknown>): Promise<T> => within(30_000, "The page stopped responding while it was being captured.", dbg.sendCommand(method, params) as Promise<T>);
+      await send("Emulation.setDeviceMetricsOverride", { width: a.width, height: a.height, deviceScaleFactor: 1, mobile: false });
       await new Promise((r) => setTimeout(r, a.waitMs));
+      stopIfLeft();
       let clip: { x: number; y: number; width: number; height: number; scale: number } | undefined;
       if (a.fullPage) {
-        const m = (await dbg.sendCommand("Page.getLayoutMetrics")) as { cssContentSize?: { width: number; height: number } };
+        const m = await send<{ cssContentSize?: { width: number; height: number } }>("Page.getLayoutMetrics");
         const h = Math.min(Math.ceil(m.cssContentSize?.height ?? a.height), 12_000);
         clip = { x: 0, y: 0, width: a.width, height: Math.max(a.height, h), scale: 1 };
       }
-      const shot = (await dbg.sendCommand("Page.captureScreenshot", { format: "png", ...(clip ? { clip, captureBeyondViewport: true } : {}) })) as { data: string };
+      const shot = await send<{ data: string }>("Page.captureScreenshot", { format: "png", ...(clip ? { clip, captureBeyondViewport: true } : {}) });
       const rel = store.writeAsset(projectId, a.name, Buffer.from(shot.data, "base64"));
       const asset = assetsOf(projectId).find((x) => x.rel === rel);
       if (!asset) throw new Error("The screenshot could not be saved.");
@@ -276,7 +316,7 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
   });
   handle("mograph:deleteAsset", (_e, id: string, rel: string) => {
     const p = store.loadProject(id);
-    if (p.spec.elements.some((el) => el.src === rel)) throw new Error("This image is used in the video. Remove it from the video first.");
+    if (usesAsset(p.spec, rel)) throw new Error("This image is used in the video. Remove it from the video first.");
     if (p.spec.voiceover?.file === rel) throw new Error("This is the video's voiceover. Remove the voiceover instead.");
     store.deleteAsset(id, rel);
     const assets = assetsOf(id);
@@ -288,11 +328,12 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
     if (exporting.has(id)) throw new Error("This video is already being exported.");
     if (sessions.isBusy(id)) throw new Error("The assistant is changing this video. Export when it has finished.");
     const p = store.loadProject(id);
-    const bin = await deps.resolveFfmpeg();
-    if (!bin) throw new Error("ffmpeg was not found, so the video cannot be assembled.");
+    // Claimed before the first await: a second click must not start a second export.
     const job = { cancelled: false };
     exporting.set(id, job);
     try {
+      const bin = await deps.resolveFfmpeg();
+      if (!bin) throw new Error("ffmpeg was not found, so the video cannot be assembled.");
       const spec = structuredClone(p.spec);
       const voiceAbs = spec.voiceover ? store.assetAbs(id, spec.voiceover.file) : null;
       const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+$/, "").replace("T", "-");
@@ -317,7 +358,7 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
       emit(id, { type: "export", phase: job.cancelled ? "cancelled" : "error", message });
       throw new Error(message);
     } finally {
-      exporting.delete(id);
+      if (exporting.get(id) === job) exporting.delete(id);
     }
   });
   handle("mograph:exportFrame", async (_e, id: string, timeMs: number): Promise<{ file: string; bytes: number }> => {
@@ -381,6 +422,10 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
   return {
     resetAgents: () => sessions.resetAll(),
     mediaFolderForHost: store.mediaFolderForHost,
-    dispose: () => stage.dispose(),
+    dispose: () => {
+      // The app is closing: an export in progress stops instead of running on without a window.
+      for (const job of exporting.values()) job.cancelled = true;
+      stage.dispose();
+    },
   };
 }

@@ -1,13 +1,15 @@
 /**
  * The recorder's eye: one hidden, offscreen window that loads the same stage
- * page the editor frames. It is driven over the DevTools protocol so a frame
- * is exactly `width x height` pixels whatever the display's scale, and each
- * screenshot is taken after the page has applied the requested instant. Not
- * real-time: every frame is seeked, rendered, then captured.
+ * page the editor frames. It is driven over the DevTools protocol, and sized
+ * so that a frame is exactly `width x height` pixels with one spec pixel per
+ * frame pixel whatever the display's scale (stage-fit.ts). Each screenshot is
+ * taken after the page has applied the requested instant. Not real-time:
+ * every frame is seeked, rendered, then captured.
  *
  * One window, reused, and one user at a time (`withStage` queues callers).
  */
-import { BrowserWindow } from "electron";
+import { BrowserWindow, nativeImage } from "electron";
+import { fitStage, frameAction, pngSize } from "./stage-fit.js";
 import type { MeasureSample } from "../../shared/mograph/check.js";
 import type { MographSpec } from "../../shared/mograph/spec.js";
 
@@ -45,11 +47,15 @@ function within<T>(p: Promise<T>, what: string, ms = CALL_TIMEOUT_MS): Promise<T
 
 export function createStageWindow(deps: StageWindowDeps): { withStage<T>(fn: (stage: StageDriver) => Promise<T>): Promise<T>; dispose(): void } {
   let win: BrowserWindow | null = null;
-  let size = { width: 0, height: 0 };
+  /** The video the window is sized for, and the display scale it was sized against. */
+  let size = { width: 0, height: 0, scale: 0 };
   let queue: Promise<unknown> = Promise.resolve();
+  let disposed = false;
 
   async function ensure(): Promise<BrowserWindow> {
     if (win && !win.isDestroyed()) return win;
+    // The app is closing: a render still queued must not open a new window behind it.
+    if (disposed) throw new Error("Cascade is closing, so the Mograph renderer has stopped.");
     win = new BrowserWindow({
       show: false,
       width: 1280,
@@ -59,7 +65,7 @@ export function createStageWindow(deps: StageWindowDeps): { withStage<T>(fn: (st
       skipTaskbar: true,
       webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
     });
-    size = { width: 0, height: 0 };
+    size = { width: 0, height: 0, scale: 0 };
     const wc = win.webContents;
     // The stage page never navigates and never opens anything.
     wc.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -73,14 +79,22 @@ export function createStageWindow(deps: StageWindowDeps): { withStage<T>(fn: (st
     return win;
   }
 
-  async function resize(w: BrowserWindow, width: number, height: number): Promise<void> {
-    if (size.width === width && size.height === height) return;
-    w.setContentSize(width, height);
-    await within(w.webContents.debugger.sendCommand("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false }), "sizing the stage");
-    size = { width, height };
-  }
-
   const call = <T>(w: BrowserWindow, expr: string, what: string): Promise<T> => within(w.webContents.executeJavaScript(expr, true) as Promise<T>, what);
+
+  /**
+   * Size the window for a video. The display's scale is read from the page
+   * every time (a display can change while the app is open) and cancelled
+   * inside the page, so one spec pixel is one pixel of the frame: see stage-fit.ts.
+   */
+  async function resize(w: BrowserWindow, width: number, height: number): Promise<void> {
+    const fit = fitStage(width, height, await call<number>(w, "window.devicePixelRatio", "reading the display scale"));
+    if (size.width === width && size.height === height && size.scale === fit.scale) return;
+    w.setContentSize(fit.viewWidth, fit.viewHeight);
+    // 0 leaves the device scale as the display has it: only the size is set here.
+    await within(w.webContents.debugger.sendCommand("Emulation.setDeviceMetricsOverride", { width: fit.viewWidth, height: fit.viewHeight, deviceScaleFactor: 0, mobile: false }), "sizing the stage");
+    await call(w, `window.__mographStage.setZoom(${fit.zoom}), true`, "sizing the stage");
+    size = { width, height, scale: fit.scale };
+  }
 
   const driver = (w: BrowserWindow): StageDriver => ({
     async load(spec, assetBase) {
@@ -92,7 +106,13 @@ export function createStageWindow(deps: StageWindowDeps): { withStage<T>(fn: (st
     },
     async screenshotPng() {
       const r = (await within(w.webContents.debugger.sendCommand("Page.captureScreenshot", { format: "png" }), "capturing a frame")) as { data: string };
-      return Buffer.from(r.data, "base64");
+      const png = Buffer.from(r.data, "base64");
+      // On a scaled display the window covers a little more than the video: cut the frame to size.
+      const got = pngSize(png);
+      const action = frameAction(got, size.width, size.height);
+      if (action === "keep") return png;
+      if (action === "refuse") throw new Error(`The Mograph renderer produced a ${got ? `${got.width} x ${got.height}` : "unreadable"} frame for a ${size.width} x ${size.height} video.`);
+      return nativeImage.createFromBuffer(png).crop({ x: 0, y: 0, width: size.width, height: size.height }).toPNG();
     },
     measure(times) {
       return call<MeasureSample[]>(w, `window.__mographStage.measure(${JSON.stringify(times)})`, "measuring");
@@ -119,6 +139,7 @@ export function createStageWindow(deps: StageWindowDeps): { withStage<T>(fn: (st
       return run;
     },
     dispose() {
+      disposed = true;
       try {
         if (win && !win.isDestroyed()) {
           if (win.webContents.debugger.isAttached()) win.webContents.debugger.detach();

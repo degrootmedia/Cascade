@@ -99,9 +99,40 @@ export interface ExportResult {
   hasAudio: boolean;
 }
 
+const EXPORT_DIR_PREFIX = "cascade-mograph-";
+
+/**
+ * Remove frame folders left by an export that never finished (the app was
+ * closed or crashed mid-export; a long video is gigabytes of PNG frames).
+ * Only folders untouched for a day go: a newer one may belong to an export
+ * that is running right now in another window. Returns how many were removed.
+ */
+export async function sweepStaleExportDirs(tempRoot: string = os.tmpdir(), olderThanMs = 24 * 3600_000, now = Date.now()): Promise<number> {
+  let removed = 0;
+  let names: string[];
+  try {
+    names = await fs.promises.readdir(tempRoot);
+  } catch {
+    return 0;
+  }
+  for (const name of names) {
+    if (!name.startsWith(EXPORT_DIR_PREFIX)) continue;
+    const dir = path.join(tempRoot, name);
+    try {
+      const st = await fs.promises.stat(dir);
+      if (!st.isDirectory() || now - st.mtimeMs < olderThanMs) continue;
+      await fs.promises.rm(dir, { recursive: true, force: true });
+      removed += 1;
+    } catch {
+      /* in use or already gone: leave it for the next start */
+    }
+  }
+  return removed;
+}
+
 /** Record every frame and assemble the MP4 at `outAbs` (written to a temp name, renamed on success). */
 export async function exportVideo(stage: StageDriver, spec: MographSpec, assetBase: string, outAbs: string, voiceoverAbs: string | null, deps: ExportDeps): Promise<ExportResult> {
-  const dir = await fs.promises.mkdtemp(path.join(deps.tempRoot ?? os.tmpdir(), "cascade-mograph-"));
+  const dir = await fs.promises.mkdtemp(path.join(deps.tempRoot ?? os.tmpdir(), EXPORT_DIR_PREFIX));
   const silent = path.join(dir, "video.mp4");
   const final = path.join(dir, "final.mp4");
   try {

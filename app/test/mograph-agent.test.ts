@@ -13,7 +13,7 @@ import { MAX_FIX_PASSES, type MographAsset } from "../src/shared/mograph/types.j
 import type { RenderReport } from "../src/shared/mograph/check.js";
 import { MAX_REJECTED, fixPassesUsed, makeMographTools, newGenerationState, type MographToolHost } from "../src/main/mograph/tools.js";
 import { addUsage, costOf, formatCost, stripImages } from "../src/main/mograph/session.js";
-import { buildEncodeArgs, buildVoiceoverArgs, captureFrame, exportVideo, frameCount, frameName, frameTimeMs, recordFrames, renderCheck } from "../src/main/mograph/render.js";
+import { buildEncodeArgs, buildVoiceoverArgs, captureFrame, exportVideo, frameCount, frameName, frameTimeMs, recordFrames, renderCheck, sweepStaleExportDirs } from "../src/main/mograph/render.js";
 import type { StageDriver } from "../src/main/mograph/stage-window.js";
 import { buildNarrationMixArgs, generateVoiceover, listVoices, narrationCues, overrideTtsEndpoint, speak, type FetchLike } from "../src/main/mograph/voiceover.js";
 
@@ -365,7 +365,10 @@ describe("voiceover", () => {
       const r = await generateVoiceover(narrated, "voiceABC123", path.join(root, "assets", "voiceover.m4a"), {
         apiKey: "sk-secret-key",
         ffmpegBin: "ffmpeg",
-        runFfmpeg: async (_b, argv) => void ff.push(argv),
+        runFfmpeg: async (_b, argv) => {
+          ff.push(argv);
+          fs.writeFileSync(argv[argv.length - 1], "mixed audio");
+        },
         probeDurationSec: async () => 3, // each clip is 3 s: the first runs past 2.5 s
         fetchImpl,
         tempRoot: root,
@@ -380,6 +383,34 @@ describe("voiceover", () => {
       expect(r.warnings).toEqual(["Narration line 1 is still speaking for 0.7 s when line 2 starts. Move line 2 later or shorten line 1."]);
       expect(ff).toHaveLength(1);
       expect(fs.readdirSync(root).filter((f) => f.startsWith("cascade-mograph-vo-"))).toEqual([]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the voiceover the video already has when making a new one fails, and replaces it only when the new one is complete", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "mograph-vo-keep-"));
+    try {
+      const narrated: MographSpec = { ...starterSpec("VO"), narration: [{ t: 0, text: "One line." }] };
+      const out = path.join(root, "assets", "voiceover.m4a");
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, "the first take");
+      const fetchImpl: FetchLike = async () => ({ ok: true, status: 200, json: async () => ({}), arrayBuffer: async () => audio() });
+      const base = { apiKey: "k", ffmpegBin: "ffmpeg", probeDurationSec: async () => 1, fetchImpl, tempRoot: root };
+      // ffmpeg starts writing its output, then fails.
+      const failing = generateVoiceover(narrated, "voiceABC123", out, {
+        ...base,
+        runFfmpeg: async (_b, argv) => {
+          fs.writeFileSync(argv[argv.length - 1], "half a fi");
+          throw new Error("ffmpeg exited with code 1");
+        },
+      });
+      await expect(failing).rejects.toThrow(/ffmpeg exited/);
+      expect(fs.readFileSync(out, "utf8")).toBe("the first take");
+      expect(fs.readdirSync(path.dirname(out))).toEqual(["voiceover.m4a"]);
+      await generateVoiceover(narrated, "voiceABC123", out, { ...base, runFfmpeg: async (_b, argv) => fs.writeFileSync(argv[argv.length - 1], "the second take") });
+      expect(fs.readFileSync(out, "utf8")).toBe("the second take");
+      expect(fs.readdirSync(path.dirname(out))).toEqual(["voiceover.m4a"]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -409,5 +440,45 @@ describe("voiceover", () => {
 describe("a spec the agent could write stays valid through the tools", () => {
   it("the starter spec is itself a valid spec", () => {
     expect(validateSpec(starterSpec("Any")).ok).toBe(true);
+  });
+});
+
+describe("export leftovers", () => {
+  it("removes frame folders an interrupted export left behind, and nothing recent or unrelated", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cascade-sweep-test-"));
+    try {
+      const old = path.join(root, "cascade-mograph-old1");
+      const recent = path.join(root, "cascade-mograph-new1");
+      const other = path.join(root, "something-else");
+      for (const d of [old, recent, other]) {
+        fs.mkdirSync(d);
+        fs.writeFileSync(path.join(d, "frame-000001.png"), "x");
+      }
+      const twoDaysAgo = new Date(Date.now() - 48 * 3600_000);
+      fs.utimesSync(old, twoDaysAgo, twoDaysAgo);
+      fs.utimesSync(other, twoDaysAgo, twoDaysAgo);
+      const removed = await sweepStaleExportDirs(root);
+      expect(removed).toBe(1);
+      expect(fs.existsSync(old)).toBe(false);
+      expect(fs.existsSync(recent)).toBe(true); // another window may be exporting right now
+      expect(fs.existsSync(other)).toBe(true);
+      expect(await sweepStaleExportDirs(path.join(root, "missing"))).toBe(0);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("stops counting bad patches and bad scene lists as free tries", async () => {
+    const commits: string[] = [];
+    const host: MographToolHost = { getSpec: () => starterSpec("Any"), commitSpec: (_s, label) => void commits.push(label), listAssets: () => [], renderCheck: async () => ({ report: { issues: [], times: [0] }, images: [] }), onCheck: () => {} };
+    const gen = newGenerationState();
+    const tools = makeMographTools(host, () => gen, { vision: false });
+    const text = (r: unknown): string => (typeof r === "string" ? r : (r as { text: string }).text);
+    let last = "";
+    for (let i = 0; i < MAX_REJECTED + 2; i++) last = text(await tools.mograph_patch_spec.run({ ops: [{ op: "remove", path: "/elements/99" }] }, ""));
+    expect(gen.rejected).toBe(MAX_REJECTED);
+    expect(last).toMatch(/Stop calling the spec tools and tell the user/);
+    expect(text(await tools.mograph_build_explainer.run({ title: "T", reason: "A process in steps.", scenes: [] }, ""))).toMatch(/Stop calling the spec tools and tell the user/);
+    expect(commits).toEqual([]);
   });
 });

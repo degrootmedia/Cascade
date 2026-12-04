@@ -96,9 +96,117 @@ Assistant must be unaffected.
       preview picked invisible elements lying on top
 
 ### Acceptance
-- [ ] (1) prompt -> 2D animation, render matches  (2) drag keyframe -> render
-      updates  (3) screenshot demo pixel check  (4) GPT via OpenRouter valid spec
-      (5) three.js records  (6) Chat + Production unaffected
+- [x] (1) prompt -> 2D animation, render matches: in the built app with a
+      stand-in model; the real render check found a real fault and one fix pass
+      fixed it. **Not run with a real model (no API key on this machine).**
+- [x] (2) drag a keyframe -> render updates, spec changes by that one time, 0
+      model requests
+- [x] (3) screenshot demo: recorded frame vs. source screenshot, 775,060 pixels,
+      0 differ
+- [x] (4) a GPT-style model on the OpenAI/OpenRouter wire gets a valid spec saved
+      through the same loop (`test/mograph-session.test.ts`, real core Agent,
+      local server). **Not run against real OpenRouter/GPT (no API key).**
+- [x] (5) a three.js scene renders and records: H.264 MP4, 1280x720, 150 frames
+- [x] (6) Chat answers with its own 32 tools and none of Mograph's; Production
+      opens; full suites green
+
+## Review (2026-12-03)
+
+- Branch `feature/mograph-assistant`, three local commits, not pushed:
+  `919aff9` (phase 1), `ff5afdf` (phase 2), `7909290` (phase 3).
+- Gizmo landed in phase 3, as planned. It covers 2D elements; 3D elements are
+  edited through their tracks.
+- Tests: app 276 files, 2,906 passed, 15 skipped; core 25 files, 264 passed;
+  `check:fast` 0 errors (8 old warnings); `ui:verify` on all three tabs, no
+  errors logged. 12 Mograph test files, 179 tests.
+- Built app, end to end: `node scripts/mograph-verify.mjs` from `app/`, 54/54.
+  Output `tasks/screenshots/2026-12-04T00-05-00-185Z-mograph/` (screenshots,
+  two MP4s, report.json).
+- Real bugs the end-to-end run found (each fixed with a test): cursor reported
+  "never visible"; project title did not follow the video title; timeline lane
+  rescaled under the pointer; the skill folder was git-ignored (`_*`) and would
+  have shipped missing; delete failed under a brief Windows file lock; a click
+  in the preview picked invisible elements; short scenes reported "never
+  visible".
+- Not verified: any real model (Claude or GPT) and live ElevenLabs: no keys on
+  this machine. The voiceover path ran against a local stand-in with real
+  ffmpeg mixing. Fresh-eyes reviewer (`npm run review`): no `GAB_API_KEY`; an
+  independent review of the branch diff was run instead (see progress.md).
+- Known limits: the real-pixel demo path animates still screenshots (page or
+  screen captures); there is no video-clip element yet, so a moving screen
+  recording cannot be placed on the timeline. The gizmo box is the element's
+  upright bounding box, also when the element is turned.
+
+## Review follow-up (2026-12-03, after the phase 3 commit)
+
+An independent read-only review of the whole branch diff found 15 defects. All
+were checked against the code; every one is fixed, with a test that failed
+first where a unit test can reach it:
+
+- [x] Mograph's shortcuts also ran the hidden views' handlers (Ctrl+Z undid in
+      Production too). Keys are now taken in the capture phase and kept.
+- [x] Typing a new length digit by digit ("15" passes through "1") cut the
+      animation for good. The field now edits from the spec as it was on focus.
+- [x] An edit could produce an invalid spec, the save was refused and the undo
+      history was lost. Every edit is validated before it is applied
+      (`tryEdit`); `setDuration`, staggered tracks and hand-typed colours fixed.
+- [x] Opening a project while the assistant was working showed it as idle.
+- [x] A model or key change made mid-request was never picked up by that
+      project's agent.
+- [x] Page capture: approval is now asked for every capture (never "for the
+      session"), a redirect to another site stops it, every step has a
+      timeout, and the download listener no longer piles up.
+- [x] An image used only inside HTML markup could be deleted while in use.
+- [x] Closing the app mid-export left gigabytes of frames in the temp folder:
+      exports stop on quit and stale frame folders are removed at start.
+- [x] A failed voiceover regeneration destroyed the existing one, and the
+      preview could play the old take. The mix is written beside the clips and
+      moved into place; the preview address changes with the file.
+- [x] Saving was not a barrier: export or revert could run before a save in
+      flight had landed.
+- [x] Export could start twice on a double click.
+- [x] The hidden window could be recreated after the app began closing.
+- [x] The validator accepted prototype keys (`constructor`, `__proto__`).
+- [x] Patch paths accepted `01`, `1e2` and the like as indexes; refused
+      patches and scene lists did not count toward the stop limit.
+- [x] OpenRouter's field names were read for every provider, which could hide
+      another provider's models or switch on image input. Now OpenRouter only.
+
+Found by the end-to-end check itself while fixing the above:
+
+- [x] **The recorder depended on the display's scale.** At 150% an element
+      with an odd size or position was resampled (24,714 of 1,752,804 pixels
+      off in the screenshot demo). The hidden window now cancels the display's
+      scale inside the page (`stage-fit.ts`). Measured at scales 1, 1.25, 1.5,
+      1.75, 2 and 2.5: exact. `mograph-verify.mjs --scale 1` and `--scale 1.5`
+      both 58/58, and the recorded 3D and explainer frames of the two runs are
+      the same picture (one text frame differs in 5 of 921,600 pixels).
+
+Evidence after the follow-up (all from `app/` unless noted):
+
+- `npm run typecheck`: clean. `npm test`: 276 files passed, 2 skipped; 2,931
+  tests passed, 15 skipped. 14 Mograph test files, 192 tests.
+- `core/`: `npm test` 25 files, 264 passed; `npm run check:fast` 0 errors
+  (8 old warnings).
+- Built app (side build, because the dev app was using `out/`):
+  `node scripts/mograph-verify.mjs --app _verify-build --scale 1.5` 58/58,
+  output `tasks/screenshots/2026-12-04T00-56-39-104Z-mograph/`; `--scale 1`
+  58/58, output `tasks/screenshots/2026-12-04T00-58-02-942Z-mograph/`.
+- `node scripts/ui-verify.mjs --app _verify-build --views "Chat,Production
+  Assistant,Mograph Assistant"`: no renderer or main errors,
+  `tasks/screenshots/2026-12-04T00-59-55-854Z/`.
+
+Left as notes, not changed:
+
+- The approval dialog for a page or screen capture still offers "always
+  allow"; for these two tools it now counts once. The dialog is shared with
+  Chat, so its wording was left alone.
+- The stage iframe has no `sandbox` attribute. Markup is sanitised and the
+  page policy blocks scripts; the review found no way past them.
+- Context-compaction model calls are not in the cost readout.
+- The newest 40 versions are kept (the panel now says so).
+- `mograph_capture_url` photographs a live page at the display's own scale
+  grid; there is nothing to compare it with, so it was left as it is.
 
 # Finished videos don't appear in their frame until re-plugged (2026-12-03)
 

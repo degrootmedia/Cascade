@@ -5,7 +5,7 @@
  * video, on the frame grid).
  */
 import { easeFn } from "./easing.js";
-import { ELEMENT_PROPS, PART_PROPS, UNIT_PROPS, staticValue, type EaseSpec, type Keyframe, type MographSpec, type MographTrack, type PropValue } from "./spec.js";
+import { ELEMENT_PROPS, PART_PROPS, UNIT_PROPS, splitUnits, staticValue, validateSpec, type EaseSpec, type Keyframe, type MographSpec, type MographTrack, type PropValue } from "./spec.js";
 
 export const frameMs = (spec: MographSpec): number => 1000 / spec.meta.fps;
 
@@ -48,7 +48,8 @@ export function moveKeyframe(spec: MographSpec, trackIndex: number, kfIndex: num
   const prev = track.keyframes[kfIndex - 1];
   const next = track.keyframes[kfIndex + 1];
   const lo = prev ? prev.t + f : 0;
-  const hi = next ? next.t - f : spec.meta.durationMs;
+  // The last keyframe of a staggered track stops early enough for its last unit to finish.
+  const hi = next ? next.t - f : trackEndLimit(spec, track);
   if (hi < lo) return spec;
   const t = Math.max(snapToFrame(spec, lo), Math.min(snapToFrame(spec, hi), snapToFrame(spec, toMs)));
   if (t === track.keyframes[kfIndex].t) return spec;
@@ -107,6 +108,31 @@ export function setPropAt(spec: MographSpec, elementId: string, property: string
   return i >= 0 ? upsertKeyframe(spec, i, ms, value) : setProp(spec, elementId, property, value);
 }
 
+/**
+ * Apply an editor change, but never to an invalid video: if the result would
+ * not pass the validator (which the store would refuse anyway, throwing away
+ * the undo history with it), the spec is returned unchanged with the reason.
+ */
+export function tryEdit(spec: MographSpec, fn: (spec: MographSpec) => MographSpec): { spec: MographSpec; error: string | null } {
+  const next = fn(spec);
+  if (next === spec) return { spec, error: null };
+  const checked = validateSpec(next);
+  return checked.ok ? { spec: next, error: null } : { spec, error: checked.errors[0] };
+}
+
+/** Whether the video shows a project image: as an image element, or inside an html element's markup. */
+export function usesAsset(spec: MographSpec, rel: string): boolean {
+  return spec.elements.some((el) => el.src === rel || (typeof el.html === "string" && [...el.html.matchAll(/<img\b[^>]*?\ssrc\s*=\s*(["'])(assets\/[^"']+)\1/gi)].some((m) => m[2] === rel)));
+}
+
+/** The latest instant a track's last keyframe may sit at: the end of the video, less the spread of a stagger. */
+export function trackEndLimit(spec: MographSpec, track: MographTrack): number {
+  if (track.stagger === undefined) return spec.meta.durationMs;
+  const el = spec.elements.find((e) => e.id === track.target);
+  const units = splitUnits(el?.text ?? "", el?.split).length;
+  return spec.meta.durationMs - Math.max(0, units - 1) * track.stagger;
+}
+
 /** What a property is at an instant: its track's value when it is animated, otherwise its static value. */
 export function valueAt(spec: MographSpec, elementId: string, property: string, ms: number): PropValue {
   const i = findTrack(spec, elementId, property);
@@ -132,14 +158,24 @@ export function setDuration(spec: MographSpec, durationMs: number): MographSpec 
   const frames = Math.max(1, Math.round(durationMs / f));
   const next = { ...spec, meta: { ...spec.meta, durationMs: Math.round(frames * f * 1000) / 1000 } };
   const tracks = spec.tracks.map((tr) => {
-    if (tr.keyframes[tr.keyframes.length - 1].t <= next.meta.durationMs) return tr;
-    const keyframes = tr.keyframes.filter((k, i) => k.t <= next.meta.durationMs || i === 0 || tr.keyframes[i - 1].t < next.meta.durationMs);
+    // Where this track must end: the new end, or earlier when its units are staggered.
+    const end = Math.max(0, snapDown(spec, trackEndLimit(next, tr)));
+    if (tr.keyframes[tr.keyframes.length - 1].t <= end) return tr;
+    const keyframes = tr.keyframes.filter((k, i) => k.t <= end || i === 0 || tr.keyframes[i - 1].t < end);
     const lastIn = keyframes[keyframes.length - 1];
-    if (lastIn.t > next.meta.durationMs) keyframes[keyframes.length - 1] = { ...lastIn, t: next.meta.durationMs };
+    if (lastIn.t > end) keyframes[keyframes.length - 1] = { ...lastIn, t: end };
     const dedup = keyframes.filter((k, i) => i === 0 || k.t > keyframes[i - 1].t);
     return { ...tr, keyframes: dedup };
   });
-  return { ...next, tracks };
+  // A narration cue past the new end is spoken from the end; its words are kept.
+  const narration = spec.narration?.map((cue) => (cue.t > next.meta.durationMs ? { ...cue, t: next.meta.durationMs } : cue));
+  return { ...next, tracks, ...(narration ? { narration } : {}) };
+}
+
+/** The frame at or before an instant. */
+function snapDown(spec: MographSpec, ms: number): number {
+  const f = frameMs(spec);
+  return Math.round(Math.floor(ms / f + 1e-6) * f * 1000) / 1000;
 }
 
 /** Properties that can still get a track on an element (not animated yet). */

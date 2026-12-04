@@ -15,6 +15,7 @@ export type PatchResult = { ok: true; doc: unknown } | { ok: false; error: strin
 
 const unescape = (s: string): string => s.replace(/~1/g, "/").replace(/~0/g, "~");
 const BLOCKED = new Set(["__proto__", "prototype", "constructor"]);
+const INDEX = /^(0|[1-9]\d*)$/;
 
 export function applyPatch(doc: unknown, ops: unknown): PatchResult {
   if (!Array.isArray(ops) || ops.length === 0) return { ok: false, error: "ops must be a non-empty array of { op, path, value }." };
@@ -38,13 +39,14 @@ export function applyPatch(doc: unknown, ops: unknown): PatchResult {
     let parent = root as Record<string, unknown> | unknown[];
     for (let i = 0; i < keys.length - 1; i++) {
       const k = keys[i];
-      const next = Array.isArray(parent) ? parent[Number(k)] : (parent as Record<string, unknown>)?.[k];
+      const next = Array.isArray(parent) ? (INDEX.test(k) ? parent[Number(k)] : undefined) : (parent as Record<string, unknown>)?.[k];
       if (next === null || typeof next !== "object") return { ok: false, error: `${at}.path "${path}": nothing at "/${keys.slice(0, i + 1).join("/")}".` };
       parent = next as Record<string, unknown> | unknown[];
     }
     const last = keys[keys.length - 1];
     if (Array.isArray(parent)) {
-      const index = last === "-" ? parent.length : Number(last);
+      // Only a plain index: Number("") is 0 and Number("1e0") is 1, which would silently hit the wrong item.
+      const index = last === "-" ? parent.length : INDEX.test(last) ? Number(last) : NaN;
       if (!Number.isInteger(index) || index < 0 || index > parent.length || (op !== "add" && index >= parent.length)) return { ok: false, error: `${at}.path "${path}": index ${last} is outside the array (length ${parent.length}).` };
       if (op === "add") parent.splice(index, 0, structuredClone(value));
       else if (op === "replace") parent[index] = structuredClone(value);

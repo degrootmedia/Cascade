@@ -31,11 +31,11 @@ describe("OpenRouter provider", () => {
   });
 
   it("lists only models that can call tools: the agent cannot work without them", () => {
-    expect(normalizeModelList(openRouterList).map((m) => m.id)).toEqual(["openai/gpt-x", "meta/llama-small"]);
+    expect(normalizeModelList(openRouterList, "openrouter").map((m) => m.id)).toEqual(["openai/gpt-x", "meta/llama-small"]);
   });
 
   it("reads image input, reasoning and per-token prices from OpenRouter's fields", () => {
-    const [gpt, llama] = normalizeModelList(openRouterList);
+    const [gpt, llama] = normalizeModelList(openRouterList, "openrouter");
     expect(gpt).toMatchObject({ vision: true, thinking: true, costKind: "per-token", costLabel: "$10.00/1M" });
     expect(gpt.costTitle).toBe("in $2.50 / out $10.00 per 1M tokens");
     expect(llama).toMatchObject({ vision: false, thinking: false, costKind: "per-token" });
@@ -43,12 +43,26 @@ describe("OpenRouter provider", () => {
   });
 
   it("turns per-token prices into dollars per million tokens for the cost estimate", () => {
-    const rates = tokenRates(openRouterList[0]);
+    const rates = tokenRates(openRouterList[0], "openrouter");
     expect(rates?.input).toBeCloseTo(2.5, 9);
     expect(rates?.output).toBeCloseTo(10, 9);
     expect(tokenRates({ id: "x", pricing: { input_per_million: "3", output_per_million: "15" } } as RawModel)).toEqual({ input: 3, output: 15 });
     expect(tokenRates({ id: "x" } as RawModel)).toBeNull();
-    expect(tokenRates({ id: "x", pricing: { completion: "-1" } } as RawModel)).toBeNull();
+    expect(tokenRates({ id: "x", pricing: { completion: "-1" } } as RawModel, "openrouter")).toBeNull();
+  });
+
+  it("reads OpenRouter's field names only for OpenRouter: another provider's list is treated exactly as before", () => {
+    // The same field names from some other OpenAI-compatible provider must not hide its models,
+    // switch on image input, or be read as prices.
+    const other: RawModel[] = [{ id: "house-model", supported_parameters: ["temperature"], architecture: { input_modalities: ["text", "image"] }, pricing: { prompt: "0.000003", completion: "0.000015" } } as RawModel];
+    for (const provider of ["cheaperinference", "openai", "gab", undefined]) {
+      const listed = normalizeModelList(other, provider);
+      expect([provider, listed.map((m) => m.id)]).toEqual([provider, ["house-model"]]);
+      expect([provider, listed[0].vision, listed[0].thinking, listed[0].costKind]).toEqual([provider, false, false, normalizeModelList([{ id: "house-model" } as RawModel])[0].costKind]);
+      expect(tokenRates(other[0], provider)).toBeNull();
+    }
+    expect(normalizeModelList(other, "openrouter")).toEqual([]); // on OpenRouter, no "tools" means the agent cannot use it
+    expect(tokenRates(other[0], "openrouter")?.output).toBeCloseTo(15, 9);
   });
 
   it("still lists a model from a provider that does not say what it supports", () => {

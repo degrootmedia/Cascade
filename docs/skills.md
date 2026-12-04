@@ -71,6 +71,23 @@ the user already has in either form (flat `ns/name.md` or folder
 back a duplicate. An unedited `_README.md` from an earlier release is replaced
 with the current one; an edited one is left alone.
 
+### Surface skills (2026-12-03)
+
+A surface skill is the instruction file of a built-in assistant surface, not a
+skill the user owns. The first is the Mograph Assistant's:
+`app/surface-skills/mograph/SKILL.md` with `references/*.md`.
+
+- It uses the folder format above, so the same loader reads it and the same
+  20,000-character cap applies to each file. Its body is the surface's system
+  prompt; reference files are read on demand with `read_skill`.
+- It is not under `app/skills/`, so it is never seeded into the user's skills
+  folder, never listed in Chat's skills, and cannot be edited by accident.
+- It is packaged as `extraResources` (`surface-skills`). The folder name must
+  not start with `_`: `.gitignore` ignores `_*`, and an ignored skill would
+  ship missing. `app/test/mograph-skill.test.ts` guards both.
+- The file is tested like code: every example spec must validate, it may name
+  only tools the agent has, and it must stay vendor-neutral (any model).
+
 ## Scripts rule (decided 2026-11-25)
 
 Skill folders may bundle scripts (`.py`, `.js`/`.mjs`/`.cjs`, `.sh`, `.ps1`,

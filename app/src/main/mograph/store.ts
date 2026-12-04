@@ -215,13 +215,16 @@ export function listAssets(id: string, sizeOf?: (abs: string) => { width: number
     if (!kind) continue;
     const abs = path.join(dir, name);
     let bytes = 0;
+    let mtimeMs = 0;
     try {
-      bytes = fs.statSync(abs).size;
+      const st = fs.statSync(abs);
+      bytes = st.size;
+      mtimeMs = Math.round(st.mtimeMs);
     } catch {
       continue;
     }
     const size = kind === "image" ? (sizeOf?.(abs) ?? null) : null;
-    out.push({ rel: `assets/${name}`, name, bytes, kind, ...(size ? { width: size.width, height: size.height } : {}) });
+    out.push({ rel: `assets/${name}`, name, bytes, mtimeMs, kind, ...(size ? { width: size.width, height: size.height } : {}) });
   }
   return out;
 }

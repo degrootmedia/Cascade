@@ -153,8 +153,23 @@ export interface RawModel {
   supported_parameters?: string[] | null;
 }
 
+/**
+ * OpenRouter's own field names (`supported_parameters`, `architecture`,
+ * `pricing.prompt` / `.completion`) are read only for OpenRouter. From any
+ * other provider they are ignored, so that provider's model list is treated
+ * exactly as it was before OpenRouter was added.
+ */
+function forProvider(m: RawModel, providerId?: string): RawModel {
+  if (providerId === "openrouter" || !m) return m;
+  const { architecture: _architecture, supported_parameters: _supported, ...rest } = m;
+  if (!rest.pricing) return rest;
+  const { prompt: _prompt, completion: _completion, ...pricing } = rest.pricing;
+  return { ...rest, pricing };
+}
+
 /** USD per million tokens from a model's own price fields, when it has them. */
-export function tokenRates(m: RawModel): { input: number | null; output: number } | null {
+export function tokenRates(raw: RawModel, providerId?: string): { input: number | null; output: number } | null {
+  const m = forProvider(raw, providerId);
   const num = (s: string | undefined, scale: number): number | null => {
     const v = parseFloat(s ?? "");
     return Number.isFinite(v) && v >= 0 ? v * scale : null;
@@ -263,7 +278,7 @@ function detectCost(m: RawModel): DetectedCost {
     return { kind: "per-message", baseCost: c, costLabel: String(c), costTitle: `${c} credits per message` };
   }
   // Per-token USD per million.
-  const rates = tokenRates(m);
+  const rates = tokenRates(m, "openrouter"); // `m` has already been through forProvider
   if (rates) {
     const out = rates.output;
     const inUsd = rates.input !== null ? formatUsd(rates.input) : "?";
@@ -301,7 +316,7 @@ function assignCostTiers(list: Array<{ costKind: CostKind; baseCost: number; cos
  * (e.g. Cheaper Inference) usually don't send a capabilities object at all —
  * treat those as fully capable rather than silently filtering them all out.
  */
-export function normalizeModelList(data: RawModel[]): Array<{
+export function normalizeModelList(data: RawModel[], providerId?: string): Array<{
   id: string;
   thinking: boolean;
   vision: boolean;
@@ -311,7 +326,7 @@ export function normalizeModelList(data: RawModel[]): Array<{
   costKind: CostKind;
   costTier: CostTier;
 }> {
-  const out = (data ?? []).filter(isUsableChatModel).map((m) => {
+  const out = (data ?? []).map((m) => forProvider(m, providerId)).filter(isUsableChatModel).map((m) => {
     const cost = detectCost(m);
     return {
       id: m.id,

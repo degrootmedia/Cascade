@@ -2,8 +2,9 @@
  * UI verification kit: launch the BUILT app with an isolated profile, drive it
  * with Playwright over CDP, take screenshots, and fail on renderer errors.
  *
- *   npm run build            (first; this script runs out/main)
+ *   npm run build            (first; this script runs out/main, or the build given with --app)
  *   npm run ui:verify [-- --views Chat,"Production Assistant" --out ../tasks/screenshots --wait 1500]
+ *                     [-- --app _verify-build]                     (a side build, when the dev app is using out/)
  *                     [-- --settings "Workspace,Data & Folders"]   (Settings sections, by rail title)
  *
  * Output: <out>/<timestamp>/<view>.png plus report.json. Exit 1 if any
@@ -34,15 +35,18 @@ const outDir = path.resolve(appDir, arg("--out", "../tasks/screenshots"), stamp)
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), "cascade-ui-"));
 fs.mkdirSync(outDir, { recursive: true });
 
-if (!fs.existsSync(path.join(appDir, "out", "main", "index.js"))) {
-  console.error("No build found: run `npm run build` in app/ first.");
+// Where the built app is: app/ itself, or a side build (see tasks/lessons.md: the dev app owns app/out).
+const launchDir = path.resolve(appDir, arg("--app", "."));
+const mainEntry = path.join(launchDir, JSON.parse(fs.readFileSync(path.join(launchDir, "package.json"), "utf8")).main ?? "");
+if (!fs.existsSync(mainEntry) || !fs.statSync(mainEntry).isFile()) {
+  console.error(`No build found at ${mainEntry}: run \`npm run build\` in app/ first (or pass --app).`);
   process.exit(2);
 }
 
 // ELECTRON_RUN_AS_NODE (set by some shells/IDEs) makes Electron run as plain Node.
 const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port) };
 delete env.ELECTRON_RUN_AS_NODE;
-const child = spawn(electronPath, ["."], {
+const child = spawn(electronPath, [launchDir], {
   cwd: appDir,
   env,
   stdio: "ignore",

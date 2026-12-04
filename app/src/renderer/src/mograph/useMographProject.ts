@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DisplayItem } from "../../../shared/ipc.js";
 import { applyEvent, clearStreaming } from "../../../shared/chat-events.js";
 import { pushEdit, redo, sealEdit, startHistory, undo, type History } from "../../../shared/mograph/history.js";
+import { tryEdit } from "../../../shared/mograph/ops.js";
 import type { MographSpec } from "../../../shared/mograph/spec.js";
 import type { GenerationCost, MographAsset, MographExport, MographMeta, MographProjectView, MographVersionMeta } from "../../../shared/mograph/types.js";
 
@@ -46,7 +47,8 @@ export function useMographProject() {
   const specRef = useRef<MographSpec | null>(null);
   const revRef = useRef(0);
   const dirtyRef = useRef(false);
-  const savingRef = useRef(false);
+  /** The save in flight, if any. */
+  const savingRef = useRef<Promise<void> | null>(null);
   const timerRef = useRef<number | null>(null);
 
   const adopt = useCallback((spec: MographSpec, rev: number) => {
@@ -61,25 +63,35 @@ export function useMographProject() {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-    if (savingRef.current || !dirtyRef.current) return;
-    const id = idRef.current;
-    const spec = specRef.current;
-    if (!id || !spec) return;
-    savingRef.current = true;
-    dirtyRef.current = false;
-    try {
-      const r = await window.cascade.saveMographSpec(id, revRef.current, spec);
-      if (idRef.current !== id) return;
-      if (r.ok) revRef.current = r.rev;
-      else {
-        adopt(r.spec, r.rev);
-        setNotice(r.error);
+    // A barrier: when this resolves, every edit made before the call is written
+    // (or refused). A caller that switches project, sends a message, reverts or
+    // exports right after can rely on main having the latest spec.
+    for (;;) {
+      if (savingRef.current) {
+        await savingRef.current;
+        continue;
       }
-    } catch (e) {
-      if (idRef.current === id) setNotice(`Your edit could not be saved: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      savingRef.current = false;
-      if (dirtyRef.current && idRef.current === id) void flush();
+      const id = idRef.current;
+      const spec = specRef.current;
+      if (!dirtyRef.current || !id || !spec) return;
+      dirtyRef.current = false;
+      const save = (async (): Promise<void> => {
+        try {
+          const r = await window.cascade.saveMographSpec(id, revRef.current, spec);
+          if (idRef.current !== id) return;
+          if (r.ok) revRef.current = r.rev;
+          else {
+            adopt(r.spec, r.rev);
+            setNotice(r.error);
+          }
+        } catch (e) {
+          if (idRef.current === id) setNotice(`Your edit could not be saved: ${e instanceof Error ? e.message : String(e)}`);
+        } finally {
+          savingRef.current = null;
+        }
+      })();
+      savingRef.current = save;
+      await save;
     }
   }, [adopt]);
 
@@ -88,6 +100,8 @@ export function useMographProject() {
       idRef.current = p.id;
       setMeta({ id: p.id, title: p.title, assetBase: p.assetBase });
       adopt(p.spec, p.rev);
+      // A project reopened while the assistant is still working on it stays read-only, with Stop showing.
+      setBusy(p.busy);
       setDisplay(clearStreaming(p.display));
       setCosts(p.costs);
       setVersions(p.versions);
@@ -109,10 +123,7 @@ export function useMographProject() {
     async (id: string): Promise<void> => {
       await flush();
       const p = await window.cascade.openMograph(id);
-      if (p) {
-        setBusy(false);
-        applyView(p);
-      }
+      if (p) applyView(p);
     },
     [applyView, flush]
   );
@@ -121,7 +132,6 @@ export function useMographProject() {
     async (title?: string): Promise<void> => {
       await flush();
       const p = await window.cascade.createMograph(title);
-      setBusy(false);
       applyView(p);
       setList(await window.cascade.listMographs());
     },
@@ -215,8 +225,19 @@ export function useMographProject() {
   /** Apply an edit. Edits sharing a `key` (one drag) undo as one step. */
   const edit = useCallback(
     (fn: (spec: MographSpec) => MographSpec, key: string | null = null) => {
-      setHistory((h) => (h ? commit(pushEdit(h, fn(h.present), key)) : h));
       setNotice(null);
+      setHistory((h) => {
+        if (!h) return h;
+        // An edit that would make the video invalid is not applied. (The store
+        // would refuse it too, and a refused save resets the editor and its undo history.)
+        const r = tryEdit(h.present, fn);
+        if (r.error) {
+          const reason = r.error;
+          queueMicrotask(() => setNotice(`That change was not applied: ${reason}`));
+          return h;
+        }
+        return commit(pushEdit(h, r.spec, key));
+      });
     },
     [commit]
   );

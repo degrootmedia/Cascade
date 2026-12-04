@@ -68,6 +68,18 @@ function asObject(v: unknown): unknown {
 }
 
 export function makeMographTools(host: MographToolHost, gen: () => GenerationState, opts: { vision: boolean }): Record<string, AgentTool> {
+  /**
+   * A call refused before it reached the write path (a patch that does not
+   * apply, a scene list that does not build). These count toward the same
+   * limit as invalid specs, so a model that keeps sending them is told to stop
+   * instead of spending the whole request on refused calls.
+   */
+  const refuse = (message: string): string => {
+    const g = gen();
+    g.rejected = Math.min(MAX_REJECTED, g.rejected + 1);
+    return g.rejected >= MAX_REJECTED ? `${message}\nThat makes ${MAX_REJECTED} refused calls for this request. Stop calling the spec tools and tell the user what could not be done.` : message;
+  };
+
   /** The one path every spec write takes. */
   async function write(candidate: unknown): Promise<string | ToolRunResult> {
     const g = gen();
@@ -154,10 +166,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
       requiresApproval: false,
       run: async (args) => {
         const patched = applyPatch(host.getSpec(), asObject(args.ops));
-        if (!patched.ok) {
-          gen().rejected += 1;
-          return `Not saved: ${patched.error}`;
-        }
+        if (!patched.ok) return refuse(`Not saved: ${patched.error}`);
         return write(patched.doc);
       },
     },
@@ -196,10 +205,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
       requiresApproval: false,
       run: async (args) => {
         const built = buildExplainer({ ...args, scenes: asObject(args.scenes) });
-        if (!built.ok) {
-          gen().rejected += 1;
-          return `Not built: fix these and call the tool again (nothing was saved, no fix pass used).\n${built.errors.map((m, i) => `${i + 1}. ${m}`).join("\n")}`;
-        }
+        if (!built.ok) return refuse(`Not built: fix these and call the tool again (nothing was saved, no fix pass used).\n${built.errors.map((m, i) => `${i + 1}. ${m}`).join("\n")}`);
         return write(built.spec);
       },
     },

@@ -13,6 +13,7 @@ import { confirmDestructive } from "../components/ConfirmDialog.js";
 import { removeKeyframe, setDuration } from "../../../shared/mograph/ops.js";
 import { advance, formatTime, type LoopRegion } from "../../../shared/mograph/playback.js";
 import { createClock } from "./clock.js";
+import type { MographSpec } from "../../../shared/mograph/spec.js";
 import type { MographVersion } from "../../../shared/mograph/types.js";
 import { Gizmo } from "./Gizmo.js";
 import { KeyframeInspector } from "./KeyframeInspector.js";
@@ -29,6 +30,17 @@ const isTyping = (t: EventTarget | null): boolean => {
   const el = t as HTMLElement | null;
   return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
 };
+
+/** A dialog on screen owns the keyboard (one left open in a hidden view does not count). */
+const dialogIsOpen = (): boolean => Array.from(document.querySelectorAll('.modal-backdrop, [aria-modal="true"]')).some((el) => el.getClientRects().length > 0);
+
+/** The keys the editor uses when focus is not in a text field. */
+export function isEditorKey(e: { key: string; ctrlKey: boolean; metaKey: boolean }): boolean {
+  const mod = e.ctrlKey || e.metaKey;
+  const key = e.key.toLowerCase();
+  if (mod) return key === "z" || key === "y";
+  return [" ", "delete", "backspace", "arrowleft", "arrowright", "home", "end", "escape"].includes(key);
+}
 
 function TimeReadout({ clock, durationMs, fps }: { clock: ReturnType<typeof createClock>; durationMs: number; fps: number }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -57,6 +69,8 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
   /** A saved version shown beside the current video. */
   const [compare, setCompare] = useState<MographVersion | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  /** The video as it was when the Length field was entered (see the field). */
+  const lengthBase = useRef<MographSpec | null>(null);
   const projectId = ctl.meta?.id ?? null;
   const readOnly = ctl.busy;
   const durationMs = spec?.meta.durationMs ?? 0;
@@ -105,6 +119,9 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
 
   // The voiceover follows the playhead.
   const voiceFile = spec?.voiceover?.file ?? null;
+  // A new take is written under the same name: the address must change with the file, or the preview plays the old one.
+  const voiceAsset = voiceFile ? ctl.assets.find((a) => a.rel === voiceFile) : undefined;
+  const voiceStamp = `${voiceAsset?.mtimeMs ?? 0}-${voiceAsset?.bytes ?? 0}`;
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -134,13 +151,22 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
   }, [clock]);
 
   const { edit, seal, undo, redo } = ctl;
+  /** Keys whose press this editor kept to itself, until they are released. */
+  const keptKeys = useRef(new Set<string>());
   useEffect(() => {
     if (!active || !spec) return;
     const frame = 1000 / spec.meta.fps;
     const onKey = (e: KeyboardEvent): void => {
-      if (isTyping(e.target)) return;
+      if (isTyping(e.target) || dialogIsOpen()) return;
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
+      // The other views stay mounted behind this one and listen for the same
+      // keys on the window (Production's undo, the animatic's Space, the node
+      // graph's Delete). While Mograph is showing, its keys are its alone.
+      if (isEditorKey(e)) {
+        e.stopPropagation();
+        keptKeys.current.add(key);
+      }
       if (mod && key === "z") {
         e.preventDefault();
         if (readOnly) return;
@@ -172,8 +198,17 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
         scrub(spec.meta.durationMs);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // The release of a key this editor kept is kept too (the animatic listens for Space being released).
+    const onKeyUp = (e: KeyboardEvent): void => {
+      if (keptKeys.current.delete(e.key.toLowerCase())) e.stopPropagation();
+    };
+    // Capture phase: before any window listener of a hidden view.
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+    };
   }, [active, spec, readOnly, selected, edit, seal, undo, redo, togglePlay, scrub, clock]);
 
   const assetsKey = useMemo(() => ctl.assets.map((a) => `${a.rel}:${a.bytes}`).join("|"), [ctl.assets]);
@@ -286,11 +321,23 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
               step={0.5}
               disabled={readOnly}
               value={Math.round(durationMs / 10) / 100}
+              data-testid="mograph-length"
+              onFocus={() => {
+                lengthBase.current = spec;
+              }}
               onChange={(e) => {
                 const v = Number(e.target.value);
-                if (Number.isFinite(v) && v >= 0.1 && v <= 600) edit((s) => setDuration(s, v * 1000), "duration");
+                if (!Number.isFinite(v) || v < 0.1 || v > 600) return;
+                // Typing "15" passes through "1". Each value is applied to the video as it was
+                // when the field was entered, so a passing short length cannot cut keyframes for good.
+                const base = lengthBase.current ?? spec;
+                lengthBase.current = base;
+                edit(() => setDuration(base, v * 1000), "duration");
               }}
-              onBlur={seal}
+              onBlur={() => {
+                lengthBase.current = null;
+                seal();
+              }}
             />
           </label>
           <label className="mg-field mg-inline">
@@ -318,7 +365,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
           zoom={zoom}
         />
         {selected && <KeyframeInspector spec={spec} selected={selected} readOnly={readOnly} edit={edit} seal={seal} onSelect={setSelected} />}
-        {voiceFile && <audio ref={audioRef} src={`${ctl.meta.assetBase}${encodeURIComponent(voiceFile)}?v=${spec.voiceover?.text.length ?? 0}`} preload="auto" />}
+        {voiceFile && <audio ref={audioRef} src={`${ctl.meta.assetBase}${encodeURIComponent(voiceFile)}?v=${voiceStamp}`} preload="auto" />}
       </section>
 
       <aside className="mg-side">

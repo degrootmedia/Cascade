@@ -204,6 +204,93 @@ describe("a GPT-style model over the OpenRouter wire produces a valid spec", () 
     expect(requests[2].body.messages.filter((m) => m.role === "user")).toHaveLength(2);
   });
 
+  it("a model changed while a request is running is used from the next request on", async () => {
+    const project = store.createProject("Switch");
+    let model = "openai/gpt-a";
+    const sessions: ReturnType<typeof createMographSessions> = createMographSessions({
+      provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model, baseUrl, helperModel: model, maxIterations: 20 }),
+      modelHasVision: () => false,
+      requestApproval: async () => "deny" as never,
+      emit: () => {},
+      skill: () => ({ instructions: skillBody, metas: [], readTool: null }),
+      listAssets: () => [],
+      // The user picks another model in the middle of the run: Settings tells every surface to reset.
+      renderCheck: async () => {
+        if (model === "openai/gpt-a") {
+          model = "openai/gpt-b";
+          sessions.resetAll();
+        }
+        return { report: { issues: [], times: [0] }, images: [] };
+      },
+      missingKeyMessage: () => "No key.",
+      friendlyError: String,
+    });
+    script = [
+      { calls: [{ name: "mograph_set_spec", args: { spec: titleCard("One", 140) } }], usage: { prompt_tokens: 10, completion_tokens: 10 } },
+      { text: "Done.", usage: { prompt_tokens: 10, completion_tokens: 10 } },
+    ];
+    await sessions.send(project.id, "Make a title card.");
+    // The running request finishes on the model it started with, and is billed to it.
+    expect(requests.map((r) => r.body.model)).toEqual(["openai/gpt-a", "openai/gpt-a"]);
+    expect(store.loadProject(project.id).costs[0].model).toBe("openai/gpt-a");
+    script = [{ text: "Hello.", usage: { prompt_tokens: 10, completion_tokens: 10 } }];
+    await sessions.send(project.id, "Hello?");
+    expect(requests[2].body.model).toBe("openai/gpt-b");
+    expect(store.loadProject(project.id).costs[1].model).toBe("openai/gpt-b");
+  });
+
+  it("asks before every capture: 'always allow' on one address does not approve the next", async () => {
+    const project = store.createProject("Capture");
+    const asked: string[] = [];
+    const captured: string[] = [];
+    const sessions = createMographSessions({
+      provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model: "openai/gpt-test", baseUrl, helperModel: "openai/gpt-test", maxIterations: 20 }),
+      modelHasVision: () => false,
+      requestApproval: async (req) => {
+        asked.push(`${req.tool}: ${req.summary}`);
+        return "allow-session";
+      },
+      emit: () => {},
+      skill: () => ({ instructions: skillBody, metas: [], readTool: null }),
+      listAssets: () => [],
+      renderCheck: async () => ({ report: { issues: [], times: [0] }, images: [] }),
+      captureUrl: async (_id, a) => {
+        captured.push(a.url);
+        return { rel: `assets/${a.name}`, name: a.name, kind: "image", bytes: 10, width: a.width, height: a.height };
+      },
+      missingKeyMessage: () => "No key.",
+      friendlyError: String,
+    });
+    script = [
+      { calls: [{ name: "mograph_capture_url", args: { url: "https://example.com/pricing" } }], usage: { prompt_tokens: 10, completion_tokens: 10 } },
+      { calls: [{ name: "mograph_capture_url", args: { url: "http://192.168.1.1/admin" } }], usage: { prompt_tokens: 10, completion_tokens: 10 } },
+      { text: "Done.", usage: { prompt_tokens: 10, completion_tokens: 10 } },
+    ];
+    await sessions.send(project.id, "Capture the pricing page.");
+    expect(captured).toEqual(["https://example.com/pricing", "http://192.168.1.1/admin"]);
+    // The user was shown both addresses: the second was not waved through by the first answer.
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toContain("192.168.1.1");
+  });
+
+  it("is not left busy when the project cannot be written at the end of a request", async () => {
+    const project = store.createProject("Stuck");
+    const { sessions, events } = harness([]);
+    script = [{ text: "Hello.", usage: { prompt_tokens: 10, completion_tokens: 10 } }];
+    const realAddCost = store.addCost;
+    const spy = vi.spyOn(store, "addCost").mockImplementation(() => {
+      throw Object.assign(new Error("EBUSY: file is locked"), { code: "EBUSY" });
+    });
+    try {
+      await sessions.send(project.id, "Hello?").catch(() => undefined);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(realAddCost).toBe(store.addCost);
+    expect(sessions.isBusy(project.id)).toBe(false);
+    expect(events.filter((e) => e.type === "busy").map((e) => (e as { busy: boolean }).busy)).toEqual([true, false]);
+  });
+
   it("says what to do when there is no key, and spends nothing", async () => {
     const project = store.createProject("No key");
     const events: MographEvent[] = [];

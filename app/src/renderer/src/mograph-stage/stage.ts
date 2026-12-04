@@ -44,6 +44,12 @@ export interface StageApi {
   /** A stage-space drag converted into the element's own parent space. */
   localDelta(id: string, dx: number, dy: number): { dx: number; dy: number };
   info(): { loaded: boolean; durationMs: number; timeMs: number };
+  /**
+   * Shrink (or enlarge) the whole page by `zoom`. The recorder passes
+   * 1 / display scale, so one spec pixel is exactly one pixel of the frame on
+   * every display. Everything this API reports stays in spec pixels.
+   */
+  setZoom(zoom: number): void;
 }
 
 /** Below this an element is too faint to be picked with a click in the preview. */
@@ -69,7 +75,13 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
     stage2d?.apply(timeline.state);
   };
 
+  /** The page's zoom (see setZoom). The browser reports boxes in zoomed units; they are turned back into spec pixels. */
+  let zoom = 1;
   const rectOf = (node: HTMLElement): StageRect => {
+    const r = zoomedRectOf(node);
+    return zoom === 1 ? r : { x: r.x / zoom, y: r.y / zoom, w: r.w / zoom, h: r.h / zoom };
+  };
+  const zoomedRectOf = (node: HTMLElement): StageRect => {
     const base = host.getBoundingClientRect();
     const r = node.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) return { x: r.left - base.left, y: r.top - base.top, w: r.width, h: r.height };
@@ -175,7 +187,7 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
     hit(x, y) {
       if (!stage2d) return null;
       const base = host.getBoundingClientRect();
-      const stack = doc.elementsFromPoint(base.left + x, base.top + y);
+      const stack = doc.elementsFromPoint(base.left + x * zoom, base.top + y * zoom);
       const parentOf = new Map((spec?.elements ?? []).map((e) => [e.id, e.parent]));
       for (const el of stack) {
         const owner = (el as HTMLElement).closest?.("[data-el]") as HTMLElement | null;
@@ -202,6 +214,11 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
     },
     info() {
       return { loaded: !!timeline, durationMs: timeline?.durationMs ?? 0, timeMs };
+    },
+    setZoom(next) {
+      if (!Number.isFinite(next) || next <= 0) throw new Error(`The stage zoom must be a number above 0, not ${next}.`);
+      zoom = next;
+      doc.documentElement.style.zoom = next === 1 ? "" : String(next);
     },
   };
   return api;

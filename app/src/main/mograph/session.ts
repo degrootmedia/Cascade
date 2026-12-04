@@ -34,10 +34,14 @@ export interface MographSessionDeps {
   friendlyError(e: unknown): string;
 }
 
+const ASK_EVERY_TIME = new Set(["mograph_capture_url", "mograph_capture_screen"]);
+
 interface Live {
   agent: Agent | null;
   gen: GenerationState;
   busy: boolean;
+  /** Settings changed while a request was running: build a new agent once it has finished. */
+  stale?: boolean;
   usage: { calls: number; input: number; output: number; cached: number; costUsd: number; hasCost: boolean; credits: number };
 }
 
@@ -140,7 +144,13 @@ export function createMographSessions(deps: MographSessionDeps) {
       surface: { systemPrompt: `${SURFACE_INTRO}\n\n${skill.instructions}` },
       skills: skill.metas,
       extraTools,
-      requestApproval: (req) => deps.requestApproval(req),
+      // A capture is approved one at a time. A grant "for the session" is by tool
+      // name, so it would let the model open any further address (or take any
+      // further screenshot) without the user seeing which.
+      requestApproval: async (req) => {
+        const decision = await deps.requestApproval(req);
+        return ASK_EVERY_TIME.has(req.tool) && decision !== "deny" ? "allow" : decision;
+      },
       onEvent: (ev: AgentEvent) => {
         if (e.agent !== agent) return;
         if (ev.type === "turn-done") addUsage(e.usage, ev.usage);
@@ -198,21 +208,30 @@ export function createMographSessions(deps: MographSessionDeps) {
         store.saveProject(p);
         deps.emit(projectId, { type: "agent", event: { type: "error", message } });
       } finally {
-        const p = store.loadProject(projectId);
-        if (agent) p.history = stripImages(agent.getHistory());
-        p.display = clearStreaming(p.display);
-        if (e.usage.calls > 0) {
-          const cost = costOf(e.usage, e.gen, prov.id, prov.model, deps.modelRates?.(prov.model));
-          store.addCost(p, cost);
-          // An ordinary message, not a notice: notices are styled as errors.
-          p.display = [...p.display, { kind: "assistant", text: `Generation cost: ${formatCost(cost)}` }];
-          store.saveProject(p);
-          deps.emit(projectId, { type: "cost", cost });
-        } else {
-          store.saveProject(p);
+        try {
+          const p = store.loadProject(projectId);
+          if (agent) p.history = stripImages(agent.getHistory());
+          p.display = clearStreaming(p.display);
+          if (e.usage.calls > 0) {
+            const cost = costOf(e.usage, e.gen, prov.id, prov.model, deps.modelRates?.(prov.model));
+            store.addCost(p, cost);
+            // An ordinary message, not a notice: notices are styled as errors.
+            p.display = [...p.display, { kind: "assistant", text: `Generation cost: ${formatCost(cost)}` }];
+            store.saveProject(p);
+            deps.emit(projectId, { type: "cost", cost });
+          } else {
+            store.saveProject(p);
+          }
+        } finally {
+          // Whatever happened above (a file that could not be written), the
+          // project must not stay locked as "busy" until the app restarts.
+          if (e.stale) {
+            e.agent = null;
+            e.stale = false;
+          }
+          e.busy = false;
+          deps.emit(projectId, { type: "busy", busy: false });
         }
-        e.busy = false;
-        deps.emit(projectId, { type: "busy", busy: false });
       }
     },
 
@@ -223,8 +242,9 @@ export function createMographSessions(deps: MographSessionDeps) {
     /** Forget every live agent (model, provider, key or skills changed). Histories are on disk. */
     resetAll(): void {
       for (const e of live.values()) {
-        if (e.busy) continue; // a running request finishes on the agent it started with
-        e.agent = null;
+        // A running request finishes on the agent it started with; the next one gets a new agent.
+        if (e.busy) e.stale = true;
+        else e.agent = null;
       }
     },
 

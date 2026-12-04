@@ -14,8 +14,11 @@
  *   5. the video records to an MP4 that ffmpeg reads back (H.264 + AAC)
  *   6. Chat still answers with its own tools and Production Assistant opens
  *
- *   npm run build
- *   node scripts/mograph-verify.mjs [--out ../tasks/screenshots] [--port 9341]
+ *   npm run build                       (first; or build elsewhere and pass --app)
+ *   node scripts/mograph-verify.mjs [--app <dir with package.json + main>] [--scale 1.5] [--out ../tasks/screenshots] [--port 9341]
+ *
+ * --scale runs the app at that display scale. The recorder must give the same
+ * pixels at every scale, so run it at 1 and at 1.5 after touching the recorder.
  *
  * Output: <out>/<timestamp>-mograph/*.png, the exported video, report.json.
  * Exit 1 if a check fails or a renderer/main error was logged. This proves the
@@ -43,6 +46,10 @@ const arg = (f, d) => {
   return i >= 0 ? process.argv[i + 1] : d;
 };
 const port = Number(arg("--port", "9341"));
+// Where the built app is: app/ itself, or a side build (see tasks/lessons.md: the dev app owns app/out).
+const launchDir = path.resolve(appDir, arg("--app", "."));
+// The display scale to run at (1, 1.5, ...). Without it the app uses the display's own.
+const displayScale = arg("--scale", "");
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 const outDir = path.resolve(appDir, arg("--out", "../tasks/screenshots"), `${stamp}-mograph`);
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), "cascade-mograph-profile-"));
@@ -51,8 +58,13 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "cascade-mograph-scratch-"
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cascade-verify-ws-"));
 fs.writeFileSync(path.join(workspace, "notes.txt"), "a folder for the chat to work in\n", "utf8");
 fs.mkdirSync(outDir, { recursive: true });
-if (!fs.existsSync(path.join(appDir, "out", "main", "index.js"))) {
-  console.error("No build found: run `npm run build` in app/ first.");
+const mainEntry = path.join(launchDir, JSON.parse(fs.readFileSync(path.join(launchDir, "package.json"), "utf8")).main ?? "");
+if (!fs.existsSync(mainEntry) || !fs.statSync(mainEntry).isFile()) {
+  console.error(`No build found at ${mainEntry}: run \`npm run build\` in app/ first (or pass --app).`);
+  process.exit(2);
+}
+if (displayScale && !(Number(displayScale) > 0)) {
+  console.error(`--scale must be a number above 0, not ${displayScale}.`);
   process.exit(2);
 }
 
@@ -238,7 +250,7 @@ const voiceUrl = `http://127.0.0.1:${voiceServer.address().port}`;
 async function launch() {
   const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port), CASCADE_ANTHROPIC_BASE_URL: stub.url, CASCADE_ELEVENLABS_BASE_URL: voiceUrl };
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(electronPath, [appDir], { cwd: appDir, env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(electronPath, [...(displayScale ? [`--force-device-scale-factor=${displayScale}`] : []), launchDir], { cwd: appDir, env, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", (d) => processOutput.push(d));
   child.stderr.on("data", (d) => processOutput.push(d));
   let browser;
@@ -743,6 +755,60 @@ try {
   const forward = await project(page, pid);
   check("6", "the artist's own edit was not lost: going back to the kept version restores it", JSON.stringify(forward.spec) === JSON.stringify(mine.spec), `title x ${xOf(forward, "title")}, tagline x ${xOf(forward, "tagline")}`);
   await page.locator(".mg-side-tab", { hasText: "Assistant" }).click();
+
+  /* ---------- 5f. the editor keeps its keys to itself and cannot lose work ---------- */
+  // What a view hidden behind this one would receive on the window (Production's undo, the animatic's Space, the node graph's Delete).
+  await page.evaluate(() => {
+    window.__leaked = [];
+    window.addEventListener("keydown", (e) => window.__leaked.push(e.key));
+    window.addEventListener("keyup", (e) => window.__leaked.push(`up:${e.key}`));
+  });
+  await page.locator(".mg-head").click();
+  for (const key of ["Control+z", "Control+y", "Space", "Space", "Delete", "Backspace", "ArrowRight", "Home"]) await page.keyboard.press(key);
+  const leakedEditor = (await page.evaluate(() => window.__leaked)).filter((k) => !/^(up:)?Control$/.test(k));
+  await page.locator(".mg-composer textarea").click();
+  await page.keyboard.type("a ");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  const leakedTyping = (await page.evaluate(() => window.__leaked)).slice(-8).filter((k) => !k.startsWith("up:"));
+  check("6", "the editor's shortcuts do not reach the views hidden behind it, and typing in a field is left alone", leakedEditor.length === 0 && leakedTyping.join("|") === "a| |Backspace|Backspace", `keys seen by a window listener after undo, redo, Space, Delete, Backspace, arrow, Home in the editor: ${leakedEditor.length ? leakedEditor.join(", ") : "none"}; while typing in the prompt box: ${leakedTyping.map((k) => JSON.stringify(k)).join(", ")}`);
+
+  // Length: typing "15" passes through "1" (one second), which must not cut the animation for good.
+  const beforeLen = await project(page, pid);
+  await page.locator('[data-testid="mograph-length"]').click();
+  await page.keyboard.press("Control+a");
+  await page.keyboard.type("1");
+  await sleep(900); // long enough for the passing value to be saved
+  const passing = await project(page, pid);
+  await page.keyboard.type("5");
+  await page.keyboard.press("Tab");
+  await sleep(1100);
+  const longer = await project(page, pid);
+  check("6", "typing a new length digit by digit keeps every keyframe", passing.spec.meta.durationMs === 1000 && longer.spec.meta.durationMs === 15000 && JSON.stringify(longer.spec.tracks) === JSON.stringify(beforeLen.spec.tracks), `4 s → "1" (${passing.spec.meta.durationMs / 1000} s) → "15" (${longer.spec.meta.durationMs / 1000} s); keyframe times after: ${longer.spec.tracks.map((tr) => tr.keyframes.map((f) => f.t).join("/")).join(", ")}`);
+  await page.locator('[data-testid="mograph-undo"]').click();
+  await sleep(1100);
+  check("6", "and one undo brings the old length back", JSON.stringify((await project(page, pid)).spec) === JSON.stringify(beforeLen.spec));
+
+  // A color typed by hand: half-typed text is not a color, and must not be saved or reset the editor.
+  await page.locator('select[aria-label="Animate a property of title"]').selectOption("color");
+  await sleep(600);
+  const withColor = await project(page, pid);
+  const ci = withColor.spec.tracks.findIndex((tr) => tr.target === "title" && tr.property === "color");
+  // A keyframe at 0 s sits half under the row labels: click its visible half.
+  const kfBox = await page.locator(`[data-kf="${ci}:0"]`).boundingBox();
+  await page.mouse.click(kfBox.x + kfBox.width * 0.75, kfBox.y + kfBox.height / 2);
+  await page.locator('[data-testid="mograph-color"]').click();
+  await page.keyboard.press("Control+a");
+  await page.keyboard.type("#f");
+  await sleep(900);
+  const halfTyped = await project(page, pid);
+  const refusedNote = await page.locator(".mg-notices .mg-warn").allTextContents();
+  await page.keyboard.type("f0000");
+  await page.keyboard.press("Tab");
+  await sleep(1100);
+  const colored = await project(page, pid);
+  check("6", "a half-typed color changes nothing; the finished one is applied, with the undo history intact", ci >= 0 && halfTyped.spec.tracks[ci].keyframes[0].value === withColor.spec.tracks[ci].keyframes[0].value && refusedNote.length === 0 && colored.spec.tracks[ci].keyframes[0].value === "#ff0000" && (await page.locator('[data-testid="mograph-undo"]').isEnabled()), `"${withColor.spec.tracks[ci]?.keyframes[0].value}" while "#f" was in the field, then "${colored.spec.tracks[ci]?.keyframes[0].value}"; messages shown: ${refusedNote.length}`);
+
   await page.locator(".mg-project", { hasText: "Built in 3D" }).click();
   await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent === "Built in 3D", null, { timeout: 10_000 });
   await sleep(800);
@@ -825,7 +891,7 @@ for (const f of ["main.log", "crash.log"]) {
 }
 try { fs.copyFileSync(path.join(userData, "main.log"), path.join(outDir, "main.log")); } catch { /* none */ }
 const failed = checks.filter((c) => !c.ok);
-fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify({ checks, problems, shots, video: exportedCopy, modelRequests: stub.requests.length, voiceRequests: voiceRequests.length }, null, 2));
+fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify({ displayScale: displayScale || "the display's own", checks, problems, shots, video: exportedCopy, modelRequests: stub.requests.length, voiceRequests: voiceRequests.length }, null, 2));
 fs.rmSync(userData, { recursive: true, force: true });
 fs.rmSync(scratch, { recursive: true, force: true });
 fs.rmSync(workspace, { recursive: true, force: true });

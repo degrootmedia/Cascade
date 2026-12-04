@@ -11,6 +11,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { MographSpec } from "../../shared/mograph/spec.js";
+import { replaceFile } from "../replace-file.js";
 import type { TtsVoice } from "../../shared/mograph/types.js";
 
 let API = "https://api.elevenlabs.io";
@@ -113,8 +114,18 @@ export async function generateVoiceover(spec: MographSpec, voiceId: string, outA
       if (next && end > next.atMs + 50) warnings.push(`Narration line ${i + 1} is still speaking for ${secs(end - next.atMs)} s when line ${i + 2} starts. Move line ${i + 2} later or shorten line ${i + 1}.`);
       if (!next && end > spec.meta.durationMs + 50) warnings.push(`The last narration line runs ${secs(end - spec.meta.durationMs)} s past the end of the video and is cut off. Make the video longer or the line shorter.`);
     });
+    // Mixed beside the clips, then moved into place in one step: the voiceover
+    // the video already has is only replaced by a complete new one.
+    const mixed = path.join(dir, "voiceover.m4a");
+    await deps.runFfmpeg(deps.ffmpegBin, buildNarrationMixArgs({ clips, durationSec: spec.meta.durationMs / 1000, outAbs: mixed }));
     await fs.promises.mkdir(path.dirname(outAbs), { recursive: true });
-    await deps.runFfmpeg(deps.ffmpegBin, buildNarrationMixArgs({ clips, durationSec: spec.meta.durationMs / 1000, outAbs }));
+    const staged = `${outAbs}.part`;
+    try {
+      await fs.promises.copyFile(mixed, staged);
+      replaceFile(staged, outAbs);
+    } finally {
+      await fs.promises.rm(staged, { force: true }).catch(() => undefined);
+    }
     return { characters, warnings, text: cues.map((c) => c.text).join("\n") };
   } finally {
     await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);

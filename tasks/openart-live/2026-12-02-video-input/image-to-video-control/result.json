@@ -1,0 +1,20 @@
+{
+  "case": "image-to-video-control",
+  "model": "byte-plus-seedance-2-5-draft",
+  "prompt": "@[source] The camera slowly pushes in.",
+  "inputs": {
+    "frame": {
+      "file": "D:\\Cascade\\tasks\\openart-live\\2026-12-02-video-input\\inputs\\frame.jpg",
+      "sha256": "4b7872ebd56192c98e8daff12cfbfee2a2069f17daaf322484f5853e21e7e8cd"
+    }
+  },
+  "stored": {
+    "rel": "boards/0100/video/shot-0100-mx6p89jnidf.mp4",
+    "file": "D:\\Cascade\\tasks\\openart-live\\2026-12-02-video-input\\image-to-video-control\\production\\boards\\0100\\video\\shot-0100-mx6p89jnidf.mp4",
+    "bytes": 1377783,
+    "sha256AtReturn": "9f63c61babff1082c77d7a444781df0697769475cc39b8c7ce5156a30747f5ce"
+  },
+  "pendingAfter": null,
+  "accountBefore": "{\"user\":{\"uid\":\"xZ1SHpAsBy3x7ApTI1xB\",\"email\":\"[redacted]\"},\"plan\":\"Wonder\",\"credits\":98750}\nFor how many generations the plan runs at once, or upgrading it, call openart_plan_show: it shows them in a card.",
+  "accountAfter": "{\"user\":{\"uid\":\"xZ1SHpAsBy3x7ApTI1xB\",\"email\":\"[redacted]\"},\"plan\":\"Wonder\",\"credits\":98510}\nFor how many generations the plan runs at once, or upgrading it, call openart_plan_show: it shows them in a card."
+}

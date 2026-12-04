@@ -1,0 +1,15 @@
+{
+  "tool": "openart_account_get",
+  "args": {},
+  "isError": false,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"user\":{\"uid\":\"xZ1SHpAsBy3x7ApTI1xB\",\"email\":\"[redacted]\"},\"plan\":\"Wonder\",\"credits\":99030}"
+    },
+    {
+      "type": "text",
+      "text": "For how many generations the plan runs at once, or upgrading it, call openart_plan_show: it shows them in a card."
+    }
+  ]
+}

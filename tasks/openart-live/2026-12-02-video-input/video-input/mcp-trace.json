@@ -1,0 +1,254 @@
+[
+  {
+    "at": "2026-12-02T22:26:39.732Z",
+    "kind": "mcp",
+    "tool": "openart_model_list",
+    "args": {},
+    "text": "{\"balance\":99030,\"models\":[{\"id\":\"kling-image-4\",\"displayName\":\"Kling Image 4.0\",\"description\":\"Kling Image 4.0 — 2K (default), 4K or 8K output. Generate 1–8 independent images per submission using imageCount; each image uses a separate vendor request. Up to 10 combined image and multi-image element references with @mentions. Each output image costs 32/48/80 credits for 2K/4K/8K plus 2 credits per input reference, before applicable discounts. Long images and custom watermarks are not available.\",\"modes\":{\"image\":[{\"mode\":\"text2image\",\"description\":\"Text to image — generate an image from a text…[+66050 chars]",
+    "imageAttachments": 0
+  },
+  {
+    "at": "2026-12-02T22:26:40.172Z",
+    "kind": "mcp",
+    "tool": "openart_model_form_get",
+    "args": {
+      "model": "byte-plus-seedance-2-5-draft",
+      "mode": "element2video"
+    },
+    "text": "{\"model\":\"byte-plus-seedance-2-5-draft\",\"mode\":\"element2video\",\"media\":\"video\",\"jsonSchema\":{\"type\":\"object\",\"properties\":{\"prompt\":{\"default\":\"\",\"type\":\"string\",\"maxLength\":30000},\"videoCount\":{\"default\":1,\"type\":\"integer\",\"minimum\":1,\"maximum\":8},\"duration\":{\"default\":5,\"type\":\"integer\",\"minimum\":4,\"maximum\":30},\"aspectRatio\":{\"default\":\"16:9\",\"type\":\"string\",\"enum\":[\"16:9\",\"4:3\",\"1:1\",\"3:4\",\"9:16\",\"21:9\",\"adaptive\"]},\"resolution\":{\"type\":\"string\",\"const\":\"480p\",\"default\":\"480p\"},\"generateAudio\":{\"default\":true,\"type\":\"boolean\"},\"seed\":{\"default\":-1,\"type\":\"number\"},\"autoEnhancePrompt\":{\"typ…[+330 chars]",
+    "imageAttachments": 0
+  },
+  {
+    "at": "2026-12-02T22:26:40.387Z",
+    "kind": "mcp",
+    "tool": "openart_upload_sign",
+    "args": {
+      "filename": "Shot 0100 frame.jpg",
+      "size": 12762,
+      "contentType": "image/jpeg",
+      "mediaType": "image",
+      "purpose": "create-video"
+    },
+    "text": "{\"uploadId\":\"KlUNL4mW54eAIlLDj2Y7\",\"signURL\":\"[redacted]\",\"accessURL\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250404973_79821c28.jpg\",\"contentType\":\"image/jpeg\",\"instructions\":\"PUT the bytes to signURL with Content-Type and Content-Length headers. Resumable GCS sessions accept chunked PUTs (308 Resume Incomplete between chunks; 200/201 on the final chunk). After PUT, call openart_upload_metadata_get with accessURL and uploadId to wait for acceptance; the signed reference is provisional. Stop transfers after explicit network-policy denial; retry only transient failures. Then pass visualReference to openart_generate_image / openart_generate_video in the param that model's form schema names: params.visualReferences, or params.startFrame / params.endFrame for image2video.\",\"visualReference\":{\"type\":\"image\",\"id\":\"KlUNL4mW54eAIlLDj2Y7\",\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250404973_79821c28.jpg\",\"label\":\"Shot 0100 frame.jpg\"}}",
+    "imageAttachments": 0
+  },
+  {
+    "at": "2026-12-02T22:26:41.394Z",
+    "kind": "upload",
+    "method": "PUT",
+    "url": "https://storage.googleapis.com/upload/storage/v1/b/cdn.openart.ai/o?[redacted]",
+    "status": 200
+  },
+  {
+    "at": "2026-12-02T22:26:41.395Z",
+    "kind": "mcp",
+    "tool": "openart_upload_sign",
+    "args": {
+      "filename": "Motion Clip.mp4",
+      "size": 2489460,
+      "contentType": "video/mp4",
+      "mediaType": "video",
+      "purpose": "create-video"
+    },
+    "text": "{\"uploadId\":\"fiZS6QMouEzLtvYb6AUe\",\"signURL\":\"[redacted]\",\"accessURL\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Motion_Clip_1796250405843_8e8eb627.mp4\",\"contentType\":\"video/mp4\",\"instructions\":\"PUT the bytes to signURL with Content-Type and Content-Length headers. Resumable GCS sessions accept chunked PUTs (308 Resume Incomplete between chunks; 200/201 on the final chunk). After PUT, call openart_upload_metadata_get with accessURL and uploadId to wait for acceptance; the signed reference is provisional. Stop transfers after explicit network-policy denial; retry only transient failures. Then pass visualReference to openart_generate_image / openart_generate_video in the param that model's form schema names: params.visualReferences, or params.startFrame / params.endFrame for image2video.\",\"visualReference\":{\"type\":\"video\",\"id\":\"fiZS6QMouEzLtvYb6AUe\",\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Motion_Clip_1796250405843_8e8eb627.mp4\",\"label\":\"Motion Clip.mp4\"}}",
+    "imageAttachments": 0
+  },
+  {
+    "at": "2026-12-02T22:26:42.211Z",
+    "kind": "upload",
+    "method": "PUT",
+    "url": "https://storage.googleapis.com/upload/storage/v1/b/cdn.openart.ai/o?[redacted]",
+    "status": 200
+  },
+  {
+    "at": "2026-12-02T22:26:42.211Z",
+    "kind": "mcp",
+    "tool": "openart_project_list",
+    "args": {},
+    "text": "{\"items\":[{\"id\":\"2bKJvftmxDNv4XoE5qqL\",\"name\":\"4521_IMMI Rolltek\",\"isDefault\":false,\"canGenerate\":true},{\"id\":\"rrqzzJBmxQDcwOg11f6i\",\"name\":\"4369_Co-Mo Connect Santa 2026\",\"isDefault\":false,\"canGenerate\":true},{\"id\":\"ZmM5s309BwdExWAM5mUl\",\"name\":\"Junk Drawer 2\",\"isDefault\":false,\"canGenerate\":true},{\"id\":\"2r5tXj4d2dHgIqYWhBrj\",\"name\":\"0000_Junk Drawer\",\"isDefault\":false,\"canGenerate\":true},{\"id\":\"GU1xjPuCcoLgvJfqirlu\",\"name\":\"0000_Co-Mo Santa Tests\",\"isDefault\":false,\"canGenerate\":true},{\"id\":\"NLTKLCXHQhsyGPVm8gU5\",\"name\":\"The Key Orchard\",\"isDefault\":false,\"canGenerate\":true},{\"id\":\"c95ZoJXyp…[+1850 chars]",
+    "imageAttachments": 0
+  },
+  {
+    "at": "2026-12-02T22:26:42.619Z",
+    "kind": "mcp",
+    "tool": "openart_generate_video",
+    "args": {
+      "mode": "element2video",
+      "params": {
+        "prompt": "@[source] The camera slowly pushes in. Use Motion Clip (reference image 2) for motion reference only; keep the look of the source image.",
+        "duration": 4,
+        "visualReferences": [
+          {
+            "type": "image",
+            "id": "KlUNL4mW54eAIlLDj2Y7",
+            "url": "https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250404973_79821c28.jpg",
+            "label": "Shot 0100 frame.jpg"
+          },
+          {
+            "type": "video",
+            "id": "fiZS6QMouEzLtvYb6AUe",
+            "url": "https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Motion_Clip_1796250405843_8e8eb627.mp4",
+            "label": "Motion Clip.mp4"
+          }
+        ]
+      },
+      "model": "byte-plus-seedance-2-5-draft",
+      "projectId": "2r5tXj4d2dHgIqYWhBrj"
+    },
+    "text": "{\"status\":\"PENDING\",\"historyId\":\"xmaelhDoIoPHHBaHEKzv\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"projectName\":\"0000_Junk Drawer\",\"folderId\":null,\"prompt\":\"@[source] The camera slowly pushes in. Use Motion Clip (reference image 2) for motion reference only; keep the look of the source image.\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"pollAfterSeconds\":10}\nGeneration submitted (historyId \"xmaelhDoIoPHHBaHEKzv\"). If a result card is shown it self-updates — tell the user it's underway and end your turn. Otherwise call openart_creation_wait with that historyId until it finishes.",
+    "imageAttachments": 0
+  },
+  {
+    "at": "2026-12-02T22:26:45.585Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "xmaelhDoIoPHHBaHEKzv"
+    },
+    "text": "{\"status\":\"PENDING\",\"historyId\":\"xmaelhDoIoPHHBaHEKzv\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in. Use Motion Clip (reference image 2) for motion reference only; keep the look of the source image.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250404973_79821c28.jpg\",\"role\":\"reference\"},{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Motion_Clip_1796250405843_8e8eb627.mp4\",\"role\":\"reference\",\"mediaType\":\"video\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"xXyFdbdYHJ8t8jnD9BSg\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"pending\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:26:50.869Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "xmaelhDoIoPHHBaHEKzv"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"xmaelhDoIoPHHBaHEKzv\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in. Use Motion Clip (reference image 2) for motion reference only; keep the look of the source image.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250404973_79821c28.jpg\",\"role\":\"reference\"},{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Motion_Clip_1796250405843_8e8eb627.mp4\",\"role\":\"reference\",\"mediaType\":\"video\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"xXyFdbdYHJ8t8jnD9BSg\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"pending\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:26:58.854Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "xmaelhDoIoPHHBaHEKzv"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"xmaelhDoIoPHHBaHEKzv\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in. Use Motion Clip (reference image 2) for motion reference only; keep the look of the source image.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250404973_79821c28.jpg\",\"role\":\"reference\"},{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Motion_Clip_1796250405843_8e8eb627.mp4\",\"role\":\"reference\",\"mediaType\":\"video\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"xXyFdbdYHJ8t8jnD9BSg\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:27:04.179Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "xmaelhDoIoPHHBaHEKzv"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"xmaelhDoIoPHHBaHEKzv\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in. Use Motion Clip (reference image 2) for motion reference only; keep the look of the source image.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250404973_79821c28.jpg\",\"role\":\"reference\"},{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Motion_Clip_1796250405843_8e8eb627.mp4\",\"role\":\"reference\",\"mediaType\":\"video\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"xXyFdbdYHJ8t8jnD9BSg\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:27:09.491Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "xmaelhDoIoPHHBaHEKzv"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"xmaelhDoIoPHHBaHEKzv\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in. Use Motion Clip (reference image 2) for motion reference only; keep the look of the source image.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250404973_79821c28.jpg\",\"role\":\"reference\"},{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Motion_Clip_1796250405843_8e8eb627.mp4\",\"role\":\"reference\",\"mediaType\":\"video\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"xXyFdbdYHJ8t8jnD9BSg\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:27:15.000Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "xmaelhDoIoPHHBaHEKzv"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"xmaelhDoIoPHHBaHEKzv\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in. Use Motion Clip (reference image 2) for motion reference only; keep the look of the source image.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250404973_79821c28.jpg\",\"role\":\"reference\"},{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Motion_Clip_1796250405843_8e8eb627.mp4\",\"role\":\"reference\",\"mediaType\":\"video\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"xXyFdbdYHJ8t8jnD9BSg\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:27:20.433Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "xmaelhDoIoPHHBaHEKzv"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"xmaelhDoIoPHHBaHEKzv\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in. Use Motion Clip (reference image 2) for motion reference only; keep the look of the source image.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250404973_79821c28.jpg\",\"role\":\"reference\"},{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Motion_Clip_1796250405843_8e8eb627.mp4\",\"role\":\"reference\",\"mediaType\":\"video\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"xXyFdbdYHJ8t8jnD9BSg\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:27:25.813Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "xmaelhDoIoPHHBaHEKzv"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"xmaelhDoIoPHHBaHEKzv\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in. Use Motion Clip (reference image 2) for motion reference only; keep the look of the source image.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250404973_79821c28.jpg\",\"role\":\"reference\"},{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Motion_Clip_1796250405843_8e8eb627.mp4\",\"role\":\"reference\",\"mediaType\":\"video\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"xXyFdbdYHJ8t8jnD9BSg\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:27:31.075Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "xmaelhDoIoPHHBaHEKzv"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"xmaelhDoIoPHHBaHEKzv\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in. Use Motion Clip (reference image 2) for motion reference only; keep the look of the source image.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250404973_79821c28.jpg\",\"role\":\"reference\"},{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Motion_Clip_1796250405843_8e8eb627.mp4\",\"role\":\"reference\",\"mediaType\":\"video\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"xXyFdbdYHJ8t8jnD9BSg\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:27:36.388Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "xmaelhDoIoPHHBaHEKzv"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"xmaelhDoIoPHHBaHEKzv\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in. Use Motion Clip (reference image 2) for motion reference only; keep the look of the source image.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250404973_79821c28.jpg\",\"role\":\"reference\"},{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Motion_Clip_1796250405843_8e8eb627.mp4\",\"role\":\"reference\",\"mediaType\":\"video\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"xXyFdbdYHJ8t8jnD9BSg\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:27:41.704Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "xmaelhDoIoPHHBaHEKzv"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"xmaelhDoIoPHHBaHEKzv\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in. Use Motion Clip (reference image 2) for motion reference only; keep the look of the source image.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250404973_79821c28.jpg\",\"role\":\"reference\"},{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Motion_Clip_1796250405843_8e8eb627.mp4\",\"role\":\"reference\",\"mediaType\":\"video\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"xXyFdbdYHJ8t8jnD9BSg\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:27:47.625Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "xmaelhDoIoPHHBaHEKzv"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"xmaelhDoIoPHHBaHEKzv\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in. Use Motion Clip (reference image 2) for motion reference only; keep the look of the source image.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250404973_79821c28.jpg\",\"role\":\"reference\"},{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Motion_Clip_1796250405843_8e8eb627.mp4\",\"role\":\"reference\",\"mediaType\":\"video\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"xXyFdbdYHJ8t8jnD9BSg\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:27:55.247Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "xmaelhDoIoPHHBaHEKzv"
+    },
+    "text": "{\"status\":\"COMPLETED\",\"historyId\":\"xmaelhDoIoPHHBaHEKzv\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"projectName\":\"0000_Junk Drawer\",\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in. Use Motion Clip (reference image 2) for motion reference only; keep the look of the source image.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250404973_79821c28.jpg\",\"role\":\"reference\"},{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Motion_Clip_1796250405843_8e8eb627.mp4\",\"role\":\"reference\",\"mediaType\":\"video\"}],\"resources\":[{\"id\":\"xXyFdbdYHJ8t8jnD9BSg\",\"mediaType\":\"video\",\"url\":\"https://cdn.openart.ai/openart-ai/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/cgt-20261203062700-xsea3_1796250470674_ece45da2.mp4\",\"status\":\"completed\",\"aspectRatio\":\"16:9\",\"thumbnailUrl\":\"https://cdn.openart.ai/openart/thumbnail/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/cgt-20261203062700-xsea3_1796250470674_ece45da2_1796250475078_699c9cd9.webp\",\"metadata\":{\"width\":854,\"height\":480,\"duration\":4.041667,\"fps\":24,\"hasAudio\":true},\"suggestedActions\":[{\"kind\":\"draft_upgrade\",\"call\":{\"tool\":\"openart_generate_video\",\"model\":\"byte-plus-seedance-2-5-draft\",\"mode\":\"upgrade\",\"params\":{\"sourceResourceId\":\"xXyFdbdYHJ8t8jnD9BSg\"}},\"credits\":1515,\"expiresAt\":\"2026-12-09T21:26:49.608Z\"}]}]}\n[resource_link]",
+    "imageAttachments": 0,
+    "uris": [
+      "https://cdn.openart.ai/openart-ai/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/cgt-20261203062700-xsea3_1796250470674_ece45da2.mp4"
+    ]
+  },
+  {
+    "at": "2026-12-02T22:27:55.558Z",
+    "kind": "download",
+    "url": "https://cdn.openart.ai/openart-ai/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/cgt-20261203062700-xsea3_1796250470674_ece45da2.mp4",
+    "status": 200,
+    "bytes": 1959181,
+    "sha256": "3cf8d7808147e729ac0cd6a0d75787c970593180dae16db92c189b75b2578910"
+  }
+]

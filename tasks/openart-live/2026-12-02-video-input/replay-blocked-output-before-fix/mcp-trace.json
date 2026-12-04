@@ -1,0 +1,23 @@
+[
+  {
+    "at": "2026-12-02T22:32:04.980Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "FSQsc68JNQCwQd7RMfIF"
+    },
+    "text": "{\"status\":\"COMPLETED\",\"historyId\":\"FSQsc68JNQCwQd7RMfIF\",\"projectId\":\"2bKJvftmxDNv4XoE5qqL\",\"folderId\":null,\"projectName\":\"4521_IMMI Rolltek\",\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] Extreme slow motion video of the inside of a truck cab as it violently rolls over. We see the driver's side window land on the pavement. The crash test dummy slams it's head against the housing of the overhead light. At second 5, The camera cuts to an extreme closeup showing the point of impact. \\n\\nUse IMMI Truck Roll Slow Suspension Seat (reference image 2) for motion reference only. Do not recreate the look from the video. Use only the source image for lighting and texture.\\n\\nNo music. Do not add any music or musical score. Audio: diegetic sound only — in-scene sound effects, ambience, and dialogue.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0700_frame_1796229730089_7cd7dc94.jpg\",\"role\":\"reference\"},{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/IMMI_Truck_Roll_Slow_Suspension_Seat_1796232844488_8e31d889.mp4\",\"role\":\"reference\",\"mediaType\":\"video\"}],\"resources\":[{\"id\":\"K0ipkTPoIQNAK7XFm97H\",\"mediaType\":\"video\",\"url\":\"https://cdn.openart.ai/openart-ai/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/cgt-20261203014008-gvti8_1796233286387_db815910.mp4\",\"status\":\"completed\",\"aspectRatio\":\"16:9\",\"thumbnailUrl\":\"https://cdn.openart.ai/openart/thumbnail/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/cgt-20261203014008-gvti8_1796233286387_db815910_1796233291042_fc2e37bc.webp\",\"metadata\":{\"width\":854,\"height\":480,\"duration\":6.041667,\"fps\":24,\"hasAudio\":true},\"suggestedActions\":[{\"kind\":\"draft_upgrade\",\"call\":{\"tool\":\"openart_generate_video\",\"model\":\"byte-plus-seedance-2-5-draft\",\"mode\":\"upgrade\",\"params\":{\"sourceResourceId\":\"K0ipkTPoIQNAK7XFm97H\"}},\"credits\":2085,\"expiresAt\":\"2026-12-09T16:39:58.400Z\"}]}]}\n[resource_link]",
+    "imageAttachments": 0,
+    "uris": [
+      "https://cdn.openart.ai/openart-ai/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/cgt-20261203014008-gvti8_1796233286387_db815910.mp4"
+    ]
+  },
+  {
+    "at": "2026-12-02T22:32:05.300Z",
+    "kind": "download",
+    "url": "https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/IMMI_Truck_Roll_Slow_Suspension_Seat_1796232844488_8e31d889.mp4",
+    "status": 200,
+    "bytes": 1195365,
+    "sha256": "ebf3c954f8d0f119a85387aa751e19e1395d3d01de0321d471888e0370f8a896"
+  }
+]

@@ -1,0 +1,14 @@
+{
+  "tool": "openart_model_form_get",
+  "args": {
+    "model": "byte-plus-seedance-2-5-draft",
+    "mode": "element2video"
+  },
+  "isError": false,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"model\":\"byte-plus-seedance-2-5-draft\",\"mode\":\"element2video\",\"media\":\"video\",\"jsonSchema\":{\"type\":\"object\",\"properties\":{\"prompt\":{\"default\":\"\",\"type\":\"string\",\"maxLength\":30000},\"videoCount\":{\"default\":1,\"type\":\"integer\",\"minimum\":1,\"maximum\":8},\"duration\":{\"default\":5,\"type\":\"integer\",\"minimum\":4,\"maximum\":30},\"aspectRatio\":{\"default\":\"16:9\",\"type\":\"string\",\"enum\":[\"16:9\",\"4:3\",\"1:1\",\"3:4\",\"9:16\",\"21:9\",\"adaptive\"]},\"resolution\":{\"type\":\"string\",\"const\":\"480p\",\"default\":\"480p\"},\"generateAudio\":{\"default\":true,\"type\":\"boolean\"},\"seed\":{\"default\":-1,\"type\":\"number\"},\"autoEnhancePrompt\":{\"type\":\"boolean\"},\"visualReferences\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"type\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"url\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"}},\"required\":[\"type\",\"id\",\"url\",\"label\"],\"additionalProperties\":{}},\"minItems\":1}},\"additionalProperties\":false,\"required\":[\"visualReferences\"]}}"
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+[info] Shot 0100: submitting video job via byte-plus-seedance-2-5-draft… refs 1/1 → visualReferences params duration=4
+[info] Shot 0100: video pending… still rendering.
+[info] Shot 0100: video running… still rendering.

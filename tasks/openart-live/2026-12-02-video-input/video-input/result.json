@@ -1,0 +1,25 @@
+{
+  "case": "video-input",
+  "model": "byte-plus-seedance-2-5-draft",
+  "prompt": "@[source] The camera slowly pushes in. Use @[Motion Clip] for motion reference only; keep the look of the source image.",
+  "inputs": {
+    "frame": {
+      "file": "D:\\Cascade\\tasks\\openart-live\\2026-12-02-video-input\\inputs\\frame.jpg",
+      "sha256": "4b7872ebd56192c98e8daff12cfbfee2a2069f17daaf322484f5853e21e7e8cd"
+    },
+    "videoRef": {
+      "file": "D:\\Cascade\\tasks\\openart-live\\2026-12-02-video-input\\inputs\\motion-ref.mp4",
+      "bytes": 2489458,
+      "sha256": "83dd0bf19f2446523e7680a71f1a32b393c7de123b95da82df0d7aaf1242bb1f"
+    }
+  },
+  "stored": {
+    "rel": "boards/0100/video/shot-0100-mx6p5ld0vpx.mp4",
+    "file": "D:\\Cascade\\tasks\\openart-live\\2026-12-02-video-input\\video-input\\production\\boards\\0100\\video\\shot-0100-mx6p5ld0vpx.mp4",
+    "bytes": 1959181,
+    "sha256AtReturn": "3cf8d7808147e729ac0cd6a0d75787c970593180dae16db92c189b75b2578910"
+  },
+  "pendingAfter": null,
+  "accountBefore": "{\"user\":{\"uid\":\"xZ1SHpAsBy3x7ApTI1xB\",\"email\":\"[redacted]\"},\"plan\":\"Wonder\",\"credits\":99030}\nFor how many generations the plan runs at once, or upgrading it, call openart_plan_show: it shows them in a card.",
+  "accountAfter": "{\"user\":{\"uid\":\"xZ1SHpAsBy3x7ApTI1xB\",\"email\":\"[redacted]\"},\"plan\":\"Wonder\",\"credits\":98750}\nFor how many generations the plan runs at once, or upgrading it, call openart_plan_show: it shows them in a card."
+}

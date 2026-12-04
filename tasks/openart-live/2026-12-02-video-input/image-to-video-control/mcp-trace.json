@@ -1,0 +1,304 @@
+[
+  {
+    "at": "2026-12-02T22:28:12.838Z",
+    "kind": "mcp",
+    "tool": "openart_model_list",
+    "args": {},
+    "text": "{\"balance\":98750,\"models\":[{\"id\":\"kling-image-4\",\"displayName\":\"Kling Image 4.0\",\"description\":\"Kling Image 4.0 — 2K (default), 4K or 8K output. Generate 1–8 independent images per submission using imageCount; each image uses a separate vendor request. Up to 10 combined image and multi-image element references with @mentions. Each output image costs 32/48/80 credits for 2K/4K/8K plus 2 credits per input reference, before applicable discounts. Long images and custom watermarks are not available.\",\"modes\":{\"image\":[{\"mode\":\"text2image\",\"description\":\"Text to image — generate an image from a text…[+66050 chars]",
+    "imageAttachments": 0
+  },
+  {
+    "at": "2026-12-02T22:28:13.224Z",
+    "kind": "mcp",
+    "tool": "openart_model_form_get",
+    "args": {
+      "model": "byte-plus-seedance-2-5-draft",
+      "mode": "element2video"
+    },
+    "text": "{\"model\":\"byte-plus-seedance-2-5-draft\",\"mode\":\"element2video\",\"media\":\"video\",\"jsonSchema\":{\"type\":\"object\",\"properties\":{\"prompt\":{\"default\":\"\",\"type\":\"string\",\"maxLength\":30000},\"videoCount\":{\"default\":1,\"type\":\"integer\",\"minimum\":1,\"maximum\":8},\"duration\":{\"default\":5,\"type\":\"integer\",\"minimum\":4,\"maximum\":30},\"aspectRatio\":{\"default\":\"16:9\",\"type\":\"string\",\"enum\":[\"16:9\",\"4:3\",\"1:1\",\"3:4\",\"9:16\",\"21:9\",\"adaptive\"]},\"resolution\":{\"type\":\"string\",\"const\":\"480p\",\"default\":\"480p\"},\"generateAudio\":{\"default\":true,\"type\":\"boolean\"},\"seed\":{\"default\":-1,\"type\":\"number\"},\"autoEnhancePrompt\":{\"typ…[+330 chars]",
+    "imageAttachments": 0
+  },
+  {
+    "at": "2026-12-02T22:28:13.593Z",
+    "kind": "mcp",
+    "tool": "openart_upload_sign",
+    "args": {
+      "filename": "Shot 0100 frame.jpg",
+      "size": 12762,
+      "contentType": "image/jpeg",
+      "mediaType": "image",
+      "purpose": "create-video"
+    },
+    "text": "{\"uploadId\":\"5QlTcHlSyh2R5sQmFed8\",\"signURL\":\"[redacted]\",\"accessURL\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"contentType\":\"image/jpeg\",\"instructions\":\"PUT the bytes to signURL with Content-Type and Content-Length headers. Resumable GCS sessions accept chunked PUTs (308 Resume Incomplete between chunks; 200/201 on the final chunk). After PUT, call openart_upload_metadata_get with accessURL and uploadId to wait for acceptance; the signed reference is provisional. Stop transfers after explicit network-policy denial; retry only transient failures. Then pass visualReference to openart_generate_image / openart_generate_video in the param that model's form schema names: params.visualReferences, or params.startFrame / params.endFrame for image2video.\",\"visualReference\":{\"type\":\"image\",\"id\":\"5QlTcHlSyh2R5sQmFed8\",\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"label\":\"Shot 0100 frame.jpg\"}}",
+    "imageAttachments": 0
+  },
+  {
+    "at": "2026-12-02T22:28:14.459Z",
+    "kind": "upload",
+    "method": "PUT",
+    "url": "https://storage.googleapis.com/upload/storage/v1/b/cdn.openart.ai/o?[redacted]",
+    "status": 200
+  },
+  {
+    "at": "2026-12-02T22:28:14.459Z",
+    "kind": "mcp",
+    "tool": "openart_project_list",
+    "args": {},
+    "text": "{\"items\":[{\"id\":\"2bKJvftmxDNv4XoE5qqL\",\"name\":\"4521_IMMI Rolltek\",\"isDefault\":false,\"canGenerate\":true},{\"id\":\"rrqzzJBmxQDcwOg11f6i\",\"name\":\"4369_Co-Mo Connect Santa 2026\",\"isDefault\":false,\"canGenerate\":true},{\"id\":\"ZmM5s309BwdExWAM5mUl\",\"name\":\"Junk Drawer 2\",\"isDefault\":false,\"canGenerate\":true},{\"id\":\"2r5tXj4d2dHgIqYWhBrj\",\"name\":\"0000_Junk Drawer\",\"isDefault\":false,\"canGenerate\":true},{\"id\":\"GU1xjPuCcoLgvJfqirlu\",\"name\":\"0000_Co-Mo Santa Tests\",\"isDefault\":false,\"canGenerate\":true},{\"id\":\"NLTKLCXHQhsyGPVm8gU5\",\"name\":\"The Key Orchard\",\"isDefault\":false,\"canGenerate\":true},{\"id\":\"c95ZoJXyp…[+1850 chars]",
+    "imageAttachments": 0
+  },
+  {
+    "at": "2026-12-02T22:28:14.714Z",
+    "kind": "mcp",
+    "tool": "openart_generate_video",
+    "args": {
+      "mode": "element2video",
+      "params": {
+        "prompt": "@[source] The camera slowly pushes in.",
+        "duration": 4,
+        "visualReferences": [
+          {
+            "type": "image",
+            "id": "5QlTcHlSyh2R5sQmFed8",
+            "url": "https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg",
+            "label": "Shot 0100 frame.jpg"
+          }
+        ]
+      },
+      "model": "byte-plus-seedance-2-5-draft",
+      "projectId": "2r5tXj4d2dHgIqYWhBrj"
+    },
+    "text": "{\"status\":\"PENDING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"projectName\":\"0000_Junk Drawer\",\"folderId\":null,\"prompt\":\"@[source] The camera slowly pushes in.\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"pollAfterSeconds\":10}\nGeneration submitted (historyId \"DOkmQNteBqmEe4HyMZTb\"). If a result card is shown it self-updates — tell the user it's underway and end your turn. Otherwise call openart_creation_wait with that historyId until it finishes.",
+    "imageAttachments": 0
+  },
+  {
+    "at": "2026-12-02T22:28:16.601Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"PENDING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"pending\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:28:22.006Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:28:27.308Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:28:32.636Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:28:37.987Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:28:43.304Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:28:49.081Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:28:54.499Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:28:59.861Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:29:05.300Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:29:10.665Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:29:15.998Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:29:21.399Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:29:27.537Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:29:32.964Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:29:38.313Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:29:43.653Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:29:49.038Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:29:54.370Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"RUNNING\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resourceCount\":1,\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"\",\"status\":\"processing\",\"aspectRatio\":\"16:9\"}],\"pollAfterSeconds\":10}",
+    "imageAttachments": 0,
+    "uris": []
+  },
+  {
+    "at": "2026-12-02T22:29:59.720Z",
+    "kind": "mcp",
+    "tool": "openart_creation_get",
+    "args": {
+      "historyId": "DOkmQNteBqmEe4HyMZTb"
+    },
+    "text": "{\"status\":\"COMPLETED\",\"historyId\":\"DOkmQNteBqmEe4HyMZTb\",\"projectId\":\"2r5tXj4d2dHgIqYWhBrj\",\"folderId\":null,\"projectName\":\"0000_Junk Drawer\",\"capabilityId\":\"byte-plus-seedance-2-5-draft:element2video\",\"modelDisplayName\":\"Seedance 2.5 Draft\",\"aspectRatio\":\"16:9\",\"prompt\":\"@[source] The camera slowly pushes in.\",\"resolution\":\"480p\",\"inputImages\":[{\"url\":\"https://cdn.openart.ai/openart-uploads/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/Shot_0100_frame_1796250498151_b89ecbfd.jpg\",\"role\":\"reference\"}],\"resources\":[{\"id\":\"wdtF8crjMOaFtm4vWNdC\",\"mediaType\":\"video\",\"url\":\"https://cdn.openart.ai/openart-ai/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/cgt-20261203062915-srptm_1796250595653_7975b976.mp4\",\"status\":\"completed\",\"aspectRatio\":\"16:9\",\"thumbnailUrl\":\"https://cdn.openart.ai/openart/thumbnail/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/cgt-20261203062915-srptm_1796250595653_7975b976_1796250599333_17ee070e.webp\",\"metadata\":{\"width\":854,\"height\":480,\"duration\":4.041667,\"fps\":24,\"hasAudio\":true},\"suggestedActions\":[{\"kind\":\"draft_upgrade\",\"call\":{\"tool\":\"openart_generate_video\",\"model\":\"byte-plus-seedance-2-5-draft\",\"mode\":\"upgrade\",\"params\":{\"sourceResourceId\":\"wdtF8crjMOaFtm4vWNdC\"}},\"credits\":1285,\"expiresAt\":\"2026-12-09T21:28:20.615Z\"}]}]}\n[resource_link]",
+    "imageAttachments": 0,
+    "uris": [
+      "https://cdn.openart.ai/openart-ai/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/cgt-20261203062915-srptm_1796250595653_7975b976.mp4"
+    ]
+  },
+  {
+    "at": "2026-12-02T22:30:00.197Z",
+    "kind": "download",
+    "url": "https://cdn.openart.ai/openart-ai/production/2026-12/create-video/xZ1SHpAsBy3x7ApTI1xB/cgt-20261203062915-srptm_1796250595653_7975b976.mp4",
+    "status": 200,
+    "bytes": 1377783,
+    "sha256": "9f63c61babff1082c77d7a444781df0697769475cc39b8c7ce5156a30747f5ce"
+  }
+]

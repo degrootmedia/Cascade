@@ -1,0 +1,18 @@
+{
+  "tool": "openart_model_cost",
+  "args": {
+    "model": "byte-plus-seedance-2-5-draft",
+    "mode": "element2video",
+    "params": {
+      "duration": 4,
+      "resolution": "480p"
+    }
+  },
+  "isError": false,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"currency\":\"credits\",\"pricingNote\":\"Each totalCredits is the cost of ONE job at the exact settings in `config` (unitCredits × quantity). The price changes with the configuration — quality, resolution, duration, output count, audio, references — and is finalized at generation time; e.g. GPT Image 2 at medium quality costs very differently from high quality. ALWAYS tell the user which config (the `config` field) a price assumes, and that other settings cost differently.\",\"balance\":99030,\"items\":[{\"model\":\"byte-plus-seedance-2-5-draft\",\"displayName\":\"Seedance 2.5 Draft\",\"mode\":\"element2video\",\"config\":{\"videoCount\":1,\"resolution\":\"480p\",\"duration\":4,\"aspectRatio\":\"16:9\",\"generateAudio\":true},\"unitCredits\":240,\"quantity\":1,\"totalCredits\":240,\"affordable\":true,\"mediaType\":\"video\"}],\"upgradeUrl\":\"https://openart.ai/pricing?utm_source=mcp\"}"
+    }
+  ]
+}

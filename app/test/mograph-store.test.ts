@@ -4,6 +4,8 @@
  * them, and specs from a newer app that must survive being opened by this one.
  */
 import * as fs from "node:fs";
+import nodeFs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -104,6 +106,47 @@ describe("mograph project store", () => {
     expect(fs.existsSync(path.join(dataDir, "mographs", "archive", `${p.id}.json`))).toBe(true);
     expect(fs.existsSync(path.join(dataDir, "mographs", "archive", p.id, "assets", "a.png"))).toBe(true);
     expect(() => store.loadProject(p.id)).toThrow(/no longer exists/);
+  });
+
+  it("archives a deleted project even when Windows briefly refuses to move its file or its folder", () => {
+    const p = store.createProject("Locked");
+    store.writeAsset(p.id, "a.png", Buffer.from("x"));
+    const real = nodeFs.renameSync;
+    const refused = new Map<string, number>();
+    // Antivirus or the indexer holds what was just written: each move is refused twice, then goes through.
+    nodeFs.renameSync = (from, to) => {
+      const n = refused.get(String(from)) ?? 0;
+      refused.set(String(from), n + 1);
+      if (n < 2) throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+      real(from, to);
+    };
+    syncBuiltinESMExports();
+    try {
+      expect(store.removeProject(p.id)).toBe(true);
+    } finally {
+      nodeFs.renameSync = real;
+      syncBuiltinESMExports();
+    }
+    expect(store.listProjects()).toEqual([]);
+    expect(fs.existsSync(path.join(dataDir, "mographs", "archive", `${p.id}.json`))).toBe(true);
+    expect(fs.existsSync(path.join(dataDir, "mographs", "archive", p.id, "assets", "a.png"))).toBe(true);
+    expect(fs.existsSync(path.join(dataDir, "mographs", p.id))).toBe(false);
+  });
+
+  it("names the version it keeps before going back to an older one", () => {
+    const p = store.createProject("Back");
+    const first = starterSpec("Back");
+    store.commitSpec(p, { ...first, meta: { ...first.meta, durationMs: 5000 } }, "agent", "Agent version");
+    const edited = store.loadProject(p.id);
+    store.commitSpec(edited, { ...edited.spec, meta: { ...edited.spec.meta, durationMs: 7000 } }, "artist", "");
+    const now = store.loadProject(p.id);
+    const target = now.versions.find((v) => v.source === "agent")!;
+    const after = store.commitSpec(now, target.spec, "revert", `Back to "${target.label}"`);
+    expect(after.spec.meta.durationMs).toBe(5000);
+    expect(after.versions.slice(-2).map((v) => [v.source, v.label, v.spec.meta.durationMs])).toEqual([
+      ["artist", "Before going back", 7000],
+      ["revert", 'Back to "Agent version"', 5000],
+    ]);
   });
 });
 

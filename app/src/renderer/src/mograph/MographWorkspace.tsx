@@ -13,13 +13,17 @@ import { confirmDestructive } from "../components/ConfirmDialog.js";
 import { removeKeyframe, setDuration } from "../../../shared/mograph/ops.js";
 import { advance, formatTime, type LoopRegion } from "../../../shared/mograph/playback.js";
 import { createClock } from "./clock.js";
+import type { MographVersion } from "../../../shared/mograph/types.js";
+import { Gizmo } from "./Gizmo.js";
 import { KeyframeInspector } from "./KeyframeInspector.js";
 import { AssetsPanel, ChatPanel, ExportPanel } from "./panels.js";
 import { StageView } from "./StageView.js";
 import { Timeline, type KeyframeRef } from "./Timeline.js";
 import { useMographProject } from "./useMographProject.js";
+import { VersionsPanel } from "./VersionsPanel.js";
 
-type SideTab = "chat" | "assets" | "export";
+type SideTab = "chat" | "assets" | "versions" | "export";
+const noWarnings = (): void => undefined;
 
 const isTyping = (t: EventTarget | null): boolean => {
   const el = t as HTMLElement | null;
@@ -50,6 +54,8 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
   const [zoom, setZoom] = useState(1);
   const [side, setSide] = useState<SideTab>("chat");
   const [warnings, setWarnings] = useState<string[]>([]);
+  /** A saved version shown beside the current video. */
+  const [compare, setCompare] = useState<MographVersion | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const projectId = ctl.meta?.id ?? null;
   const readOnly = ctl.busy;
@@ -61,13 +67,15 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
     setSelectedElement(null);
     setLoopRegion(null);
     setPlaying(false);
+    setCompare(null);
     clock.set(0);
   }, [projectId, clock]);
   useEffect(() => {
     if (selected && !spec?.tracks[selected.track]?.keyframes[selected.index]) setSelected(null);
+    if (selectedElement && spec && !spec.elements.some((e) => e.id === selectedElement)) setSelectedElement(null);
     if (spec && clock.get() > spec.meta.durationMs) clock.set(spec.meta.durationMs);
     if (spec && loopRegion && loopRegion.endMs > spec.meta.durationMs) setLoopRegion(null);
-  }, [spec, selected, loopRegion, clock]);
+  }, [spec, selected, selectedElement, loopRegion, clock]);
 
   // Playback: one animation-frame loop moves the clock; the stage and the playhead follow it.
   const loopRef = useRef({ loop, loopRegion, durationMs });
@@ -156,6 +164,8 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
       } else if (!mod && e.key === "ArrowRight") {
         e.preventDefault();
         scrub(Math.min(spec.meta.durationMs, clock.get() + frame));
+      } else if (!mod && e.key === "Escape") {
+        setSelectedElement(null);
       } else if (!mod && e.key === "Home") {
         scrub(0);
       } else if (!mod && e.key === "End") {
@@ -218,7 +228,21 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
             {spec.meta.width} × {spec.meta.height} · {spec.meta.fps} fps · approach: {spec.approach.id}
           </span>
         </header>
-        <StageView spec={spec} assetBase={ctl.meta.assetBase} clock={clock} assetsKey={assetsKey} onWarnings={setWarnings} />
+        <div className={"mg-stages" + (compare ? " compare" : "")}>
+          {compare && <StageView key="compare" spec={compare.spec} assetBase={ctl.meta.assetBase} clock={clock} assetsKey={assetsKey} onWarnings={noWarnings} caption={`Version: ${compare.label}`} testId="mograph-stage-compare" />}
+          <StageView
+            key="current"
+            spec={spec}
+            assetBase={ctl.meta.assetBase}
+            clock={clock}
+            assetsKey={assetsKey}
+            onWarnings={setWarnings}
+            caption={compare ? "Current" : undefined}
+            overlay={(client, scale, drawn) => (
+              <Gizmo client={client} scale={scale} drawn={drawn} spec={spec} clock={clock} selected={selectedElement} onSelect={setSelectedElement} readOnly={readOnly} edit={edit} seal={seal} onGrab={() => setPlaying(false)} />
+            )}
+          />
+        </div>
         {(ctl.notice || warnings.length > 0 || readOnly) && (
           <div className="mg-notices">
             {readOnly && <span className="mg-dim">The assistant is changing this video. Editing is paused until it finishes.</span>}
@@ -299,9 +323,9 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
 
       <aside className="mg-side">
         <nav className="mg-side-tabs" role="tablist" aria-label="Mograph panels">
-          {(["chat", "assets", "export"] as const).map((t) => (
+          {(["chat", "assets", "versions", "export"] as const).map((t) => (
             <button key={t} role="tab" aria-selected={side === t} className={"mg-side-tab" + (side === t ? " active" : "")} onClick={() => setSide(t)}>
-              {t === "chat" ? "Assistant" : t === "assets" ? `Assets (${ctl.assets.filter((a) => a.kind === "image").length})` : "Export"}
+              {t === "chat" ? "Assistant" : t === "assets" ? `Assets (${ctl.assets.filter((a) => a.kind === "image").length})` : t === "versions" ? `Versions (${ctl.versions.length})` : "Export"}
             </button>
           ))}
         </nav>
@@ -311,6 +335,11 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
         {side === "assets" && (
           <div className="mg-side-body">
             <AssetsPanel ctl={ctl} />
+          </div>
+        )}
+        {side === "versions" && (
+          <div className="mg-side-body">
+            <VersionsPanel ctl={ctl} spec={spec} compare={compare} onCompare={setCompare} />
           </div>
         )}
         {side === "export" && (

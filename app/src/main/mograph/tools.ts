@@ -14,6 +14,7 @@ import type { AgentTool, ToolRunResult } from "@core";
 import { formatReport, type RenderReport } from "../../shared/mograph/check.js";
 import { applyPatch } from "../../shared/mograph/patch.js";
 import { describeSpec, validateSpec, type MographSpec } from "../../shared/mograph/spec.js";
+import { EXPLAINER_TEMPLATES, buildExplainer } from "../../shared/mograph/templates.js";
 import { MAX_FIX_PASSES, type MographAsset } from "../../shared/mograph/types.js";
 
 /** Progress of one request to the agent (reset on every user message). */
@@ -158,6 +159,48 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
           return `Not saved: ${patched.error}`;
         }
         return write(patched.doc);
+      },
+    },
+    mograph_build_explainer: {
+      definition: def(
+        "mograph_build_explainer",
+        `Build a complete explainer video from a short list of scenes: you give the words and choose a template per scene (${EXPLAINER_TEMPLATES.join(", ")}); the app does the layout, timing and motion. The result is saved, rendered and checked like any spec, and can then be changed with mograph_patch_spec (elements are named s1-heading, s2-step1-label, ...).`,
+        {
+          title: { type: "string", description: "The video's title." },
+          reason: { type: "string", description: "One sentence: why an explainer is the right approach for this request." },
+          theme: { type: "string", enum: ["dark", "light"] },
+          accent: { type: "string", description: 'Accent color, for example "#a371f7".' },
+          scenes: {
+            type: "array",
+            description: "The scenes, in order. Fields used depend on the template (see references/explainer.md).",
+            items: {
+              type: "object",
+              properties: {
+                template: { type: "string", enum: [...EXPLAINER_TEMPLATES] },
+                heading: { type: "string" },
+                sub: { type: "string" },
+                steps: { type: "array", items: { type: "object", properties: { icon: { type: "string" }, label: { type: "string" }, text: { type: "string" } }, required: ["label"] } },
+                bullets: { type: "array", items: { type: "string" } },
+                value: { type: "string" },
+                label: { type: "string" },
+                text: { type: "string" },
+                say: { type: "string", description: "Narration spoken over this scene." },
+                durationMs: { type: "number" },
+              },
+              required: ["template"],
+            },
+          },
+        },
+        ["title", "reason", "scenes"]
+      ),
+      requiresApproval: false,
+      run: async (args) => {
+        const built = buildExplainer({ ...args, scenes: asObject(args.scenes) });
+        if (!built.ok) {
+          gen().rejected += 1;
+          return `Not built: fix these and call the tool again (nothing was saved, no fix pass used).\n${built.errors.map((m, i) => `${i + 1}. ${m}`).join("\n")}`;
+        }
+        return write(built.spec);
       },
     },
     mograph_render_check: {

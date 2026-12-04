@@ -82,7 +82,18 @@ Assistant must be unaffected.
       render check; `references/spec-3d.md` loaded lazily with `read_skill`
 
 ### Phase 3
-- [ ] Explainer templates, transform gizmo, version compare/revert
+- [x] Explainer templates: `mograph_build_explainer` (title, steps, bullets, stat,
+      statement) builds a whole spec from a scene list; `references/explainer.md`
+- [x] Transform gizmo on the preview: click to select, drag to move, corner to
+      scale, round handle to turn; keyframes at the playhead when the property is
+      animated; one undo per drag. 2D elements only.
+- [x] Versions panel: list, compare side by side on one playhead, what changed in
+      words, go back (the current video is kept as a version first)
+- [x] Render check samples every keyframe time (an element shown for one scene
+      was reported "never visible" with 7 even samples)
+- [x] Found on the way: deleting a project failed when Windows briefly held its
+      file or folder (same retry as saves, now on archive too); a click in the
+      preview picked invisible elements lying on top
 
 ### Acceptance
 - [ ] (1) prompt -> 2D animation, render matches  (2) drag keyframe -> render

@@ -151,7 +151,7 @@ describe("mograph tools: every write is validated, saved, rendered and checked",
 
   it("has no tool that writes files or runs commands", () => {
     const tools = makeMographTools(fakeHost({ captureUrl: async () => ({}) as never, captureScreen: async () => ({}) as never, viewAsset: async () => null }).host, newGenerationState.bind(null), { vision: true });
-    expect(Object.keys(tools).sort()).toEqual(["mograph_capture_screen", "mograph_capture_url", "mograph_get_spec", "mograph_list_assets", "mograph_patch_spec", "mograph_render_check", "mograph_set_spec", "mograph_view_asset"]);
+    expect(Object.keys(tools).sort()).toEqual(["mograph_build_explainer", "mograph_capture_screen", "mograph_capture_url", "mograph_get_spec", "mograph_list_assets", "mograph_patch_spec", "mograph_render_check", "mograph_set_spec", "mograph_view_asset"]);
     expect(tools.mograph_capture_url.requiresApproval).toBe(true);
     expect(tools.mograph_capture_screen.requiresApproval).toBe(true);
   });

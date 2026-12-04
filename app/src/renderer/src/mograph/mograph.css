@@ -31,7 +31,25 @@
 .mg-center { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .mg-head { display: flex; align-items: baseline; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--border); }
 .mg-head h2 { margin: 0; font-size: 1rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mg-stage-wrap { flex: 1 1 45%; min-height: 160px; display: flex; align-items: center; justify-content: center; background: var(--media-bg); overflow: hidden; padding: 10px; box-sizing: border-box; }
+.mg-stages { flex: 1 1 45%; min-height: 160px; min-width: 0; display: flex; }
+.mg-stage-col { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.mg-stages.compare .mg-stage-col + .mg-stage-col { border-left: 1px solid var(--border); }
+.mg-stage-caption { padding: 4px 12px; font-size: 0.78rem; color: var(--text-dim); background: var(--bg-panel); border-bottom: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The transform gizmo, drawn over the preview. */
+.mg-gizmo { position: absolute; inset: 0; touch-action: none; }
+.mg-gizmo-box { position: absolute; box-sizing: border-box; border: 1px solid var(--accent); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45); pointer-events: none; cursor: move; }
+.mg-gizmo-tag { position: absolute; left: -1px; top: -1px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--accent); color: var(--on-accent); font-size: 0.66rem; line-height: 1; padding: 2px 5px; border-radius: 0 0 4px 0; }
+.mg-gizmo-handle { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; box-sizing: border-box; background: var(--bg-panel); border: 2px solid var(--accent); border-radius: 2px; pointer-events: auto; }
+.mg-gizmo-handle.nw { left: 0; top: 0; cursor: nwse-resize; }
+.mg-gizmo-handle.ne { left: 100%; top: 0; cursor: nesw-resize; }
+.mg-gizmo-handle.se { left: 100%; top: 100%; cursor: nwse-resize; }
+.mg-gizmo-handle.sw { left: 0; top: 100%; cursor: nesw-resize; }
+.mg-gizmo-handle.rot { left: 50%; top: -20px; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; cursor: grab; }
+.mg-gizmo-stem { position: absolute; left: 50%; top: -20px; width: 1px; height: 20px; margin-left: -0.5px; background: var(--accent); }
+/* No room above the box (it touches the top of the frame): the handle goes inside. */
+.mg-gizmo-box.top .mg-gizmo-handle.rot { top: 20px; }
+.mg-gizmo-box.top .mg-gizmo-stem { top: 0; }
+.mg-stage-wrap { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: var(--media-bg); overflow: hidden; padding: 10px; box-sizing: border-box; }
 .mg-stage-fit { position: relative; flex-shrink: 0; overflow: hidden; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12); }
 .mg-stage-frame { position: absolute; left: 0; top: 0; border: 0; transform-origin: top left; pointer-events: none; background: transparent; }
 .mg-notices { display: flex; flex-direction: column; gap: 2px; padding: 6px 14px; border-top: 1px solid var(--border); background: var(--bg-panel); }
@@ -132,5 +150,11 @@
 .mg-exports li span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mg-exports li .mg-btn { grid-row: 1 / span 2; grid-column: 2; }
 .mg-costs li { display: flex; flex-direction: column; gap: 1px; }
+.mg-version-list, .mg-changes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 0.82rem; }
+.mg-changes { gap: 4px; }
+.mg-version-list li { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 8px; }
+.mg-version-list li.active { border-color: var(--accent); }
+.mg-version-label { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-version-actions { display: flex; gap: 6px; margin-top: 3px; }
 .mg-narration { margin: 0; padding: 8px 10px; background: var(--bg-inset); border: 1px solid var(--border); border-radius: 6px; font: inherit; font-size: 0.82rem; white-space: pre-wrap; max-height: 140px; overflow-y: auto; }
 .mg-key input { flex: 1; min-width: 0; }

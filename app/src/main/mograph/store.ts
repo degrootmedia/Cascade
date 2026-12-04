@@ -12,6 +12,7 @@
 import { app } from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { replaceFile } from "../replace-file.js";
 import { createStore } from "../store.js";
 import type { DisplayItem } from "../../shared/ipc.js";
 import { loadSpec, starterSpec, type MographSpec } from "../../shared/mograph/spec.js";
@@ -70,7 +71,7 @@ const store = createStore<MographProject>({
     remove: (id, dir) => fs.rmSync(path.join(dir, id), { recursive: true, force: true }),
     archive: (id, archiveDir, dir) => {
       const from = path.join(dir, id);
-      if (fs.existsSync(from)) fs.renameSync(from, path.join(archiveDir, id));
+      if (fs.existsSync(from)) replaceFile(from, path.join(archiveDir, id));
     },
   },
 });
@@ -156,7 +157,7 @@ export function pushVersion(p: MographProject, spec: MographSpec, source: Mograp
 export function commitSpec(p: MographProject, spec: MographSpec, source: MographVersion["source"], label: string): MographProject {
   if (source === "agent" || source === "revert") {
     const last = p.versions[p.versions.length - 1];
-    if (!last || JSON.stringify(last.spec) !== JSON.stringify(p.spec)) pushVersion(p, p.spec, "artist", last ? "Before the agent's change" : "Starting point");
+    if (!last || JSON.stringify(last.spec) !== JSON.stringify(p.spec)) pushVersion(p, p.spec, "artist", !last ? "Starting point" : source === "revert" ? "Before going back" : "Before the agent's change");
     p.spec = structuredClone(spec);
     pushVersion(p, spec, source, label);
   } else {

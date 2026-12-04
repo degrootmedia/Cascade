@@ -34,7 +34,7 @@ Answer these questions in order. Take the first that is true.
 | 2 | Is the video about real software that you can reach (a web address the user gave, or an app on their screen)? | `capture` | Capture real pixels with `mograph_capture_url` or `mograph_capture_screen`, then continue as `screenshots`. |
 | 3 | Is the video about real software, with no screenshots and nothing to capture? | none yet | Do not write a spec. Ask the user for screenshots or a web address. |
 | 4 | Does the user ask for 3D (objects, depth, a camera move in space)? | `three` | Build a 3D scene: `mesh`, `light` and `camera` elements on the same tracks. Read `references/spec-3d.md` first. |
-| 5 | Is it an explainer: an idea told with words, shapes and icons? | `explainer` | Build it from `text`, `shape` and `icon` elements with the rules in section 4. |
+| 5 | Is it an explainer: an idea told with words, shapes and icons? | `explainer` | Read `references/explainer.md`, then build it from scene templates with `mograph_build_explainer`. |
 | 6 | Is it an invented or generic interface (a concept, a mock-up), or did the user ask you to recreate an interface? | `recreate-html` | Build the interface with `html` elements and animate its parts. |
 
 Rules that hold for every approach:
@@ -176,6 +176,7 @@ Defaults when a property is not set: `x y rotate blur radius strokeWidth letterS
 | `mograph_render_check` | Render again and report, without changing anything. |
 | `mograph_capture_url` | Screenshot a web page into the assets (asks the user first). |
 | `mograph_capture_screen` | Screenshot the user's screen into the assets (asks the user first). |
+| `mograph_build_explainer` | Build a complete explainer from a list of scenes (templates do the layout and motion). See `references/explainer.md`. |
 | `read_skill` | Load a reference file of this skill. |
 
 ## 6. The fix-pass loop
@@ -194,3 +195,4 @@ Load one only when the approach needs it.
 
 - `references/demo-video.md`: demo videos from real screenshots: the screen group, pan and zoom, highlights, cursor moves, a worked example.
 - `references/spec-3d.md`: 3D scenes: `mesh`, `light` and `camera` elements, their properties, a worked example.
+- `references/explainer.md`: explainer videos: the scene templates and the `mograph_build_explainer` tool.

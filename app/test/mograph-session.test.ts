@@ -140,7 +140,7 @@ describe("a GPT-style model over the OpenRouter wire produces a valid spec", () 
     expect(system).toContain("## 2. Choosing the approach");
     expect(system).not.toMatch(/write_file|run_command|generate_image/); // none of Chat's tools or instructions
     const toolNames = (first.tools ?? []).map((t) => t.function.name).sort();
-    expect(toolNames).toEqual(["mograph_get_spec", "mograph_list_assets", "mograph_patch_spec", "mograph_render_check", "mograph_set_spec"]);
+    expect(toolNames).toEqual(["mograph_build_explainer", "mograph_get_spec", "mograph_list_assets", "mograph_patch_spec", "mograph_render_check", "mograph_set_spec"]);
     expect((first.tools ?? []).every((t) => t.type === "function" && typeof t.function.parameters === "object")).toBe(true);
     expect(String(first.messages[1].content)).toContain("A 3-second title card for a product called Northwind.");
     expect(String(first.messages[1].content)).toContain("[Project state, added by the app]");

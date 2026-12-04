@@ -107,6 +107,14 @@ export function setPropAt(spec: MographSpec, elementId: string, property: string
   return i >= 0 ? upsertKeyframe(spec, i, ms, value) : setProp(spec, elementId, property, value);
 }
 
+/** What a property is at an instant: its track's value when it is animated, otherwise its static value. */
+export function valueAt(spec: MographSpec, elementId: string, property: string, ms: number): PropValue {
+  const i = findTrack(spec, elementId, property);
+  if (i >= 0) return sampleTrack(spec.tracks[i], ms);
+  const el = spec.elements.find((e) => e.id === elementId);
+  return el ? staticValue(el, property) : 0;
+}
+
 /** Start animating a property: a new track with one keyframe at an instant, holding the current value. */
 export function addTrack(spec: MographSpec, elementId: string, property: string, ms: number): MographSpec {
   const el = spec.elements.find((e) => e.id === elementId);

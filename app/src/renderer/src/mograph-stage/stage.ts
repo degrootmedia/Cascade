@@ -46,6 +46,9 @@ export interface StageApi {
   info(): { loaded: boolean; durationMs: number; timeMs: number };
 }
 
+/** Below this an element is too faint to be picked with a click in the preview. */
+const MIN_PICK_OPACITY = 0.05;
+
 export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HTMLElement, spec: MographSpec) => Promise<Stage3d>): StageApi {
   let spec: MographSpec | null = null;
   let timeline: CompiledTimeline | null = null;
@@ -83,6 +86,16 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
       }
     }
     return box ? { x: box.l - base.left, y: box.t - base.top, w: box.r - box.l, h: box.b - box.t } : { x: r.left - base.left, y: r.top - base.top, w: 0, h: 0 };
+  };
+
+  /** How opaque an element is on screen at the applied instant: its own opacity times its ancestors'. */
+  const shownOpacity = (id: string, parentOf: Map<string, string | undefined>): number => {
+    let opacity = 1;
+    for (let cur: string | undefined = id; cur; cur = parentOf.get(cur)) {
+      const o = timeline?.state[cur]?.opacity;
+      opacity *= typeof o === "number" ? o : 1;
+    }
+    return opacity;
   };
 
   const api: StageApi = {
@@ -146,14 +159,7 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
         timeline!.seek(t);
         render();
         const elements: MeasuredElement[] = [];
-        for (const [id, node] of stage2d!.nodes) {
-          let opacity = 1;
-          for (let cur: string | undefined = id; cur; cur = parentOf.get(cur)) {
-            const o = timeline!.state[cur]?.opacity;
-            opacity *= typeof o === "number" ? o : 1;
-          }
-          elements.push({ id, ...rectOf(node), opacity });
-        }
+        for (const [id, node] of stage2d!.nodes) elements.push({ id, ...rectOf(node), opacity: shownOpacity(id, parentOf) });
         // Meshes are measured where the camera projects them.
         if (stage3d) elements.push(...stage3d.measure(timeline!.state));
         return { t, elements, stateHash: JSON.stringify(timeline!.state) };
@@ -170,9 +176,15 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
       if (!stage2d) return null;
       const base = host.getBoundingClientRect();
       const stack = doc.elementsFromPoint(base.left + x, base.top + y);
+      const parentOf = new Map((spec?.elements ?? []).map((e) => [e.id, e.parent]));
       for (const el of stack) {
         const owner = (el as HTMLElement).closest?.("[data-el]") as HTMLElement | null;
-        if (owner?.dataset.el && !owner.classList.contains("m-group")) return owner.dataset.el;
+        const id = owner?.dataset.el;
+        if (!id || owner!.classList.contains("m-group")) continue;
+        // What cannot be seen cannot be picked: an element faded out (itself or
+        // through its group) still lies on top of the ones that are showing.
+        if (shownOpacity(id, parentOf) < MIN_PICK_OPACITY) continue;
+        return id;
       }
       return null;
     },

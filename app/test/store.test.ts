@@ -115,6 +115,27 @@ describe("createStore", () => {
     expect(fs.existsSync(path.join(store.dir(), "archive", "a1.side"))).toBe(true);
   });
 
+  it("archives even when Windows briefly refuses to move the file", () => {
+    const store = makeStore();
+    store.save(doc("locked1", "2026-08-30T00:00:00.000Z"));
+    const real = nodeFs.renameSync;
+    let refused = 0;
+    nodeFs.renameSync = (from, to) => {
+      if (refused++ < 2) throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+      real(from, to);
+    };
+    syncBuiltinESMExports();
+    try {
+      expect(store.archive("locked1")).toBe(true);
+    } finally {
+      nodeFs.renameSync = real;
+      syncBuiltinESMExports();
+    }
+    expect(refused).toBe(3);
+    expect(store.load("locked1")).toBeNull();
+    expect(fs.existsSync(path.join(store.dir(), "archive", "locked1.json"))).toBe(true);
+  });
+
   it("removes a document and runs the side-file hook", () => {
     let hooked = false;
     const store = createStore<Doc>({

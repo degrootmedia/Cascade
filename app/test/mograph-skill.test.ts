@@ -88,7 +88,7 @@ describe("mograph skill", () => {
 
   it("names only tools the agent really has", () => {
     const host = { getSpec: () => ({}) as never, commitSpec: () => {}, listAssets: () => [], renderCheck: async () => ({ report: { issues: [], times: [] }, images: [] }), onCheck: () => {}, captureUrl: async () => ({}) as never, captureScreen: async () => ({}) as never, viewAsset: async () => null };
-    const real = new Set([...Object.keys(makeMographTools(host, newGenerationState, { vision: true })), "read_skill", "mograph_build_explainer"]);
+    const real = new Set([...Object.keys(makeMographTools(host, newGenerationState, { vision: true })), "read_skill"]);
     for (const f of files) for (const name of read(f).match(/\bmograph_[a-z_]+\b/g) ?? []) expect([f, name, real.has(name)]).toEqual([f, name, true]);
   });
 

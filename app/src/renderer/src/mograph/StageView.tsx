@@ -16,14 +16,18 @@ interface Props {
   assetsKey: string;
   onWarnings(warnings: string[]): void;
   /** Drawn over the stage in stage pixels (selection handles). */
-  overlay?: (client: StageClient, scale: number) => ReactNode;
+  overlay?: (client: StageClient, scale: number, drawn: number) => ReactNode;
+  /** A line above the preview (used when two versions are shown side by side). */
+  caption?: string;
   testId?: string;
 }
 
 /** The stage page sits beside index.html in both the dev server and the built app. */
 const STAGE_URL = new URL("mograph-stage.html", window.location.href).toString();
 
-export function StageView({ spec, assetBase, clock, assetsKey, onWarnings, overlay, testId = "mograph-stage" }: Props) {
+export function StageView({ spec, assetBase, clock, assetsKey, onWarnings, overlay, caption, testId = "mograph-stage" }: Props) {
+  /** Goes up each time the stage has drawn a spec, so an overlay can re-measure. */
+  const [drawn, setDrawn] = useState(0);
   const wrapRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [client, setClient] = useState<StageClient | null>(null);
@@ -62,6 +66,7 @@ export function StageView({ spec, assetBase, clock, assetsKey, onWarnings, overl
       .then((r) => {
         if (!alive) return;
         client.seek(clock.get());
+        setDrawn((n) => n + 1);
         if (r.ok) onWarnings(r.warnings);
         else if (r.errors[0] !== "Superseded by a newer load.") onWarnings(r.errors);
       })
@@ -79,10 +84,13 @@ export function StageView({ spec, assetBase, clock, assetsKey, onWarnings, overl
 
   const scale = Math.min(box.w / width, box.h / height);
   return (
-    <div className="mg-stage-wrap" ref={wrapRef}>
-      <div className="mg-stage-fit" style={{ width: width * scale, height: height * scale }}>
-        <iframe ref={frameRef} className="mg-stage-frame" title="Video preview" src={STAGE_URL} width={width} height={height} style={{ width, height, transform: `scale(${scale})` }} data-testid={testId} tabIndex={-1} />
-        {client && overlay?.(client, scale)}
+    <div className="mg-stage-col">
+      {caption && <div className="mg-stage-caption">{caption}</div>}
+      <div className="mg-stage-wrap" ref={wrapRef}>
+        <div className="mg-stage-fit" style={{ width: width * scale, height: height * scale }}>
+          <iframe ref={frameRef} className="mg-stage-frame" title={caption ?? "Video preview"} src={STAGE_URL} width={width} height={height} style={{ width, height, transform: `scale(${scale})` }} data-testid={testId} tabIndex={-1} />
+          {client && overlay?.(client, scale, drawn)}
+        </div>
       </div>
     </div>
   );

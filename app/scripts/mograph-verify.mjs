@@ -19,8 +19,8 @@
  *
  * Output: <out>/<timestamp>-mograph/*.png, the exported video, report.json.
  * Exit 1 if a check fails or a renderer/main error was logged. This proves the
- * pipeline; what a real model writes for a prompt needs a real key (see
- * scripts/mograph-live.mjs).
+ * pipeline; what a real model writes for a prompt needs a real key, so that is
+ * checked by hand in the app (Settings -> Providers, then a prompt in Mograph).
  */
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -156,7 +156,7 @@ function demoSpec(asset, target) {
 
 /** Where the control is in the screenshot; set once the screenshot has been taken. */
 let demoTarget = null;
-const seen = { title: [], demo: [], three: [], chat: [] };
+const seen = { title: [], demo: [], three: [], explainer: [], chat: [] };
 function respond(body) {
   const turn = turnOf(body);
   const usage = (i, o) => ({ input_tokens: i, output_tokens: o });
@@ -191,6 +191,17 @@ function respond(body) {
       return { blocks: [use("mograph_set_spec", { spec: JSON.parse(m[1]) })], usage: usage(8200, 1100) };
     }
     return { blocks: [{ type: "text", text: "**Approach:** three, because the request is for 3D shapes and a camera move.\n**What it shows:** a cube and a ring pop in and turn while the camera arcs around them; a title fades in.\n**Length:** 5 s.\n**Still wrong:** nothing." }], usage: usage(9600, 80) };
+  }
+  if (/explain/i.test(turn.text)) {
+    seen.explainer.push({ body, turn });
+    // As the skill says: read the explainer reference, then give the template tool a scene list.
+    if (turn.results.length === 0) return { blocks: [use("read_skill", { name: "mograph", file: "references/explainer.md" })], usage: usage(5300, 40) };
+    if (turn.results.length === 1) {
+      const m = /```json\n([\s\S]*?)```/.exec(turn.results[0]);
+      if (!m) return { blocks: [{ type: "text", text: "The explainer reference could not be loaded." }], usage: usage(5400, 20) };
+      return { blocks: [use("mograph_build_explainer", JSON.parse(m[1]))], usage: usage(7100, 420) };
+    }
+    return { blocks: [{ type: "text", text: "**Approach:** explainer, because the request is to explain a process, with no real software on screen.\n**What it shows:** a title, three steps, one number, three benefits and a closing line.\n**Length:** 21 s.\n**Still wrong:** nothing." }], usage: usage(8300, 70) };
   }
   return { blocks: [{ type: "text", text: "(stand-in: no script for this request)" }], usage: usage(10, 5) };
 }
@@ -281,6 +292,27 @@ async function scrubTo(page, ms, durationMs) {
   const box = await page.locator('[data-testid="mograph-ruler"]').boundingBox();
   await page.mouse.click(box.x + (ms / durationMs) * box.width, box.y + box.height / 2);
   await sleep(250);
+}
+/** The page inside one of the preview iframes ("mograph-stage" is the current video, "mograph-stage-compare" a saved version). */
+const frameOf = async (page, testId) => (await page.locator(`[data-testid="${testId}"]`).elementHandle()).contentFrame();
+/** Where an element is drawn, in stage pixels. */
+const rectIn = (frame, id) =>
+  frame.evaluate((el) => {
+    const r = document.querySelector(`[data-el="${el}"]`).getBoundingClientRect();
+    return { x: r.left, y: r.top, w: r.width, h: r.height };
+  }, id);
+const centerOf = (b) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
+/** Press, move and release the mouse as a person does: a pause after pressing, then steps. */
+async function dragMouse(page, from, to, opts = {}) {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await sleep(200);
+  if (opts.shift) await page.keyboard.down("Shift");
+  for (let i = 1; i <= 8; i++) await page.mouse.move(from.x + ((to.x - from.x) * i) / 8, from.y + ((to.y - from.y) * i) / 8);
+  await sleep(120);
+  await page.mouse.up();
+  if (opts.shift) await page.keyboard.up("Shift");
+  await sleep(1100); // the debounced save
 }
 const opacityOf = (page, id) => stageFrame(page).evaluate((el) => Number(getComputedStyle(document.querySelector(`[data-el="${el}"]`)).opacity), id);
 async function sendPrompt(page, text) {
@@ -589,6 +621,131 @@ try {
   const inVideo = fs.existsSync(pulled3) ? await comparePngs(page, f1, fs.readFileSync(pulled3)) : null;
   check("7", "the three.js scene records to video: an H.264 MP4 whose frames are the rendered scene", !!v3 && `${v3[1]}x${v3[2]}` === "1280x720" && frames3 === 150 && !!inVideo && inVideo.meanDiff < 4, `${v3 ? `h264 ${v3[1]}x${v3[2]} ${v3[3]} fps` : "no video stream"}, ${frames3} frames; frame at 1.5 s differs from the recorder's PNG by ${inVideo ? inVideo.meanDiff.toFixed(2) : "?"} of 255 on average`);
   await page.locator(".mg-side-tab", { hasText: "Assistant" }).click();
+
+  /* ---------- 5c. an explainer from scene templates ---------- */
+  await page.locator(".mg-new").click();
+  await page.waitForFunction(() => document.querySelectorAll(".mg-projects li").length === 4, null, { timeout: 10_000 });
+  await sleep(600);
+  const eid = (await page.evaluate(() => window.cascade.listMographs())).find((m) => ![pid, did, tid].includes(m.id)).id;
+  await sendPrompt(page, "Explain how sync works in a few short scenes, with narration.");
+  await page.waitForFunction(() => /explainer, because the request/.test(document.querySelector(".mg-chat")?.textContent ?? ""), null, { timeout: 90_000 });
+  await page.locator(".mg-composer .send").waitFor({ timeout: 30_000 });
+  await sleep(800);
+  const ex = seen.explainer;
+  const exResult = ex[2]?.turn.results[1] ?? "";
+  const pex = await project(page, eid);
+  const scenes = pex.spec.elements.filter((e) => e.type === "group").map((e) => e.id);
+  check("7", "an explainer is built from scene templates: the model sends words, the app lays out and animates them", pex.spec.kind === "explainer" && pex.spec.approach.id === "explainer" && scenes.join() === "s1,s2,s3,s4,s5" && pex.spec.meta.durationMs === 21000 && (pex.spec.narration ?? []).length === 2 && /## Templates/.test(ex[1]?.turn.results[0] ?? ""), `${scenes.length} scenes, ${pex.spec.elements.length} elements, ${pex.spec.tracks.length} tracks, ${pex.spec.meta.durationMs / 1000} s, ${(pex.spec.narration ?? []).length} narration cues`);
+  check("7", "the templates' layout passes the real render check on the first try (nothing overlaps, leaves the frame or never shows)", /^Saved \(first version of this request\)/.test(exResult) && /Render check passed/.test(exResult) && ex.length === 3, exResult.split("\n").filter((l) => /^\d+\. |Render check|Saved/.test(l)).join(" | ").slice(0, 500));
+  for (const [name, ms] of [["17-explainer-title", 1800], ["18-explainer-steps", 8500], ["19-explainer-stat", 11500], ["20-explainer-bullets", 16500]]) {
+    const still = await page.evaluate(({ id, t }) => window.cascade.exportMographFrame(id, t), { id: eid, t: ms });
+    fs.copyFileSync(outFile(eid, still.file), path.join(outDir, `${name}.png`));
+    shots.push(path.join(outDir, `${name}.png`));
+  }
+
+  /* ---------- 5d. the transform gizmo ---------- */
+  await scrubTo(page, 1500, 21000);
+  const stage = await frameOf(page, "mograph-stage");
+  const gz = await page.locator('[data-testid="mograph-gizmo"]').boundingBox();
+  const k = gz.width / 1280; // screen pixels per stage pixel
+  const toScreen = (r) => ({ x: gz.x + (r.x + r.w / 2) * k, y: gz.y + (r.y + r.h / 2) * k });
+  const head0 = await rectIn(stage, "s1-heading");
+  const requestsBeforeGizmo = stub.requests.length;
+  await page.mouse.click(toScreen(head0).x, toScreen(head0).y);
+  const gbox = page.locator('[data-testid="mograph-gizmo-box"]');
+  await gbox.waitFor({ timeout: 5000 });
+  const gb = await gbox.boundingBox();
+  check("6", "clicking an element in the preview selects it: the gizmo box sits on what is drawn", (await gbox.getAttribute("data-el")) === "s1-heading" && Math.abs(gb.x - (gz.x + head0.x * k)) < 2 && Math.abs(gb.y - (gz.y + head0.y * k)) < 2 && Math.abs(gb.width - head0.w * k) < 2 && Math.abs(gb.height - head0.h * k) < 2, `box ${Math.round(gb.width)} × ${Math.round(gb.height)} px on screen for an element ${Math.round(head0.w)} × ${Math.round(head0.h)} px on the ${Math.round(k * 100)}% preview`);
+  const before = await project(page, eid);
+  const headEl = (p) => p.spec.elements.find((e) => e.id === "s1-heading");
+  const trackOf = (p, prop) => p.spec.tracks.find((tr) => tr.target === "s1-heading" && tr.property === prop);
+
+  // Move: 60 px right, 40 px down on screen.
+  await dragMouse(page, toScreen(head0), { x: toScreen(head0).x + 60, y: toScreen(head0).y + 40 });
+  const moved2 = await project(page, eid);
+  const head1 = await rectIn(stage, "s1-heading");
+  const wantDx = 60 / k;
+  const wantDy = 40 / k;
+  const yKey = trackOf(moved2, "y").keyframes.find((f) => Math.abs(f.t - 1500) < 1);
+  check("6", "dragging the element moves it: a static x changes, an animated y gets a keyframe at the playhead", Math.abs(headEl(moved2).props.x - headEl(before).props.x - wantDx) <= 1.5 && !!yKey && Math.abs(yKey.value - headEl(before).props.y - wantDy) <= 1.5 && trackOf(moved2, "y").keyframes.length === trackOf(before, "y").keyframes.length + 1, `x ${headEl(before).props.x} → ${headEl(moved2).props.x} (wanted +${wantDx.toFixed(1)}); y keyframe at 1500 ms = ${yKey?.value} (wanted ${(headEl(before).props.y + wantDy).toFixed(1)})`);
+  check("6", "the preview follows the drag, with no model call", Math.abs(head1.x - head0.x - wantDx) <= 2 && Math.abs(head1.y - head0.y - wantDy) <= 2 && stub.requests.length === requestsBeforeGizmo, `drawn at ${Math.round(head1.x)}, ${Math.round(head1.y)} (was ${Math.round(head0.x)}, ${Math.round(head0.y)}); model requests: ${stub.requests.length - requestsBeforeGizmo}`);
+  await page.locator('[data-testid="mograph-undo"]').click();
+  await sleep(1100);
+  check("6", "one undo takes back the whole drag", JSON.stringify((await project(page, eid)).spec) === JSON.stringify(before.spec));
+
+  // Scale: pull the bottom-right corner 40% of the way to the centre.
+  const gb2 = await gbox.boundingBox();
+  const c2 = centerOf(gb2);
+  const corner = centerOf(await page.locator('[data-testid="mograph-gizmo-scale-se"]').boundingBox());
+  await dragMouse(page, corner, { x: c2.x + (corner.x - c2.x) * 0.6, y: c2.y + (corner.y - c2.y) * 0.6 });
+  const scaled = await project(page, eid);
+  const head2 = await rectIn(stage, "s1-heading");
+  check("6", "dragging a corner handle scales the element", Math.abs(headEl(scaled).props.scale - 0.6) <= 0.03 && Math.abs(head2.w / head0.w - headEl(scaled).props.scale) < 0.02, `scale ${headEl(scaled).props.scale}; drawn ${Math.round(head2.w)} px wide (was ${Math.round(head0.w)})`);
+
+  // Rotate: sweep the round handle 30 degrees clockwise around the box centre.
+  const gb3 = await gbox.boundingBox();
+  const c3 = centerOf(gb3);
+  const knob = centerOf(await page.locator('[data-testid="mograph-gizmo-rotate"]').boundingBox());
+  const vx = knob.x - c3.x;
+  const vy = knob.y - c3.y;
+  const rad = (30 * Math.PI) / 180;
+  await dragMouse(page, knob, { x: c3.x + vx * Math.cos(rad) - vy * Math.sin(rad), y: c3.y + vx * Math.sin(rad) + vy * Math.cos(rad) });
+  const turned = await project(page, eid);
+  check("6", "dragging the round handle turns the element", Math.abs(headEl(turned).props.rotate - 30) <= 1 && headEl(turned).props.scale === headEl(scaled).props.scale && stub.requests.length === requestsBeforeGizmo, `rotate ${headEl(turned).props.rotate}° after a 30° sweep; model requests during all gizmo edits: ${stub.requests.length - requestsBeforeGizmo}`);
+  await shot(page, "21-gizmo-scaled-and-turned");
+  await page.locator('[data-testid="mograph-undo"]').click();
+  await page.locator('[data-testid="mograph-undo"]').click();
+  await sleep(1100);
+  check("6", "undo takes back the turn and the scale, one step each", JSON.stringify((await project(page, eid)).spec) === JSON.stringify(before.spec));
+  await page.keyboard.press("Escape");
+
+  /* ---------- 5e. versions: compare and go back ---------- */
+  await page.locator(".mg-project", { hasText: "Northwind" }).click();
+  await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent === "Northwind", null, { timeout: 10_000 });
+  await sleep(1200);
+  // An edit of the artist's own, made after the assistant's last version: move the title 80 px right.
+  await scrubTo(page, 3000, 4000);
+  const nStage = await frameOf(page, "mograph-stage");
+  const title0 = await rectIn(nStage, "title");
+  const ngz = await page.locator('[data-testid="mograph-gizmo"]').boundingBox();
+  const nk = ngz.width / 1280;
+  const titleAt = { x: ngz.x + (title0.x + title0.w / 2) * nk, y: ngz.y + (title0.y + title0.h / 2) * nk };
+  await dragMouse(page, titleAt, { x: titleAt.x + 80, y: titleAt.y + 9 }, { shift: true }); // Shift: along one axis
+  const mine = await project(page, pid);
+  const xOf = (p, id) => p.spec.elements.find((e) => e.id === id).props.x;
+  check("6", "with Shift held, a drag moves along one axis only", Math.abs(xOf(mine, "title") - 80 / nk) <= 1.5 && JSON.stringify(mine.spec.tracks) === JSON.stringify(p1.spec.tracks), `title x 0 → ${xOf(mine, "title")}, y untouched`);
+  await page.locator(".mg-side-tab", { hasText: "Versions" }).click();
+  const rows = page.locator(".mg-version-list li");
+  const labelsBefore = await rows.locator(".mg-version-label").allTextContents();
+  check("6", "every version the assistant wrote is listed, newest first", labelsBefore.join(" | ") === "Agent fix pass 1 | Agent version | Starting point", labelsBefore.join(" | "));
+  await rows.filter({ hasText: "Agent version" }).getByRole("button", { name: "Compare" }).click();
+  await page.locator('[data-testid="mograph-stage-compare"]').waitFor({ timeout: 10_000 });
+  const oldStage = await frameOf(page, "mograph-stage-compare");
+  await oldStage.waitForSelector('[data-el="tagline"]', { state: "attached", timeout: 10_000 });
+  await scrubTo(page, 1750, 4000); // mid-fade of the tagline: both previews must be at the same instant
+  const curStage = await frameOf(page, "mograph-stage");
+  const opOld = await oldStage.evaluate(() => Number(getComputedStyle(document.querySelector('[data-el="tagline"]')).opacity));
+  const opNew = await curStage.evaluate(() => Number(getComputedStyle(document.querySelector('[data-el="tagline"]')).opacity));
+  const tagOld = await rectIn(oldStage, "tagline");
+  const tagNew = await rectIn(curStage, "tagline");
+  const summary = (await page.locator('[data-testid="mograph-compare-summary"]').textContent()) ?? "";
+  check("6", "a version is shown beside the current video, both on the same playhead", Math.abs(tagOld.x - 900) < 1 && Math.abs(tagNew.x - 240) < 1 && opOld > 0.05 && opOld < 0.95 && Math.abs(opOld - opNew) < 0.001, `tagline drawn at x ${Math.round(tagOld.x)} in the old version and ${Math.round(tagNew.x)} now; opacity at 1.75 s: ${opOld.toFixed(3)} and ${opNew.toFixed(3)}`);
+  check("6", "the panel says in words what changed since that version", /Changed: title \(x\), tagline \(x\)\./.test(summary), summary.replace(/^.*?video/, "").trim());
+  await shot(page, "22-version-compare");
+  await rows.filter({ hasText: "Agent version" }).getByRole("button", { name: "Go back to this" }).click();
+  await page.locator('[data-testid="mograph-stage-compare"]').waitFor({ state: "detached", timeout: 10_000 });
+  await sleep(900);
+  const back = await project(page, pid);
+  const labelsAfter = await rows.locator(".mg-version-label").allTextContents();
+  check("6", "going back makes that version the current video, and keeps what was there as a version first", xOf(back, "tagline") === 900 && xOf(back, "title") === 0 && labelsAfter.slice(0, 2).join(" | ") === 'Back to "Agent version" | Before going back' && labelsAfter.length === labelsBefore.length + 2 && Math.abs((await rectIn(curStage, "tagline")).x - 900) < 1, labelsAfter.join(" | "));
+  await rows.filter({ hasText: "Before going back" }).getByRole("button", { name: "Go back to this" }).click();
+  await sleep(1200);
+  const forward = await project(page, pid);
+  check("6", "the artist's own edit was not lost: going back to the kept version restores it", JSON.stringify(forward.spec) === JSON.stringify(mine.spec), `title x ${xOf(forward, "title")}, tagline x ${xOf(forward, "tagline")}`);
+  await page.locator(".mg-side-tab", { hasText: "Assistant" }).click();
+  await page.locator(".mg-project", { hasText: "Built in 3D" }).click();
+  await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent === "Built in 3D", null, { timeout: 10_000 });
+  await sleep(800);
 
   /* ---------- 6. the other two surfaces ---------- */
   // Give the chat a folder, as a user working on files has: its tools only exist with one.

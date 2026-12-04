@@ -138,7 +138,8 @@ export function createStore<T>(config: DocumentStoreConfig<T>): DocumentStore<T>
       const dst = archiveDir();
       try {
         fs.mkdirSync(dst, { recursive: true });
-        fs.renameSync(docPath(id), path.join(dst, `${id}.json`));
+        // Retried like a save: Windows may briefly hold a file that was just written.
+        replaceFile(docPath(id), path.join(dst, `${id}.json`));
         cache.delete(docPath(id));
         config.sideFiles?.archive?.(id, dst, dir());
         return true;

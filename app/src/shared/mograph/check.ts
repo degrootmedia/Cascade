@@ -32,10 +32,24 @@ export interface RenderReport {
   times: number[];
 }
 
-/** Instants to measure: evenly spread, always including the first and last frame. */
-export function sampleTimes(spec: MographSpec, count = 7): number[] {
+const MAX_SAMPLES = 60;
+
+/**
+ * Instants to measure. Evenly spread (about two a second, first and last frame
+ * always), plus every keyframe time: a keyframe is where something arrives, so
+ * an element that is on screen only briefly (one scene of several, a flash of a
+ * highlight) is caught at one of them instead of being reported "never visible".
+ */
+export function sampleTimes(spec: MographSpec): number[] {
   const d = spec.meta.durationMs;
-  return Array.from({ length: count }, (_, i) => Math.round((d * i) / (count - 1)));
+  const even = Math.max(7, Math.min(25, Math.ceil(d / 500) + 1));
+  const times = new Set<number>();
+  for (let i = 0; i < even; i++) times.add(Math.round((d * i) / (even - 1)));
+  for (const track of spec.tracks) for (const k of track.keyframes) times.add(Math.round(Math.max(0, Math.min(d, k.t))));
+  const sorted = [...times].sort((a, b) => a - b);
+  if (sorted.length <= MAX_SAMPLES) return sorted;
+  // Too many: keep an even spread of them, still with both ends.
+  return Array.from({ length: MAX_SAMPLES }, (_, i) => sorted[Math.round((i * (sorted.length - 1)) / (MAX_SAMPLES - 1))]);
 }
 
 /** Instants worth showing a vision model: early, middle, late, end. */

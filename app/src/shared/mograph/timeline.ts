@@ -9,6 +9,7 @@
  * node inside an html element, `<elementId>@<n>` for unit n of a split text.
  */
 import { createTimeline } from "animejs";
+import { clipAt, clipTiming } from "./clip.js";
 import { easeFn } from "./easing.js";
 import { ELEMENT_PROPS, splitUnits, staticValue, type MographSpec, type MographTrack, type PropValue } from "./spec.js";
 
@@ -60,12 +61,24 @@ export function compileTimeline(spec: MographSpec): CompiledTimeline {
     }
   }
   const durationMs = spec.meta.durationMs;
+  const clips = spec.elements.filter((e) => e.type === "video");
+  for (const el of clips) {
+    const { speed, volume } = clipTiming(el);
+    Object.assign(state[el.id], { speed, volume });
+  }
   const compiled: CompiledTimeline = {
     durationMs,
     state,
     units,
     seek(ms) {
-      tl.seek(Math.max(0, Math.min(durationMs, ms)));
+      const at = Math.max(0, Math.min(durationMs, ms));
+      tl.seek(at);
+      // A clip's state also says whether it is on screen and which moment of its file it shows.
+      for (const el of clips) {
+        const c = clipAt(el, at, durationMs);
+        state[el.id].shown = c.shown ? 1 : 0;
+        state[el.id].time = c.time;
+      }
     },
   };
   compiled.seek(0);

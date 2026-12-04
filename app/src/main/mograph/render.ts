@@ -1,8 +1,8 @@
 /**
  * Rendering a spec for two purposes, both through a `StageDriver`:
  *   - the render check (measure + a few screenshots) behind the fix-pass loop;
- *   - the export: every frame as a PNG, then ffmpeg assembles the MP4 and,
- *     when the project has one, mixes the voiceover in.
+ *   - the export: every frame as a PNG, then ffmpeg assembles the MP4 and mixes
+ *     in the sound: the voiceover and the video clips, when there are any.
  *
  * Nothing here imports Electron: the stage and ffmpeg are passed in, so the
  * argv builders and the frame loop are tested with fakes.
@@ -11,8 +11,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { analyzeLayout, sampleTimes, screenshotTimes, type RenderReport } from "../../shared/mograph/check.js";
+import { clipTiming } from "../../shared/mograph/clip.js";
 import { outputSize } from "../../shared/mograph/output.js";
 import type { MographSpec } from "../../shared/mograph/spec.js";
+import type { MographAsset } from "../../shared/mograph/types.js";
 import type { StageDriver } from "./stage-window.js";
 
 export interface RenderCheck {
@@ -77,13 +79,58 @@ export function buildEncodeArgs(o: { dir: string; fps: number; outAbs: string })
   return ["-y", "-framerate", String(o.fps), "-start_number", "0", "-i", path.join(o.dir, "f-%06d.png"), "-c:v", "libx264", "-preset", "medium", "-crf", "14", "-pix_fmt", "yuv420p", "-r", String(o.fps), "-movflags", "+faststart", o.outAbs];
 }
 
+/** One sound in the video: the voiceover, or the sound of a video clip. */
+export interface SoundTrack {
+  abs: string;
+  /** When it starts in the video. */
+  startMs?: number;
+  /** How far into the file it begins, and how long it is heard (in video time). Absent: all of it. */
+  part?: { trimMs: number; playMs: number };
+  speed?: number;
+  volume?: number;
+}
+
+/** The sound of every video clip that has any, cut and timed like its picture. */
+export function clipSound(spec: MographSpec, assets: MographAsset[], abs: (rel: string) => string | null): SoundTrack[] {
+  return spec.elements.flatMap((el) => {
+    const { start, length, trim, speed, volume } = clipTiming(el);
+    if (el.type !== "video" || volume <= 0 || !assets.some((a) => a.rel === el.src && a.hasAudio)) return [];
+    const file = abs(el.src!);
+    const playMs = Math.min(length, spec.meta.durationMs - start);
+    return file && playMs > 0 ? [{ abs: file, startMs: start, part: { trimMs: trim, playMs }, speed, volume }] : [];
+  });
+}
+
+function soundFilters(t: SoundTrack): string[] {
+  const out: string[] = [];
+  const speed = t.speed ?? 1;
+  const sec = (ms: number): string => (ms / 1000).toFixed(3);
+  if (t.part) out.push(`atrim=start=${sec(t.part.trimMs)}:duration=${sec(t.part.playMs * speed)}`, "asetpts=PTS-STARTPTS");
+  // atempo goes down to half speed at a time; the pitch stays, as in the preview.
+  for (let left = speed; left !== 1; ) {
+    const step = Math.max(0.5, left);
+    out.push(`atempo=${step}`);
+    left /= step;
+  }
+  if (t.volume !== undefined && t.volume !== 1) out.push(`volume=${t.volume}`);
+  if (t.startMs) out.push(`adelay=${Math.round(t.startMs)}:all=1`);
+  return out;
+}
+
 /**
- * Add the voiceover to a finished video without touching the picture. The
- * audio is padded with silence or cut so the result is exactly as long as the
- * video (`-t`), never longer.
+ * Add the sound to a finished video without touching the picture. It is padded
+ * with silence or cut so the result is exactly as long as the video (`-t`),
+ * never longer. Several sounds are mixed at their own loudness; the limiter
+ * only acts where together they would be too loud to store.
  */
-export function buildVoiceoverArgs(o: { videoAbs: string; audioAbs: string; durationSec: number; outAbs: string }): string[] {
-  return ["-y", "-i", o.videoAbs, "-i", o.audioAbs, "-filter_complex", "[1:a]apad[a]", "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-t", o.durationSec.toFixed(3), "-movflags", "+faststart", o.outAbs];
+export function buildSoundArgs(o: { videoAbs: string; tracks: SoundTrack[]; durationSec: number; outAbs: string }): string[] {
+  const chain = (i: number, filters: string[], out: string): string => `[${i + 1}:a]${filters.join(",")}[${out}]`;
+  const graph =
+    o.tracks.length === 1
+      ? chain(0, [...soundFilters(o.tracks[0]), "apad"], "a")
+      : [...o.tracks.map((t, i) => chain(i, [...soundFilters(t), "anull"], `s${i}`)), `${o.tracks.map((_, i) => `[s${i}]`).join("")}amix=inputs=${o.tracks.length}:duration=longest:normalize=0,alimiter=level=false,apad[a]`].join(";");
+  const inputs = o.tracks.flatMap((t) => ["-i", t.abs]);
+  return ["-y", "-i", o.videoAbs, ...inputs, "-filter_complex", graph, "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-t", o.durationSec.toFixed(3), "-movflags", "+faststart", o.outAbs];
 }
 
 export interface ExportDeps {
@@ -100,7 +147,8 @@ export interface ExportResult {
   hasAudio: boolean;
 }
 
-const EXPORT_DIR_PREFIX = "cascade-mograph-";
+/** Also the prefix of the folder a video is converted in (register.ts), so the sweep below covers both. */
+export const EXPORT_DIR_PREFIX = "cascade-mograph-";
 
 /**
  * Remove frame folders left by an export that never finished (the app was
@@ -132,7 +180,7 @@ export async function sweepStaleExportDirs(tempRoot: string = os.tmpdir(), older
 }
 
 /** Record every frame and assemble the MP4 at `outAbs` (written to a temp name, renamed on success). */
-export async function exportVideo(stage: StageDriver, spec: MographSpec, assetBase: string, outAbs: string, voiceoverAbs: string | null, deps: ExportDeps): Promise<ExportResult> {
+export async function exportVideo(stage: StageDriver, spec: MographSpec, assetBase: string, outAbs: string, sound: SoundTrack[], deps: ExportDeps): Promise<ExportResult> {
   const dir = await fs.promises.mkdtemp(path.join(deps.tempRoot ?? os.tmpdir(), EXPORT_DIR_PREFIX));
   const silent = path.join(dir, "video.mp4");
   const final = path.join(dir, "final.mp4");
@@ -141,14 +189,14 @@ export async function exportVideo(stage: StageDriver, spec: MographSpec, assetBa
     deps.onProgress?.("encode", 0, 1);
     await deps.runFfmpeg(deps.ffmpegBin, buildEncodeArgs({ dir, fps: spec.meta.fps, outAbs: silent }), undefined, { isCancelled: deps.isCancelled });
     let result = silent;
-    if (voiceoverAbs) {
-      await deps.runFfmpeg(deps.ffmpegBin, buildVoiceoverArgs({ videoAbs: silent, audioAbs: voiceoverAbs, durationSec: frames / spec.meta.fps, outAbs: final }), undefined, { isCancelled: deps.isCancelled });
+    if (sound.length) {
+      await deps.runFfmpeg(deps.ffmpegBin, buildSoundArgs({ videoAbs: silent, tracks: sound, durationSec: frames / spec.meta.fps, outAbs: final }), undefined, { isCancelled: deps.isCancelled });
       result = final;
     }
     await fs.promises.mkdir(path.dirname(outAbs), { recursive: true });
     await fs.promises.copyFile(result, outAbs);
     deps.onProgress?.("encode", 1, 1);
-    return { outAbs, frames, hasAudio: !!voiceoverAbs };
+    return { outAbs, frames, hasAudio: sound.length > 0 };
   } finally {
     await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }

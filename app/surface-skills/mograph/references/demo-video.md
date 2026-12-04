@@ -25,6 +25,16 @@ For a frame W × H, a screenshot w × h and a zoom s:
 - **No empty border:** keep `x` between `W - w * s` and 0, and `y` between `H - h * s` and 0. If a value falls outside, use the nearest limit.
 - Keep `s` at 2 or below so the screenshot stays sharp. If the frame is larger than the screenshot, do not zoom past 1.5.
 
+## Real recordings
+
+A screen recording in the assets (`assets/recording.mp4  1920x1080  42000 ms, no sound`) is used like a screenshot: put a `video` element in the screen group in place of the `image`, at `x: 0, y: 0` with no `width` or `height`. The zoom, highlight and caption rules are the same.
+
+1. Call `mograph_view_asset` with `timeMs` every few seconds of the recording, to learn what happens when.
+2. Choose the parts that show the point. One `video` element per part, with `trim` at the part's first moment and `length` as long as it is shown. The next part's `start` is this part's `start` + `length`.
+3. Speed up waiting and typing (`speed` 2 to 4). Keep the moment that matters at `speed` 1.
+4. A moment at `f` ms in the file is on screen at `start + (f - trim) / speed` in the video. Place highlights and captions by that time.
+5. Do not add a `cursor` element over a recording that already shows one.
+
 ## Building blocks
 
 | Want | How |

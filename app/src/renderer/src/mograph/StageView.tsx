@@ -19,13 +19,15 @@ interface Props {
   overlay?: (client: StageClient, scale: number, drawn: number) => ReactNode;
   /** A line above the preview (used when two versions are shown side by side). */
   caption?: string;
+  /** Video clips run with their sound while this is set (leave it out where a second preview would double the sound). */
+  playing?: boolean;
   testId?: string;
 }
 
 /** The stage page sits beside index.html in both the dev server and the built app. */
 const STAGE_URL = new URL("mograph-stage.html", window.location.href).toString();
 
-export function StageView({ spec, assetBase, clock, assetsKey, onWarnings, overlay, caption, testId = "mograph-stage" }: Props) {
+export function StageView({ spec, assetBase, clock, assetsKey, onWarnings, overlay, caption, playing = false, testId = "mograph-stage" }: Props) {
   /** Goes up each time the stage has drawn a spec, so an overlay can re-measure. */
   const [drawn, setDrawn] = useState(0);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -81,6 +83,10 @@ export function StageView({ spec, assetBase, clock, assetsKey, onWarnings, overl
     if (!client) return;
     return clock.subscribe((ms) => client.seek(ms));
   }, [client, clock]);
+
+  useEffect(() => {
+    void client?.setPlaying(playing).catch(() => undefined);
+  }, [client, playing]);
 
   const scale = Math.min(box.w / width, box.h / height);
   return (

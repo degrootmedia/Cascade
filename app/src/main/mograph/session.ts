@@ -28,7 +28,7 @@ export interface MographSessionDeps {
   renderCheck(projectId: string, spec: MographSpec, wantImages: boolean): Promise<{ report: RenderReport; images: string[] }>;
   captureUrl?: (projectId: string, args: Parameters<NonNullable<MographToolHost["captureUrl"]>>[0]) => Promise<MographAsset>;
   captureScreen?: (projectId: string, name: string) => Promise<MographAsset>;
-  viewAsset?: (projectId: string, rel: string) => Promise<{ dataUrl: string; scale: number } | null>;
+  viewAsset?: (projectId: string, rel: string, atMs: number) =>Promise<{ dataUrl: string; scale: number } | null>;
   missingKeyMessage(): string;
   /** Called with a failure to make a friendly sentence of it. */
   friendlyError(e: unknown): string;
@@ -120,7 +120,7 @@ export function createMographSessions(deps: MographSessionDeps) {
       listAssets: () => deps.listAssets(projectId),
       renderCheck: (spec, wantImages) => deps.renderCheck(projectId, spec, wantImages),
       onCheck: (pass, issues) => deps.emit(projectId, { type: "check", pass, maxFixPasses: MAX_FIX_PASSES, issues }),
-      ...(deps.viewAsset ? { viewAsset: (rel: string) => deps.viewAsset!(projectId, rel) } : {}),
+      ...(deps.viewAsset ? { viewAsset: (rel: string, atMs: number) => deps.viewAsset!(projectId, rel, atMs) } : {}),
       ...(deps.captureUrl ? { captureUrl: (args) => deps.captureUrl!(projectId, args).then((a) => (deps.emit(projectId, { type: "assets", assets: deps.listAssets(projectId) }), a)) } : {}),
       ...(deps.captureScreen ? { captureScreen: (name) => deps.captureScreen!(projectId, name).then((a) => (deps.emit(projectId, { type: "assets", assets: deps.listAssets(projectId) }), a)) } : {}),
     };
@@ -173,12 +173,15 @@ export function createMographSessions(deps: MographSessionDeps) {
     const p = store.loadProject(projectId);
     const last = p.versions[p.versions.length - 1];
     const edited = !!last && JSON.stringify(last.spec) !== JSON.stringify(p.spec);
-    const assets = deps.listAssets(projectId).filter((a) => a.kind === "image");
+    const all = deps.listAssets(projectId);
+    const assets = all.filter((a) => a.kind === "image");
+    const clips = all.filter((a) => a.kind === "video");
     return [
       "[Project state, added by the app]",
       `Current spec: ${describeSpec(p.spec).replace(/\n/g, "; ")}`,
       p.versions.length === 0 ? "No video has been generated in this project yet (the spec is a starter title card)." : edited ? "The artist has edited the spec since your last version: call mograph_get_spec before changing it, and keep their edits." : "The spec is your last version, unchanged.",
       assets.length ? `Image assets: ${assets.map((a) => `${a.rel}${a.width ? ` ${a.width}x${a.height}` : ""}`).join(", ")}` : "Image assets: none.",
+      ...(clips.length ? [`Video assets: ${clips.map((a) => `${a.rel}${a.width ? ` ${a.width}x${a.height}` : ""}${a.durationMs ? ` ${a.durationMs} ms` : ""}`).join(", ")}`] : []),
     ].join("\n");
   }
 

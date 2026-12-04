@@ -14,8 +14,10 @@ import { removeKeyframe, setDuration } from "../../../shared/mograph/ops.js";
 import { FRAME_RATES, outputSize, resolutionChoices, setFps, setResolution } from "../../../shared/mograph/output.js";
 import { advance, formatTime, type LoopRegion } from "../../../shared/mograph/playback.js";
 import { createClock } from "./clock.js";
+import { addClip, newClipId } from "../../../shared/mograph/clip.js";
 import type { MographSpec } from "../../../shared/mograph/spec.js";
-import type { MographVersion } from "../../../shared/mograph/types.js";
+import type { MographAsset, MographVersion } from "../../../shared/mograph/types.js";
+import { ClipInspector } from "./ClipInspector.js";
 import { Gizmo } from "./Gizmo.js";
 import { KeyframeInspector } from "./KeyframeInspector.js";
 import { AssetsPanel, ChatPanel, ExportPanel } from "./panels.js";
@@ -237,6 +239,17 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
 
   if (ctl.loading || !spec || !ctl.meta) return <div className="mg-root mg-loading">Loading…</div>;
 
+  const insertClip = (video: MographAsset): void => {
+    const id = newClipId(spec, video.name);
+    const at = clock.get();
+    setPlaying(false);
+    edit((s) => addClip(s, id, video, at));
+    seal();
+    setSelected(null);
+    setSelectedElement(id);
+  };
+  const clip = selected ? undefined : spec.elements.find((e) => e.id === selectedElement && e.type === "video");
+
   return (
     <div className="mg-root" data-testid="mograph-root">
       <aside className="mg-projects" aria-label="Mograph videos">
@@ -274,6 +287,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
             assetsKey={assetsKey}
             onWarnings={setWarnings}
             caption={compare ? "Current" : undefined}
+            playing={playing}
             overlay={(client, scale, drawn) => (
               <Gizmo client={client} scale={scale} drawn={drawn} spec={spec} clock={clock} selected={selectedElement} onSelect={setSelectedElement} readOnly={readOnly} edit={edit} seal={seal} onGrab={() => setPlaying(false)} />
             )}
@@ -391,6 +405,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
 
         <Timeline
           spec={spec}
+          assets={ctl.assets}
           clock={clock}
           readOnly={readOnly}
           selected={selected}
@@ -408,6 +423,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
           zoom={zoom}
         />
         {selected && <KeyframeInspector spec={spec} selected={selected} readOnly={readOnly} edit={edit} seal={seal} onSelect={setSelected} />}
+        {clip && <ClipInspector clip={clip} hasAudio={ctl.assets.some((a) => a.rel === clip.src && a.hasAudio)} readOnly={readOnly} edit={edit} seal={seal} />}
         {voiceFile && <audio ref={audioRef} src={`${ctl.meta.assetBase}${encodeURIComponent(voiceFile)}?v=${voiceStamp}`} preload="auto" />}
       </section>
 
@@ -415,7 +431,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
         <nav className="mg-side-tabs" role="tablist" aria-label="Mograph panels">
           {(["chat", "assets", "versions", "export"] as const).map((t) => (
             <button key={t} role="tab" aria-selected={side === t} className={"mg-side-tab" + (side === t ? " active" : "")} onClick={() => setSide(t)}>
-              {t === "chat" ? "Assistant" : t === "assets" ? `Assets (${ctl.assets.filter((a) => a.kind === "image").length})` : t === "versions" ? `Versions (${ctl.versions.length})` : "Export"}
+              {t === "chat" ? "Assistant" : t === "assets" ? `Assets (${ctl.assets.filter((a) => a.kind !== "audio").length})` : t === "versions" ? `Versions (${ctl.versions.length})` : "Export"}
             </button>
           ))}
         </nav>
@@ -424,7 +440,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
         </div>
         {side === "assets" && (
           <div className="mg-side-body">
-            <AssetsPanel ctl={ctl} />
+            <AssetsPanel ctl={ctl} onInsert={insertClip} />
           </div>
         )}
         {side === "versions" && (

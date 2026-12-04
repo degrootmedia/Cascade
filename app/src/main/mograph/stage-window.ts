@@ -114,7 +114,8 @@ export function createStageWindow(deps: StageWindowDeps): { withStage<T>(fn: (st
       return call<StageLoad>(w, `window.__mographStage.load(${JSON.stringify(spec)}, ${JSON.stringify(assetBase)})`, "loading the spec");
     },
     async seek(ms) {
-      await call(w, `window.__mographStage.seek(${Number(ms)}), true`, "seeking");
+      // Settled, not just seeked: a video clip's frame has to be on the stage before it is captured.
+      await call(w, `window.__mographStage.seek(${Number(ms)}), window.__mographStage.settle()`, "seeking");
     },
     async screenshotPng() {
       const r = (await within(w.webContents.debugger.sendCommand("Page.captureScreenshot", { format: "png" }), "capturing a frame")) as { data: string };

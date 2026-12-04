@@ -1,11 +1,11 @@
-/** The Mograph side panels: the assistant chat, the project's images, and export with voiceover. */
+/** The Mograph side panels: the assistant chat, the project's images and videos, and export with voiceover. */
 import { useEffect, useRef, useState } from "react";
 import { AutoTextarea } from "../components/AutoTextarea.js";
 import { Transcript } from "../components/Transcript.js";
 import { confirmDestructive } from "../components/ConfirmDialog.js";
 import { outputSize } from "../../../shared/mograph/output.js";
 import type { MographSpec } from "../../../shared/mograph/spec.js";
-import type { GenerationCost, TtsStatus, TtsVoice } from "../../../shared/mograph/types.js";
+import type { GenerationCost, MographAsset, TtsStatus, TtsVoice } from "../../../shared/mograph/types.js";
 import type { MographController } from "./useMographProject.js";
 
 const EXAMPLES = [
@@ -38,7 +38,7 @@ export function ChatPanel({ ctl, model }: { ctl: MographController; model: strin
         <div className="mg-chat-empty">
           <h3>Describe the video</h3>
           <p>The assistant writes a timeline you can then fine-tune by hand: drag keyframes, change easing, loop a section, and export an MP4.</p>
-          <p className="mg-dim">For a demo of real software, add screenshots in the Assets tab first. The assistant animates those real pixels; it does not draw the software.</p>
+          <p className="mg-dim">For a demo of real software, add screenshots or recordings in the Assets tab first. The assistant animates those real pixels; it does not draw the software.</p>
           <div className="mg-examples">
             {EXAMPLES.map((ex) => (
               <button
@@ -103,7 +103,9 @@ export function ChatPanel({ ctl, model }: { ctl: MographController; model: strin
   );
 }
 
-export function AssetsPanel({ ctl }: { ctl: MographController }) {
+const VIDEO_NAME = /\.(mp4|mov|m4v|webm|mkv|avi|wmv|mpe?g)$/i;
+
+export function AssetsPanel({ ctl, onInsert }: { ctl: MographController; onInsert(video: MographAsset): void }) {
   const [error, setError] = useState<string | null>(null);
   const id = ctl.meta?.id;
   const base = ctl.meta?.assetBase ?? "";
@@ -113,6 +115,8 @@ export function AssetsPanel({ ctl }: { ctl: MographController }) {
     p.catch((e: unknown) => setError(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(e)));
   };
   const addFiles = (files: FileList | File[]): void => {
+    const videos = Array.from(files).filter((f) => VIDEO_NAME.test(f.name));
+    if (videos.length) run(window.cascade.addMographAssetFiles(id, videos));
     for (const file of Array.from(files)) {
       if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) continue;
       const reader = new FileReader();
@@ -120,7 +124,7 @@ export function AssetsPanel({ ctl }: { ctl: MographController }) {
       reader.readAsDataURL(file);
     }
   };
-  const images = ctl.assets.filter((a) => a.kind === "image");
+  const shown = ctl.assets.filter((a) => a.kind !== "audio");
   return (
     <div
       className="mg-assets"
@@ -139,26 +143,41 @@ export function AssetsPanel({ ctl }: { ctl: MographController }) {
     >
       <div className="mg-panel-head">
         <button className="mg-btn primary" onClick={() => run(window.cascade.addMographAssets(id))}>
-          Add screenshots or images
+          Add images or videos
         </button>
         <span className="mg-dim">or paste / drop them here</span>
       </div>
-      <p className="mg-dim">Real screenshots of your product go here. The assistant animates them as they are: pan, zoom, highlight and a cursor on top.</p>
+      <p className="mg-dim">Real screenshots and recordings of your product go here. The assistant animates them as they are: pan, zoom, highlight and a cursor on top.</p>
+      {ctl.importing && (
+        <p role="status" data-testid="mograph-importing">
+          Preparing {ctl.importing}… A long video can take a few minutes.
+        </p>
+      )}
       {error && <p className="mg-error">{error}</p>}
-      {images.length === 0 && <p className="mg-dim">No images yet.</p>}
+      {shown.length === 0 && !ctl.importing && <p className="mg-dim">No images or videos yet.</p>}
       <div className="mg-asset-grid">
-        {images.map((a) => (
+        {shown.map((a) => (
           <figure key={a.rel} className="mg-asset">
-            <img src={`${base}${encodeURIComponent(a.rel)}`} alt={a.name} loading="lazy" />
+            {a.kind === "video" ? (
+              <>
+                {/* Half a second in: many videos start on black. */}
+                <video src={`${base}${encodeURIComponent(a.rel)}#t=0.5`} aria-label={a.name} preload="metadata" muted />
+                <button className="mg-btn mg-asset-add" disabled={ctl.busy} title="Put this video in at the playhead" onClick={() => onInsert(a)}>
+                  Add to video
+                </button>
+              </>
+            ) : (
+              <img src={`${base}${encodeURIComponent(a.rel)}`} alt={a.name} loading="lazy" />
+            )}
             <figcaption>
               <span className="mg-asset-name" title={a.rel}>
                 {a.rel}
               </span>
-              <span className="mg-dim">{a.width && a.height ? `${a.width} × ${a.height}` : ""}</span>
+              <span className="mg-dim">{[a.width && a.height ? `${a.width} × ${a.height}` : "", a.durationMs ? `${(a.durationMs / 1000).toFixed(1)} s` : ""].filter(Boolean).join(" · ")}</span>
               <button
                 className="mg-tl-x"
                 aria-label={`Remove ${a.name}`}
-                title="Remove this image from the project"
+                title={`Remove this ${a.kind} from the project`}
                 onClick={() =>
                   void confirmDestructive({ title: `Remove ${a.name}?`, body: "The file is deleted from this project.", confirmLabel: "Remove" }).then((ok) => {
                     if (ok) run(window.cascade.deleteMographAsset(id, a.rel));

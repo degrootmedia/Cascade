@@ -4,7 +4,7 @@
  * one folder per project beside it for files:
  *
  *   userData/mographs/<id>.json        spec, versions, transcript, costs
- *   userData/mographs/<id>/assets/     screenshots, voiceover audio
+ *   userData/mographs/<id>/assets/     screenshots, video clips, voiceover audio
  *   userData/mographs/<id>/out/        exported videos
  *
  * Nothing here knows about productions, sessions or the node graph.
@@ -14,6 +14,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { replaceFile } from "../replace-file.js";
 import { createStore } from "../store.js";
+import type { ClipInfo } from "./clip-import.js";
 import type { DisplayItem } from "../../shared/ipc.js";
 import { loadSpec, starterSpec, type MographSpec } from "../../shared/mograph/spec.js";
 import type { GenerationCost, MographAsset, MographExport, MographMeta, MographVersion, MographVersionMeta } from "../../shared/mograph/types.js";
@@ -41,6 +42,8 @@ const MAX_COSTS = 100;
 const ID_RE = /^[a-z0-9]+-[a-z0-9]+$/;
 const IMAGE_EXT = /\.(png|jpe?g|webp|gif|svg)$/i;
 const AUDIO_EXT = /\.(mp3|wav|m4a)$/i;
+/** Every imported video is converted to MP4 (clip-import.ts). What is known about it sits beside it in `<name>.json`. */
+const VIDEO_EXT = /\.mp4$/i;
 
 function normalize(p: MographProject): MographProject {
   const loaded = loadSpec(p.spec);
@@ -183,8 +186,8 @@ export function safeAssetName(name: string): string {
   return base || "file";
 }
 
-/** Copy bytes into the project's assets under a free name; returns the spec path ("assets/x.png"). */
-export function writeAsset(id: string, name: string, bytes: Buffer): string {
+/** A name nothing in the project's assets has yet (the folder is created when needed). */
+function freeAssetName(id: string, name: string): string {
   const dir = assetsDir(id);
   fs.mkdirSync(dir, { recursive: true });
   const safe = safeAssetName(name);
@@ -192,8 +195,32 @@ export function writeAsset(id: string, name: string, bytes: Buffer): string {
   const stem = safe.slice(0, safe.length - ext.length) || "file";
   let candidate = safe;
   for (let n = 2; fs.existsSync(path.join(dir, candidate)); n++) candidate = `${stem} (${n})${ext}`;
-  fs.writeFileSync(path.join(dir, candidate), bytes);
-  return `assets/${candidate}`;
+  return candidate;
+}
+
+/** Copy bytes into the project's assets under a free name; returns the spec path ("assets/x.png"). */
+export function writeAsset(id: string, name: string, bytes: Buffer): string {
+  const free = freeAssetName(id, name);
+  fs.writeFileSync(path.join(assetsDir(id), free), bytes);
+  return `assets/${free}`;
+}
+
+/** Copy a converted video into the project's assets, with what is known about it. */
+export async function addClipFile(id: string, sourceName: string, clipAbs: string, info: ClipInfo): Promise<string> {
+  const free = freeAssetName(id, `${safeAssetName(sourceName).replace(/\.[A-Za-z0-9]+$/, "") || "video"}.mp4`);
+  const abs = path.join(assetsDir(id), free);
+  fs.writeFileSync(`${abs}.json`, JSON.stringify(info));
+  await fs.promises.copyFile(clipAbs, abs);
+  return `assets/${free}`;
+}
+
+function clipInfo(abs: string): Partial<ClipInfo> {
+  try {
+    const { width, height, durationMs, hasAudio } = JSON.parse(fs.readFileSync(`${abs}.json`, "utf8")) as ClipInfo;
+    return { width, height, durationMs, hasAudio };
+  } catch {
+    return {};
+  }
 }
 
 export function importAssetFile(id: string, sourcePath: string): string {
@@ -211,7 +238,7 @@ export function listAssets(id: string, sizeOf?: (abs: string) => { width: number
   }
   const out: MographAsset[] = [];
   for (const name of names.sort()) {
-    const kind = IMAGE_EXT.test(name) ? "image" : AUDIO_EXT.test(name) ? "audio" : null;
+    const kind = IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : AUDIO_EXT.test(name) ? "audio" : null;
     if (!kind) continue;
     const abs = path.join(dir, name);
     let bytes = 0;
@@ -224,7 +251,7 @@ export function listAssets(id: string, sizeOf?: (abs: string) => { width: number
       continue;
     }
     const size = kind === "image" ? (sizeOf?.(abs) ?? null) : null;
-    out.push({ rel: `assets/${name}`, name, bytes, mtimeMs, kind, ...(size ? { width: size.width, height: size.height } : {}) });
+    out.push({ rel: `assets/${name}`, name, bytes, mtimeMs, kind, ...(size ? { width: size.width, height: size.height } : {}), ...(kind === "video" ? clipInfo(abs) : {}) });
   }
   return out;
 }
@@ -241,6 +268,7 @@ export function deleteAsset(id: string, rel: string): boolean {
   const abs = assetAbs(id, rel);
   if (!abs) return false;
   fs.rmSync(abs, { force: true });
+  if (VIDEO_EXT.test(abs)) fs.rmSync(`${abs}.json`, { force: true });
   return true;
 }
 

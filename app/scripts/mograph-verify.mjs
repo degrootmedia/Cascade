@@ -871,6 +871,109 @@ try {
   shots.push(path.join(outDir, "23-explainer-steps-1080p.png"), path.join(outDir, "25-3d-1080p.png"));
   await page.locator(".mg-side-tab", { hasText: "Assistant" }).click();
 
+  /* ---------- 5i. a video clip in the video ---------- */
+  // Each frame of this clip says its own number, as eight black or white bars: a wrong frame anywhere shows.
+  const clipSource = path.join(scratch, "Numbered frames.mov");
+  spawnSync(ffmpegBin, ["-y", "-f", "lavfi", "-i", "color=black:s=640x360:r=30:d=3,format=gray,geq=lum='if(mod(floor(N/pow(2,floor(X/80))),2),235,16)'", "-f", "lavfi", "-i", "aevalsrc='if(gte(t,2),0.5*sin(2*PI*440*t),0)':d=3", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "16", "-c:a", "aac", clipSource]);
+  const numberOf = (bytes) => Array.from(bytes).reduce((n, v, i) => n + (v > 128 ? 2 ** i : 0), 0);
+  /** The frame number in a picture (a PNG), or in every frame of a video. */
+  const numbersIn = (input, crop = "") => {
+    const raw = spawnSync(ffmpegBin, ["-v", "error", "-i", input, "-vf", `${crop}scale=8:1:flags=area,format=gray`, "-f", "rawvideo", "-"], { maxBuffer: 1e8 }).stdout;
+    return Array.from({ length: Math.floor(raw.length / 8) }, (_, i) => numberOf(raw.subarray(i * 8, i * 8 + 8)));
+  };
+  /** The frame number the preview shows right now, as seen on the screen. */
+  const previewNumber = async () => {
+    const png = path.join(scratch, "preview.png");
+    fs.writeFileSync(png, await page.locator('[data-testid="mograph-stage"]').screenshot());
+    return numbersIn(png, "crop=iw:ih/5:0:ih*0.4,")[0];
+  };
+  const earlier = new Set((await page.evaluate(() => window.cascade.listMographs())).map((m) => m.id));
+  await page.locator(".mg-new").click();
+  await page.waitForFunction((n) => document.querySelectorAll(".mg-projects li").length === n, earlier.size + 1, { timeout: 10_000 });
+  await sleep(700);
+  const cid = (await page.evaluate(() => window.cascade.listMographs())).find((m) => !earlier.has(m.id)).id;
+  await page.locator(".mg-side-tab", { hasText: "Assets" }).click();
+  // Drop the file on the panel, as from a folder window: a real file with a real path.
+  await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<input type="file" id="verify-file" multiple style="position:fixed;opacity:0">'));
+  const cdp = await page.context().newCDPSession(page);
+  const dropFiles = async (...files) => {
+    // (Not setInputFiles: over CDP it sends the bytes, and a dropped file has a path.)
+    const { root } = await cdp.send("DOM.getDocument");
+    const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#verify-file" });
+    await cdp.send("DOM.setFileInputFiles", { files, nodeId });
+    await page.evaluate(() => {
+      const dataTransfer = new DataTransfer();
+      for (const f of document.getElementById("verify-file").files) dataTransfer.items.add(f);
+      document.querySelector(".mg-assets").dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }));
+    });
+  };
+  await dropFiles(clipSource);
+  await page.getByRole("button", { name: "Add to video" }).waitFor({ timeout: 60_000 });
+  const clipAsset = (await project(page, cid)).assets.find((a) => a.kind === "video");
+  check("11", "a video file dropped on the Assets tab is converted and listed", clipAsset?.rel === "assets/Numbered frames.mp4" && clipAsset.width === 640 && clipAsset.hasAudio && Math.abs(clipAsset.durationMs - 3000) < 60, clipAsset ? `${clipAsset.rel}, ${clipAsset.width} × ${clipAsset.height}, ${clipAsset.durationMs} ms, sound: ${clipAsset.hasAudio}` : "no video asset");
+  const lenBefore = (await project(page, cid)).spec.meta.durationMs;
+  await scrubTo(page, 1000, lenBefore);
+  await page.getByRole("button", { name: "Add to video" }).click();
+  await sleep(1300);
+  const withClip = (await project(page, cid)).spec;
+  const added = withClip.elements.find((e) => e.type === "video");
+  const startFrame = Math.round((added.start / 1000) * 30);
+  check("11", "Add to video puts it at the playhead, whole, with its sound on, and the video is long enough for it", Math.abs(added.start - 1000) < 40 && Math.abs(added.length - 3000) < 60 && added.props.width === 1280 && added.props.height === 720 && added.volume === 1 && withClip.meta.durationMs >= added.start + added.length - 1, `start ${added.start}, length ${added.length}, video ${lenBefore} → ${withClip.meta.durationMs} ms`);
+  const scrubbed = [];
+  for (const ms of [2500, 1200, 3700]) {
+    await scrubTo(page, ms, withClip.meta.durationMs);
+    await sleep(250);
+    scrubbed.push([Math.round(((await timeMs(page)) / 1000) * 30) - startFrame, await previewNumber()]);
+  }
+  check("11", "scrubbing the preview, back and forth, shows the right frame of the clip", scrubbed.every(([want, got]) => Math.abs(want - got) <= 1), scrubbed.map(([want, got]) => `frame ${want}: ${got}`).join(", "));
+  await shot(page, "26-video-clip-in-the-editor");
+  await scrubTo(page, 1100, withClip.meta.durationMs);
+  await page.locator('[data-testid="mograph-play"]').click();
+  await sleep(900);
+  const t0 = await timeMs(page);
+  const playingNumber = await previewNumber();
+  const t1 = await timeMs(page);
+  await page.locator('[data-testid="mograph-play"]').click();
+  const [lo, hi] = [t0, t1].map((t) => ((t - added.start) / 1000) * 30);
+  check("11", "while playing, the clip runs along with the playhead", playingNumber >= lo - 6 && playingNumber <= hi + 6 && hi > lo, `frame ${playingNumber} on screen between playhead frames ${lo.toFixed(0)} and ${hi.toFixed(0)}`);
+
+  // The bar on the timeline: drag the body to move, an end to trim. One undo step each.
+  const bar = page.locator(`[data-clip="${added.id}"]`);
+  const barBox = await bar.boundingBox();
+  const perMs = barBox.width / added.length;
+  const mid = centerOf(barBox);
+  await dragMouse(page, mid, { x: mid.x - 500 * perMs, y: mid.y });
+  const movedClip = (await project(page, cid)).spec.elements.find((e) => e.type === "video");
+  const endBox = centerOf(await bar.locator('[data-clip-end="end"]').boundingBox());
+  await dragMouse(page, endBox, { x: endBox.x - 1000 * perMs, y: endBox.y });
+  const frontBox = centerOf(await bar.locator('[data-clip-end="start"]').boundingBox());
+  await dragMouse(page, frontBox, { x: frontBox.x + 500 * perMs, y: frontBox.y });
+  const trimmed = (await project(page, cid)).spec.elements.find((e) => e.type === "video");
+  check("11", "dragging the bar moves the clip; dragging its ends trims it without shifting the picture", Math.abs(movedClip.start - 500) < 40 && movedClip.length === added.length && Math.abs(trimmed.start - 1000) < 70 && Math.abs(trimmed.trim - 500) < 70 && Math.abs(trimmed.length - 1500) < 100, `moved to ${movedClip.start}; trimmed to start ${trimmed.start}, length ${trimmed.length}, ${trimmed.trim} ms into the file`);
+  await shot(page, "27-video-clip-trimmed");
+  await page.locator('[data-testid="mograph-clip-speed"]').selectOption("2");
+  await sleep(1100);
+  const faster = (await project(page, cid)).spec.elements.find((e) => e.type === "video");
+  for (let i = 0; i < 4; i++) await page.locator('[data-testid="mograph-undo"]').click();
+  await sleep(1100);
+  check("11", "speed 2× halves its length, and four undos take back the four edits", faster.speed === 2 && Math.abs(faster.length - trimmed.length / 2) < 1 && JSON.stringify((await project(page, cid)).spec) === JSON.stringify(withClip), `length ${trimmed.length} → ${faster.length}`);
+
+  await page.locator(".mg-side-tab", { hasText: "Export" }).click();
+  await page.locator('[data-testid="mograph-export"]').click();
+  await page.locator('[data-testid="mograph-exports"] li').first().waitFor({ timeout: 300_000 });
+  const clipVideo = outFile(cid, (await project(page, cid)).exports[0].file);
+  const shownNumbers = numbersIn(clipVideo, "crop=iw:ih/5:0:ih*0.1,");
+  const clipFrames = Math.round((added.length / 1000) * 30);
+  const wrong = Array.from({ length: clipFrames }, (_, i) => i).filter((i) => shownNumbers[startFrame + i] !== i);
+  check("11", "every frame of the exported video shows exactly its own frame of the clip", wrong.length === 0 && clipFrames >= 89, `${clipFrames - wrong.length} of ${clipFrames} frames right${wrong.length ? `; wrong: ${wrong.slice(0, 8).map((i) => `${i} shows ${shownNumbers[startFrame + i]}`).join(", ")}` : ""}`);
+  const loudness = (from, len) => Number((/mean_volume: (-?[\d.]+)/.exec(spawnSync(ffmpegBin, ["-hide_banner", "-ss", String(from), "-t", String(len), "-i", clipVideo, "-vn", "-af", "volumedetect", "-f", "null", "-"], { encoding: "utf8" }).stderr ?? "") ?? [])[1] ?? "-999");
+  const s0 = added.start / 1000;
+  const [quiet, loud] = [loudness(0.1, s0 + 1.7), loudness(s0 + 2.1, 0.8)];
+  check("11", "and its sound is in the video, at the moment it belongs to", quiet < -60 && loud > -20, `before the tone ${quiet} dB, during it ${loud} dB`);
+  await page.locator(".mg-side-tab", { hasText: "Assistant" }).click();
+  await page.locator(".mg-project", { hasText: "Built in 3D" }).click();
+  await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent === "Built in 3D", null, { timeout: 10_000 });
+
   /* ---------- 6. the other two surfaces ---------- */
   // Give the chat a folder, as a user working on files has: its tools only exist with one.
   await page.evaluate((dir) => window.cascade.setSessionWorkspace(dir), workspace);

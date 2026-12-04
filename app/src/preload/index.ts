@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { ipcContract, type CascadeApi, type ChatEvent, type ApprovalRequestIpc, type ApprovalDecisionIpc, type VerificationRequestIpc, type ProductionEvent, type SessionTasks, type SessionGoal, type DetachedCanvasContext, type CanvasBusySnapshot } from "../shared/ipc.js";
 
 /**
@@ -154,6 +154,8 @@ function buildApi(): CascadeApi {
     ipcRenderer.on("mograph:event", listener);
     return () => ipcRenderer.removeListener("mograph:event", listener);
   };
+  // Only the preload can tell where a dropped file is on disk; main gets the paths.
+  api.addMographAssetFiles = (id: string, files: File[]) => ipcRenderer.invoke("mograph:addAssetFiles", id, files.map((f) => webUtils.getPathForFile(f)));
   // The contract↔CascadeApi drift guard in shared/ipc.ts guarantees every
   // method this object carries is a real CascadeApi member, so the cast is
   // safe by construction.

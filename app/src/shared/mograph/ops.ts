@@ -120,7 +120,7 @@ export function tryEdit(spec: MographSpec, fn: (spec: MographSpec) => MographSpe
   return checked.ok ? { spec: next, error: null } : { spec, error: checked.errors[0] };
 }
 
-/** Whether the video shows a project image: as an image element, or inside an html element's markup. */
+/** Whether the video shows a project file: as an image or video element, or as an image inside an html element's markup. */
 export function usesAsset(spec: MographSpec, rel: string): boolean {
   return spec.elements.some((el) => el.src === rel || (typeof el.html === "string" && [...el.html.matchAll(/<img\b[^>]*?\ssrc\s*=\s*(["'])(assets\/[^"']+)\1/gi)].some((m) => m[2] === rel)));
 }
@@ -169,7 +169,10 @@ export function setDuration(spec: MographSpec, durationMs: number): MographSpec 
   });
   // A narration cue past the new end is spoken from the end; its words are kept.
   const narration = spec.narration?.map((cue) => (cue.t > next.meta.durationMs ? { ...cue, t: next.meta.durationMs } : cue));
-  return { ...next, tracks, ...(narration ? { narration } : {}) };
+  // A video clip that started past the new end starts on the last frame instead.
+  const lastFrame = Math.round((frames - 1) * f * 1000) / 1000;
+  const elements = spec.elements.map((e) => (e.type === "video" && (e.start ?? 0) > lastFrame ? { ...e, start: lastFrame } : e));
+  return { ...next, elements, tracks, ...(narration ? { narration } : {}) };
 }
 
 /** The frame at or before an instant. */

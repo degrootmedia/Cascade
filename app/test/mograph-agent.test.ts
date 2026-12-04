@@ -13,7 +13,7 @@ import { MAX_FIX_PASSES, type MographAsset } from "../src/shared/mograph/types.j
 import type { RenderReport } from "../src/shared/mograph/check.js";
 import { MAX_REJECTED, fixPassesUsed, makeMographTools, newGenerationState, type MographToolHost } from "../src/main/mograph/tools.js";
 import { addUsage, costOf, formatCost, stripImages } from "../src/main/mograph/session.js";
-import { buildEncodeArgs, buildVoiceoverArgs, captureFrame, exportVideo, frameCount, frameName, frameTimeMs, recordFrames, renderCheck, sweepStaleExportDirs } from "../src/main/mograph/render.js";
+import { buildEncodeArgs, buildSoundArgs, captureFrame, exportVideo, frameCount, frameName, frameTimeMs, recordFrames, renderCheck, sweepStaleExportDirs } from "../src/main/mograph/render.js";
 import type { StageDriver } from "../src/main/mograph/stage-window.js";
 import { buildNarrationMixArgs, generateVoiceover, listVoices, narrationCues, overrideTtsEndpoint, speak, type FetchLike } from "../src/main/mograph/voiceover.js";
 
@@ -297,7 +297,7 @@ describe("recorder", () => {
   });
 
   it("adds the voiceover without re-encoding the picture, cut to the video's length", () => {
-    const argv = buildVoiceoverArgs({ videoAbs: "v.mp4", audioAbs: "a.m4a", durationSec: 4, outAbs: "o.mp4" });
+    const argv = buildSoundArgs({ videoAbs: "v.mp4", tracks: [{ abs: "a.m4a" }], durationSec: 4, outAbs: "o.mp4" });
     expect(argv).toEqual(expect.arrayContaining(["-c:v", "copy", "-c:a", "aac", "-t", "4.000"]));
     expect(argv.join(" ")).toContain("[1:a]apad[a]");
   });
@@ -312,7 +312,7 @@ describe("recorder", () => {
       };
       const out = path.join(root, "out", "final.mp4");
       const phases: string[] = [];
-      const r = await exportVideo(fakeStage().stage, spec, "", out, path.join(root, "vo.m4a"), { ffmpegBin: "ffmpeg", runFfmpeg, tempRoot: root, onProgress: (p) => phases.push(p) });
+      const r = await exportVideo(fakeStage().stage, spec, "", out, [{ abs: path.join(root, "vo.m4a") }], { ffmpegBin: "ffmpeg", runFfmpeg, tempRoot: root, onProgress: (p) => phases.push(p) });
       expect(r).toEqual({ outAbs: out, frames: 5, hasAudio: true });
       expect(calls).toHaveLength(2);
       expect(calls[1]).toEqual(expect.arrayContaining(["-t", "0.500"]));

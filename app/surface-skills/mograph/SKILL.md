@@ -12,7 +12,7 @@ A video here is ONE JSON document, the **timeline spec**. The app renders it to 
 
 1. **Pick the approach** (section 2). Write it in `approach.id` and say why in `approach.reason`.
 2. If the project already has a video, call `mograph_get_spec` first. The artist may have changed it; keep their changes unless asked otherwise.
-3. If the job uses images, call `mograph_list_assets` for exact paths and pixel sizes.
+3. If the job uses images or video clips, call `mograph_list_assets` for exact paths, pixel sizes and clip lengths.
 4. Write the spec with `mograph_set_spec` (whole spec) or `mograph_patch_spec` (small changes).
 5. Read the result. It contains a render check, and screenshots if you can see images. Fix what it reports (section 6).
 6. Reply to the user in this form:
@@ -30,7 +30,7 @@ Answer these questions in order. Take the first that is true.
 
 | # | Question | approach.id | What you do |
 |---|---|---|---|
-| 1 | Is the video about real software, and are there screenshots of it in the assets? | `screenshots` | Animate the real screenshots: pan, zoom, highlight, cursor. Read `references/demo-video.md`. |
+| 1 | Is the video about real software, and are there screenshots or recordings of it in the assets? | `screenshots` | Animate the real screenshots and recordings: pan, zoom, highlight, cursor. Read `references/demo-video.md`. |
 | 2 | Is the video about real software that you can reach (a web address the user gave, or an app on their screen)? | `capture` | Capture real pixels with `mograph_capture_url` or `mograph_capture_screen`, then continue as `screenshots`. |
 | 3 | Is the video about real software, with no screenshots and nothing to capture? | none yet | Do not write a spec. Ask the user for screenshots or a web address. |
 | 4 | Does the user ask for 3D (objects, depth, a camera move in space)? | `three` | Build a 3D scene: `mesh`, `light` and `camera` elements on the same tracks. Read `references/spec-3d.md` first. |
@@ -104,6 +104,7 @@ Colors are `"#rrggbb"`, `"#rrggbbaa"`, `"rgba(r,g,b,a)"`, `"hsl(...)"` or `"tran
 | `text` | `text` (required), `fontFamily`, `fontWeight` (100 to 900), `italic`, `align` (`left`, `center`, `right`), `lineHeight`, `split` (`none`, `words`, `chars`, `lines`) | `x y scale scaleX scaleY rotate opacity blur width fontSize letterSpacing color chars` |
 | `shape` | `shape`: `rect`, `ellipse` or `path`; `d` (SVG path data, for `path`) | `x y scale scaleX scaleY rotate opacity blur width height radius fill stroke strokeWidth draw` |
 | `image` | `src`: an asset path such as `"assets/dashboard.png"` | `x y scale scaleX scaleY rotate opacity blur width height radius` |
+| `video` | `src`: an asset path such as `"assets/recording.mp4"`; `length` (required), `start`, `trim`, `speed`, `volume` | `x y scale scaleX scaleY rotate opacity blur width height radius` |
 | `html` | `html` (markup), `css` (stylesheet for that markup only) | `x y scale scaleX scaleY rotate opacity blur width height` |
 | `group` | `clip` (true hides what falls outside its box) | `x y scale scaleX scaleY rotate opacity blur width height` |
 | `cursor` | `style`: `arrow`, `pointer` or `dot` | `x y scale rotate opacity press` |
@@ -115,6 +116,7 @@ Notes per type:
 - **text**: without `width` the text is one line as wide as its words. With `width` it wraps, and `align` works inside that width. To center a line on a 1280 frame: `x: 0`, `width: 1280`, `align: "center"`. `chars` is a typewriter: the number of characters shown (`-1` = all); it needs `split` unset. Line breaks: `\n`. Default `fontSize` 48, `color` `#ffffff`. Fonts are the system's: leave `fontFamily` out, or give a plain list like `"Georgia, serif"`.
 - **shape**: `rect` and `ellipse` need `width` and `height`. `path` draws `d` starting at the element's `x`, `y`, with `stroke` and `strokeWidth`; `draw` from 0 to 1 draws the line on.
 - **image**: `width` and `height` 0 or absent mean the image's own pixel size. Keep that for screenshots so they stay sharp.
+- **video**: a clip. It is on screen only from `start` (ms, default 0) for `length` ms, so it needs no opacity track to appear or leave. `trim` is how many ms into the file it begins (default 0). `speed` is 0.25 to 4 (default 1). It uses `length` × `speed` ms of the file; after the file's end the last frame holds. `volume` is the clip's own sound, 0 to 1 (default 0: silent).
 - **html**: `props.width` and `props.height` are required. Mark a node with `data-part="name"` to animate it (see part tracks). Not allowed in `html` or `css`: `<script>`, `<style>`, `<iframe>`, `<link>`, `<form>`, `<audio>`, `<video>`, event attributes (`onclick=`), `javascript:`, web addresses, `@import`, `@font-face`, `@keyframes`, `animation`, `transition`, `url()` other than inline `data:image`. Images inside the markup use `<img src="assets/name.png">`.
 - **group**: children are positioned inside it and move, scale, rotate and fade with it. A group can be a child of another group.
 - **cursor**: `x`, `y` is the tip. Animate `press` 0 → 1 → 0 over about 250 ms for a click (it shows a ring).
@@ -163,15 +165,15 @@ Defaults when a property is not set: `x y rotate blur radius strokeWidth letterS
 10. Use the frame size the user asks for. Default 1280 × 720 at 30 fps. Vertical video: 720 × 1280.
 11. Narration: about 2.5 words per second. Each line must end before the next one starts, and the last before the video ends. Match each line's `t` to what is on screen then.
 12. Ids are short, lowercase words that describe the element (`headline`, `step2-icon`). The artist sees them in the timeline.
-13. Use only image paths that `mograph_list_assets` returned. Never a web address.
+13. Use only image and video paths that `mograph_list_assets` returned. Never a web address.
 
 ## 5. Tools
 
 | Tool | Use |
 |---|---|
 | `mograph_get_spec` | Read the current spec and the asset list. |
-| `mograph_list_assets` | Image paths and pixel sizes. |
-| `mograph_view_asset` | Look at one image asset, to find where things are in it. |
+| `mograph_list_assets` | Image and video paths, pixel sizes, clip lengths. |
+| `mograph_view_asset` | Look at one image asset, or a video asset at `timeMs`, to find where things are in it. |
 | `mograph_set_spec` | Replace the whole spec. First version, or a big change. |
 | `mograph_patch_spec` | Change parts of the spec: `ops: [{ "op": "replace", "path": "/tracks/2/keyframes/1/t", "value": 1400 }]`. `op` is `add`, `replace` or `remove`. `path` counts elements and tracks from 0. `/elements/-` appends. |
 | `mograph_render_check` | Render again and report, without changing anything. |

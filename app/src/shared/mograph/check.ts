@@ -46,6 +46,8 @@ export function sampleTimes(spec: MographSpec): number[] {
   const times = new Set<number>();
   for (let i = 0; i < even; i++) times.add(Math.round((d * i) / (even - 1)));
   for (const track of spec.tracks) for (const k of track.keyframes) times.add(Math.round(Math.max(0, Math.min(d, k.t))));
+  // The middle of every video clip, for the same reason: it is only on screen while it plays.
+  for (const el of spec.elements) if (el.type === "video") times.add(Math.round(((el.start ?? 0) + Math.min(d, (el.start ?? 0) + (el.length ?? 0))) / 2));
   const sorted = [...times].sort((a, b) => a - b);
   if (sorted.length <= MAX_SAMPLES) return sorted;
   // Too many: keep an even spread of them, still with both ends.

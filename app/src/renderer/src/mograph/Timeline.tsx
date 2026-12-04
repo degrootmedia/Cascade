@@ -9,7 +9,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { easeLabel } from "../../../shared/mograph/easing.js";
 import { addTrack, freeProperties, moveKeyframe, removeTrack, snapToFrame, upsertKeyframe } from "../../../shared/mograph/ops.js";
 import { normalizeLoop, type LoopRegion } from "../../../shared/mograph/playback.js";
-import type { MographSpec } from "../../../shared/mograph/spec.js";
+import { clipTiming, moveClip, trimClip } from "../../../shared/mograph/clip.js";
+import type { MographElement, MographSpec } from "../../../shared/mograph/spec.js";
+import type { MographAsset } from "../../../shared/mograph/types.js";
 import type { Clock } from "./clock.js";
 
 export interface KeyframeRef {
@@ -19,6 +21,8 @@ export interface KeyframeRef {
 
 interface Props {
   spec: MographSpec;
+  /** The project's files: a clip cannot be pulled longer than its file. */
+  assets: MographAsset[];
   clock: Clock;
   readOnly: boolean;
   selected: KeyframeRef | null;
@@ -38,7 +42,7 @@ const TICK_STEPS = [100, 250, 500, 1000, 2000, 5000, 10_000, 30_000, 60_000];
 
 const tickLabel = (ms: number): string => (ms % 1000 === 0 ? `${ms / 1000}s` : `${(ms / 1000).toFixed(ms % 100 === 0 ? 1 : 2)}s`);
 
-export function Timeline({ spec, clock, readOnly, selected, onSelect, selectedElement, onSelectElement, loopRegion, onLoopRegion, onScrub, edit, seal, zoom }: Props) {
+export function Timeline({ spec, assets, clock, readOnly, selected, onSelect, selectedElement, onSelectElement, loopRegion, onLoopRegion, onScrub, edit, seal, zoom }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const playheadRef = useRef<HTMLDivElement>(null);
   const [viewW, setViewW] = useState(600);
@@ -110,35 +114,50 @@ export function Timeline({ spec, clock, readOnly, selected, onSelect, selectedEl
     lane.addEventListener("pointercancel", up);
   };
 
-  /** A keyframe marker: click selects, drag retimes (one undo step per drag). */
-  const onMarkerDown = (e: React.PointerEvent<HTMLButtonElement>, track: number, index: number): void => {
-    e.stopPropagation();
-    onSelect({ track, index });
-    onSelectElement(spec.tracks[track].target);
+  /** Drag something along its lane: `change` gets the distance in ms. One undo step per drag. */
+  const dragInLane = (e: React.PointerEvent<HTMLElement>, name: string, change: (s: MographSpec, ms: number) => MographSpec): void => {
     if (readOnly || e.button !== 0) return;
-    const marker = e.currentTarget;
-    const lane = marker.parentElement as HTMLElement;
-    marker.setPointerCapture(e.pointerId);
+    const handle = e.currentTarget;
+    const lane = handle.closest(".mg-tl-lane") as HTMLElement;
+    handle.setPointerCapture(e.pointerId);
     const startX = e.clientX;
-    const startT = spec.tracks[track].keyframes[index].t;
-    const key = `kf:${track}:${index}:${Date.now()}`;
+    const key = `${name}:${Date.now()}`;
     let moved = false;
     const move = (ev: PointerEvent): void => {
       const dx = ev.clientX - startX;
       if (!moved && Math.abs(dx) < 3) return;
       moved = true;
-      const t = startT + (dx / lane.getBoundingClientRect().width) * duration;
-      edit((s) => moveKeyframe(s, track, index, t), key);
+      const ms = (dx / lane.getBoundingClientRect().width) * duration;
+      edit((s) => change(s, ms), key);
     };
     const up = (): void => {
-      marker.removeEventListener("pointermove", move);
-      marker.removeEventListener("pointerup", up);
-      marker.removeEventListener("pointercancel", up);
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
       if (moved) seal();
     };
-    marker.addEventListener("pointermove", move);
-    marker.addEventListener("pointerup", up);
-    marker.addEventListener("pointercancel", up);
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+  };
+
+  /** A keyframe marker: click selects, drag retimes. */
+  const onMarkerDown = (e: React.PointerEvent<HTMLButtonElement>, track: number, index: number): void => {
+    e.stopPropagation();
+    onSelect({ track, index });
+    onSelectElement(spec.tracks[track].target);
+    const startT = spec.tracks[track].keyframes[index].t;
+    dragInLane(e, `kf:${track}:${index}`, (s, ms) => moveKeyframe(s, track, index, startT + ms));
+  };
+
+  /** A video clip's bar: drag it to move the clip, or one of its ends to trim it. */
+  const onClipDown = (e: React.PointerEvent<HTMLElement>, el: MographElement, part: "move" | "start" | "end"): void => {
+    e.stopPropagation();
+    onSelect(null);
+    onSelectElement(el.id);
+    const { start, length } = clipTiming(el);
+    const fileMs = assets.find((a) => a.rel === el.src)?.durationMs;
+    dragInLane(e, `clip:${el.id}`, (s, ms) => (part === "move" ? moveClip(s, el.id, start + ms) : trimClip(s, el.id, part, (part === "start" ? start : start + length) + ms, fileMs)));
   };
 
   return (
@@ -188,6 +207,25 @@ export function Timeline({ spec, clock, readOnly, selected, onSelect, selectedEl
                 )}
               </div>
             </div>
+            {el.type === "video" && (
+              <div className="mg-tl-row">
+                <div className="mg-tl-label mg-tl-prop">
+                  <span>clip</span>
+                </div>
+                <div className="mg-tl-lane" style={{ width: laneW }}>
+                  <div
+                    className={"mg-clip" + (readOnly ? " locked" : "")}
+                    style={{ left: xOf(clipTiming(el).start), width: Math.max(4, xOf(Math.min(clipTiming(el).length, duration - clipTiming(el).start))) }}
+                    data-clip={el.id}
+                    title="Drag to move the clip. Drag an end to trim it."
+                    onPointerDown={(e) => onClipDown(e, el, "move")}
+                  >
+                    <i className="mg-clip-end" style={{ left: 0 }} data-clip-end="start" onPointerDown={(e) => onClipDown(e, el, "start")} />
+                    <i className="mg-clip-end" style={{ right: 0 }} data-clip-end="end" onPointerDown={(e) => onClipDown(e, el, "end")} />
+                  </div>
+                </div>
+              </div>
+            )}
             {tracks.map(({ t, i }) => {
               const first = t.keyframes[0].t;
               const last = t.keyframes[t.keyframes.length - 1].t;

@@ -5,7 +5,7 @@
  * in a hidden window. Both see the same code and the same spec, so they show
  * the same frames.
  */
-import { loadSpec, is3dElement, type MographSpec } from "../../../shared/mograph/spec.js";
+import { loadSpec, is3dElement, type MographElement, type MographSpec } from "../../../shared/mograph/spec.js";
 import { compileTimeline, type CompiledTimeline } from "../../../shared/mograph/timeline.js";
 import type { MeasureSample, MeasuredElement } from "../../../shared/mograph/check.js";
 import { createStage2d, type Stage2d } from "./render2d.js";
@@ -37,6 +37,10 @@ export interface StageApi {
   /** `rebuild` redraws from scratch even when only keyframes changed (an asset file was replaced). */
   load(raw: unknown, assetBase: string, rebuild?: boolean): Promise<StageLoadResult>;
   seek(ms: number): void;
+  /** Resolves when everything on the stage shows the instant last seeked to (video clips take a moment). */
+  settle(): Promise<void>;
+  /** The preview is playing: video clips run by themselves, with their sound. */
+  setPlaying(on: boolean): void;
   measure(times: number[]): MeasureSample[];
   rects(): Record<string, StageRect>;
   /** Topmost element at a stage point, or null. */
@@ -64,15 +68,19 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
   let stage2d: Stage2d | null = null;
   let stage3d: Stage3d | null = null;
   let timeMs = 0;
+  let playing = false;
   let loadSeq = 0;
   /** Recorded pixels per spec pixel (see setZoom). The 3D canvas is drawn at this density. */
   let density = 1;
   /** What the current DOM was built from; a load that only retimes keeps the DOM. */
   let builtFrom = "";
 
+  /** A video clip without its timing: moving or trimming one must not load its file again. */
+  const untimed = (e: MographElement): MographElement => (e.type === "video" ? { ...e, start: 0, length: 0, trim: 0, speed: 1, volume: 0 } : e);
+
   /** Everything that decides which nodes exist and which values tracks own (not keyframe times or values). */
   const structureOf = (s: MographSpec, assetBase: string): string =>
-    JSON.stringify([assetBase, density, s.meta.width, s.meta.height, s.meta.background, s.elements, s.tracks.map((t) => [t.target, t.part ?? "", t.property, t.stagger ?? -1])]);
+    JSON.stringify([assetBase, density, s.meta.width, s.meta.height, s.meta.background, s.elements.map(untimed), s.tracks.map((t) => [t.target, t.part ?? "", t.property, t.stagger ?? -1])]);
 
   const render = () => {
     if (!timeline) return;
@@ -109,8 +117,9 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
   const shownOpacity = (id: string, parentOf: Map<string, string | undefined>): number => {
     let opacity = 1;
     for (let cur: string | undefined = id; cur; cur = parentOf.get(cur)) {
-      const o = timeline?.state[cur]?.opacity;
-      opacity *= typeof o === "number" ? o : 1;
+      const bag = timeline?.state[cur];
+      if (bag?.shown === 0) return 0; // a video clip outside its time
+      opacity *= typeof bag?.opacity === "number" ? bag.opacity : 1;
     }
     return opacity;
   };
@@ -154,6 +163,7 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
       }
       stage2d = createStage2d(doc, host, spec, { assetUrl: (rel) => `${assetBase}${encodeURIComponent(rel)}` });
       timeline.seek(Math.min(timeMs, timeline.durationMs));
+      stage2d.setPlaying(playing);
       render();
       warnings.push(...(await stage2d.ready));
       if (seq !== loadSeq) return { ok: false, errors: ["Superseded by a newer load."], warnings: [] };
@@ -167,6 +177,13 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
       if (!timeline) return;
       timeline.seek(ms);
       render();
+    },
+    async settle() {
+      await stage2d?.settle();
+    },
+    setPlaying(on) {
+      playing = on;
+      stage2d?.setPlaying(on);
     },
     measure(times) {
       if (!timeline || !stage2d || !spec) return [];

@@ -10,14 +10,19 @@ import DOMPurify from "dompurify";
 import { is3dElement, splitUnits, type MographElement, type MographSpec, type PropValue } from "../../../shared/mograph/spec.js";
 import { partKey, unitKey, type TimelineState } from "../../../shared/mograph/timeline.js";
 import { iconSvg } from "../../../shared/mograph/icons.js";
+import { createClipPlayer, type ClipPlayer } from "./clip-player.js";
 
 export interface Stage2d {
   root: HTMLElement;
   /** Element id -> its outer node. */
   nodes: Map<string, HTMLElement>;
   apply(state: TimelineState): void;
-  /** Resolves when every image has decoded (or failed) and fonts are ready. */
+  /** Resolves when every image and video clip has loaded (or failed) and fonts are ready. */
   ready: Promise<string[]>;
+  /** Video clips run by themselves while the preview plays (see clip-player.ts). */
+  setPlaying(on: boolean): void;
+  /** Resolves when every video clip shows the frame of the applied instant. */
+  settle(): Promise<void>;
   dispose(): void;
 }
 
@@ -56,6 +61,7 @@ interface Built {
   units?: HTMLElement[];
   hidden?: HTMLElement;
   parts?: Map<string, HTMLElement>;
+  clip?: ClipPlayer;
   last: Record<string, string>;
 }
 
@@ -144,6 +150,16 @@ function buildElement(doc: Document, el: MographElement, opts: Stage2dOptions, p
       img.src = src.startsWith("data:") ? src : opts.assetUrl(src);
       node.appendChild(img);
       built.inner = img;
+      break;
+    }
+    case "video": {
+      const src = el.src ?? "";
+      const clip = createClipPlayer(doc, opts.assetUrl(src), `Video "${el.id}" could not load ${src}.`);
+      clip.node.style.cssText = "display:block;max-width:none;";
+      pending.push(clip.ready);
+      node.appendChild(clip.node);
+      built.inner = clip.node;
+      built.clip = clip;
       break;
     }
     case "html": {
@@ -257,11 +273,17 @@ function applyElement(b: Built, bag: Record<string, PropValue>, state: TimelineS
       setStyle(b, "radius", node, "border-radius", el.shape === "ellipse" ? "50%" : px(num(bag.radius)));
       break;
     }
-    case "image": {
+    case "image":
+    case "video": {
       const img = b.inner as HTMLElement;
       setStyle(b, "width", img, "width", w > 0 ? px(w) : "auto");
       setStyle(b, "height", img, "height", h > 0 ? px(h) : "auto");
       setStyle(b, "radius", img, "border-radius", px(num(bag.radius)));
+      if (b.clip) {
+        const shown = num(bag.shown) > 0;
+        setStyle(b, "shown", node, "visibility", shown ? "visible" : "hidden");
+        b.clip.show({ shown, timeMs: num(bag.time), speed: num(bag.speed, 1), volume: num(bag.volume) });
+      }
       break;
     }
     case "html": {
@@ -344,10 +366,17 @@ export function createStage2d(doc: Document, host: HTMLElement, spec: MographSpe
   host.appendChild(root);
   const fonts = (doc as Document & { fonts?: { ready: Promise<unknown> } }).fonts;
   const ready = Promise.all([...pending, fonts ? fonts.ready.then(() => null) : Promise.resolve(null)]).then((r) => r.filter((x): x is string => typeof x === "string"));
+  const clips = [...built.values()].flatMap((b) => (b.clip ? [b.clip] : []));
   return {
     root,
     nodes: new Map([...built].map(([id, b]) => [id, b.node])),
     ready,
+    setPlaying(on) {
+      for (const c of clips) c.setPlaying(on);
+    },
+    async settle() {
+      await Promise.all(clips.map((c) => c.settle()));
+    },
     apply(state) {
       for (const [id, b] of built) {
         const bag = state[id];
@@ -355,6 +384,7 @@ export function createStage2d(doc: Document, host: HTMLElement, spec: MographSpe
       }
     },
     dispose() {
+      for (const c of clips) c.dispose();
       root.remove();
     },
   };

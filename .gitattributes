@@ -1,3 +1,6 @@
 # Skill-loader fixtures are byte-exact goldens (CRLF and LF files side by side):
 # never convert their line endings on checkout or commit.
 app/test/fixtures/skills-*/** -text
+
+# Skills the app ships are read (and tested) as they are on disk: LF on every machine.
+app/surface-skills/** text eol=lf

@@ -66,7 +66,7 @@ describe("mograph skill", () => {
   });
 
   it("documents every 2D element type and every one of its properties", () => {
-    for (const type of ["text", "shape", "image", "html", "group", "cursor", "highlight", "icon"] as const) {
+    for (const type of ["text", "shape", "image", "video", "html", "group", "cursor", "highlight", "icon"] as const) {
       const row = skill.split("\n").find((l) => l.startsWith(`| \`${type}\` |`));
       expect(row, `table row for ${type}`).toBeTruthy();
       const listed = new Set((row ?? "").split("|").pop()?.match(/[A-Za-z]+/g) ?? []);

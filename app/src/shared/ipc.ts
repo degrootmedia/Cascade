@@ -1320,10 +1320,12 @@ export interface CascadeApi {
   saveMographVersion(id: string, label: string): Promise<MographVersionMeta[]>;
   getMographVersion(id: string, versionId: string): Promise<MographVersion | null>;
   revertMograph(id: string, versionId: string): Promise<MographProjectView>;
-  /** Pick image files (screenshots, logos) to copy into the project. */
+  /** Pick image and video files to add to the project. */
   addMographAssets(id: string): Promise<MographAsset[]>;
   /** Add a pasted or dropped image (a data URL). */
   addMographAssetData(id: string, name: string, dataUrl: string): Promise<MographAsset[]>;
+  /** Add dropped files that are on disk (videos). The preload turns each File into its path. */
+  addMographAssetFiles(id: string, files: File[]): Promise<MographAsset[]>;
   deleteMographAsset(id: string, rel: string): Promise<MographAsset[]>;
   /** Record the video and write an MP4. Progress arrives as Mograph "export" events. */
   exportMograph(id: string): Promise<MographExport>;

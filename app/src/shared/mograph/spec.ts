@@ -21,7 +21,7 @@ export type MographKind = "2d" | "3d" | "explainer";
 export type ApproachId = "recreate-html" | "screenshots" | "capture" | "three" | "explainer";
 export const APPROACH_IDS: ApproachId[] = ["recreate-html", "screenshots", "capture", "three", "explainer"];
 
-export type ElementType = "text" | "shape" | "image" | "html" | "group" | "cursor" | "highlight" | "icon" | "mesh" | "light" | "camera";
+export type ElementType = "text" | "shape" | "image" | "video" | "html" | "group" | "cursor" | "highlight" | "icon" | "mesh" | "light" | "camera";
 
 export type EaseSpec =
   | string
@@ -74,8 +74,16 @@ export interface MographElement {
   // shape
   shape?: "rect" | "ellipse" | "path";
   d?: string;
-  // image
+  // image, video
   src?: string;
+  // video (all in ms; see clip.ts): shown from `start` for `length`, beginning `trim` into the file
+  start?: number;
+  length?: number;
+  trim?: number;
+  /** How fast the clip runs (1 = as recorded). */
+  speed?: number;
+  /** Loudness of the clip's own sound, 0 to 1. Absent: silent. */
+  volume?: number;
   // html
   html?: string;
   css?: string;
@@ -132,6 +140,7 @@ export const ELEMENT_PROPS: Record<ElementType, Record<string, PropKind>> = {
   text: { ...BOX, width: N, fontSize: N, letterSpacing: N, color: C, chars: N },
   shape: { ...BOX, width: N, height: N, radius: N, fill: C, stroke: C, strokeWidth: N, draw: N },
   image: { ...BOX, width: N, height: N, radius: N },
+  video: { ...BOX, width: N, height: N, radius: N },
   html: { ...BOX, width: N, height: N },
   group: { ...BOX, width: N, height: N },
   cursor: { x: N, y: N, scale: N, rotate: N, opacity: N, press: N },
@@ -172,6 +181,7 @@ export const ORIGINS = ["center", "top left", "top", "top right", "left", "right
 export const LIMITS = {
   minSize: MIN_SIDE, maxSize: MAX_SIDE, minFps: 1, maxFps: 60, minDurationMs: 100, maxDurationMs: 600_000,
   maxElements: 300, maxTracks: 1200, maxKeyframes: 240, maxText: 4000, maxHtml: 60_000, maxCss: 40_000, maxPath: 8000, maxErrors: 25,
+  minSpeed: 0.25, maxSpeed: 4, maxTrimMs: 3_600_000,
 };
 
 // ---- validation ------------------------------------------------------------
@@ -181,6 +191,7 @@ const COLOR_RE = /^(#[0-9a-fA-F]{3,8}|rgba?\([\d\s.,%/]+\)|hsla?\([\d\s.,%/deg]+
 const FONT_RE = /^[A-Za-z0-9 ,'"_-]{1,200}$/;
 const PATH_RE = /^[MmLlHhVvCcSsQqTtAaZz0-9\s,.eE+-]+$/;
 const ASSET_RE = /^assets\/[A-Za-z0-9 _.()-]+\.(png|jpe?g|webp|gif|svg)$/i;
+const VIDEO_RE = /^assets\/[A-Za-z0-9 _.()-]+\.mp4$/i;
 const DATA_IMAGE_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -332,6 +343,19 @@ export function validateSpec(raw: unknown): ValidationResult {
         case "image":
           if (typeof el.src !== "string" || !(ASSET_RE.test(el.src) || DATA_IMAGE_RE.test(el.src))) err(`${at}.src must be a project asset path like "assets/screenshot.png" (see the asset list); web URLs are not allowed.`);
           break;
+        case "video": {
+          if (typeof el.src !== "string" || !VIDEO_RE.test(el.src)) err(`${at}.src must be a video in this project, like "assets/recording.mp4" (see the asset list).`);
+          const range = (key: string, min: number, max: number, what: string, need = false): void => {
+            const v = el[key];
+            if (v === undefined ? need : !isNum(v) || v < min || v > max) err(`${at}.${key} ${what}.`);
+          };
+          range("start", 0, Math.max(0, durationMs - 1), "must be when the clip begins, in ms, inside the video");
+          range("length", 1, LIMITS.maxDurationMs, "must be how long the clip is shown, in ms", true);
+          range("trim", 0, LIMITS.maxTrimMs, "must be how far into the file the clip begins, in ms");
+          range("speed", LIMITS.minSpeed, LIMITS.maxSpeed, `must be from ${LIMITS.minSpeed} to ${LIMITS.maxSpeed}`);
+          range("volume", 0, 1, "must be from 0 (silent) to 1");
+          break;
+        }
         case "html": {
           if (typeof el.html !== "string" || !el.html.trim() || el.html.length > LIMITS.maxHtml) err(`${at}.html must be markup of 1 to ${LIMITS.maxHtml} characters.`);
           else if (unsafeMarkupReason(el.html)) err(`${at}.html ${unsafeMarkupReason(el.html)}.`);

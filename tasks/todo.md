@@ -1,5 +1,20 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Mograph: video clips in the assets tab and on the timeline (2026-12-03)
+
+A `video` element: a project clip shown from `start` for `length` ms, from `trim`
+ms into the file, at `speed`, with its sound at `volume`. Timing is plain data, so
+the preview, the recorder, the review check and the sound mix all read the same
+numbers. Frames are drawn to a canvas after an exact seek (measured first: 0 wrong
+of 258, random jumps included).
+
+- [ ] Import (button and drop): any common format, converted to H.264 MP4 with close keyframes.
+- [ ] `video` element in the spec, timeline, 2D renderer, recorder and review check.
+- [ ] Sound: in the preview, and mixed into the export with the voiceover.
+- [ ] Editor: Add to video, a bar to move and trim, speed, sound, remove.
+- [ ] Assistant: clips listed, frames it can look at, skill text.
+- [ ] End-to-end check: the exported video shows the right clip frame at the right time.
+
 # Mograph: cropped review frames, resolution and frame rate (2026-12-03)
 
 Cause of the "renderer errors": the recorder's hidden window shared Cascade's

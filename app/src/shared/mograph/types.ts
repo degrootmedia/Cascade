@@ -50,9 +50,12 @@ export interface MographAsset {
   bytes: number;
   /** When the file was last written. A file replaced under the same name (a new voiceover take) has a new one. */
   mtimeMs?: number;
-  kind: "image" | "audio";
+  kind: "image" | "video" | "audio";
   width?: number;
   height?: number;
+  /** Videos only. */
+  durationMs?: number;
+  hasAudio?: boolean;
 }
 
 export interface MographExport {
@@ -89,6 +92,8 @@ export type MographEvent =
   | { type: "check"; pass: number; maxFixPasses: number; issues: string[] }
   | { type: "cost"; cost: GenerationCost }
   | { type: "assets"; assets: MographAsset[] }
+  /** A video being converted for this project, by file name; null when there is none left. */
+  | { type: "importing"; name: string | null }
   | { type: "export"; phase: "frames" | "encode" | "done" | "error" | "cancelled"; done?: number; total?: number; export?: MographExport; message?: string };
 
 export interface MographEventIpc {

@@ -13,6 +13,7 @@ export interface StageClient {
   load(spec: MographSpec, assetBase: string, rebuild?: boolean): Promise<StageLoadResult>;
   /** Fire-and-forget: used on every animation frame. */
   seek(ms: number): void;
+  setPlaying(on: boolean): Promise<void>;
   rects(): Promise<Record<string, StageRect>>;
   hit(x: number, y: number): Promise<string | null>;
   localDelta(id: string, dx: number, dy: number): Promise<{ dx: number; dy: number }>;
@@ -61,6 +62,7 @@ export function createStageClient(iframe: HTMLIFrameElement): StageClient {
     ready,
     load: (spec, assetBase, rebuild = false) => call<StageLoadResult>("load", spec, assetBase, rebuild),
     seek: (ms) => post("seek", [ms], 0),
+    setPlaying: (on) => call("setPlaying", on),
     rects: () => call("rects"),
     hit: (x, y) => call("hit", x, y),
     localDelta: (id, dx, dy) => call("localDelta", id, dx, dy),

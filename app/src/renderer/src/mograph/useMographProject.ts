@@ -38,6 +38,8 @@ export function useMographProject() {
   const [costs, setCosts] = useState<GenerationCost[]>([]);
   const [versions, setVersions] = useState<MographVersionMeta[]>([]);
   const [assets, setAssets] = useState<MographAsset[]>([]);
+  /** The video file being converted for this project right now. */
+  const [importing, setImporting] = useState<string | null>(null);
   const [exports, setExports] = useState<MographExport[]>([]);
   const [exportState, setExportState] = useState<ExportState | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -106,6 +108,7 @@ export function useMographProject() {
       setCosts(p.costs);
       setVersions(p.versions);
       setAssets(p.assets);
+      setImporting(null);
       setExports(p.exports);
       setCheck(null);
       setExportState(null);
@@ -192,6 +195,9 @@ export function useMographProject() {
           break;
         case "assets":
           setAssets(event.assets);
+          break;
+        case "importing":
+          setImporting(event.name);
           break;
         case "export":
           setExportState({ phase: event.phase, done: event.done, total: event.total, message: event.message });
@@ -282,6 +288,7 @@ export function useMographProject() {
     setVersions,
     assets,
     setAssets,
+    importing,
     exports,
     exportState,
     setExportState,

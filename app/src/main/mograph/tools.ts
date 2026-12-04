@@ -42,8 +42,8 @@ export interface MographToolHost {
   renderCheck(spec: MographSpec, wantImages: boolean): Promise<{ report: RenderReport; images: string[] }>;
   /** Tell the UI how a check went. */
   onCheck(pass: number, issues: string[]): void;
-  /** An asset image as a data URL for a vision model, with the factor it was shrunk by (1 = full size). */
-  viewAsset?(rel: string): Promise<{ dataUrl: string; scale: number } | null>;
+  /** An asset image, or a video asset at `atMs`, as a data URL for a vision model, with the factor it was shrunk by (1 = full size). */
+  viewAsset?(rel: string, atMs: number): Promise<{ dataUrl: string; scale: number } | null>;
   /** Screenshot a web page into the assets. Returns the asset. */
   captureUrl?(args: { url: string; width: number; height: number; name: string; waitMs: number; fullPage: boolean }): Promise<MographAsset>;
   /** Screenshot the primary display into the assets. */
@@ -55,7 +55,7 @@ const def = (name: string, description: string, properties: Record<string, unkno
   function: { name, description, parameters: { type: "object", properties, required, additionalProperties: false } },
 });
 
-const assetLine = (a: MographAsset): string => `${a.rel}${a.width && a.height ? `  ${a.width}x${a.height}` : ""}  (${a.kind})`;
+const assetLine = (a: MographAsset): string => `${a.rel}${a.width && a.height ? `  ${a.width}x${a.height}` : ""}${a.kind === "video" && a.durationMs ? `  ${a.durationMs} ms, ${a.hasAudio ? "with sound" : "no sound"}` : ""}  (${a.kind})`;
 const assetList = (assets: MographAsset[]): string => (assets.length ? assets.map(assetLine).join("\n") : "(no assets yet)");
 
 /** Some models send a JSON document as a string; accept that. */
@@ -97,7 +97,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
     if (checked.ok) {
       const have = new Set(host.listAssets().map((a) => a.rel));
       for (const el of checked.spec.elements) {
-        if (el.type === "image" && el.src && !el.src.startsWith("data:") && !have.has(el.src)) errors.push(`Element "${el.id}" uses ${el.src}, which is not in this project. Assets:\n${assetList(host.listAssets())}`);
+        if ((el.type === "image" || el.type === "video") && el.src && !el.src.startsWith("data:") && !have.has(el.src)) errors.push(`Element "${el.id}" uses ${el.src}, which is not in this project. Assets:\n${assetList(host.listAssets())}`);
       }
     }
     if (!checked.ok || errors.length) {
@@ -226,20 +226,25 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
     tools.mograph_view_asset = {
       definition: def(
         "mograph_view_asset",
-        "Look at one image asset (a screenshot) so you can find where things are in it before placing highlights, cursor moves and zooms. Only useful if you can see images.",
-        { path: { type: "string", description: 'The asset path from mograph_list_assets, e.g. "assets/dashboard.png".' } },
+        "Look at one image asset (a screenshot), or at one moment of a video asset, so you can find where things are in it before placing highlights, cursor moves and zooms. Only useful if you can see images.",
+        {
+          path: { type: "string", description: 'The asset path from mograph_list_assets, e.g. "assets/dashboard.png".' },
+          timeMs: { type: "number", description: "Video assets only: which moment of the file to look at, in ms (default 0)." },
+        },
         ["path"]
       ),
       requiresApproval: false,
       run: async (args) => {
         const rel = String(args.path ?? "");
-        const asset = host.listAssets().find((a) => a.rel === rel && a.kind === "image");
-        if (!asset) return `There is no image asset "${rel}". Assets:\n${assetList(host.listAssets())}`;
+        const asset = host.listAssets().find((a) => a.rel === rel && a.kind !== "audio");
+        if (!asset) return `There is no image or video asset "${rel}". Assets:\n${assetList(host.listAssets())}`;
+        // The last moment of a file has no frame after it: stop just short.
+        const atMs = asset.kind === "video" ? Math.max(0, Math.min(Number(args.timeMs) || 0, (asset.durationMs ?? 0) - 50)) : 0;
         if (!opts.vision) return `This model cannot see images. ${assetLine(asset)}. Ask the user where the controls are (in pixels from the top-left of the image), or keep the camera on the whole screenshot.`;
-        const seen = await viewAsset(rel);
-        if (!seen) return `The image "${rel}" could not be read.`;
+        const seen = await viewAsset(rel, atMs);
+        if (!seen) return `"${rel}" could not be read.`;
         const note = seen.scale === 1 ? "It is shown at full size: positions you read from it are the pixel positions to use." : `It is shown at ${(seen.scale * 100).toFixed(0)}% of its size: multiply positions you read from it by ${(1 / seen.scale).toFixed(3)} to get pixel positions in the asset.`;
-        return { text: `${assetLine(asset)} is attached. ${note}`, modelImages: [seen.dataUrl] };
+        return { text: `${assetLine(asset)}${asset.kind === "video" ? ` at ${atMs} ms` : ""} is attached. ${note}`, modelImages: [seen.dataUrl] };
       },
     };
   }

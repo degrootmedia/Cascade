@@ -8,6 +8,7 @@
  */
 import { BrowserWindow, dialog, nativeImage, session as electronSession, shell } from "electron";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentTool, ApprovalDecision, ApprovalRequest } from "@core";
 import { staysOnApprovedSite } from "../../shared/mograph/capture-rules.js";
@@ -15,7 +16,8 @@ import { usesAsset } from "../../shared/mograph/ops.js";
 import { validateSpec, type MographSpec } from "../../shared/mograph/spec.js";
 import type { MographAsset, MographEvent, MographExport, MographMeta, MographProjectView, MographSaveResult, TtsStatus, VoiceoverOutcome } from "../../shared/mograph/types.js";
 import { imagePixelSize } from "../providers/image-size.js";
-import { captureFrame, exportVideo, renderCheck, sweepStaleExportDirs } from "./render.js";
+import { buildStillArgs, convertClip, isVideoFile, VIDEO_EXTENSIONS } from "./clip-import.js";
+import { captureFrame, clipSound, EXPORT_DIR_PREFIX, exportVideo, renderCheck, sweepStaleExportDirs } from "./render.js";
 import { createMographSessions } from "./session.js";
 import { createStageWindow } from "./stage-window.js";
 import * as store from "./store.js";
@@ -77,6 +79,55 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
   const emit = (projectId: string, event: MographEvent): void => deps.send("mograph:event", { projectId, event });
   const assetsOf = (id: string): MographAsset[] => store.listAssets(id, sizeOfFile);
   const exporting = new Map<string, { cancelled: boolean }>();
+  /** Projects that files are being added to (converting a video takes a while). */
+  const importing = new Set<string>();
+  let closing = false;
+
+  /** Run `fn` with a temporary folder that is gone afterwards. */
+  async function inTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), EXPORT_DIR_PREFIX));
+    try {
+      return await fn(dir);
+    } finally {
+      await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  async function ffmpegOr(what: string): Promise<string> {
+    const bin = await deps.resolveFfmpeg();
+    if (!bin) throw new Error(`ffmpeg was not found, so ${what}.`);
+    return bin;
+  }
+
+  /** Copy images into the project and convert videos for it, one after the other. */
+  async function addFiles(id: string, files: string[]): Promise<MographAsset[]> {
+    store.loadProject(id); // a missing project fails here, before anything starts
+    if (importing.has(id)) throw new Error("A video is still being added to this project. Try again when it is done.");
+    // Dragged out of a web page, a file exists only in the page.
+    if (files.some((f) => !path.isAbsolute(f))) throw new Error("This file is not on your disk yet. Save it first, then add it.");
+    importing.add(id);
+    try {
+      for (const file of files) {
+        if (!isVideoFile(file)) {
+          if (fs.statSync(file).size > MAX_ASSET_BYTES) throw new Error(`${path.basename(file)} is larger than 30 MB.`);
+          store.importAssetFile(id, file);
+          continue;
+        }
+        emit(id, { type: "importing", name: path.basename(file) });
+        const bin = await ffmpegOr("the video cannot be added");
+        await inTempDir(async (dir) => {
+          const out = path.join(dir, "clip.mp4");
+          await store.addClipFile(id, path.basename(file), out, await convertClip(bin, file, out, () => closing));
+        });
+      }
+    } finally {
+      importing.delete(id);
+      emit(id, { type: "importing", name: null });
+      emit(id, { type: "assets", assets: assetsOf(id) });
+    }
+    return assetsOf(id);
+  }
+
   // Frame folders from an export that was cut short by a quit or a crash.
   void sweepStaleExportDirs().catch(() => undefined);
 
@@ -203,10 +254,16 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
       }),
     captureUrl,
     captureScreen,
-    viewAsset: async (projectId, rel) => {
+    viewAsset: async (projectId, rel, atMs) => {
       const abs = store.assetAbs(projectId, rel);
       if (!abs) return null;
-      const img = nativeImage.createFromPath(abs);
+      const img = !isVideoFile(abs)
+        ? nativeImage.createFromPath(abs)
+        : await inTempDir(async (dir) => {
+            const still = path.join(dir, "still.png");
+            await deps.runFfmpeg(await ffmpegOr("the video cannot be looked at"), buildStillArgs(abs, atMs, still));
+            return nativeImage.createFromBuffer(await fs.promises.readFile(still));
+          });
       const { width, height } = img.getSize();
       if (!width || !height) return null;
       // Long edge 1568 px: enough to read an interface, small enough to send.
@@ -237,6 +294,7 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
   });
   handle("mograph:delete", (_e, id: string) => {
     if (sessions.isBusy(id) || exporting.has(id)) throw new Error("This project is busy. Stop the assistant or the export first.");
+    if (importing.has(id)) throw new Error("A video is still being added to this project. Delete it when that is done.");
     sessions.forget(id);
     store.removeProject(id);
     return metas();
@@ -288,18 +346,17 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
   handle("mograph:addAssets", async (_e, id: string) => {
     store.loadProject(id);
     const win = deps.mainWindow();
-    const opts: Electron.OpenDialogOptions = { title: "Add screenshots or images", properties: ["openFile", "multiSelections"], filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "gif", "svg"] }] };
+    const images = ["png", "jpg", "jpeg", "webp", "gif", "svg"];
+    const opts: Electron.OpenDialogOptions = {
+      title: "Add images or videos",
+      properties: ["openFile", "multiSelections"],
+      filters: [{ name: "Images and videos", extensions: [...images, ...VIDEO_EXTENSIONS] }, { name: "Images", extensions: images }, { name: "Videos", extensions: VIDEO_EXTENSIONS }],
+    };
     const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
-    if (!res.canceled) {
-      for (const file of res.filePaths) {
-        if (fs.statSync(file).size > MAX_ASSET_BYTES) throw new Error(`${path.basename(file)} is larger than 30 MB.`);
-        store.importAssetFile(id, file);
-      }
-    }
-    const assets = assetsOf(id);
-    emit(id, { type: "assets", assets });
-    return assets;
+    return res.canceled ? assetsOf(id) : addFiles(id, res.filePaths);
   });
+  // Dropped files arrive by path: a video is too big to send through the page.
+  handle("mograph:addAssetFiles", (_e, id: string, files: string[]) => addFiles(id, files));
   handle("mograph:addAssetData", (_e, id: string, name: string, dataUrl: string) => {
     store.loadProject(id);
     const m = /^data:image\/(png|jpeg|webp|gif);base64,(.+)$/.exec(dataUrl);
@@ -316,7 +373,7 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
   });
   handle("mograph:deleteAsset", (_e, id: string, rel: string) => {
     const p = store.loadProject(id);
-    if (usesAsset(p.spec, rel)) throw new Error("This image is used in the video. Remove it from the video first.");
+    if (usesAsset(p.spec, rel)) throw new Error("This file is used in the video. Remove it from the video first.");
     if (p.spec.voiceover?.file === rel) throw new Error("This is the video's voiceover. Remove the voiceover instead.");
     store.deleteAsset(id, rel);
     const assets = assetsOf(id);
@@ -336,11 +393,12 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
       if (!bin) throw new Error("ffmpeg was not found, so the video cannot be assembled.");
       const spec = structuredClone(p.spec);
       const voiceAbs = spec.voiceover ? store.assetAbs(id, spec.voiceover.file) : null;
+      const sound = [...(voiceAbs ? [{ abs: voiceAbs }] : []), ...clipSound(spec, assetsOf(id), (rel) => store.assetAbs(id, rel))];
       const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+$/, "").replace("T", "-");
       const file = `${store.safeAssetName(p.title).replace(/\.+$/, "") || "video"} ${stamp}.mp4`;
       const outAbs = path.join(store.outDir(id), file);
       const result = await stage.withStage((s) =>
-        exportVideo(s, spec, store.assetBaseFor(id), outAbs, voiceAbs, {
+        exportVideo(s, spec, store.assetBaseFor(id), outAbs, sound, {
           ffmpegBin: bin,
           runFfmpeg: deps.runFfmpeg,
           isCancelled: () => job.cancelled,
@@ -424,6 +482,7 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
     mediaFolderForHost: store.mediaFolderForHost,
     dispose: () => {
       // The app is closing: an export in progress stops instead of running on without a window.
+      closing = true;
       for (const job of exporting.values()) job.cancelled = true;
       stage.dispose();
     },

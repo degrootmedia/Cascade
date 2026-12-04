@@ -1,5 +1,36 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Mograph: a tidier timeline, SVG and 3D models (2026-12-03)
+
+Asked for while the clips below were being built. `hidden` and `folder` are plain
+fields on an element; which rows are open is the editor's own state, so tidying up
+is never an undo step or a difference between versions.
+
+- [x] Objects collapse to one row with their keyframes combined; collapse all.
+- [x] Objects turn off: not drawn, not heard, not exported, not judged by the check.
+- [x] Folders of objects, made by hand or by the assistant; collapse, turn off, rename, take apart.
+- [x] Keyframes: box select, Shift/Ctrl select; drag, ease, value and delete for all of them.
+- [x] SVG files by dialog and drop, with their size; the assistant can look at them.
+- [x] GLB and GLTF files: imported, `model` element in 3D scenes, their own animation on the timeline.
+- [x] "Add to video" for images and models too; take any object out of the video.
+- [x] Skill text, tests, end-to-end checks, screenshots.
+
+## Review (2026-12-03)
+
+- `mograph-verify.mjs` 82/82 at `--scale 1` and `--scale 1.5`
+  (`tasks/screenshots/2026-12-04T03-25-46-707Z-mograph/`, `...03-28-14-024Z-mograph/`);
+  `ui-verify` on all three tabs, no errors (`...03-30-53-794Z/`).
+- App: 2,971 tests passed, 15 skipped; core 264 passed; typecheck clean; `check:fast`
+  0 errors. Run in a separate worktree, where `test/skills.test.ts` cannot load: its
+  fixture `_README.md` is git-ignored, so any fresh clone has the same failure. It
+  passes in the main checkout (30/30).
+- Two Khronos sample models (a rigged fox, a metal helmet) render, move on the
+  video's clock and repeat pixel for pixel.
+- Found and fixed on the way: "-" could not be typed in an inspector number field;
+  dragging an unselected clip opened its settings and resized the preview mid-drag.
+- Limits: models compressed with Draco, Meshopt or KTX2 are refused with a message;
+  3D is drawn behind all 2D objects; 3D objects are placed with numbers, not handles.
+
 # Mograph: video clips in the assets tab and on the timeline (2026-12-03)
 
 A `video` element: a project clip shown from `start` for `length` ms, from `trim`
@@ -8,12 +39,18 @@ the preview, the recorder, the review check and the sound mix all read the same
 numbers. Frames are drawn to a canvas after an exact seek (measured first: 0 wrong
 of 258, random jumps included).
 
-- [ ] Import (button and drop): any common format, converted to H.264 MP4 with close keyframes.
-- [ ] `video` element in the spec, timeline, 2D renderer, recorder and review check.
-- [ ] Sound: in the preview, and mixed into the export with the voiceover.
-- [ ] Editor: Add to video, a bar to move and trim, speed, sound, remove.
-- [ ] Assistant: clips listed, frames it can look at, skill text.
-- [ ] End-to-end check: the exported video shows the right clip frame at the right time.
+- [x] Import (button and drop): any common format, converted to H.264 MP4 with close keyframes.
+- [x] `video` element in the spec, timeline, 2D renderer, recorder and review check.
+- [x] Sound: in the preview, and mixed into the export with the voiceover.
+- [x] Editor: Add to video, a bar to move and trim, speed, sound, remove.
+- [x] Assistant: clips listed, frames it can look at, skill text.
+- [x] End-to-end check: the exported video shows the right clip frame at the right time.
+
+## Review (2026-12-03)
+
+- 90 of 90 exported frames show exactly their own frame of the clip, and its sound
+  starts where it belongs (same runs as above, checks marked 11).
+- Limits: source videos up to 30 minutes; transparency in a source video is not kept.
 
 # Mograph: cropped review frames, resolution and frame rate (2026-12-03)
 

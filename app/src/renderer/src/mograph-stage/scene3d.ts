@@ -1,6 +1,6 @@
 /**
  * The 3D half of the stage, without the pixels: a three.js scene built from a
- * spec's mesh, light and camera elements, and `apply`, which copies one instant
+ * spec's mesh, model, light and camera elements, and `apply`, which copies one instant
  * of the shared timeline onto it. No WebGL here, so it runs (and is tested) in
  * plain Node; render3d.ts puts a WebGL renderer on top.
  *
@@ -75,9 +75,31 @@ export interface Scene3d {
   /** True when the spec had no light of its own and the default pair was added. */
   defaultLights: boolean;
   apply(state: TimelineState): void;
-  /** Where each mesh lands on screen, in stage pixels (zero size when it is behind the camera). */
+  /** Put a loaded file into its `model` element. Returns what is wrong with it in plain words, or null. */
+  setModel(id: string, file: { scene: THREE.Object3D; animations: THREE.AnimationClip[] }): string | null;
+  /** Where each mesh and model lands on screen, in stage pixels (zero size when it is behind the camera). */
   measure(state: TimelineState): Array<{ id: string; x: number; y: number; w: number; h: number; opacity: number }>;
   dispose(): void;
+}
+
+/** Longest side of a model at scale 1, in scene units: files come in every size there is. */
+export const MODEL_SIZE = 2;
+
+interface Model {
+  box: THREE.Box3;
+  materials: Array<{ material: THREE.Material; opacity: number; transparent: boolean; depthWrite: boolean }>;
+  mixer: THREE.AnimationMixer | null;
+}
+
+/** See-through or solid. The shader is built for one of the two, so it is rebuilt when that changes. */
+function setOpacity(material: THREE.Material, opacity: number, transparent = false, depthWrite = true): void {
+  material.opacity = opacity;
+  material.depthWrite = depthWrite && opacity >= 1;
+  const now = transparent || opacity < 1;
+  if (material.transparent !== now) {
+    material.transparent = now;
+    material.needsUpdate = true;
+  }
 }
 
 export function buildScene3d(spec: MographSpec): Scene3d {
@@ -87,10 +109,13 @@ export function buildScene3d(spec: MographSpec): Scene3d {
   const objects = new Map<string, THREE.Object3D>();
   const elements = spec.elements.filter(is3dElement);
   const target = new THREE.Vector3();
+  const models = new Map<string, Model>();
 
   for (const el of elements) {
     let obj: THREE.Object3D;
-    if (el.type === "mesh") {
+    if (el.type === "model") {
+      obj = new THREE.Group(); // filled by setModel
+    } else if (el.type === "mesh") {
       obj = new THREE.Mesh(geometryFor(el), new THREE.MeshStandardMaterial({ side: el.geometry === "plane" ? THREE.DoubleSide : THREE.FrontSide }));
     } else if (el.type === "light") {
       if (el.light === "ambient") obj = new THREE.AmbientLight();
@@ -126,18 +151,25 @@ export function buildScene3d(spec: MographSpec): Scene3d {
       const obj = objects.get(el.id);
       if (!bag || !obj) continue;
       obj.position.set(num(bag.x), num(bag.y), num(bag.z));
-      if (el.type === "mesh") {
-        const mesh = obj as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
-        mesh.rotation.set(num(bag.rotX) * DEG, num(bag.rotY) * DEG, num(bag.rotZ) * DEG);
+      obj.visible = !bag.off;
+      if (el.type === "mesh" || el.type === "model") {
+        obj.rotation.set(num(bag.rotX) * DEG, num(bag.rotY) * DEG, num(bag.rotZ) * DEG);
         const s = num(bag.scale, 1);
-        mesh.scale.set(s * num(bag.scaleX, 1), s * num(bag.scaleY, 1), s * num(bag.scaleZ, 1));
+        obj.scale.set(s * num(bag.scaleX, 1), s * num(bag.scaleY, 1), s * num(bag.scaleZ, 1));
+      }
+      if (el.type === "model") {
+        const model = models.get(el.id);
+        const opacity = clamp01(num(bag.opacity, 1));
+        obj.visible = opacity > 0 && !bag.off;
+        for (const m of model?.materials ?? []) setOpacity(m.material, m.opacity * opacity, m.transparent, m.depthWrite);
+        model?.mixer?.setTime((num(bag.time) / 1000) * num(bag.speed, 1));
+      } else if (el.type === "mesh") {
+        const mesh = obj as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
         const c = parseColor(bag.color);
         mesh.material.color.setRGB(c.r, c.g, c.b, THREE.SRGBColorSpace);
         const opacity = clamp01(num(bag.opacity, 1) * c.a);
-        mesh.material.opacity = opacity;
-        mesh.material.transparent = opacity < 1;
-        mesh.material.depthWrite = opacity >= 1;
-        mesh.visible = opacity > 0;
+        setOpacity(mesh.material, opacity);
+        mesh.visible = opacity > 0 && !bag.off;
         mesh.material.metalness = clamp01(num(bag.metalness));
         mesh.material.roughness = clamp01(num(bag.roughness, 0.6));
       } else if (el.type === "light") {
@@ -158,21 +190,53 @@ export function buildScene3d(spec: MographSpec): Scene3d {
     camera.updateMatrixWorld(true);
   }
 
+  function setModel(id: string, file: { scene: THREE.Object3D; animations: THREE.AnimationClip[] }): string | null {
+    const el = elements.find((e) => e.id === id);
+    const holder = objects.get(id);
+    if (!el || !holder) return null;
+    const bounds = new THREE.Box3().setFromObject(file.scene);
+    const size = bounds.getSize(new THREE.Vector3());
+    const longest = Math.max(size.x, size.y, size.z);
+    if (!(longest > 0)) return `The 3D model "${id}" has nothing in it to show.`;
+    // Centred on the element's position, whatever the file's own origin and units are.
+    const scale = MODEL_SIZE / longest;
+    const inner = new THREE.Group();
+    inner.scale.setScalar(scale);
+    inner.position.copy(bounds.getCenter(new THREE.Vector3())).multiplyScalar(-scale);
+    inner.add(file.scene);
+    holder.add(inner);
+    const materials = new Set<THREE.Material>();
+    file.scene.traverse((o) => {
+      const used = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      for (const m of Array.isArray(used) ? used : used ? [used] : []) materials.add(m);
+      // An animated figure moves out of the box its bones started in.
+      if (file.animations.length) o.frustumCulled = false;
+    });
+    const half = size.multiplyScalar(scale / 2);
+    const still = el.animation === "none" || file.animations.length === 0;
+    const clip = still ? undefined : el.animation === undefined ? file.animations[0] : file.animations.find((a) => a.name === el.animation);
+    const mixer = clip ? new THREE.AnimationMixer(file.scene) : null;
+    if (clip) mixer!.clipAction(clip).play();
+    models.set(id, { box: new THREE.Box3(half.clone().negate(), half), materials: [...materials].map((m) => ({ material: m, opacity: m.opacity, transparent: m.transparent, depthWrite: m.depthWrite })), mixer });
+    return still || clip ? null : `The 3D model "${id}" has no animation "${el.animation}". It has: ${file.animations.map((a) => a.name).join(", ")}.`;
+  }
+
   const corner = new THREE.Vector3();
   function measure(state: TimelineState): ReturnType<Scene3d["measure"]> {
     const out: ReturnType<Scene3d["measure"]> = [];
     for (const el of elements) {
-      if (el.type !== "mesh") continue;
-      const mesh = objects.get(el.id) as THREE.Mesh;
-      mesh.geometry.computeBoundingBox();
-      const box = mesh.geometry.boundingBox!;
+      if (el.type !== "mesh" && el.type !== "model") continue;
+      const obj = objects.get(el.id)!;
+      if (obj instanceof THREE.Mesh) obj.geometry.computeBoundingBox();
+      const box = obj instanceof THREE.Mesh ? (obj.geometry.boundingBox as THREE.Box3) : models.get(el.id)?.box;
+      if (!box) continue; // a model that did not load is reported as that
       let l = Infinity;
       let t = Infinity;
       let r = -Infinity;
       let b = -Infinity;
       let inFront = 0;
       for (let i = 0; i < 8; i++) {
-        corner.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).applyMatrix4(mesh.matrixWorld).project(camera);
+        corner.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).applyMatrix4(obj.matrixWorld).project(camera);
         if (corner.z < -1 || corner.z > 1) continue;
         inFront++;
         const px = ((corner.x + 1) / 2) * width;
@@ -182,7 +246,7 @@ export function buildScene3d(spec: MographSpec): Scene3d {
         t = Math.min(t, py);
         b = Math.max(b, py);
       }
-      const opacity = clamp01(num(state[el.id]?.opacity, 1) * parseColor(state[el.id]?.color).a);
+      const opacity = clamp01(num(state[el.id]?.opacity, 1) * (el.type === "mesh" ? parseColor(state[el.id]?.color).a : 1));
       out.push(inFront ? { id: el.id, x: l, y: t, w: r - l, h: b - t, opacity } : { id: el.id, x: 0, y: 0, w: 0, h: 0, opacity });
     }
     return out;
@@ -194,14 +258,17 @@ export function buildScene3d(spec: MographSpec): Scene3d {
     objects,
     defaultLights,
     apply,
+    setModel,
     measure,
     dispose() {
-      for (const obj of objects.values()) {
-        if (obj instanceof THREE.Mesh) {
-          obj.geometry.dispose();
-          (obj.material as THREE.Material).dispose();
+      scene.traverse((o) => {
+        const { geometry, material } = o as THREE.Mesh;
+        geometry?.dispose();
+        for (const m of Array.isArray(material) ? material : material ? [material] : []) {
+          for (const v of Object.values(m)) if (v instanceof THREE.Texture) v.dispose();
+          m.dispose();
         }
-      }
+      });
     },
   };
 }

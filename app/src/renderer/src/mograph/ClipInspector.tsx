@@ -1,5 +1,5 @@
-/** The selected video clip's settings: speed, sound, and taking it out of the video. Its time is set on the timeline bar. */
-import { CLIP_SPEEDS, clipTiming, removeClip, setClipSpeed, setClipVolume } from "../../../shared/mograph/clip.js";
+/** The selected video clip's settings: speed and sound. Its time is set on the timeline bar. */
+import { CLIP_SPEEDS, clipTiming, setClipSpeed, setClipVolume } from "../../../shared/mograph/clip.js";
 import type { MographElement, MographSpec } from "../../../shared/mograph/spec.js";
 
 interface Props {
@@ -69,17 +69,6 @@ export function ClipInspector({ clip, hasAudio, readOnly, edit, seal }: Props) {
         ) : (
           <span className="mg-dim">No sound in this file</span>
         )}
-        <button
-          className="mg-btn"
-          disabled={readOnly}
-          data-testid="mograph-clip-remove"
-          onClick={() => {
-            edit((s) => removeClip(s, id));
-            seal();
-          }}
-        >
-          Remove from video
-        </button>
       </div>
     </div>
   );

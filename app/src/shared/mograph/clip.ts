@@ -38,6 +38,17 @@ export function clipAt(el: MographElement, ms: number, durationMs: number): { sh
   return { shown, time: round(trim + clamp(ms - start, 0, length) * speed) };
 }
 
+/** The place and size of a picture shown whole in the middle of the frame, enlarged at most `grow` times. */
+export function fitted(spec: MographSpec, asset: MographAsset, grow: number): { x: number; y: number; width: number; height: number } {
+  const { width: W, height: H } = spec.meta;
+  const w = asset.width || W;
+  const h = asset.height || H;
+  const scale = Math.min(W / w, H / h, grow);
+  const width = Math.round(w * scale);
+  const height = Math.round(h * scale);
+  return { x: Math.round((W - width) / 2), y: Math.round((H - height) / 2), width, height };
+}
+
 const patch = (spec: MographSpec, id: string, next: Partial<MographElement>): MographSpec => ({ ...spec, elements: spec.elements.map((e) => (e.id === id ? { ...e, ...next } : e)) });
 const find = (spec: MographSpec, id: string): MographElement | undefined => spec.elements.find((e) => e.id === id && e.type === "video");
 
@@ -84,43 +95,15 @@ export function setClipVolume(spec: MographSpec, id: string, volume: number): Mo
   return find(spec, id) ? patch(spec, id, { volume: clamp(Math.round(volume * 100) / 100, 0, 1) }) : spec;
 }
 
-/** Take a clip (and anything animating it) out of the video. The file stays in the project. */
-export function removeClip(spec: MographSpec, id: string): MographSpec {
-  return find(spec, id) ? { ...spec, elements: spec.elements.filter((e) => e.id !== id), tracks: spec.tracks.filter((t) => t.target !== id) } : spec;
-}
-
-/** A free element id made from a file name. */
-export function newClipId(spec: MographSpec, name: string): string {
-  const stem = name.replace(/\.[A-Za-z0-9]+$/, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^[^a-z]+|-+$/g, "").slice(0, 40) || "clip";
-  const taken = new Set(spec.elements.map((e) => e.id));
-  let id = stem;
-  for (let n = 2; taken.has(id); n++) id = `${stem}-${n}`;
-  return id;
-}
-
 /**
- * Put a clip in the video at an instant: in front, whole, centred. The video
- * grows when the clip would run past its end (up to the longest video allowed).
+ * Put a clip in the video at an instant, in front, filling the frame as far as
+ * its shape allows. The video grows when the clip would run past its end (up to
+ * the longest video allowed).
  */
 export function addClip(spec: MographSpec, id: string, asset: MographAsset, atMs: number): MographSpec {
-  const { width: W, height: H } = spec.meta;
   const start = Math.min(snapToFrame(spec, atMs), LIMITS.maxDurationMs - frameMs(spec));
   const length = round(Math.min(asset.durationMs ?? spec.meta.durationMs, LIMITS.maxDurationMs - start));
-  const w = asset.width || W;
-  const h = asset.height || H;
-  const fit = Math.min(W / w, H / h);
-  const width = Math.round(w * fit);
-  const height = Math.round(h * fit);
-  const el: MographElement = {
-    id,
-    type: "video",
-    name: asset.name,
-    src: asset.rel,
-    start,
-    length,
-    ...(asset.hasAudio ? { volume: 1 } : {}),
-    props: { x: Math.round((W - width) / 2), y: Math.round((H - height) / 2), width, height },
-  };
+  const el: MographElement = { id, type: "video", name: asset.name, src: asset.rel, start, length, ...(asset.hasAudio ? { volume: 1 } : {}), props: fitted(spec, asset, Infinity) };
   const end = start + length;
   const frames = Math.ceil(end / frameMs(spec) - 1e-6);
   const longer = end > spec.meta.durationMs + SLACK_MS ? setDuration(spec, Math.min(LIMITS.maxDurationMs, frames * frameMs(spec))) : spec;

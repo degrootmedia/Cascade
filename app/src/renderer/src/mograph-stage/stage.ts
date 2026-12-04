@@ -29,6 +29,8 @@ export interface Stage3d {
   apply(state: CompiledTimeline["state"]): void;
   /** Each mesh's box on screen at the applied instant, for the render check. */
   measure(state: CompiledTimeline["state"]): MeasuredElement[];
+  /** Resolves when every 3D model has loaded, with what went wrong in plain words. */
+  ready: Promise<string[]>;
   dispose(): void;
   info(): { defaultLights: boolean; drawn: boolean };
 }
@@ -62,7 +64,7 @@ export interface StageApi {
 /** Below this an element is too faint to be picked with a click in the preview. */
 const MIN_PICK_OPACITY = 0.05;
 
-export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HTMLElement, spec: MographSpec, density: number) => Promise<Stage3d>): StageApi {
+export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HTMLElement, spec: MographSpec, density: number, assetUrl: (rel: string) => string) => Promise<Stage3d>): StageApi {
   let spec: MographSpec | null = null;
   let timeline: CompiledTimeline | null = null;
   let stage2d: Stage2d | null = null;
@@ -75,12 +77,12 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
   /** What the current DOM was built from; a load that only retimes keeps the DOM. */
   let builtFrom = "";
 
-  /** A video clip without its timing: moving or trimming one must not load its file again. */
-  const untimed = (e: MographElement): MographElement => (e.type === "video" ? { ...e, start: 0, length: 0, trim: 0, speed: 1, volume: 0 } : e);
+  /** An element without what the timeline hands the renderers at every instant: changing that (moving, trimming, turning off) must not load its files again. */
+  const built = ({ props: _p, name: _n, folder: _f, hidden: _h, start: _s, length: _l, trim: _t, speed: _v, volume: _o, ...rest }: MographElement): unknown => rest;
 
   /** Everything that decides which nodes exist and which values tracks own (not keyframe times or values). */
   const structureOf = (s: MographSpec, assetBase: string): string =>
-    JSON.stringify([assetBase, density, s.meta.width, s.meta.height, s.meta.background, s.elements.map(untimed), s.tracks.map((t) => [t.target, t.part ?? "", t.property, t.stagger ?? -1])]);
+    JSON.stringify([assetBase, density, s.meta.width, s.meta.height, s.meta.background, s.elements.map(built), s.tracks.map((t) => [t.target, t.part ?? "", t.property, t.stagger ?? -1])]);
 
   const render = () => {
     if (!timeline) return;
@@ -118,7 +120,7 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
     let opacity = 1;
     for (let cur: string | undefined = id; cur; cur = parentOf.get(cur)) {
       const bag = timeline?.state[cur];
-      if (bag?.shown === 0) return 0; // a video clip outside its time
+      if (bag?.off || bag?.shown === 0) return 0; // turned off, or a video clip outside its time
       opacity *= typeof bag?.opacity === "number" ? bag.opacity : 1;
     }
     return opacity;
@@ -148,11 +150,12 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
       host.style.background = spec.meta.background;
       timeline = compileTimeline(spec);
       const warnings: string[] = [];
+      const assetUrl = (rel: string): string => `${assetBase}${encodeURIComponent(rel)}`;
       // Said out loud, never a silently empty frame.
-      if (!load3d && spec.elements.some(is3dElement)) warnings.push("This spec has 3D elements (mesh, light, camera), and this stage has no 3D renderer, so they are not drawn.");
+      if (!load3d && spec.elements.some(is3dElement)) warnings.push("This spec has 3D elements (mesh, model, light, camera), and this stage has no 3D renderer, so they are not drawn.");
       if (load3d && spec.elements.some(is3dElement)) {
         try {
-          stage3d = await load3d(host, spec, density);
+          stage3d = await load3d(host, spec, density, assetUrl);
         } catch (e) {
           warnings.push(`The 3D scene could not start: ${e instanceof Error ? e.message : String(e)}`);
         }
@@ -161,11 +164,12 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
           return { ok: false, errors: ["Superseded by a newer load."], warnings: [] };
         }
       }
-      stage2d = createStage2d(doc, host, spec, { assetUrl: (rel) => `${assetBase}${encodeURIComponent(rel)}` });
+      stage2d = createStage2d(doc, host, spec, { assetUrl });
       timeline.seek(Math.min(timeMs, timeline.durationMs));
       stage2d.setPlaying(playing);
       render();
-      warnings.push(...(await stage2d.ready));
+      const ready = [stage2d.ready, ...(stage3d ? [stage3d.ready] : [])];
+      warnings.push(...(await Promise.all(ready)).flat());
       if (seq !== loadSeq) return { ok: false, errors: ["Superseded by a newer load."], warnings: [] };
       render();
       // A stage with a missing image is rebuilt next time, so a fixed asset shows up.
@@ -194,16 +198,17 @@ export function createStage(doc: Document, host: HTMLElement, load3d?: (host: HT
         render();
         const elements: MeasuredElement[] = [];
         for (const [id, node] of stage2d!.nodes) elements.push({ id, ...rectOf(node), opacity: shownOpacity(id, parentOf) });
-        // Meshes are measured where the camera projects them.
+        // Meshes and models are measured where the camera projects them.
         if (stage3d) elements.push(...stage3d.measure(timeline!.state));
-        return { t, elements, stateHash: JSON.stringify(timeline!.state) };
+        // What is turned off is not part of the video, so there is nothing to judge.
+        return { t, elements: elements.filter((e) => !timeline!.state[e.id]?.off), stateHash: JSON.stringify(timeline!.state) };
       });
       api.seek(keep);
       return samples;
     },
     rects() {
       const out: Record<string, StageRect> = {};
-      if (stage2d) for (const [id, node] of stage2d.nodes) out[id] = rectOf(node);
+      if (stage2d) for (const [id, node] of stage2d.nodes) if (!timeline?.state[id]?.off) out[id] = rectOf(node);
       return out;
     },
     hit(x, y) {

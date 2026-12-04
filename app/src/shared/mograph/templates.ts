@@ -144,7 +144,9 @@ export function buildExplainer(raw: unknown): ExplainerResult {
     const dur = Math.round(scene.durationMs ?? DEFAULT_MS[scene.template]);
     const t1 = t0 + dur;
     const last = index === input.scenes.length - 1;
-    elements.push({ id, type: "group", name: `Scene ${index + 1}: ${scene.template}`, props: { x: 0, y: 0, width: W, height: H, opacity: 0 } });
+    const name = `Scene ${index + 1}: ${scene.template}`;
+    const firstPart = elements.length;
+    elements.push({ id, type: "group", name, props: { x: 0, y: 0, width: W, height: H, opacity: 0 } });
     tracks.push({
       target: id,
       property: "opacity",
@@ -209,6 +211,8 @@ export function buildExplainer(raw: unknown): ExplainerResult {
         break;
       }
     }
+    // One folder of the timeline per scene.
+    for (const el of elements.slice(firstPart)) el.folder = name;
     t0 = t1;
   });
 

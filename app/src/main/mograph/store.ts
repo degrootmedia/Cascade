@@ -4,7 +4,8 @@
  * one folder per project beside it for files:
  *
  *   userData/mographs/<id>.json        spec, versions, transcript, costs
- *   userData/mographs/<id>/assets/     screenshots, video clips, voiceover audio
+ *   userData/mographs/<id>/assets/     screenshots, video clips, 3D models, voiceover audio
+ *   userData/mographs/<id>/thumbs/     pictures of the 3D models, for the Assets tab
  *   userData/mographs/<id>/out/        exported videos
  *
  * Nothing here knows about productions, sessions or the node graph.
@@ -14,7 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { replaceFile } from "../replace-file.js";
 import { createStore } from "../store.js";
-import type { ClipInfo } from "./clip-import.js";
+import { sizedSvg } from "./svg-size.js";
 import type { DisplayItem } from "../../shared/ipc.js";
 import { loadSpec, starterSpec, type MographSpec } from "../../shared/mograph/spec.js";
 import type { GenerationCost, MographAsset, MographExport, MographMeta, MographVersion, MographVersionMeta } from "../../shared/mograph/types.js";
@@ -42,8 +43,9 @@ const MAX_COSTS = 100;
 const ID_RE = /^[a-z0-9]+-[a-z0-9]+$/;
 const IMAGE_EXT = /\.(png|jpe?g|webp|gif|svg)$/i;
 const AUDIO_EXT = /\.(mp3|wav|m4a)$/i;
-/** Every imported video is converted to MP4 (clip-import.ts). What is known about it sits beside it in `<name>.json`. */
+/** Imported videos are MP4 (clip-import.ts) and 3D models GLB (model-import.ts). What is known about one sits beside it in `<name>.json`. */
 const VIDEO_EXT = /\.mp4$/i;
+const MODEL_EXT = /\.glb$/i;
 
 function normalize(p: MographProject): MographProject {
   const loaded = loadSpec(p.spec);
@@ -205,27 +207,41 @@ export function writeAsset(id: string, name: string, bytes: Buffer): string {
   return `assets/${free}`;
 }
 
-/** Copy a converted video into the project's assets, with what is known about it. */
-export async function addClipFile(id: string, sourceName: string, clipAbs: string, info: ClipInfo): Promise<string> {
-  const free = freeAssetName(id, `${safeAssetName(sourceName).replace(/\.[A-Za-z0-9]+$/, "") || "video"}.mp4`);
+/** What an imported video or 3D model says about itself. */
+type FileInfo = Pick<MographAsset, "width" | "height" | "durationMs" | "hasAudio" | "animations">;
+
+/** Put an imported video or 3D model in the project's assets: its own name with `ext`, and what is known about it beside it. */
+export async function addImported(id: string, sourceName: string, ext: ".mp4" | ".glb", file: { abs: string } | { bytes: Buffer }, info: FileInfo): Promise<string> {
+  const free = freeAssetName(id, `${safeAssetName(sourceName).replace(/\.[A-Za-z0-9]+$/, "") || "file"}${ext}`);
   const abs = path.join(assetsDir(id), free);
   fs.writeFileSync(`${abs}.json`, JSON.stringify(info));
-  await fs.promises.copyFile(clipAbs, abs);
+  if ("abs" in file) await fs.promises.copyFile(file.abs, abs);
+  else await fs.promises.writeFile(abs, file.bytes);
   return `assets/${free}`;
 }
 
-function clipInfo(abs: string): Partial<ClipInfo> {
+function fileInfo(abs: string): FileInfo {
   try {
-    const { width, height, durationMs, hasAudio } = JSON.parse(fs.readFileSync(`${abs}.json`, "utf8")) as ClipInfo;
-    return { width, height, durationMs, hasAudio };
+    const { width, height, durationMs, hasAudio, animations } = JSON.parse(fs.readFileSync(`${abs}.json`, "utf8")) as FileInfo;
+    return { width, height, durationMs, hasAudio, animations };
   } catch {
     return {};
   }
 }
 
+const thumbAbs = (id: string, name: string): string => path.join(projectDir(id), "thumbs", `${name}.png`);
+
+/** Keep a picture of an asset that has none of its own (served as "thumbs/<name>.png"). */
+export function writeThumb(id: string, rel: string, png: Buffer): void {
+  const abs = thumbAbs(id, path.basename(rel));
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, png);
+}
+
 export function importAssetFile(id: string, sourcePath: string): string {
   if (!IMAGE_EXT.test(sourcePath)) throw new Error("Only image files (png, jpg, webp, gif, svg) can be added as assets.");
-  return writeAsset(id, path.basename(sourcePath), fs.readFileSync(sourcePath));
+  const bytes = fs.readFileSync(sourcePath);
+  return writeAsset(id, path.basename(sourcePath), /\.svg$/i.test(sourcePath) ? sizedSvg(bytes) : bytes);
 }
 
 export function listAssets(id: string, sizeOf?: (abs: string) => { width: number; height: number } | null): MographAsset[] {
@@ -238,7 +254,7 @@ export function listAssets(id: string, sizeOf?: (abs: string) => { width: number
   }
   const out: MographAsset[] = [];
   for (const name of names.sort()) {
-    const kind = IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : AUDIO_EXT.test(name) ? "audio" : null;
+    const kind = IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : MODEL_EXT.test(name) ? "model" : AUDIO_EXT.test(name) ? "audio" : null;
     if (!kind) continue;
     const abs = path.join(dir, name);
     let bytes = 0;
@@ -251,7 +267,7 @@ export function listAssets(id: string, sizeOf?: (abs: string) => { width: number
       continue;
     }
     const size = kind === "image" ? (sizeOf?.(abs) ?? null) : null;
-    out.push({ rel: `assets/${name}`, name, bytes, mtimeMs, kind, ...(size ? { width: size.width, height: size.height } : {}), ...(kind === "video" ? clipInfo(abs) : {}) });
+    out.push({ rel: `assets/${name}`, name, bytes, mtimeMs, kind, ...(size ? { width: size.width, height: size.height } : {}), ...(kind === "video" || kind === "model" ? fileInfo(abs) : {}) });
   }
   return out;
 }
@@ -268,7 +284,8 @@ export function deleteAsset(id: string, rel: string): boolean {
   const abs = assetAbs(id, rel);
   if (!abs) return false;
   fs.rmSync(abs, { force: true });
-  if (VIDEO_EXT.test(abs)) fs.rmSync(`${abs}.json`, { force: true });
+  if (VIDEO_EXT.test(abs) || MODEL_EXT.test(abs)) fs.rmSync(`${abs}.json`, { force: true });
+  if (MODEL_EXT.test(abs)) fs.rmSync(thumbAbs(id, path.basename(abs)), { force: true });
   return true;
 }
 

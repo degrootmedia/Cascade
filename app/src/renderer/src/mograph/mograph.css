@@ -68,30 +68,52 @@
 /* The gutter is reserved so a scrollbar appearing (the inspector opening under the timeline makes it
    shorter) never changes the lane width, which would move every keyframe under the pointer. */
 .mg-timeline { flex: 1 1 35%; min-height: 120px; overflow: auto; scrollbar-gutter: stable; background: var(--bg-inset); position: relative; }
-.mg-tl-inner { position: relative; min-height: 100%; }
+/* Not selectable: dragging selected text is the browser's own drag, which would end ours. */
+.mg-tl-inner { position: relative; min-height: 100%; user-select: none; }
 .mg-tl-ruler-row, .mg-tl-row { display: flex; height: 26px; }
 .mg-tl-ruler-row { position: sticky; top: 0; z-index: 3; background: var(--bg-panel); border-bottom: 1px solid var(--border); }
-.mg-tl-label { width: 170px; flex-shrink: 0; box-sizing: border-box; padding: 0 8px; display: flex; align-items: center; justify-content: space-between; gap: 6px; position: sticky; left: 0; z-index: 2; background: var(--bg-panel); border-right: 1px solid var(--border); font-size: 0.8rem; overflow: hidden; white-space: nowrap; }
+.mg-tl-label { width: 210px; flex-shrink: 0; box-sizing: border-box; padding: 0 8px; display: flex; align-items: center; justify-content: space-between; gap: 6px; position: sticky; left: 0; z-index: 2; background: var(--bg-panel); border-right: 1px solid var(--border); font-size: 0.8rem; overflow: hidden; white-space: nowrap; }
 .mg-tl-corner { color: var(--text-dim); z-index: 4; }
 .mg-tl-ruler { position: relative; height: 100%; cursor: ew-resize; touch-action: none; }
 .mg-tl-tick { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--border); }
 .mg-tl-tick span { position: absolute; left: 4px; top: 5px; font-size: 0.7rem; color: var(--text-dim); font-variant-numeric: tabular-nums; pointer-events: none; }
 .mg-tl-loop { position: absolute; top: 0; bottom: 0; background: var(--accent); opacity: 0.3; pointer-events: none; }
-.mg-tl-group { border-bottom: 1px solid var(--border); }
-.mg-tl-group.selected .mg-tl-el { box-shadow: inset 2px 0 0 var(--accent); }
+.mg-tl-group { border-bottom: 1px solid var(--border); scroll-margin-top: 28px; }
+.mg-tl-group.selected .mg-tl-el-row .mg-tl-label { box-shadow: inset 2px 0 0 var(--accent); }
 .mg-tl-el-row { background: var(--bg-panel); }
-.mg-tl-el { border: none; border-right: 1px solid var(--border); color: var(--text); font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; text-align: left; }
+.mg-tl-el { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 100%; padding: 0; background: none; border: none; color: var(--text); font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; text-align: left; }
 .mg-tl-el-name { overflow: hidden; text-overflow: ellipsis; }
-.mg-tl-el-type { color: var(--text-dim); font-weight: 400; font-size: 0.72rem; }
-.mg-tl-prop { color: var(--text-dim); padding-left: 20px; }
+.mg-tl-el-type { color: var(--text-dim); font-weight: 400; font-size: 0.72rem; padding-right: 6px; }
+.mg-tl-el-row .mg-tl-label { padding: 0 2px 0 4px; gap: 1px; }
+/* The type gives way to the remove button while the row is pointed at. */
+.mg-tl-el-row .mg-tl-x { display: none; }
+.mg-tl-el-row:hover .mg-tl-x, .mg-tl-el-row:focus-within .mg-tl-x { display: block; }
+.mg-tl-el-row:hover .mg-tl-el-type, .mg-tl-el-row:focus-within .mg-tl-el-type { display: none; }
+.mg-tl-icon { flex-shrink: 0; width: 20px; height: 20px; padding: 3px; box-sizing: border-box; background: none; border: none; border-radius: 4px; color: var(--text-dim); cursor: pointer; }
+.mg-tl-icon:hover:not(:disabled) { color: var(--text); background: var(--bg-hover); }
+.mg-tl-icon svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.mg-tl-fold svg { transition: transform 0.12s; }
+.mg-tl-fold.open svg { transform: rotate(90deg); }
+.mg-tl-group.off .mg-tl-el-name, .mg-tl-group.off .mg-tl-lane { opacity: 0.45; }
+.mg-tl-folder .mg-tl-el-row, .mg-tl-folder .mg-tl-label { background: var(--bg-raised); }
+.mg-tl-group.in-folder .mg-tl-label { padding-left: 18px; }
+.mg-tl-all { background: none; border: 1px solid var(--border); border-radius: 4px; color: var(--text-dim); font: inherit; font-size: 0.7rem; padding: 2px 6px; cursor: pointer; }
+.mg-tl-all:hover { color: var(--text); background: var(--bg-hover); }
+.mg-tl-box { position: absolute; z-index: 1; box-sizing: border-box; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); pointer-events: none; }
+.mg-tl-prop { color: var(--text-dim); padding-left: 28px; }
+.mg-tl-group.in-folder .mg-tl-prop { padding-left: 42px; }
 .mg-tl-prop span { overflow: hidden; text-overflow: ellipsis; }
 .mg-tl-x { background: none; border: none; color: var(--text-dim); cursor: pointer; font-size: 1rem; line-height: 1; padding: 2px 5px; border-radius: 4px; }
 .mg-tl-x:hover { color: var(--danger); background: var(--bg-hover); }
 .mg-tl-lane { position: relative; height: 100%; flex-shrink: 0; }
 .mg-tl-row:not(.mg-tl-el-row):hover .mg-tl-lane { background: var(--bg-hover); }
-.mg-tl-add { position: sticky; left: 178px; top: 3px; margin-top: 3px; height: 20px; background: transparent; color: var(--text-dim); border: 1px dashed var(--border); border-radius: 4px; font: inherit; font-size: 0.72rem; cursor: pointer; }
+.mg-tl-tools { position: sticky; left: 218px; display: inline-flex; gap: 6px; padding-top: 3px; }
+/* Filing is for tidying up: shown on the row being worked on. */
+.mg-tl-group:not(.selected) .mg-tl-el-row:not(:hover):not(:focus-within) .mg-tl-file { opacity: 0; }
+.mg-tl-add { height: 20px; max-width: 130px; background: transparent; color: var(--text-dim); border: 1px dashed var(--border); border-radius: 4px; font: inherit; font-size: 0.72rem; cursor: pointer; }
 .mg-tl-span { position: absolute; top: 12px; height: 2px; background: var(--text-dim); opacity: 0.5; pointer-events: none; }
 .mg-kf { position: absolute; top: 6px; width: 12px; height: 12px; margin-left: -6px; padding: 0; transform: rotate(45deg); background: var(--text); border: 1px solid var(--bg); border-radius: 2px; cursor: ew-resize; touch-action: none; }
+.mg-kf-all { background: var(--text-dim); }
 .mg-kf:hover { background: var(--accent); }
 .mg-kf.selected { background: var(--accent); box-shadow: 0 0 0 2px var(--text); }
 .mg-clip { position: absolute; top: 4px; height: 18px; box-sizing: border-box; background: var(--bg-raised); border: 1px solid var(--accent); border-radius: 4px; cursor: grab; touch-action: none; }
@@ -107,6 +129,7 @@
 .mg-inspector-title { display: flex; gap: 10px; align-items: baseline; font-size: 0.85rem; margin-bottom: 6px; }
 .mg-inspector-title span { color: var(--text-dim); font-size: 0.78rem; }
 .mg-inspector-row { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+.mg-3d-row input[type="number"] { width: 58px; }
 .mg-ease { display: flex; gap: 14px; align-items: flex-end; margin-top: 8px; }
 .mg-ease-controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; flex: 1; }
 .mg-curve { width: 150px; height: 84px; flex-shrink: 0; background: var(--bg-inset); border: 1px solid var(--border); border-radius: 6px; }
@@ -144,7 +167,7 @@
 .mg-asset img, .mg-asset video { display: block; width: 100%; height: 96px; object-fit: contain; background: var(--media-bg); }
 .mg-asset-add { margin: 6px 7px 0; width: calc(100% - 14px); }
 .mg-asset figcaption { display: grid; grid-template-columns: 1fr auto; gap: 0 4px; padding: 5px 7px; font-size: 0.75rem; align-items: center; }
-.mg-asset-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.mg-asset-name { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
 .mg-asset figcaption .mg-dim { font-size: 0.72rem; }
 .mg-export section { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
 .mg-export section:last-child { border-bottom: none; }

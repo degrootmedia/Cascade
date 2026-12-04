@@ -140,6 +140,83 @@ describe("3D scene from a spec", () => {
     expect(sizeOf("cone", [1, 2])).toEqual([2, 2, 2]);
     expect(sizeOf("torus", [1, 0.25])).toEqual([2.5, 2.5, 0.5]);
   });
+
+  it("an object that is turned off is not drawn, and neither is what is inside it", () => {
+    const spec = example();
+    spec.elements.push({ id: "stud", type: "mesh", parent: "cube", geometry: "sphere", size: [0.2] });
+    spec.elements.find((e) => e.id === "cube")!.hidden = true;
+    const { built } = at(spec, 2500);
+    expect([mesh(built, "cube").visible, mesh(built, "stud").visible, mesh(built, "ring").visible]).toEqual([false, false, true]);
+  });
+});
+
+describe("3D model files in the scene", () => {
+  /** What a loaded file looks like: a part 10 units wide, far from its own origin, that rises 4 units in 2 seconds. */
+  function file() {
+    const scene = new THREE.Group();
+    const glass = new THREE.MeshStandardMaterial({ opacity: 0.5, transparent: true });
+    const part = new THREE.Mesh(new THREE.BoxGeometry(10, 4, 2), glass);
+    part.name = "part";
+    part.position.set(100, 0, 0);
+    scene.add(part);
+    const rise = new THREE.AnimationClip("Rise", 2, [new THREE.VectorKeyframeTrack("part.position", [0, 2], [100, 0, 0, 100, 4, 0])]);
+    const sink = new THREE.AnimationClip("Sink", 2, [new THREE.VectorKeyframeTrack("part.position", [0, 2], [100, 0, 0, 100, -4, 0])]);
+    return { scene, animations: [rise, sink], part, glass };
+  }
+  const withModel = (over: object = {}, ms = 0) => {
+    const spec = example();
+    spec.elements.push({ id: "robot", type: "model", src: "assets/robot.glb", props: { x: 3, rotY: 90, opacity: 0.5 }, ...over });
+    expect(validateSpec(spec)).toMatchObject({ ok: true });
+    const tl = compileTimeline(spec);
+    const built = buildScene3d(spec);
+    const loaded = file();
+    const problem = built.setModel("robot", loaded);
+    tl.seek(ms);
+    built.apply(tl.state);
+    built.scene.updateMatrixWorld(true);
+    return { tl, built, problem, ...loaded };
+  };
+  const heightAt = (over: object, ms: number): number => Math.round(withModel(over, ms).part.position.y * 1000) / 1000;
+
+  it("shows a file of any size, from anywhere in its own space, 2 units long and centred on its position", () => {
+    const { built, part, problem } = withModel();
+    expect(problem).toBeNull();
+    const box = new THREE.Box3().setFromObject(built.objects.get("robot")!);
+    expect(box.getCenter(new THREE.Vector3()).distanceTo(new THREE.Vector3(3, 0, 0))).toBeLessThan(1e-5);
+    // Turned a quarter: its length runs along z.
+    expect(box.getSize(new THREE.Vector3()).toArray().map((n) => Math.round(n * 100) / 100)).toEqual([0.4, 0.8, 2]);
+    expect(part.getWorldPosition(new THREE.Vector3()).x).toBeCloseTo(3, 5);
+  });
+
+  it("fades together with what is already see-through in the file", () => {
+    expect(withModel().glass.opacity).toBeCloseTo(0.25, 6);
+    expect(withModel({ props: {} }).glass).toMatchObject({ opacity: 0.5, transparent: true });
+  });
+
+  it("plays its own animation on the video's clock, so an instant gives one exact pose", () => {
+    expect(heightAt({}, 1000)).toBe(2);
+    expect(heightAt({ speed: 0.5 }, 1000)).toBe(1);
+    expect(heightAt({ animation: "Sink" }, 1000)).toBe(-2);
+    expect(heightAt({ animation: "none" }, 1000)).toBe(0);
+    expect(heightAt({}, 3000)).toBe(2); // it repeats
+    const { tl, built, part } = withModel({}, 1800);
+    tl.seek(1000);
+    built.apply(tl.state);
+    expect(part.position.y).toBeCloseTo(2, 5); // scrubbing back is exact too
+  });
+
+  it("is measured where the camera sees it, for the handles and the render check", () => {
+    const { tl, built } = withModel({ props: {} }, 2500);
+    const box = built.measure(tl.state).find((m) => m.id === "robot")!;
+    expect(box.w).toBeGreaterThan(100);
+    expect(box.x + box.w / 2).toBeCloseTo(640, -1);
+  });
+
+  it("says what is wrong with a file that has nothing to show, or not the animation asked for", () => {
+    expect(withModel({ animation: "Fly" }).problem).toBe('The 3D model "robot" has no animation "Fly". It has: Rise, Sink.');
+    const { built } = withModel();
+    expect(built.setModel("robot", { scene: new THREE.Group(), animations: [] })).toContain("nothing in it to show");
+  });
 });
 
 describe("the render check sees meshes", () => {
@@ -198,7 +275,7 @@ describe("the render check sees meshes", () => {
 
 describe("the 3D reference", () => {
   it("lists every property of every 3D element type", () => {
-    for (const type of ["mesh", "light", "camera"] as const) {
+    for (const type of ["mesh", "model", "light", "camera"] as const) {
       const row = reference.split("\n").find((l) => l.startsWith(`| \`${type}\` |`)) ?? "";
       const listed = new Set(row.split("|")[3]?.match(/[A-Za-z]+/g) ?? []);
       expect([type, Object.keys(ELEMENT_PROPS[type]).filter((p) => !listed.has(p))]).toEqual([type, []]);

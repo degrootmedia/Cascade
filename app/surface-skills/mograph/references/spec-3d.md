@@ -2,7 +2,7 @@
 
 Use this when the approach is `three`: the user asked for 3D objects, depth, or a camera that moves through space. Set `"kind": "3d"` and `"approach": { "id": "three", ... }`.
 
-A 3D scene is the same spec and the same tracks. It adds three element types: `mesh`, `light`, `camera`. The app renders them with three.js behind the 2D elements, so `text`, `shape` and `icon` elements still work and sit on top (titles, captions, labels).
+A 3D scene is the same spec and the same tracks. It adds four element types: `mesh`, `model`, `light`, `camera`. The app renders them with three.js behind the 2D elements, so `text`, `shape` and `icon` elements still work and sit on top (titles, captions, labels).
 
 Never show real software as a 3D drawing. A real screenshot can only be used as a 2D `image` on top of or beside the scene.
 
@@ -15,11 +15,12 @@ Never show real software as a 3D drawing. A real screenshot can only be used as 
 
 ## Elements
 
-A spec with any `mesh` or `light` needs **exactly one** `camera`.
+A spec with any `mesh`, `model` or `light` needs **exactly one** `camera`.
 
 | type | Own fields | Properties (in `props` and animatable) |
 |---|---|---|
 | `mesh` | `geometry` (required), `size` | `x` `y` `z` `rotX` `rotY` `rotZ` `scale` `scaleX` `scaleY` `scaleZ` `color` `opacity` `metalness` `roughness` |
+| `model` | `src` (required): an asset path such as `"assets/robot.glb"`; `animation`, `speed` | `x` `y` `z` `rotX` `rotY` `rotZ` `scale` `scaleX` `scaleY` `scaleZ` `opacity` |
 | `light` | `light` (required): `ambient`, `directional`, `point`, `spot` | `x` `y` `z` `intensity` `color` |
 | `camera` | none | `x` `y` `z` `targetX` `targetY` `targetZ` `fov` |
 
@@ -37,7 +38,8 @@ A spec with any `mesh` or `light` needs **exactly one** `camera`.
 Details:
 
 - **mesh** `metalness` and `roughness` run from 0 to 1. Low roughness is glossy. `opacity` below 1 makes it see-through. `scale` multiplies `scaleX`, `scaleY`, `scaleZ`.
-- A mesh can have a `parent` that is another mesh. It then moves, turns and scales with the parent. Use this for an object made of parts.
+- **model** shows a 3D file the user added (`mograph_list_assets` lists them with their animations). Whatever the file's own size, its longest side is 2 units at `scale` 1, and its middle is at `x, y, z`. It keeps its own colors and materials. When the file has animations, the first one plays and repeats; `animation` names another, `"none"` holds it still, and `speed` is 0.25 to 4 (default 1). Call `mograph_view_asset` to see which way it faces before you turn it.
+- A mesh or model can have a `parent` that is another mesh or model. It then moves, turns and scales with the parent. Use this for an object made of parts.
 - **light**: `ambient` lights everything evenly and ignores position. `directional` shines from its position toward the origin, like the sun. `point` shines in all directions from its position. `spot` is a cone from its position toward the origin. `intensity` 1 shows a surface that faces the light at its full color. A good start is one `ambient` at 0.4 to 0.5 and one `directional` at 1 placed up, right and in front (`x: 4, y: 6, z: 5`).
 - With no `light` element the app adds a soft default light. Add your own lights for any look you care about.
 - **camera** looks from `x, y, z` at the point `targetX, targetY, targetZ`. Defaults: position `0, 0, 6`, target `0, 0, 0`, `fov` 50. Move the camera by animating its position; keep the target on the subject. A smaller `fov` (30 to 40) looks like a long lens; a larger one (60 to 70) looks wide.

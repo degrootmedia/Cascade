@@ -10,19 +10,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./mograph.css";
 import { askName } from "../components/NamePromptDialog.js";
 import { confirmDestructive } from "../components/ConfirmDialog.js";
-import { removeKeyframe, setDuration } from "../../../shared/mograph/ops.js";
+import { addAsset, newElementId } from "../../../shared/mograph/elements.js";
+import { followKeyframes, removeKeyframes, setDuration, type KeyframeRef } from "../../../shared/mograph/ops.js";
 import { FRAME_RATES, outputSize, resolutionChoices, setFps, setResolution } from "../../../shared/mograph/output.js";
 import { advance, formatTime, type LoopRegion } from "../../../shared/mograph/playback.js";
 import { createClock } from "./clock.js";
-import { addClip, newClipId } from "../../../shared/mograph/clip.js";
-import type { MographSpec } from "../../../shared/mograph/spec.js";
+import { is3dElement, type MographSpec } from "../../../shared/mograph/spec.js";
 import type { MographAsset, MographVersion } from "../../../shared/mograph/types.js";
 import { ClipInspector } from "./ClipInspector.js";
 import { Gizmo } from "./Gizmo.js";
 import { KeyframeInspector } from "./KeyframeInspector.js";
+import { Object3dInspector } from "./Object3dInspector.js";
 import { AssetsPanel, ChatPanel, ExportPanel } from "./panels.js";
 import { StageView } from "./StageView.js";
-import { Timeline, type KeyframeRef } from "./Timeline.js";
+import { Timeline } from "./Timeline.js";
+import { forgetClosedRows } from "./useClosedRows.js";
 import { useMographProject } from "./useMographProject.js";
 import { VersionsPanel } from "./VersionsPanel.js";
 
@@ -64,7 +66,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
   const [playing, setPlaying] = useState(false);
   const [loop, setLoop] = useState(true);
   const [loopRegion, setLoopRegion] = useState<LoopRegion | null>(null);
-  const [selected, setSelected] = useState<KeyframeRef | null>(null);
+  const [selected, setSelected] = useState<KeyframeRef[]>([]);
   const [selectedElement, setSelectedElement] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const [side, setSide] = useState<SideTab>("chat");
@@ -80,19 +82,29 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
 
   // A different project, or a spec that no longer has the selected keyframe: clear what was selected.
   useEffect(() => {
-    setSelected(null);
+    setSelected([]);
     setSelectedElement(null);
     setLoopRegion(null);
     setPlaying(false);
     setCompare(null);
     clock.set(0);
   }, [projectId, clock]);
+  // The selection is by place in the spec: when keyframes come or go, follow the selected ones to their new place.
+  const selectedIn = useRef(spec);
   useEffect(() => {
-    if (selected && !spec?.tracks[selected.track]?.keyframes[selected.index]) setSelected(null);
+    const before = selectedIn.current;
+    selectedIn.current = spec;
+    if (!spec || !before || before === spec) return;
+    setSelected((now) => {
+      const next = followKeyframes(before, spec, now);
+      return JSON.stringify(next) === JSON.stringify(now) ? now : next;
+    });
+  }, [spec]);
+  useEffect(() => {
     if (selectedElement && spec && !spec.elements.some((e) => e.id === selectedElement)) setSelectedElement(null);
     if (spec && clock.get() > spec.meta.durationMs) clock.set(spec.meta.durationMs);
     if (spec && loopRegion && loopRegion.endMs > spec.meta.durationMs) setLoopRegion(null);
-  }, [spec, selected, selectedElement, loopRegion, clock]);
+  }, [spec, selectedElement, loopRegion, clock]);
 
   // Playback: one animation-frame loop moves the clock; the stage and the playhead follow it.
   const loopRef = useRef({ loop, loopRegion, durationMs });
@@ -181,11 +193,11 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
       } else if (!mod && e.key === " ") {
         e.preventDefault();
         togglePlay();
-      } else if (!mod && (e.key === "Delete" || e.key === "Backspace") && selected && !readOnly) {
+      } else if (!mod && (e.key === "Delete" || e.key === "Backspace") && selected.length && !readOnly) {
         e.preventDefault();
         const sel = selected;
-        setSelected(null);
-        edit((s) => removeKeyframe(s, sel.track, sel.index));
+        setSelected([]);
+        edit((s) => removeKeyframes(s, sel));
         seal();
       } else if (!mod && e.key === "ArrowLeft") {
         e.preventDefault();
@@ -194,6 +206,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
         e.preventDefault();
         scrub(Math.min(spec.meta.durationMs, clock.get() + frame));
       } else if (!mod && e.key === "Escape") {
+        setSelected([]);
         setSelectedElement(null);
       } else if (!mod && e.key === "Home") {
         scrub(0);
@@ -227,6 +240,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
     if (!ok) return;
     try {
       const metas = await window.cascade.deleteMograph(id);
+      forgetClosedRows(id);
       ctl.setList(metas);
       if (id === projectId) {
         if (metas[0]) await ctl.open(metas[0].id);
@@ -239,16 +253,17 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
 
   if (ctl.loading || !spec || !ctl.meta) return <div className="mg-root mg-loading">Loading…</div>;
 
-  const insertClip = (video: MographAsset): void => {
-    const id = newClipId(spec, video.name);
+  const insert = (asset: MographAsset): void => {
+    const id = newElementId(spec, asset.name);
     const at = clock.get();
     setPlaying(false);
-    edit((s) => addClip(s, id, video, at));
+    edit((s) => addAsset(s, id, asset, at));
     seal();
-    setSelected(null);
+    setSelected([]);
     setSelectedElement(id);
   };
-  const clip = selected ? undefined : spec.elements.find((e) => e.id === selectedElement && e.type === "video");
+  const object = selected.length ? undefined : spec.elements.find((e) => e.id === selectedElement);
+  const file = ctl.assets.find((a) => object && a.rel === object.src);
 
   return (
     <div className="mg-root" data-testid="mograph-root">
@@ -404,6 +419,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
         </div>
 
         <Timeline
+          projectId={ctl.meta.id}
           spec={spec}
           assets={ctl.assets}
           clock={clock}
@@ -422,8 +438,9 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
           seal={seal}
           zoom={zoom}
         />
-        {selected && <KeyframeInspector spec={spec} selected={selected} readOnly={readOnly} edit={edit} seal={seal} onSelect={setSelected} />}
-        {clip && <ClipInspector clip={clip} hasAudio={ctl.assets.some((a) => a.rel === clip.src && a.hasAudio)} readOnly={readOnly} edit={edit} seal={seal} />}
+        {selected.length > 0 && <KeyframeInspector spec={spec} selected={selected} readOnly={readOnly} edit={edit} seal={seal} onSelect={setSelected} />}
+        {object?.type === "video" && <ClipInspector clip={object} hasAudio={!!file?.hasAudio} readOnly={readOnly} edit={edit} seal={seal} />}
+        {object && is3dElement(object) && <Object3dInspector el={object} spec={spec} animations={file?.animations ?? []} clock={clock} readOnly={readOnly} edit={edit} seal={seal} />}
         {voiceFile && <audio ref={audioRef} src={`${ctl.meta.assetBase}${encodeURIComponent(voiceFile)}?v=${voiceStamp}`} preload="auto" />}
       </section>
 
@@ -440,7 +457,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
         </div>
         {side === "assets" && (
           <div className="mg-side-body">
-            <AssetsPanel ctl={ctl} onInsert={insertClip} />
+            <AssetsPanel ctl={ctl} onInsert={insert} />
           </div>
         )}
         {side === "versions" && (

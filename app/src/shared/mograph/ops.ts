@@ -20,11 +20,7 @@ export function findTrack(spec: MographSpec, target: string, property: string, p
   return spec.tracks.findIndex((t) => t.target === target && t.property === property && (t.part ?? "") === (part ?? "") && t.stagger === undefined);
 }
 
-function withTrack(spec: MographSpec, index: number, fn: (t: MographTrack) => MographTrack | null): MographSpec {
-  const next = fn(spec.tracks[index]);
-  const tracks = next ? spec.tracks.map((t, i) => (i === index ? next : t)) : spec.tracks.filter((_, i) => i !== index);
-  return { ...spec, tracks };
-}
+const withTrack = (spec: MographSpec, index: number, fn: (t: MographTrack) => MographTrack): MographSpec => ({ ...spec, tracks: spec.tracks.map((t, i) => (i === index ? fn(t) : t)) });
 
 /** Value of one track at an instant (numbers interpolate; colors step at the keyframe). */
 export function sampleTrack(track: MographTrack, ms: number): PropValue {
@@ -40,20 +36,71 @@ export function sampleTrack(track: MographTrack, ms: number): PropValue {
   return a.value + (b.value - a.value) * p;
 }
 
-/** Retime a keyframe. It cannot pass its neighbours (one frame apart at least) or leave the video. */
-export function moveKeyframe(spec: MographSpec, trackIndex: number, kfIndex: number, toMs: number): MographSpec {
-  const track = spec.tracks[trackIndex];
-  if (!track?.keyframes[kfIndex]) return spec;
+/** A keyframe by its place in the spec. */
+export interface KeyframeRef {
+  track: number;
+  index: number;
+}
+
+const keyframeAt = (spec: MographSpec, ref: KeyframeRef): Keyframe | undefined => spec.tracks[ref.track]?.keyframes[ref.index];
+export const sameKeyframe = (a: KeyframeRef, b: KeyframeRef): boolean => a.track === b.track && a.index === b.index;
+
+/**
+ * Retime keyframes together: `lead` (one of them) goes to `toMs` and the others
+ * keep their distance from it. None of them can pass a keyframe that stays
+ * behind (one frame apart at least) or leave the video, so the first one to
+ * reach its limit stops them all.
+ */
+export function moveKeyframes(spec: MographSpec, refs: KeyframeRef[], lead: KeyframeRef, toMs: number): MographSpec {
+  const from = keyframeAt(spec, lead);
+  if (!from) return spec;
   const f = frameMs(spec);
-  const prev = track.keyframes[kfIndex - 1];
-  const next = track.keyframes[kfIndex + 1];
-  const lo = prev ? prev.t + f : 0;
-  // The last keyframe of a staggered track stops early enough for its last unit to finish.
-  const hi = next ? next.t - f : trackEndLimit(spec, track);
-  if (hi < lo) return spec;
-  const t = Math.max(snapToFrame(spec, lo), Math.min(snapToFrame(spec, hi), snapToFrame(spec, toMs)));
-  if (t === track.keyframes[kfIndex].t) return spec;
-  return withTrack(spec, trackIndex, (tr) => ({ ...tr, keyframes: tr.keyframes.map((k, i) => (i === kfIndex ? { ...k, t } : k)) }));
+  const moving = new Map<number, Set<number>>();
+  for (const r of refs) if (keyframeAt(spec, r)) (moving.get(r.track) ?? moving.set(r.track, new Set()).get(r.track)!).add(r.index);
+  let back = -Infinity;
+  let ahead = Infinity;
+  for (const [ti, picked] of moving) {
+    const kfs = spec.tracks[ti].keyframes;
+    for (const i of picked) {
+      if (i === 0) back = Math.max(back, -kfs[i].t);
+      else if (!picked.has(i - 1)) back = Math.max(back, kfs[i - 1].t + f - kfs[i].t);
+      // The last keyframe of a staggered track stops early enough for its last unit to finish.
+      if (i === kfs.length - 1) ahead = Math.min(ahead, trackEndLimit(spec, spec.tracks[ti]) - kfs[i].t);
+      else if (!picked.has(i + 1)) ahead = Math.min(ahead, kfs[i + 1].t - f - kfs[i].t);
+    }
+  }
+  if (moving.size === 0 || ahead < back) return spec;
+  const by = Math.max(snapToFrame(spec, from.t + back), Math.min(snapToFrame(spec, from.t + ahead), snapToFrame(spec, toMs))) - from.t;
+  if (by === 0) return spec;
+  const tracks = spec.tracks.map((tr, ti) => {
+    const picked = moving.get(ti);
+    if (!picked) return tr;
+    const end = trackEndLimit(spec, tr);
+    return { ...tr, keyframes: tr.keyframes.map((k, i) => (picked.has(i) ? { ...k, t: Math.round(Math.max(0, Math.min(end, k.t + by)) * 1000) / 1000 } : k)) };
+  });
+  // Snapping the lead to a frame can cost another keyframe up to half a frame of its room.
+  const ordered = [...moving.keys()].every((ti) => tracks[ti].keyframes.every((k, i, all) => i === 0 || k.t > all[i - 1].t));
+  return ordered ? { ...spec, tracks } : spec;
+}
+
+/** Retime one keyframe. */
+export const moveKeyframe = (spec: MographSpec, trackIndex: number, kfIndex: number, toMs: number): MographSpec => {
+  const ref = { track: trackIndex, index: kfIndex };
+  return moveKeyframes(spec, [ref], ref, toMs);
+};
+
+/** The same keyframes after the video changed (keyframes were added, removed or retimed). Ones that are gone are left out. */
+export function followKeyframes(before: MographSpec, after: MographSpec, refs: KeyframeRef[]): KeyframeRef[] {
+  return refs.flatMap((r) => {
+    const track = before.tracks[r.track];
+    const kf = track?.keyframes[r.index];
+    if (!kf) return [];
+    const ti = after.tracks.findIndex((t) => t.target === track.target && t.property === track.property && t.part === track.part && (t.stagger === undefined) === (track.stagger === undefined));
+    const now = after.tracks[ti]?.keyframes;
+    if (!now) return [];
+    const index = now.length === track.keyframes.length ? r.index : now.findIndex((k) => k === kf || Math.abs(k.t - kf.t) < 0.001);
+    return index >= 0 ? [{ track: ti, index }] : [];
+  });
 }
 
 export function setKeyframeEase(spec: MographSpec, trackIndex: number, kfIndex: number, ease: EaseSpec | undefined): MographSpec {
@@ -85,14 +132,14 @@ export function upsertKeyframe(spec: MographSpec, trackIndex: number, ms: number
   return withTrack(spec, trackIndex, (tr) => ({ ...tr, keyframes }));
 }
 
-/** Delete a keyframe; a track left with none is removed and the property falls back to its static value. */
-export function removeKeyframe(spec: MographSpec, trackIndex: number, kfIndex: number): MographSpec {
-  if (!spec.tracks[trackIndex]?.keyframes[kfIndex]) return spec;
-  return withTrack(spec, trackIndex, (tr) => {
-    const keyframes = tr.keyframes.filter((_, i) => i !== kfIndex);
-    return keyframes.length ? { ...tr, keyframes } : null;
-  });
+/** Delete keyframes; a track left with none is removed and the property falls back to its static value. */
+export function removeKeyframes(spec: MographSpec, refs: KeyframeRef[]): MographSpec {
+  if (!refs.some((r) => keyframeAt(spec, r))) return spec;
+  const tracks = spec.tracks.map((tr, track) => ({ ...tr, keyframes: tr.keyframes.filter((_, index) => !refs.some((r) => sameKeyframe(r, { track, index }))) }));
+  return { ...spec, tracks: tracks.filter((tr) => tr.keyframes.length) };
 }
+
+export const removeKeyframe = (spec: MographSpec, trackIndex: number, kfIndex: number): MographSpec => removeKeyframes(spec, [{ track: trackIndex, index: kfIndex }]);
 
 /** Set a static property on an element. */
 export function setProp(spec: MographSpec, elementId: string, property: string, value: PropValue): MographSpec {

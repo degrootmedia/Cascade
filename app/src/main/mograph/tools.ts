@@ -12,6 +12,7 @@
  */
 import type { AgentTool, ToolRunResult } from "@core";
 import { formatReport, type RenderReport } from "../../shared/mograph/check.js";
+import { keepFiling } from "../../shared/mograph/elements.js";
 import { keepResolution } from "../../shared/mograph/output.js";
 import { applyPatch } from "../../shared/mograph/patch.js";
 import { describeSpec, validateSpec, type MographSpec } from "../../shared/mograph/spec.js";
@@ -55,7 +56,7 @@ const def = (name: string, description: string, properties: Record<string, unkno
   function: { name, description, parameters: { type: "object", properties, required, additionalProperties: false } },
 });
 
-const assetLine = (a: MographAsset): string => `${a.rel}${a.width && a.height ? `  ${a.width}x${a.height}` : ""}${a.kind === "video" && a.durationMs ? `  ${a.durationMs} ms, ${a.hasAudio ? "with sound" : "no sound"}` : ""}  (${a.kind})`;
+const assetLine = (a: MographAsset): string => `${a.rel}${a.width && a.height ? `  ${a.width}x${a.height}` : ""}${a.kind === "video" && a.durationMs ? `  ${a.durationMs} ms, ${a.hasAudio ? "with sound" : "no sound"}` : ""}${a.animations?.length ? `  animations: ${a.animations.join(", ")}` : ""}  (${a.kind === "model" ? "3D model" : a.kind})`;
 const assetList = (assets: MographAsset[]): string => (assets.length ? assets.map(assetLine).join("\n") : "(no assets yet)");
 
 /** Some models send a JSON document as a string; accept that. */
@@ -97,7 +98,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
     if (checked.ok) {
       const have = new Set(host.listAssets().map((a) => a.rel));
       for (const el of checked.spec.elements) {
-        if ((el.type === "image" || el.type === "video") && el.src && !el.src.startsWith("data:") && !have.has(el.src)) errors.push(`Element "${el.id}" uses ${el.src}, which is not in this project. Assets:\n${assetList(host.listAssets())}`);
+        if ((el.type === "image" || el.type === "video" || el.type === "model") && el.src && !el.src.startsWith("data:") && !have.has(el.src)) errors.push(`Element "${el.id}" uses ${el.src}, which is not in this project. Assets:\n${assetList(host.listAssets())}`);
       }
     }
     if (!checked.ok || errors.length) {
@@ -133,7 +134,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
       run: async () => `Current spec:\n${JSON.stringify(host.getSpec())}\n\nAssets:\n${assetList(host.listAssets())}`,
     },
     mograph_list_assets: {
-      definition: def("mograph_list_assets", "List the project's image files (screenshots, logos) with their pixel sizes. An image element's src must be one of these paths.", {}),
+      definition: def("mograph_list_assets", "List the project's files: images (screenshots, logos, drawings) with their pixel sizes, video clips with their lengths, 3D models with their animations. An element's src must be one of these paths.", {}),
       requiresApproval: false,
       run: async () => assetList(host.listAssets()),
     },
@@ -145,7 +146,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
         ["spec"]
       ),
       requiresApproval: false,
-      run: (args) => write(keepResolution(host.getSpec(), asObject(args.spec))),
+      run: (args) => write(keepFiling(host.getSpec(), keepResolution(host.getSpec(), asObject(args.spec)))),
     },
     mograph_patch_spec: {
       definition: def(
@@ -226,7 +227,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
     tools.mograph_view_asset = {
       definition: def(
         "mograph_view_asset",
-        "Look at one image asset (a screenshot), or at one moment of a video asset, so you can find where things are in it before placing highlights, cursor moves and zooms. Only useful if you can see images.",
+        "Look at one image asset (a screenshot), one moment of a video asset, or a 3D model from the front, so you can find where things are in it before placing highlights, cursor moves and zooms. Only useful if you can see images.",
         {
           path: { type: "string", description: 'The asset path from mograph_list_assets, e.g. "assets/dashboard.png".' },
           timeMs: { type: "number", description: "Video assets only: which moment of the file to look at, in ms (default 0)." },
@@ -237,13 +238,13 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
       run: async (args) => {
         const rel = String(args.path ?? "");
         const asset = host.listAssets().find((a) => a.rel === rel && a.kind !== "audio");
-        if (!asset) return `There is no image or video asset "${rel}". Assets:\n${assetList(host.listAssets())}`;
+        if (!asset) return `There is no asset "${rel}". Assets:\n${assetList(host.listAssets())}`;
         // The last moment of a file has no frame after it: stop just short.
         const atMs = asset.kind === "video" ? Math.max(0, Math.min(Number(args.timeMs) || 0, (asset.durationMs ?? 0) - 50)) : 0;
         if (!opts.vision) return `This model cannot see images. ${assetLine(asset)}. Ask the user where the controls are (in pixels from the top-left of the image), or keep the camera on the whole screenshot.`;
         const seen = await viewAsset(rel, atMs);
         if (!seen) return `"${rel}" could not be read.`;
-        const note = seen.scale === 1 ? "It is shown at full size: positions you read from it are the pixel positions to use." : `It is shown at ${(seen.scale * 100).toFixed(0)}% of its size: multiply positions you read from it by ${(1 / seen.scale).toFixed(3)} to get pixel positions in the asset.`;
+        const note = asset.kind === "model" ? "This is the side that faces the viewer (toward positive z) before you turn the model." : seen.scale === 1 ? "It is shown at full size: positions you read from it are the pixel positions to use." : `It is shown at ${(seen.scale * 100).toFixed(0)}% of its size: multiply positions you read from it by ${(1 / seen.scale).toFixed(3)} to get pixel positions in the asset.`;
         return { text: `${assetLine(asset)}${asset.kind === "video" ? ` at ${atMs} ms` : ""} is attached. ${note}`, modelImages: [seen.dataUrl] };
       },
     };

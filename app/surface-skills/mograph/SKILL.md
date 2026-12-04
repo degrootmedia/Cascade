@@ -12,7 +12,7 @@ A video here is ONE JSON document, the **timeline spec**. The app renders it to 
 
 1. **Pick the approach** (section 2). Write it in `approach.id` and say why in `approach.reason`.
 2. If the project already has a video, call `mograph_get_spec` first. The artist may have changed it; keep their changes unless asked otherwise.
-3. If the job uses images or video clips, call `mograph_list_assets` for exact paths, pixel sizes and clip lengths.
+3. If the job uses images, video clips or 3D models, call `mograph_list_assets` for exact paths, pixel sizes and clip lengths.
 4. Write the spec with `mograph_set_spec` (whole spec) or `mograph_patch_spec` (small changes).
 5. Read the result. It contains a render check, and screenshots if you can see images. Fix what it reports (section 6).
 6. Reply to the user in this form:
@@ -33,7 +33,7 @@ Answer these questions in order. Take the first that is true.
 | 1 | Is the video about real software, and are there screenshots or recordings of it in the assets? | `screenshots` | Animate the real screenshots and recordings: pan, zoom, highlight, cursor. Read `references/demo-video.md`. |
 | 2 | Is the video about real software that you can reach (a web address the user gave, or an app on their screen)? | `capture` | Capture real pixels with `mograph_capture_url` or `mograph_capture_screen`, then continue as `screenshots`. |
 | 3 | Is the video about real software, with no screenshots and nothing to capture? | none yet | Do not write a spec. Ask the user for screenshots or a web address. |
-| 4 | Does the user ask for 3D (objects, depth, a camera move in space)? | `three` | Build a 3D scene: `mesh`, `light` and `camera` elements on the same tracks. Read `references/spec-3d.md` first. |
+| 4 | Does the user ask for 3D (objects, depth, a camera move in space)? | `three` | Build a 3D scene: `mesh`, `model`, `light` and `camera` elements on the same tracks. Read `references/spec-3d.md` first. |
 | 5 | Is it an explainer: an idea told with words, shapes and icons? | `explainer` | Read `references/explainer.md`, then build it from scene templates with `mograph_build_explainer`. |
 | 6 | Is it an invented or generic interface (a concept, a mock-up), or did the user ask you to recreate an interface? | `recreate-html` | Build the interface with `html` elements and animate its parts. |
 
@@ -79,7 +79,7 @@ Rules that hold for every approach:
 | Field | Meaning |
 |---|---|
 | `version` | Always `1`. |
-| `kind` | `"2d"`, `"3d"` (has mesh, light and camera elements) or `"explainer"`. |
+| `kind` | `"2d"`, `"3d"` (has mesh, model, light and camera elements) or `"explainer"`. |
 | `approach` | `{ "id", "reason" }`. `id` is one of `recreate-html`, `screenshots`, `capture`, `three`, `explainer`. `reason` is a full sentence. |
 | `meta` | `title`; `width` and `height` of the layout in pixels (even numbers, 16 to 4096); `fps` (1 to 60, normally 30); `durationMs` (100 to 600000); `background` (a color); optional `resolution`. Keep the project's `fps` unless the user asks for another. |
 | `meta.resolution` | The short side of the recorded video in pixels. For "make it 1080p" or "4K", set only this (1080, 2160): the same layout is recorded sharper and nothing moves. Change `width` and `height` only for another shape (square, vertical), and lay the video out again. |
@@ -91,7 +91,10 @@ Do not write a `voiceover` field. The app owns it.
 
 ### Elements
 
-Every element has `id` (starts with a letter; letters, digits, `_`, `-`; unique) and `type`. Optional on all: `name` (label in the editor), `parent` (id of a `group`), `origin`, `props`.
+Every element has `id` (starts with a letter; letters, digits, `_`, `-`; unique) and `type`. Optional on all: `name` (label in the editor), `folder`, `hidden`, `parent` (id of a `group`), `origin`, `props`.
+
+- `folder` files the element under a collapsible folder of the timeline, for example `"folder": "Background"`. Elements with the same name are in the same folder. It changes nothing in the picture. Use it when the user asks for folders, and when a video has more than about 12 elements: one folder per scene or per role. To file existing elements, add `/elements/<n>/folder` with `mograph_patch_spec`.
+- `hidden: true` turns the element off: it, and everything inside it, is not in the video. The artist uses this too. Do not turn an element back on unless asked.
 
 `props` holds values that stay fixed unless a track animates them. Positions and sizes are in pixels. `x`, `y` is the element's **top-left corner** on the stage, or inside its parent group. `rotate` is in degrees. `scale`, `scaleX`, `scaleY` multiply the size around `origin`.
 
@@ -115,7 +118,7 @@ Notes per type:
 
 - **text**: without `width` the text is one line as wide as its words. With `width` it wraps, and `align` works inside that width. To center a line on a 1280 frame: `x: 0`, `width: 1280`, `align: "center"`. `chars` is a typewriter: the number of characters shown (`-1` = all); it needs `split` unset. Line breaks: `\n`. Default `fontSize` 48, `color` `#ffffff`. Fonts are the system's: leave `fontFamily` out, or give a plain list like `"Georgia, serif"`.
 - **shape**: `rect` and `ellipse` need `width` and `height`. `path` draws `d` starting at the element's `x`, `y`, with `stroke` and `strokeWidth`; `draw` from 0 to 1 draws the line on.
-- **image**: `width` and `height` 0 or absent mean the image's own pixel size. Keep that for screenshots so they stay sharp.
+- **image**: `width` and `height` 0 or absent mean the image's own pixel size. Keep that for screenshots so they stay sharp. An SVG is sharp at any size.
 - **video**: a clip. It is on screen only from `start` (ms, default 0) for `length` ms, so it needs no opacity track to appear or leave. `trim` is how many ms into the file it begins (default 0). `speed` is 0.25 to 4 (default 1). It uses `length` × `speed` ms of the file; after the file's end the last frame holds. `volume` is the clip's own sound, 0 to 1 (default 0: silent).
 - **html**: `props.width` and `props.height` are required. Mark a node with `data-part="name"` to animate it (see part tracks). Not allowed in `html` or `css`: `<script>`, `<style>`, `<iframe>`, `<link>`, `<form>`, `<audio>`, `<video>`, event attributes (`onclick=`), `javascript:`, web addresses, `@import`, `@font-face`, `@keyframes`, `animation`, `transition`, `url()` other than inline `data:image`. Images inside the markup use `<img src="assets/name.png">`.
 - **group**: children are positioned inside it and move, scale, rotate and fade with it. A group can be a child of another group.
@@ -165,15 +168,15 @@ Defaults when a property is not set: `x y rotate blur radius strokeWidth letterS
 10. Use the frame size the user asks for. Default 1280 × 720 at 30 fps. Vertical video: 720 × 1280.
 11. Narration: about 2.5 words per second. Each line must end before the next one starts, and the last before the video ends. Match each line's `t` to what is on screen then.
 12. Ids are short, lowercase words that describe the element (`headline`, `step2-icon`). The artist sees them in the timeline.
-13. Use only image and video paths that `mograph_list_assets` returned. Never a web address.
+13. Use only image, video and model paths that `mograph_list_assets` returned. Never a web address.
 
 ## 5. Tools
 
 | Tool | Use |
 |---|---|
 | `mograph_get_spec` | Read the current spec and the asset list. |
-| `mograph_list_assets` | Image and video paths, pixel sizes, clip lengths. |
-| `mograph_view_asset` | Look at one image asset, or a video asset at `timeMs`, to find where things are in it. |
+| `mograph_list_assets` | Image, video and 3D model paths, pixel sizes, clip lengths, model animations. |
+| `mograph_view_asset` | Look at one image or 3D model, or a video asset at `timeMs`, to find where things are in it. |
 | `mograph_set_spec` | Replace the whole spec. First version, or a big change. |
 | `mograph_patch_spec` | Change parts of the spec: `ops: [{ "op": "replace", "path": "/tracks/2/keyframes/1/t", "value": 1400 }]`. `op` is `add`, `replace` or `remove`. `path` counts elements and tracks from 0. `/elements/-` appends. |
 | `mograph_render_check` | Render again and report, without changing anything. |
@@ -197,5 +200,5 @@ Each time a spec is saved, the app renders it and returns a **render check**: el
 Load one only when the approach needs it.
 
 - `references/demo-video.md`: demo videos from real screenshots: the screen group, pan and zoom, highlights, cursor moves, a worked example.
-- `references/spec-3d.md`: 3D scenes: `mesh`, `light` and `camera` elements, their properties, a worked example.
+- `references/spec-3d.md`: 3D scenes: `mesh`, `model`, `light` and `camera` elements, their properties, a worked example.
 - `references/explainer.md`: explainer videos: the scene templates and the `mograph_build_explainer` tool.

@@ -5,13 +5,55 @@
  * Loaded on demand: a 2D-only spec never downloads three.js.
  */
 import * as THREE from "three";
-import type { MographSpec } from "../../../shared/mograph/spec.js";
+import type { MographElement, MographSpec } from "../../../shared/mograph/spec.js";
 import type { TimelineState } from "../../../shared/mograph/timeline.js";
-import { buildScene3d } from "./scene3d.js";
+import { buildScene3d, type Scene3d } from "./scene3d.js";
 import type { Stage3d } from "./stage.js";
 
+/**
+ * Load the 3D model files of a scene into it. Models are lit by a soft room as
+ * well as by the scene's lights: most files have metal in them, and metal with
+ * nothing to reflect is black.
+ */
+async function loadModels(renderer: THREE.WebGLRenderer, built: Scene3d, models: MographElement[], assetUrl: (rel: string) => string, gone: () => boolean): Promise<string[]> {
+  if (!models.length) return [];
+  const [{ GLTFLoader }, { RoomEnvironment }] = await Promise.all([import("three/examples/jsm/loaders/GLTFLoader.js"), import("three/examples/jsm/environments/RoomEnvironment.js")]);
+  if (gone()) return []; // a newer spec has replaced this scene
+  const loader = new GLTFLoader();
+  loader.register((parser) => {
+    // The default loader fetches pictures out of the file by script, which the page's policy refuses; an <img> may show them.
+    parser.textureLoader = new THREE.TextureLoader(parser.options.manager);
+    return { name: "cascade-textures" };
+  });
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  pmrem.dispose();
+  const problems = await Promise.all(
+    models.map(async (el) => {
+      try {
+        const file = await loader.loadAsync(assetUrl(el.src ?? ""));
+        file.scene.traverse((o) => {
+          const material = (o as THREE.Mesh).material;
+          for (const m of Array.isArray(material) ? material : [material]) {
+            if (!(m instanceof THREE.MeshStandardMaterial) || m.envMap) continue;
+            m.envMap = room;
+            m.envMapIntensity = ROOM_LIGHT;
+          }
+        });
+        return built.setModel(el.id, file);
+      } catch (e) {
+        return `The 3D model "${el.id}" could not load ${el.src}: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    })
+  );
+  return problems.filter((p): p is string => p !== null);
+}
+
+/** How strongly the room lights a model, beside the scene's own lights. */
+const ROOM_LIGHT = 0.5;
+
 /** `density`: drawn pixels per spec pixel, so a video recorded at a higher resolution has a sharp 3D scene too. */
-export function createStage3d(host: HTMLElement, spec: MographSpec, density = 1): Stage3d {
+export function createStage3d(host: HTMLElement, spec: MographSpec, density = 1, assetUrl: (rel: string) => string = (rel) => rel): Stage3d {
   const { width, height } = spec.meta;
   // preserveDrawingBuffer: the frame must still be in the canvas when the
   // recorder screenshots the page after the script that drew it has returned.
@@ -27,17 +69,21 @@ export function createStage3d(host: HTMLElement, spec: MographSpec, density = 1)
 
   const built = buildScene3d(spec);
   let last: TimelineState | null = null;
+  let disposed = false;
+  const apply = (state: TimelineState): void => {
+    last = state;
+    built.apply(state);
+    renderer.render(built.scene, built.camera);
+  };
   return {
-    apply(state) {
-      last = state;
-      built.apply(state);
-      renderer.render(built.scene, built.camera);
-    },
+    ready: loadModels(renderer, built, spec.elements.filter((e) => e.type === "model"), assetUrl, () => disposed).catch((e: unknown) => [`The 3D models could not load: ${e instanceof Error ? e.message : String(e)}`]),
+    apply,
     measure(state) {
       built.apply(state);
       return built.measure(state);
     },
     dispose() {
+      disposed = true;
       built.dispose();
       renderer.dispose();
       renderer.forceContextLoss();

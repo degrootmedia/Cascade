@@ -7,11 +7,12 @@
  *
  * State keys: `<elementId>` for an element, `<elementId>::<part>` for a named
  * node inside an html element, `<elementId>@<n>` for unit n of a split text.
+ * An element that is turned off has `off: 1` in its state.
  */
 import { createTimeline } from "animejs";
 import { clipAt, clipTiming } from "./clip.js";
 import { easeFn } from "./easing.js";
-import { ELEMENT_PROPS, splitUnits, staticValue, type MographSpec, type MographTrack, type PropValue } from "./spec.js";
+import { ELEMENT_PROPS, offElements, splitUnits, staticValue, type MographSpec, type MographTrack, type PropValue } from "./spec.js";
 
 export type TimelineState = Record<string, Record<string, PropValue>>;
 
@@ -61,8 +62,11 @@ export function compileTimeline(spec: MographSpec): CompiledTimeline {
     }
   }
   const durationMs = spec.meta.durationMs;
+  for (const id of offElements(spec)) state[id].off = 1;
   const clips = spec.elements.filter((e) => e.type === "video");
-  for (const el of clips) {
+  // A 3D model's own animation runs on the video's clock.
+  const models = spec.elements.filter((e) => e.type === "model");
+  for (const el of [...clips, ...models]) {
     const { speed, volume } = clipTiming(el);
     Object.assign(state[el.id], { speed, volume });
   }
@@ -79,6 +83,7 @@ export function compileTimeline(spec: MographSpec): CompiledTimeline {
         state[el.id].shown = c.shown ? 1 : 0;
         state[el.id].time = c.time;
       }
+      for (const el of models) state[el.id].time = at;
     },
   };
   compiled.seek(0);

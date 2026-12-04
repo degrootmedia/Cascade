@@ -50,12 +50,14 @@ export interface MographAsset {
   bytes: number;
   /** When the file was last written. A file replaced under the same name (a new voiceover take) has a new one. */
   mtimeMs?: number;
-  kind: "image" | "video" | "audio";
+  kind: "image" | "video" | "audio" | "model";
   width?: number;
   height?: number;
   /** Videos only. */
   durationMs?: number;
   hasAudio?: boolean;
+  /** 3D models only: the names of the animations in the file. */
+  animations?: string[];
 }
 
 export interface MographExport {

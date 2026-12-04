@@ -10,7 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import ffmpegBin from "ffmpeg-static";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { addClip, clipAt, clipTiming, moveClip, newClipId, removeClip, setClipSpeed, setClipVolume, trimClip } from "../src/shared/mograph/clip.js";
+import { addClip, clipAt, clipTiming, moveClip, setClipSpeed, setClipVolume, trimClip } from "../src/shared/mograph/clip.js";
 import { sampleTimes } from "../src/shared/mograph/check.js";
 import { setDuration } from "../src/shared/mograph/ops.js";
 import { starterSpec, validateSpec, type MographElement, type MographSpec } from "../src/shared/mograph/spec.js";
@@ -105,16 +105,7 @@ describe("editing a clip on the timeline", () => {
     expect(clip(setClipVolume(withClip(), "demo", 1.4)).volume).toBe(1);
     expect(clip(setClipVolume(withClip(), "demo", -1)).volume).toBe(0);
     const spec = withClip();
-    for (const same of [moveClip(spec, "title", 5), trimClip(spec, "title", "end", 5), setClipSpeed(spec, "nope", 2), removeClip(spec, "title")]) expect(same).toBe(spec);
-  });
-
-  it("removing a clip takes its motion with it and leaves a valid video", () => {
-    const spec = withClip();
-    spec.tracks.push({ target: "demo", property: "opacity", keyframes: [{ t: 1000, value: 0 }, { t: 1300, value: 1 }] });
-    const gone = removeClip(spec, "demo");
-    expect(gone.elements.some((e) => e.id === "demo")).toBe(false);
-    expect(gone.tracks).toEqual(starterSpec("Clips").tracks);
-    expect(errors(gone)).toEqual([]);
+    for (const same of [moveClip(spec, "title", 5), trimClip(spec, "title", "end", 5), setClipSpeed(spec, "nope", 2)]) expect(same).toBe(spec);
   });
 
   it("making the video shorter than a clip's start keeps the clip, and the video valid", () => {
@@ -143,12 +134,6 @@ describe("adding a clip to the video", () => {
     expect(errors(huge)).toEqual([]);
     const { volume } = clip(addClip(base, "demo", { ...asset, hasAudio: false }, 0));
     expect(volume).toBeUndefined();
-  });
-
-  it("names the element after the file, with an id that is valid and free", () => {
-    expect(newClipId(starterSpec("A"), "Screen Recording 2026-12-03.mp4")).toBe("screen-recording-2026-12-03");
-    expect(newClipId(starterSpec("A"), "2026.mp4")).toBe("clip");
-    expect(newClipId(withClip(), "demo.mp4")).toBe("demo-2");
   });
 });
 

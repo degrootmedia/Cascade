@@ -13,6 +13,8 @@
  *   4. voiceover is generated from the narration and laid under the video
  *   5. the video records to an MP4 that ffmpeg reads back (H.264 + AAC)
  *   6. Chat still answers with its own tools and Production Assistant opens
+ *   7. video clips, SVG drawings and 3D models go into a video, and the timeline
+ *      folds, files, turns off and edits several keyframes at once
  *
  *   npm run build                       (first; or build elsewhere and pass --app)
  *   node scripts/mograph-verify.mjs [--app <dir with package.json + main>] [--scale 1.5] [--out ../tasks/screenshots] [--port 9341]
@@ -33,6 +35,7 @@ import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { verifyObjects } from "./mograph-verify-objects.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -958,6 +961,18 @@ try {
   await sleep(1100);
   check("11", "speed 2× halves its length, and four undos take back the four edits", faster.speed === 2 && Math.abs(faster.length - trimmed.length / 2) < 1 && JSON.stringify((await project(page, cid)).spec) === JSON.stringify(withClip), `length ${trimmed.length} → ${faster.length}`);
 
+  // Dragging a clip that is not selected: its settings open under the preview and resize it, which must not throw the drag off.
+  await page.keyboard.press("Escape");
+  await scrubTo(page, 2000, withClip.meta.durationMs);
+  const well = await page.locator('[data-testid="mograph-gizmo"]').boundingBox();
+  const grabbed = centerOf(well);
+  await dragMouse(page, grabbed, { x: grabbed.x + 60, y: grabbed.y + 30 });
+  const clipAt = (await project(page, cid)).spec.elements.find((e) => e.type === "video").props;
+  const perPx = 1280 / well.width;
+  check("11", "a clip dragged in the preview follows the pointer exactly, also when it was not selected before", Math.abs(clipAt.x - added.props.x - 60 * perPx) < 4 && Math.abs(clipAt.y - added.props.y - 30 * perPx) < 4 && (await page.locator('[data-testid="mograph-clip"]').count()) === 1, `moved ${clipAt.x - added.props.x}, ${clipAt.y - added.props.y}; expected ${(60 * perPx).toFixed(0)}, ${(30 * perPx).toFixed(0)}`);
+  await page.locator('[data-testid="mograph-undo"]').click();
+  await sleep(1100);
+
   await page.locator(".mg-side-tab", { hasText: "Export" }).click();
   await page.locator('[data-testid="mograph-export"]').click();
   await page.locator('[data-testid="mograph-exports"] li').first().waitFor({ timeout: 300_000 });
@@ -971,6 +986,9 @@ try {
   const [quiet, loud] = [loudness(0.1, s0 + 1.7), loudness(s0 + 2.1, 0.8)];
   check("11", "and its sound is in the video, at the moment it belongs to", quiet < -60 && loud > -20, `before the tone ${quiet} dB, during it ${loud} dB`);
   await page.locator(".mg-side-tab", { hasText: "Assistant" }).click();
+
+  /* ---------- 5j. tidy timeline, several keyframes at once, SVG and 3D models ---------- */
+  await verifyObjects({ page, check, shot, shots, sleep, project, stageFrame, centerOf, dragMouse, comparePngs, stillAt, dropFiles, scrubTo, outDir, scratch, ffmpegBin });
   await page.locator(".mg-project", { hasText: "Built in 3D" }).click();
   await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent === "Built in 3D", null, { timeout: 10_000 });
 

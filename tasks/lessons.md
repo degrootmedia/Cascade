@@ -172,6 +172,11 @@ store tests. Each entry below: what happened, what to do instead, how you can te
 - Do: every background save in main goes through `saveJobResult` (save + `production:changed`); windows re-read on that event. Never `productions.saveProduction` from a job or a pending-receipt sink. When applying a re-read, drop the answer if the user edited meanwhile and read again.
 - Tell: "it appears after I toggle / re-plug / reopen" - compare the saved project with the screen first; if the file is right, look for a missing push, not a bad save. Guard: `app/test/job-result-refresh.test.ts`; end to end with a fake vendor: `app/scripts/frame-video-verify.mjs`.
 
+## Selecting at the start of a drag moves what is being dragged
+- Happened: in the Mograph editor a selection opens an inspector, which resizes the preview and the timeline. A box selection and a drag of an unselected clip both selected at once, so everything shifted under the pointer halfway (2026-12-03, caught while building, not by a user).
+- Do: while the pointer is down only mark what will be selected; select on release.
+- Tell: the first drag after a click elsewhere lands in the wrong place, the second one is right. Guard: `scripts/mograph-verify.mjs` ("also when it was not selected before").
+
 ## A hidden window shares the app's zoom
 - Happened: the Mograph recorder cropped every review picture, then failed with "produced a 900 x 506 frame for a 1280 x 720 video", on a machine where Cascade was zoomed to 142% (2026-12-03, reported by the operator). Chromium keeps one zoom level per site for a whole session, so any window that loads an app page gets the person's zoom. Every check had run at 100%.
 - Do: give a window that renders for output its own session (`partition`), and attach the page policy and `cascade-media` to it (`STAGE_PARTITION`). Test with the app zoomed in and out, not only at different display scales.

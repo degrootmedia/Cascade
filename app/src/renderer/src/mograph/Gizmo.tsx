@@ -50,7 +50,8 @@ export function Gizmo({ client, scale, drawn, spec, clock, selected, onSelect, r
   const boxRef = useRef(box);
   boxRef.current = box;
   const pressRef = useRef<Press | null>(null);
-  const dragRef = useRef<{ drag: GizmoDrag; key: string } | null>(null);
+  /** `select`: what a drag began on, selected when it ends. Selecting opens or closes an inspector, which resizes the preview under the pointer. */
+  const dragRef = useRef<{ drag: GizmoDrag; key: string; select: string | null } | null>(null);
 
   // Where the selected element is drawn right now. One request in flight at a time.
   const busy = useRef(false);
@@ -92,7 +93,7 @@ export function Gizmo({ client, scale, drawn, spec, clock, selected, onSelect, r
 
   const start = (drag: GizmoDrag): void => {
     onGrab();
-    dragRef.current = { drag, key: `gizmo:${drag.id}:${drag.mode}:${++dragSeq}` };
+    dragRef.current = { drag, key: `gizmo:${drag.id}:${drag.mode}:${++dragSeq}`, select: drag.id === selected ? null : drag.id };
   };
 
   const onDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
@@ -122,7 +123,6 @@ export function Gizmo({ client, scale, drawn, spec, clock, selected, onSelect, r
       const { target, box: b, toLocal } = press.ready;
       pressRef.current = null;
       if (!target || !b || readOnly || !gizmoModes(specRef.current, target).includes("move")) return;
-      if (target !== selected) onSelect(target);
       start(beginDrag(specRef.current, target, "move", press.from, b, clock.get(), toLocal));
     }
     const active = dragRef.current;
@@ -133,8 +133,10 @@ export function Gizmo({ client, scale, drawn, spec, clock, selected, onSelect, r
     rootRef.current?.releasePointerCapture(e.pointerId);
     const press = pressRef.current;
     pressRef.current = null;
-    if (dragRef.current) {
+    const dragged = dragRef.current;
+    if (dragged) {
       dragRef.current = null;
+      if (dragged.select) onSelect(dragged.select);
       seal();
       return;
     }

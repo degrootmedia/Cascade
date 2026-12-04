@@ -7,7 +7,7 @@
  * a track animates it, otherwise on the element's static value (setPropAt).
  */
 import { setPropAt, valueAt } from "./ops.js";
-import { ELEMENT_PROPS, type MographSpec } from "./spec.js";
+import { ELEMENT_PROPS, is3dElement, type MographSpec } from "./spec.js";
 
 export type GizmoMode = "move" | "scale" | "rotate";
 
@@ -39,7 +39,7 @@ const num = (v: unknown, fallback: number): number => (typeof v === "number" && 
 export function gizmoModes(spec: MographSpec, id: string): GizmoMode[] {
   const el = spec.elements.find((e) => e.id === id);
   const props = el ? ELEMENT_PROPS[el.type] : undefined;
-  if (!el || !props || el.type === "mesh" || el.type === "light" || el.type === "camera") return [];
+  if (!el || !props || is3dElement(el)) return [];
   const out: GizmoMode[] = [];
   if (props.x && props.y) out.push("move");
   if (props.scale) out.push("scale");

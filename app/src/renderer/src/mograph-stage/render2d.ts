@@ -217,6 +217,7 @@ function buildElement(doc: Document, el: MographElement, opts: Stage2dOptions, p
 
 function applyElement(b: Built, bag: Record<string, PropValue>, state: TimelineState): void {
   const { el, node } = b;
+  setStyle(b, "off", node, "display", bag.off ? "none" : "block");
   setStyle(b, "transform", node, "transform", transformOf(bag));
   setStyle(b, "opacity", node, "opacity", String(num(bag.opacity, 1)));
   if ("blur" in bag) setStyle(b, "filter", node, "filter", num(bag.blur) > 0 ? `blur(${px(num(bag.blur))})` : "none");
@@ -280,8 +281,8 @@ function applyElement(b: Built, bag: Record<string, PropValue>, state: TimelineS
       setStyle(b, "height", img, "height", h > 0 ? px(h) : "auto");
       setStyle(b, "radius", img, "border-radius", px(num(bag.radius)));
       if (b.clip) {
-        const shown = num(bag.shown) > 0;
-        setStyle(b, "shown", node, "visibility", shown ? "visible" : "hidden");
+        const shown = num(bag.shown) > 0 && !bag.off;
+        setStyle(b, "shown", node, "visibility", shown ? "inherit" : "hidden");
         b.clip.show({ shown, timeMs: num(bag.time), speed: num(bag.speed, 1), volume: num(bag.volume) });
       }
       break;

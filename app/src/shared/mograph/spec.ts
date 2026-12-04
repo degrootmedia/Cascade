@@ -21,7 +21,7 @@ export type MographKind = "2d" | "3d" | "explainer";
 export type ApproachId = "recreate-html" | "screenshots" | "capture" | "three" | "explainer";
 export const APPROACH_IDS: ApproachId[] = ["recreate-html", "screenshots", "capture", "three", "explainer"];
 
-export type ElementType = "text" | "shape" | "image" | "video" | "html" | "group" | "cursor" | "highlight" | "icon" | "mesh" | "light" | "camera";
+export type ElementType = "text" | "shape" | "image" | "video" | "html" | "group" | "cursor" | "highlight" | "icon" | "mesh" | "model" | "light" | "camera";
 
 export type EaseSpec =
   | string
@@ -59,6 +59,10 @@ export interface MographElement {
   name?: string;
   /** Id of a `group` this element sits inside (inherits its transform). */
   parent?: string;
+  /** Turned off: not drawn, not heard and not recorded, and neither is anything inside it. */
+  hidden?: boolean;
+  /** Folder of the timeline the editor lists it under. Only tidiness: it changes nothing in the picture. */
+  folder?: string;
   /** Transform origin for rotate/scale. */
   origin?: string;
   /** Values that hold for the whole video unless a track animates them. */
@@ -74,13 +78,13 @@ export interface MographElement {
   // shape
   shape?: "rect" | "ellipse" | "path";
   d?: string;
-  // image, video
+  // image, video, model
   src?: string;
   // video (all in ms; see clip.ts): shown from `start` for `length`, beginning `trim` into the file
   start?: number;
   length?: number;
   trim?: number;
-  /** How fast the clip runs (1 = as recorded). */
+  /** How fast the clip, or a model's own animation, runs (1 = as recorded). */
   speed?: number;
   /** Loudness of the clip's own sound, 0 to 1. Absent: silent. */
   volume?: number;
@@ -98,6 +102,8 @@ export interface MographElement {
   // mesh
   geometry?: "box" | "sphere" | "plane" | "cylinder" | "cone" | "torus";
   size?: number[];
+  // model: which of the file's own animations plays (absent: the first; "none": it stands still)
+  animation?: string;
   // light
   light?: "ambient" | "directional" | "point" | "spot";
 }
@@ -147,6 +153,7 @@ export const ELEMENT_PROPS: Record<ElementType, Record<string, PropKind>> = {
   highlight: { x: N, y: N, width: N, height: N, scale: N, rotate: N, opacity: N, radius: N, stroke: C, strokeWidth: N, fill: C, dim: N },
   icon: { ...BOX, width: N, height: N, color: C, strokeWidth: N, draw: N },
   mesh: { x: N, y: N, z: N, rotX: N, rotY: N, rotZ: N, scale: N, scaleX: N, scaleY: N, scaleZ: N, color: C, opacity: N, metalness: N, roughness: N },
+  model: { x: N, y: N, z: N, rotX: N, rotY: N, rotZ: N, scale: N, scaleX: N, scaleY: N, scaleZ: N, opacity: N },
   light: { x: N, y: N, z: N, intensity: N, color: C },
   camera: { x: N, y: N, z: N, targetX: N, targetY: N, targetZ: N, fov: N },
 };
@@ -165,7 +172,7 @@ export const PROP_DEFAULTS: Record<string, PropValue> = {
   intensity: 1, metalness: 0, roughness: 0.6, fov: 50, targetX: 0, targetY: 0, targetZ: 0,
 };
 
-export const THREE_TYPES: ElementType[] = ["mesh", "light", "camera"];
+export const THREE_TYPES: ElementType[] = ["mesh", "model", "light", "camera"];
 export const is3dElement = (e: { type: ElementType }): boolean => THREE_TYPES.includes(e.type);
 
 export const NAMED_EASES = [
@@ -181,7 +188,7 @@ export const ORIGINS = ["center", "top left", "top", "top right", "left", "right
 export const LIMITS = {
   minSize: MIN_SIDE, maxSize: MAX_SIDE, minFps: 1, maxFps: 60, minDurationMs: 100, maxDurationMs: 600_000,
   maxElements: 300, maxTracks: 1200, maxKeyframes: 240, maxText: 4000, maxHtml: 60_000, maxCss: 40_000, maxPath: 8000, maxErrors: 25,
-  minSpeed: 0.25, maxSpeed: 4, maxTrimMs: 3_600_000,
+  minSpeed: 0.25, maxSpeed: 4, maxTrimMs: 3_600_000, maxFolder: 60,
 };
 
 // ---- validation ------------------------------------------------------------
@@ -192,6 +199,7 @@ const FONT_RE = /^[A-Za-z0-9 ,'"_-]{1,200}$/;
 const PATH_RE = /^[MmLlHhVvCcSsQqTtAaZz0-9\s,.eE+-]+$/;
 const ASSET_RE = /^assets\/[A-Za-z0-9 _.()-]+\.(png|jpe?g|webp|gif|svg)$/i;
 const VIDEO_RE = /^assets\/[A-Za-z0-9 _.()-]+\.mp4$/i;
+const MODEL_RE = /^assets\/[A-Za-z0-9 _.()-]+\.glb$/i;
 const DATA_IMAGE_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -300,7 +308,8 @@ export function validateSpec(raw: unknown): ValidationResult {
 
   const byId = new Map<string, MographElement>();
   const elements = raw.elements;
-  if (!Array.isArray(elements) || elements.length === 0) err("elements must be a non-empty array.");
+  if (!Array.isArray(elements)) err("elements must be an array.");
+  else if (elements.length === 0) err("A video needs at least one object (elements is empty).");
   else if (elements.length > LIMITS.maxElements) err(`elements has ${elements.length} entries; the limit is ${LIMITS.maxElements}.`);
   else {
     elements.forEach((el, i) => {
@@ -314,6 +323,8 @@ export function validateSpec(raw: unknown): ValidationResult {
       if (!catalog) return err(`${at}.type "${String(el.type)}" is not an element type (${Object.keys(ELEMENT_PROPS).join(", ")}).`);
       byId.set(id, el as unknown as MographElement);
       if (el.origin !== undefined && !ORIGINS.includes(el.origin as string)) err(`${at}.origin must be one of: ${ORIGINS.join(", ")}.`);
+      if (el.hidden !== undefined && typeof el.hidden !== "boolean") err(`${at}.hidden must be true (turned off) or false.`);
+      if (el.folder !== undefined && (typeof el.folder !== "string" || !el.folder.trim() || el.folder.length > LIMITS.maxFolder)) err(`${at}.folder must be a folder name of 1 to ${LIMITS.maxFolder} characters.`);
       // A value written beside "props" instead of inside it would be ignored
       // without a word, and the element would sit at its default. Name it.
       const misplaced = Object.keys(el).filter((k) => !!own(catalog, k));
@@ -327,6 +338,10 @@ export function validateSpec(raw: unknown): ValidationResult {
             else if (valueError(kind, v)) err(`${at}.props.${k} ${valueError(kind, v)}.`);
           }
       }
+      const range = (key: string, min: number, max: number, what: string, need = false): void => {
+        const v = el[key];
+        if (v === undefined ? need : !isNum(v) || v < min || v > max) err(`${at}.${key} ${what}.`);
+      };
       switch (type) {
         case "text":
           if (typeof el.text !== "string" || el.text.length === 0 || el.text.length > LIMITS.maxText) err(`${at}.text must be a string of 1 to ${LIMITS.maxText} characters.`);
@@ -345,10 +360,6 @@ export function validateSpec(raw: unknown): ValidationResult {
           break;
         case "video": {
           if (typeof el.src !== "string" || !VIDEO_RE.test(el.src)) err(`${at}.src must be a video in this project, like "assets/recording.mp4" (see the asset list).`);
-          const range = (key: string, min: number, max: number, what: string, need = false): void => {
-            const v = el[key];
-            if (v === undefined ? need : !isNum(v) || v < min || v > max) err(`${at}.${key} ${what}.`);
-          };
           range("start", 0, Math.max(0, durationMs - 1), "must be when the clip begins, in ms, inside the video");
           range("length", 1, LIMITS.maxDurationMs, "must be how long the clip is shown, in ms", true);
           range("trim", 0, LIMITS.maxTrimMs, "must be how far into the file the clip begins, in ms");
@@ -356,6 +367,11 @@ export function validateSpec(raw: unknown): ValidationResult {
           range("volume", 0, 1, "must be from 0 (silent) to 1");
           break;
         }
+        case "model":
+          if (typeof el.src !== "string" || !MODEL_RE.test(el.src)) err(`${at}.src must be a 3D model in this project, like "assets/robot.glb" (see the asset list).`);
+          if (el.animation !== undefined && (typeof el.animation !== "string" || !el.animation || el.animation.length > 200)) err(`${at}.animation must be the name of one of the model's animations, or "none".`);
+          range("speed", LIMITS.minSpeed, LIMITS.maxSpeed, `must be from ${LIMITS.minSpeed} to ${LIMITS.maxSpeed}`);
+          break;
         case "html": {
           if (typeof el.html !== "string" || !el.html.trim() || el.html.length > LIMITS.maxHtml) err(`${at}.html must be markup of 1 to ${LIMITS.maxHtml} characters.`);
           else if (unsafeMarkupReason(el.html)) err(`${at}.html ${unsafeMarkupReason(el.html)}.`);
@@ -392,7 +408,7 @@ export function validateSpec(raw: unknown): ValidationResult {
       if (el.parent === undefined) continue;
       const parent = byId.get(el.parent);
       if (!parent) err(`Element "${el.id}" has parent "${el.parent}", which is not an element id.`);
-      else if (is3dElement(el) ? parent.type !== "mesh" : parent.type !== "group") err(`Element "${el.id}" has parent "${el.parent}", which must be a ${is3dElement(el) ? "mesh" : "group"}.`);
+      else if (is3dElement(el) ? parent.type !== "mesh" && parent.type !== "model" : parent.type !== "group") err(`Element "${el.id}" has parent "${el.parent}", which must be a ${is3dElement(el) ? "mesh or model" : "group"}.`);
       else {
         const seen = new Set([el.id]);
         for (let p: MographElement | undefined = parent; p; p = p.parent ? byId.get(p.parent) : undefined) {
@@ -407,7 +423,7 @@ export function validateSpec(raw: unknown): ValidationResult {
     const cameras = [...byId.values()].filter((e) => e.type === "camera").length;
     const has3d = [...byId.values()].some(is3dElement);
     if (cameras > 1) err("Only one camera element is allowed.");
-    if (has3d && cameras === 0) err("A spec with mesh or light elements needs one camera element.");
+    if (has3d && cameras === 0) err("A spec with mesh, model or light elements needs one camera element.");
     if (kind === "3d" && !has3d) err('kind "3d" needs mesh, light and camera elements.');
   }
 
@@ -534,13 +550,21 @@ export function staticValue(el: MographElement, property: string): PropValue {
   return el.props?.[property] ?? TYPE_DEFAULTS[el.type]?.[property] ?? PROP_DEFAULTS[property] ?? 0;
 }
 
+/** Every element that is turned off, by itself or because it is inside one that is. */
+export function offElements(spec: MographSpec): Set<string> {
+  const byId = new Map(spec.elements.map((e) => [e.id, e]));
+  const off = new Set<string>();
+  for (const el of spec.elements) for (let p: MographElement | undefined = el; p; p = p.parent ? byId.get(p.parent) : undefined) if (p.hidden) off.add(el.id);
+  return off;
+}
+
 /** One line per element and track: what a model or a log needs to see of a spec. */
 export function describeSpec(spec: MographSpec): string {
   const m = spec.meta;
   const out = outputSize(spec);
   const recorded = out.scale === 1 ? "" : ` (recorded at ${out.width}x${out.height})`;
   const lines = [`"${m.title}" ${m.width}x${m.height}${recorded} @ ${m.fps} fps, ${m.durationMs} ms, ${spec.kind}, approach ${spec.approach.id}`];
-  lines.push(`${spec.elements.length} elements: ${spec.elements.map((e) => `${e.id}(${e.type})`).join(", ")}`);
+  lines.push(`${spec.elements.length} elements: ${spec.elements.map((e) => `${e.id}(${e.type}${e.folder ? `, in "${e.folder}"` : ""}${e.hidden ? ", turned off" : ""})`).join(", ")}`);
   lines.push(`${spec.tracks.length} tracks, ${spec.tracks.reduce((n, t) => n + t.keyframes.length, 0)} keyframes`);
   return lines.join("\n");
 }

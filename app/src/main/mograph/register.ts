@@ -12,15 +12,18 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentTool, ApprovalDecision, ApprovalRequest } from "@core";
 import { staysOnApprovedSite } from "../../shared/mograph/capture-rules.js";
+import { assetPortrait } from "../../shared/mograph/elements.js";
 import { usesAsset } from "../../shared/mograph/ops.js";
 import { validateSpec, type MographSpec } from "../../shared/mograph/spec.js";
 import type { MographAsset, MographEvent, MographExport, MographMeta, MographProjectView, MographSaveResult, TtsStatus, VoiceoverOutcome } from "../../shared/mograph/types.js";
 import { imagePixelSize } from "../providers/image-size.js";
 import { buildStillArgs, convertClip, isVideoFile, VIDEO_EXTENSIONS } from "./clip-import.js";
+import { isModelFile, loadModelFile, MODEL_EXTENSIONS } from "./model-import.js";
 import { captureFrame, clipSound, EXPORT_DIR_PREFIX, exportVideo, renderCheck, sweepStaleExportDirs } from "./render.js";
 import { createMographSessions } from "./session.js";
 import { createStageWindow } from "./stage-window.js";
 import * as store from "./store.js";
+import { svgSize } from "./svg-size.js";
 import { generateVoiceover, listVoices } from "./voiceover.js";
 
 type Handle = (channel: string, listener: (event: unknown, ...args: any[]) => unknown) => void;
@@ -60,7 +63,7 @@ function sizeOfFile(abs: string): { width: number; height: number } | null {
     try {
       const head = Buffer.alloc(256 * 1024);
       const n = fs.readSync(fd, head, 0, head.length, 0);
-      return imagePixelSize(head.subarray(0, n));
+      return /\.svg$/i.test(abs) ? svgSize(head.toString("utf8", 0, n)) : imagePixelSize(head.subarray(0, n));
     } finally {
       fs.closeSync(fd);
     }
@@ -99,7 +102,24 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
     return bin;
   }
 
-  /** Copy images into the project and convert videos for it, one after the other. */
+  /** A picture of an asset that is drawn rather than decoded (an SVG, a 3D model), from the recorder's own stage. */
+  function portraitOf(id: string, asset: MographAsset): Promise<Buffer> {
+    return stage.withStage((s) => captureFrame(s, assetPortrait(asset), store.assetBaseFor(id), 0));
+  }
+
+  async function addModel(id: string, file: string): Promise<void> {
+    const { glb, info } = await loadModelFile(file);
+    const rel = await store.addImported(id, path.basename(file), ".glb", { bytes: glb }, info);
+    try {
+      store.writeThumb(id, rel, await portraitOf(id, assetsOf(id).find((a) => a.rel === rel)!));
+    } catch (e) {
+      // A model that cannot be drawn is of no use in the project.
+      store.deleteAsset(id, rel);
+      throw e;
+    }
+  }
+
+  /** Copy images into the project, and convert videos and 3D models for it, one after the other. */
   async function addFiles(id: string, files: string[]): Promise<MographAsset[]> {
     store.loadProject(id); // a missing project fails here, before anything starts
     if (importing.has(id)) throw new Error("A video is still being added to this project. Try again when it is done.");
@@ -108,6 +128,11 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
     importing.add(id);
     try {
       for (const file of files) {
+        if (isModelFile(file)) {
+          emit(id, { type: "importing", name: path.basename(file) });
+          await addModel(id, file);
+          continue;
+        }
         if (!isVideoFile(file)) {
           if (fs.statSync(file).size > MAX_ASSET_BYTES) throw new Error(`${path.basename(file)} is larger than 30 MB.`);
           store.importAssetFile(id, file);
@@ -117,7 +142,8 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
         const bin = await ffmpegOr("the video cannot be added");
         await inTempDir(async (dir) => {
           const out = path.join(dir, "clip.mp4");
-          await store.addClipFile(id, path.basename(file), out, await convertClip(bin, file, out, () => closing));
+          const info = await convertClip(bin, file, out, () => closing);
+          await store.addImported(id, path.basename(file), ".mp4", { abs: out }, info);
         });
       }
     } finally {
@@ -256,14 +282,21 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
     captureScreen,
     viewAsset: async (projectId, rel, atMs) => {
       const abs = store.assetAbs(projectId, rel);
-      if (!abs) return null;
-      const img = !isVideoFile(abs)
-        ? nativeImage.createFromPath(abs)
-        : await inTempDir(async (dir) => {
-            const still = path.join(dir, "still.png");
-            await deps.runFfmpeg(await ffmpegOr("the video cannot be looked at"), buildStillArgs(abs, atMs, still));
-            return nativeImage.createFromBuffer(await fs.promises.readFile(still));
-          });
+      const asset = assetsOf(projectId).find((a) => a.rel === rel);
+      if (!abs || !asset) return null;
+      if (asset.kind === "model" || /\.svg$/i.test(rel)) {
+        const png = await portraitOf(projectId, asset);
+        const drawn = nativeImage.createFromBuffer(png).getSize();
+        return { dataUrl: `data:image/png;base64,${png.toString("base64")}`, scale: asset.width ? drawn.width / asset.width : 1 };
+      }
+      const img =
+        asset.kind !== "video"
+          ? nativeImage.createFromPath(abs)
+          : await inTempDir(async (dir) => {
+              const still = path.join(dir, "still.png");
+              await deps.runFfmpeg(await ffmpegOr("the video cannot be looked at"), buildStillArgs(abs, atMs, still));
+              return nativeImage.createFromBuffer(await fs.promises.readFile(still));
+            });
       const { width, height } = img.getSize();
       if (!width || !height) return null;
       // Long edge 1568 px: enough to read an interface, small enough to send.
@@ -348,14 +381,19 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; m
     const win = deps.mainWindow();
     const images = ["png", "jpg", "jpeg", "webp", "gif", "svg"];
     const opts: Electron.OpenDialogOptions = {
-      title: "Add images or videos",
+      title: "Add images, videos or 3D models",
       properties: ["openFile", "multiSelections"],
-      filters: [{ name: "Images and videos", extensions: [...images, ...VIDEO_EXTENSIONS] }, { name: "Images", extensions: images }, { name: "Videos", extensions: VIDEO_EXTENSIONS }],
+      filters: [
+        { name: "Images, videos and 3D models", extensions: [...images, ...VIDEO_EXTENSIONS, ...MODEL_EXTENSIONS] },
+        { name: "Images", extensions: images },
+        { name: "Videos", extensions: VIDEO_EXTENSIONS },
+        { name: "3D models", extensions: MODEL_EXTENSIONS },
+      ],
     };
     const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
     return res.canceled ? assetsOf(id) : addFiles(id, res.filePaths);
   });
-  // Dropped files arrive by path: a video is too big to send through the page.
+  // Dropped files arrive by path: a video is too big to send through the page, and a .gltf needs the files beside it.
   handle("mograph:addAssetFiles", (_e, id: string, files: string[]) => addFiles(id, files));
   handle("mograph:addAssetData", (_e, id: string, name: string, dataUrl: string) => {
     store.loadProject(id);

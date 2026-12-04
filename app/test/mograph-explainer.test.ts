@@ -37,6 +37,10 @@ describe("buildExplainer", () => {
     expect(spec.elements.filter((e) => e.type === "group").map((e) => e.id)).toEqual(["s1", "s2", "s3", "s4", "s5"]);
   });
 
+  it("files each scene in its own folder of the timeline", () => {
+    for (const el of build(exampleCall()).elements) expect([el.id, el.folder?.split(":")[0]]).toEqual([el.id, `Scene ${/^s(\d+)/.exec(el.id)![1]}`]);
+  });
+
   it("names every part after its scene, as the reference promises", () => {
     const ids = new Set(build(exampleCall()).elements.map((e) => e.id));
     const promised = /Its parts are named after it: ([^\n]+)\./.exec(reference)![1].match(/`([^`]+)`/g)!.map((s) => s.slice(1, -1));

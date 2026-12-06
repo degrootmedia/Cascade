@@ -105,7 +105,14 @@ export class McpManager {
    *  reconnected server's models come back without an app restart. */
   onReloaded: (() => void) | null = null;
 
-  constructor(private configPath: string) {}
+  /**
+   * `only`: start just these servers of the config (asked at each reload); the rest are left out, with no status.
+   * The 3D tab runs its own manager this way, so its servers are processes of their own, apart from Chat's.
+   */
+  constructor(
+    private configPath: string,
+    private opts: { only?: () => readonly string[] } = {}
+  ) {}
 
   readConfigText(): string {
     try {
@@ -229,7 +236,9 @@ export class McpManager {
       return this.statuses;
     }
 
+    const only = this.opts.only ? new Set(this.opts.only()) : null;
     for (const [name, server] of Object.entries(config.mcpServers ?? {})) {
+      if (only && !only.has(name)) continue;
       if (server.disabled) {
         this.statuses.push({ name, status: "disabled", toolCount: 0 });
         continue;

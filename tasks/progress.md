@@ -222,3 +222,9 @@ Append a few lines at the end of every session: completed, blocked, next.
 - Evidence: app 3,633 tests (13 new), typecheck clean, 11 mutations caught, model3d-verify 11/11 with the real Forma (CLI rebuilds both models byte for byte).
 - Blocked: nothing. Not pushed or merged: merging is Chuck's decision.
 - Next: "Use as layout reference" action; the 3D tab's own Forma process.
+
+## 2026-12-06 - 3D tab: its own Forma process (branch `feature/forma-eval`)
+- Completed: the servers ticked "3D" now run as the tab's own processes (second McpManager limited to them; started on first use; restarted only when their entry or the ticks change or one failed). New chat empties the tab's scene only; each message says what the scene holds; skill step 0 updated. Report section "Follow-up: the 3D tab's own Forma process".
+- Evidence: app 3,638 tests (5 new), typecheck clean, 12 mutations caught, model3d-verify 12/12 with the real Forma (process count 1 -> 2, `parts=0` after New chat, nothing left after quit).
+- Blocked: nothing. Not pushed or merged: merging is Chuck's decision.
+- Next: "Use as layout reference" action.

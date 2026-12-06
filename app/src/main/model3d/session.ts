@@ -1,7 +1,8 @@
 /**
  * The 3D Assistant's agent (beta): one conversation, its own instructions (the 3D skill), and only the tools of the
- * MCP servers the user lets it use (Settings > MCP servers > "3D"; Forma first). It shares nothing with the Chat or
- * Mograph agents except the provider layer: model, key and endpoint come from the same Settings.
+ * MCP servers the user lets it use (Settings > MCP servers > "3D"; Forma first), run as processes of the tab's own
+ * (servers.ts). It shares nothing with the Chat or Mograph agents except the provider layer: model, key and endpoint
+ * come from the same Settings.
  *
  * Every file a tool writes goes to the working folder (`paths.ts` rewrites and confines the paths), the gallery is
  * told after each tool call, and after every request the cost line says what it cost. A model a Forma server writes
@@ -17,7 +18,7 @@ import { model3dCostLine, type Model3dCost, type Model3dEvent, type Model3dModel
 import { addUsage, emptyTally, estimateUsd, promptTokens, type ListRates, type UsageTally } from "../../shared/usage.js";
 import { mcpGroups, type McpToolSet } from "../mcp-tools.js";
 import { PATH_KEYS, confineArgs } from "./paths.js";
-import { createSceneScript, scriptText, type SceneScript } from "./script.js";
+import { createSceneScript, formaServers, scriptText, type SceneScript } from "./script.js";
 import type { Model3dStore } from "./store.js";
 
 export interface Model3dSessionDeps {
@@ -28,6 +29,8 @@ export interface Model3dSessionDeps {
   requestApproval(req: ApprovalRequest): Promise<ApprovalDecision>;
   /** The tools of the servers switched on for 3D. "On demand" does not apply here: both halves are attached. */
   mcpTools(): McpToolSet;
+  /** Resolves when the 3D servers are started and current (the tab's own, servers.ts); absent: they always are. */
+  ready?(): Promise<void>;
   /** The 3D skill's body (its instructions), or null when the file is missing. */
   skill(): string | null;
   emit(event: Model3dEvent): void;
@@ -122,8 +125,6 @@ export function stripImages(history: ChatMessage[]): ChatMessage[] {
 
 /** The files a model can be: writing one of these also writes its script. */
 const MODEL_EXTENSIONS = new Set(["glb", "gltf", "stl", "obj", "3mf", "step", "blend"]);
-/** A server with these tools is Forma (or speaks its language): its scene's script is kept. */
-const FORMA_TOOLS = ["eval", "inspect", "tx", "export"] as const;
 
 /** The paths a call writes (after confineArgs, absolute in the working folder). */
 function writtenPaths(args: Record<string, unknown>): string[] {
@@ -215,10 +216,18 @@ export function costOf(t: UsageTally, toolCalls: number, provider: string, model
   };
 }
 
-/** What the model is told with each message: the gallery as it is now (it changes between messages). */
-export function sessionState(models: readonly Model3dModel[]): string {
+/**
+ * What the model is told with each message: the gallery as it is now (it changes between messages), and what each
+ * Forma scene holds. The scenes are the tab's own (servers.ts), so the app knows: `evaluations` counts the evals that
+ * built what is in it now.
+ */
+export function sessionState(models: readonly Model3dModel[], scenes: ReadonlyArray<{ server: string; evaluations: number }> = []): string {
   const list = models.slice(0, 30).map((m) => `${m.stem} (${m.files.map((f) => f.ext).join(", ")})`);
-  return [APP_CONTEXT_MARK, models.length ? `Models in the gallery, newest first: ${list.join("; ")}${models.length > 30 ? `; and ${models.length - 30} older` : ""}.` : "The gallery is empty."].join("\n");
+  const scene = ({ server, evaluations }: { server: string; evaluations: number }): string =>
+    evaluations
+      ? `The 3D scene of ${server} holds what ${evaluations} evaluation${evaluations === 1 ? "" : "s"} in this chat built.`
+      : `The 3D scene of ${server} is empty: to change a model of the gallery, rebuild it from its script first.`;
+  return [APP_CONTEXT_MARK, models.length ? `Models in the gallery, newest first: ${list.join("; ")}${models.length > 30 ? `; and ${models.length - 30} older` : ""}.` : "The gallery is empty.", ...scenes.map(scene)].join("\n");
 }
 
 export function createModel3dSession(deps: Model3dSessionDeps) {
@@ -227,6 +236,8 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
   let busy = false;
   /** Settings changed while a request was running: build a new agent once it has finished. */
   let stale = false;
+  /** Stop was pressed during this request. */
+  let stopped = false;
   let usage: UsageTally = emptyTally();
   let toolCalls = 0;
   /** Each Forma server's scene script. It outlives the agent (the server keeps its scene); a server restart clears it. */
@@ -245,10 +256,11 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     const work = store.workDir();
     const vision = deps.modelHasVision(prov.model);
     const log = (line: string): void => deps.log?.(line);
+    const formas = formaServers(tools);
     const extraTools: Record<string, AgentTool> = Object.fromEntries(
       Object.entries(tools).map(([name, tool]) => {
         const [server, op] = [name.slice(0, name.indexOf("__")), name.slice(name.indexOf("__") + 2)];
-        const forma = FORMA_TOOLS.every((t) => `${server}__${t}` in tools);
+        const forma = formas.includes(server);
         // Inner to outer: the script sees the rewritten paths; the gallery is told after the script is written.
         return [name, seeing(confinedTool(forma ? scripted(tool, op, scriptOf(server), log) : tool, work, emitModels))];
       })
@@ -296,10 +308,38 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
 
   async function send(text: string, attachments: Attachment[] = []): Promise<void> {
     if (busy) throw new Error(BUSY);
+    // Claimed before anything waits: the tab's servers may still be starting, and no second message may slip in.
+    busy = true;
+    stopped = false;
+    deps.emit({ type: "busy", busy: true });
+    const idle = (): void => {
+      busy = false;
+      deps.emit({ type: "busy", busy: false });
+    };
+    let set: McpToolSet;
     const s = store.load();
-    s.display = [...clearStreaming(s.display), { kind: "user", text, ...(attachments.length ? { attachments } : {}) } satisfies DisplayItem];
-    store.save(s);
-    const set = deps.mcpTools();
+    try {
+      s.display = [...clearStreaming(s.display), { kind: "user", text, ...(attachments.length ? { attachments } : {}) } satisfies DisplayItem];
+      store.save(s);
+      await deps.ready?.();
+      set = deps.mcpTools();
+    } catch (e) {
+      idle();
+      throw e;
+    }
+    // The servers (or the settings) changed while this request waited for them: nothing has run on the agent yet, so
+    // it is built again now, with the tools of the servers as they are.
+    if (stale) {
+      agent = null;
+      stale = false;
+    }
+    if (stopped) {
+      s.display = [...s.display, { kind: "notice", text: "Stopped." }];
+      store.save(s);
+      deps.emit({ type: "notice", text: "Stopped." });
+      idle();
+      return;
+    }
     const tools = { ...set.tools, ...set.lazy };
     const servers = mcpGroups({ tools, lazy: {} });
     if (!servers.length) {
@@ -307,17 +347,17 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       s.display = [...s.display, { kind: "notice", text: NO_TOOLS }];
       store.save(s);
       deps.emit({ type: "notice", text: NO_TOOLS });
+      idle();
       return;
     }
-    busy = true;
     usage = emptyTally();
     toolCalls = 0;
-    deps.emit({ type: "busy", busy: true });
     const prov = deps.provider();
     let used: Agent | null = null;
     try {
       used = ensureAgent(servers, tools);
-      const request = used.send(`${text}\n\n${sessionState(models())}`, attachments.length ? attachments : undefined);
+      const scenes = formaServers(tools).map((server) => ({ server, evaluations: scriptOf(server).blocks().length }));
+      const request = used.send(`${text}\n\n${sessionState(models(), scenes)}`, attachments.length ? attachments : undefined);
       // The message is in the history now: save it as unfinished, so it is not lost if the app closes meanwhile.
       const started = used.getHistory();
       const p = store.load();
@@ -362,6 +402,8 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     send,
     models,
     stop(): void {
+      // Before the agent runs (the servers still starting), the request ends when they are up, without a model call.
+      if (busy) stopped = true;
       agent?.stop();
     },
     /** A new conversation. The files stay. */
@@ -370,9 +412,12 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       agent = null;
       store.save({ display: [], history: [], costs: store.load().costs });
     },
-    /** The 3D servers restarted: their scenes are empty, so the scripts start again (the same objects: a live agent's tools hold them). */
-    forgetScenes(): void {
-      for (const script of scripts.values()) script.forget();
+    /**
+     * These servers' scenes are empty (all of them when none are named: the servers stopped or started again), so
+     * their scripts start again: the same objects, which a live agent's tools hold.
+     */
+    forgetScenes(servers?: readonly string[]): void {
+      for (const [server, script] of scripts) if (!servers || servers.includes(server)) script.forget();
     },
     /** Forget the live agent (model, key, skills or the 3D servers changed). The conversation is on disk. */
     reset(): void {

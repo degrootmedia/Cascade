@@ -1,5 +1,40 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# 3D tab: its own Forma process (2026-12-06, branch `feature/forma-eval`)
+
+Asked for: "give the tab its own process". Today Chat and the tab share one MCP connection per server, so one Forma
+scene: leftovers leak between them, Chat's changes are missing from the tab's scripts, reset/undo interfere.
+
+Design: no new setting. The servers ticked "3D" in Settings > MCP servers (the same `mcp.json` entries) are started a
+second time, for the tab only, by a second McpManager limited to them. Chat keeps its own connections, unchanged.
+
+- [x] 1. `McpManager(configPath, { only })`: start only the named servers (statuses only for them).
+- [x] 2. `app/src/main/model3d/servers.ts`: the tab's manager. Starts on first use (tab opened or first message),
+      not at app start. Restarts only when a ticked server's entry or the ticks change, or one failed to start (an
+      unrelated server's edit leaves the tab's scene alone). `resetScenes()` empties each Forma server's scene
+      (`tx reset`). Stopped with the window/app. Statuses for the gallery's pills.
+- [x] 3. Wiring: register owns it (deps: `mcpConfigPath`, `selectedServers`); send claims busy, then waits for the
+      servers; New chat empties the tab's scenes and forgets their scripts; a restart resets the agent and the scripts.
+- [x] 4. Each message tells the agent whether the tab's scene is empty or holds what N evaluations built (complete,
+      now that only the tab uses it). Skill step 0 updated (the scene is the tab's own; reset before a new model).
+- [x] 5. Tests: the `only` filter; a separate process from Chat's (stand-in logs its pid); lazy start; restart rules;
+      New chat resets the scene and the script; the scene line. Mutation checks. Built app: forma-mcp processes 1 -> 2
+      when the tab is used; after New chat the tab's scene is empty (`inspect` parts=0) and the message says so.
+- [x] 6. Report/skill/todo/progress; gates (typecheck, app suite, model3d-verify); commit on the branch.
+
+Review:
+- Built: `McpManager` `only` option; `model3d/servers.ts` (the tab's own manager: lazy start, restart only on a
+  ticked entry/ticks change or a failed start, `resetScenes`, shutdown); register owns it (New chat resets the tab's
+  scenes, a restart resets agent and scripts, dispose stops it); send claims busy, waits for the servers, honours Stop
+  during the wait, rebuilds a stale agent; scene line in each message; skill step 0.
+- Proven: app 315 files / 3,638 tests (5 new; 3D group 41); typecheck clean; 12 mutations each caught;
+  model3d-verify 12/12 with the real Forma (forma-mcp processes 1 -> 2 on first use, unchanged by New chat; `inspect`
+  parts=0 after New chat; none left after quit).
+- Found by the tests: a restart while a message waited for the servers left the request on the old agent (closed
+  process); Stop during the start did nothing. Both fixed. The restart-rules test needed 30 s under the full suite.
+- Not done on purpose: replaying the scene by itself after a restart (it would rerun calls without approval).
+
+
 # 3D tab: each model's script beside it, and reference pictures (2026-12-06, branch `feature/forma-eval`)
 
 Asked for: save the script next to the model ("do that"); allow attaching images for reference.

@@ -108,3 +108,12 @@ export function scriptText(o: { stem: string; files: readonly string[]; blocks: 
   const body = o.blocks.map((b, i) => `${NOTE} --- evaluation ${i + 1} of ${o.blocks.length} ---\n${b}`);
   return `${head.join("\n")}\n\n${body.join("\n\n")}\n`;
 }
+
+/** The tools that mark a server as Forma (or one that speaks its language): its scene's script is kept. */
+export const FORMA_TOOLS = ["eval", "inspect", "tx", "export"] as const;
+
+/** The servers (tool prefixes, `forma` of `forma__eval`) among these MCP tools that have all of Forma's tools. */
+export function formaServers(tools: Record<string, unknown>): string[] {
+  const prefixes = new Set(Object.keys(tools).flatMap((name) => (name.includes("__") ? [name.slice(0, name.indexOf("__"))] : [])));
+  return [...prefixes].filter((server) => FORMA_TOOLS.every((t) => `${server}__${t}` in tools));
+}

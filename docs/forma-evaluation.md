@@ -17,9 +17,11 @@ has to look finished. Conditions:
    Never ship Forma's files in Cascade's installer and never import it as a library (see Licensing).
 2. **Pin the version** (0.4.5 now) and re-test before moving: the docs are already ahead of the release.
 3. **Before calling it more than beta:** a "Use as layout reference" action that puts a preview into a production's
-   `references/` with purpose `layout`; give the 3D tab its own Forma process (today the scene is shared with Chat).
-   Done since: each model's script is kept beside it (`name.forma`), so a model stays editable after a restart or a
-   new chat; and the 3D chat takes reference pictures (see "Follow-up" below).
+   `references/` with purpose `layout`.
+   Done since (see the two "Follow-up" sections below):
+   - each model's script is kept beside it (`name.forma`), so a model stays editable after a restart or a new chat;
+   - the 3D chat takes reference pictures;
+   - the 3D tab runs its own Forma process, apart from Chat's.
 
 What would change this to "park": if storyboards in practice never use blockout plates (image models alone are
 enough), the fourth tab is not worth its upkeep. Forma would still be useful from Chat through the skill alone.
@@ -120,15 +122,16 @@ Asked for after the first review: keep the script next to the model, and let the
   - The skill's new section "Changing a model later" says how to use it: read, `tx reset`, evaluate the script
     unchanged, make the change, export.
   - A script that is read back and evaluated again loses the old notes, so headers never nest.
-- The scripts outlive "New chat", as Forma's scene does. An MCP reload restarts the servers and starts the scripts
-  again; ticking a server's "3D" switch does not.
+- The scripts follow the scene: an MCP reload restarted the servers and started the scripts again. (Since the next
+  follow-up, New chat empties the tab's scene and its script, and only a change to the tab's own servers restarts
+  them.)
 - Proof that the script is the model:
   - A scene built in three evals, with a failed eval and an undo between them, exported the same `.glb` byte for byte
     as its script in one run of Forma's CLI (`forma-3d eval --scene --out x.glb x.forma`).
   - The built-app check repeats this for both of its models.
 - Limits:
-  - Only calls made from the 3D tab are recorded. Chat shares the Forma process, so a change made from Chat to the same
-    scene is missing from the script. It is one more reason for the tab's own process.
+  - Only calls made from the 3D tab are recorded. While Chat shared the Forma process, a change made from Chat to the
+    same scene was missing from the script. The tab's own process (next follow-up) removed this limit.
   - A model made before this change, or in Chat, has no script.
 
 **Reference pictures.** The 3D chat now takes pictures, as Chat does:
@@ -167,6 +170,61 @@ skill says what a solid model can take from a picture (proportions, masses, the 
   - 10: after New chat the agent reads the script, rebuilds the scene in one eval and saves `test-valve-v2` with its
     own script;
   - 11: Forma's CLI rebuilds both `.glb` files from their scripts, byte for byte.
+
+## Follow-up: the 3D tab's own Forma process (2026-12-06)
+
+Asked for after the scripts: "give the tab its own process". Before this, Chat and the tab talked to one Forma
+process, so they shared one scene. That caused four problems:
+- parts leaked between them (seen in the live run);
+- Chat's changes were missing from the tab's scripts;
+- a reset or undo in one could undo the other's work;
+- the tab could not start a clean scene on New chat without touching Chat's.
+
+**Design: no new setting.** The servers ticked "3D" in Settings > MCP servers (the same `mcp.json` entries Chat
+uses) are started a second time, for the tab alone:
+- `McpManager` takes an `only` list, so a second manager starts just those servers.
+- `app/src/main/model3d/servers.ts` owns the tab's manager.
+- Chat's connections are unchanged.
+
+**What the tab's process does:**
+- **When it starts:** when the tab is first used (opened, or its first message), not with the app. A message sent
+  while it starts waits for it, and Stop during that wait ends the request without a model call.
+- **When it restarts:** only when a ticked server's entry in `mcp.json` changes, or the set of ticked servers
+  changes, or one failed to start (the next use retries). Editing or reconnecting another server in Settings leaves
+  the tab's scene alone, because Chat's reloads no longer restart the tab.
+- **After a restart:** the scenes are empty, so the scripts start again and the agent is rebuilt with the new tools.
+  A request that was waiting for the servers also gets a fresh agent (a test caught this case).
+- **New chat:** sends `tx reset` to the tab's Forma, never to Chat's, and that scene's script starts again.
+- **What each message says:** what the scene holds ("is empty" or "holds what N evaluations in this chat built").
+  The app knows this exactly now that only the tab uses the process. After an app restart the agent is therefore told
+  the scene is empty, and it rebuilds a model from its script before changing it.
+- **When it stops:** with the window or the app. No Forma process outlives the app (checked).
+
+The skill's "Start clean" step now says the tab's scene is its own and starts empty with each new chat. It still
+says to reset before a new model within the same chat.
+
+**Cost:** one more Node process while the tab is in use (Forma's WASM engine; small next to the app).
+
+**Not done, on purpose:** the app does not replay the scene by itself after a restart. Replaying would run tool calls
+the user did not approve again. The agent does the replay from the script instead, with approval as usual.
+
+**Results.**
+- App suite: typecheck plus 315 files and 3,638 tests passed (5 new). The 3D group, now 41 tests, checks:
+  - the tab's calls land in a different process from Chat's (the stand-in reports its process id);
+  - the tab's servers start on first use, not at startup, and only the ticked ones;
+  - New chat resets only the tab's scene, and the message says so;
+  - the restart rules: an unrelated edit, the server's own entry, the ticks, and a server that failed;
+  - a stopped server's process really ends;
+  - Stop while the servers start.
+- Mutation check: twelve deliberate breaks of the new code, each caught by a failing test.
+  - Covered: no `only` filter, entries ignored, failures not retried, New chat keeping the scene, a restart keeping
+    the scripts, a stale agent used, Stop ignored while starting, the tab not starting on open, no scene line, a sync
+    starting idle servers, shutdown leaving the process, config changes ignored.
+- Built-app check with the real Forma server, now 12/12. New check 12, counting the Forma processes the app started:
+  - 1 (Chat's) before the tab is used, and 2 after its first request;
+  - the same 2 after New chat and the variant;
+  - after New chat the tab's scene is empty (`inspect` returns `parts=0`), and both requests were told it was empty;
+  - none left after the app quits.
 
 ## Test results
 
@@ -235,7 +293,9 @@ part in the wrong place, so the skill tells the agent to check each part's bound
 - **Forma's scene outlives the chat.** One Forma process serves Chat and the 3D tab, and "New chat" does not empty
   its scene. In the first run the valve was still loaded when the detector was exported. Claude noticed the extra
   parts in the eval reply and exported again, but a weaker model might not. The skill now starts every new model with
-  `tx {action: "reset"}`. The second run, a valve after the door, did exactly that, and nothing leaked.
+  `tx {action: "reset"}`. The second run, a valve after the door, did exactly that, and nothing leaked. Since then
+  the tab also has its own Forma process, and New chat empties its scene (see "Follow-up: the 3D tab's own Forma
+  process").
 - **Forma-Pipe is not Python.** A list comprehension takes one `for i in range(n)` and nothing else. Claude's first
   door script used `for s in [-1, 1] for i in ...`; Forma refused it, and Claude fixed it in the next call. The skill
   now says so.

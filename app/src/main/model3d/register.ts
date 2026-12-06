@@ -1,15 +1,18 @@
 /**
  * 3D Assistant (beta): main-process wiring. What the surface needs from the rest of the app comes in through
- * `Model3dHostDeps`; what it gives back is its IPC handlers and four hooks (reset the agent, busy, serve the
- * working folder's files, the server list for the page).
+ * `Model3dHostDeps`; what it gives back is its IPC handlers and its hooks (reset the agent, busy, serve the working
+ * folder's files, follow the MCP servers, stop).
+ *
+ * The 3D servers are the tab's own processes (servers.ts): the servers ticked "3D" in Settings, started for the tab
+ * when it is first used, apart from Chat's. "New chat" empties their scenes.
  *
  * It never reads or writes chats, productions, Mograph projects or the node graph.
  */
 import { shell } from "electron";
 import type { ApprovalDecision, ApprovalRequest } from "@core";
-import { validPictures, type Model3dEvent, type Model3dServer, type Model3dView } from "../../shared/model3d.js";
+import { validPictures, type Model3dEvent, type Model3dView } from "../../shared/model3d.js";
 import type { ListRates } from "../../shared/usage.js";
-import type { McpToolSet } from "../mcp-tools.js";
+import { createModel3dServers } from "./servers.js";
 import { createModel3dSession } from "./session.js";
 import { createModel3dStore } from "./store.js";
 
@@ -28,10 +31,10 @@ export interface Model3dHostDeps {
   requestApproval(req: ApprovalRequest): Promise<ApprovalDecision>;
   /** Deny the approvals still waiting, as Chat's Stop does, so a stopped request cannot act on one. */
   releaseApprovals(): void;
-  /** The tools of the servers switched on for 3D (Settings > MCP servers > "3D"). */
-  mcpTools(): McpToolSet;
-  /** The servers switched on for 3D, with their connection state. */
-  servers(): Model3dServer[];
+  /** `<userData>/mcp.json`: the tab starts its own processes of the servers ticked "3D" in it. */
+  mcpConfigPath: string;
+  /** The servers ticked "3D" (Settings > MCP servers). */
+  selectedServers(): readonly string[];
   /** The 3D skill's body, or null when the file is missing. */
   skill(): string | null;
   missingKeyMessage(): string;
@@ -46,16 +49,29 @@ const friendly = (e: unknown): string => {
   return /abort/i.test(m) ? "Stopped." : `The 3D Assistant ran into a problem: ${m}`;
 };
 
-export function registerModel3d(deps: Model3dHostDeps): { resetAgent(): void; assistantBusy(): boolean; mediaFolderForHost(host: string): string | null; serversChanged(how: { restarted: boolean }): void; dispose(): void } {
+export function registerModel3d(deps: Model3dHostDeps): { resetAgent(): void; assistantBusy(): boolean; mediaFolderForHost(host: string): string | null; serversChanged(): void; dispose(): void } {
   const store = createModel3dStore(deps.root);
   const emit = (event: Model3dEvent): void => deps.send("model3d:event", event);
+  const servers = createModel3dServers({
+    configPath: deps.mcpConfigPath,
+    selected: deps.selectedServers,
+    // Started again or stopped: empty scenes, and the agent's tools of before are gone (a running request ends on them).
+    reset: () => {
+      session.reset();
+      session.forgetScenes();
+    },
+    changed: () => emit({ type: "servers", servers: servers.servers() }),
+    log: deps.log,
+  });
   const session = createModel3dSession({
     store,
     provider: deps.provider,
     modelHasVision: deps.modelHasVision,
     modelRates: deps.modelRates,
     requestApproval: deps.requestApproval,
-    mcpTools: deps.mcpTools,
+    // Inside the 3D tab "On demand" does not apply: the tab exists for these tools.
+    mcpTools: () => ({ tools: servers.tools(), lazy: {} }),
+    ready: () => servers.ready(),
     skill: deps.skill,
     emit,
     missingKeyMessage: deps.missingKeyMessage,
@@ -65,10 +81,14 @@ export function registerModel3d(deps: Model3dHostDeps): { resetAgent(): void; as
 
   const view = (): Model3dView => {
     const s = store.load();
-    return { display: s.display, costs: s.costs, busy: session.isBusy(), work: store.workDir(), mediaBase: `cascade-media://${MODEL3D_MEDIA_HOST}/`, models: session.models(), servers: deps.servers() };
+    return { display: s.display, costs: s.costs, busy: session.isBusy(), work: store.workDir(), mediaBase: `cascade-media://${MODEL3D_MEDIA_HOST}/`, models: session.models(), servers: servers.servers() };
   };
 
-  deps.handle("model3d:open", () => view());
+  deps.handle("model3d:open", () => {
+    // The tab is in use: start its servers (in the background; the page hears when they are up).
+    void servers.ready();
+    return view();
+  });
   deps.handle("model3d:send", (_e, text: unknown, attachments?: unknown) => {
     const pictures = validPictures(attachments);
     if (typeof text !== "string" || !pictures || (!text.trim() && !pictures.length)) return false;
@@ -82,8 +102,11 @@ export function registerModel3d(deps: Model3dHostDeps): { resetAgent(): void; as
     deps.releaseApprovals();
   };
   deps.on("model3d:stop", stop);
-  deps.handle("model3d:clear", () => {
+  deps.handle("model3d:clear", async () => {
     session.clear();
+    // A new chat starts on an empty scene. The scenes are the tab's own, so nothing of Chat's is touched; a scene that
+    // could not be emptied keeps its script, which still says what is in it.
+    session.forgetScenes(await servers.resetScenes());
     return view();
   });
   deps.handle("model3d:reveal", (_e, name: unknown) => {
@@ -96,19 +119,19 @@ export function registerModel3d(deps: Model3dHostDeps): { resetAgent(): void; as
 
   return {
     resetAgent: () => session.reset(),
-    // The window is closing: a running request stops instead of spending on without anyone to approve or see it.
+    // The window is closing: a running request stops instead of spending on without anyone to approve or see it, and
+    // the tab's servers stop (they start again when the tab is next used).
     dispose: () => {
       if (session.isBusy()) stop();
+      void servers.shutdown();
     },
     assistantBusy: () => session.isBusy(),
     mediaFolderForHost: (host: string) => (host === MODEL3D_MEDIA_HOST ? store.workDir() : null),
-    // A running request finishes on the agent it started with; the next one gets the new tools.
-    // `restarted`: an MCP reload, which starts every server again with an empty scene (so the scripts start again too);
-    // not when the user only ticks or unticks a server's "3D" switch.
-    serversChanged: (how: { restarted: boolean }) => {
-      session.reset();
-      if (how.restarted) session.forgetScenes();
-      emit({ type: "servers", servers: deps.servers() });
+    // The MCP servers file was saved or reloaded, or a "3D" switch changed. The tab's servers start again only if a
+    // ticked server's entry or the ticks changed (then `reset` above runs); Chat's reloads never restart them.
+    serversChanged: () => {
+      void servers.sync();
+      emit({ type: "servers", servers: servers.servers() });
     },
   };
 }

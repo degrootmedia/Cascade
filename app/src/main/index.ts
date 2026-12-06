@@ -1355,7 +1355,8 @@ function registerIpc() {
     // Servers connect in the background (at startup a command server can take seconds): a Mograph agent built
     // meanwhile has none of their tools. A running request finishes on the agent it started with.
     mograph?.resetAgents();
-    model3d?.serversChanged({ restarted: true });
+    // The tab's own servers restart only if a ticked server's entry changed.
+    model3d?.serversChanged();
   };
   /** MCP statuses for the renderer, with media-backed servers carrying
    *  their model-discovery truth alongside the transport state. */
@@ -2496,7 +2497,7 @@ function registerIpc() {
 
   handle("mcp:setModel3d", (_e, names: unknown) => {
     settings.setMcpModel3d(Array.isArray(names) ? [...new Set(names.filter((n): n is string => typeof n === "string"))] : []);
-    model3d?.serversChanged({ restarted: false });
+    model3d?.serversChanged();
   });
 
   handle("media:listProviders", () =>
@@ -7104,7 +7105,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     log: (line) => mainLog(line),
   });
 
-  // ---- 3D Assistant (beta): its own agent over the MCP servers ticked "3D" (Forma first) ----
+  // ---- 3D Assistant (beta): its own agent, and its own processes of the MCP servers ticked "3D" (Forma first) ----
   // Its instructions are the bundled 3d:forma skill (the same file Chat lists), read from the app, not the user's copy.
   const bundledSkills = app.isPackaged ? path.join(process.resourcesPath, "skills") : path.join(app.getAppPath(), "skills");
   model3d = registerModel3d({
@@ -7125,15 +7126,9 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     modelRates: (model) => modelRatesCache.get(model) ?? null,
     requestApproval: (req) => requestApprovalFromUser(req),
     releaseApprovals: () => rejectPendingApprovals(),
-    // Inside the 3D tab "On demand" does not apply: the tab exists for these tools.
-    mcpTools: () => splitMcpTools(mcp.getTools(), [], settings.getMcpModel3d()),
-    servers: () => {
-      const statuses = mcp.getStatuses();
-      return settings.getMcpModel3d().map((name) => {
-        const s = statuses.find((x) => x.name === name);
-        return { name, connected: s?.status === "connected", toolCount: s?.toolCount ?? 0, ...(s && s.status !== "connected" ? { error: s.error ?? s.status } : {}) };
-      });
-    },
+    // The tab starts its own processes of these servers (model3d/servers.ts), apart from Chat's.
+    mcpConfigPath: path.join(app.getPath("userData"), "mcp.json"),
+    selectedServers: () => settings.getMcpModel3d(),
     skill: () => {
       try {
         return parseFrontmatter(fs.readFileSync(path.join(bundledSkills, "3d", "forma.md"), "utf8").slice(0, MAX_SKILL_CHARS)).body.trim() || null;

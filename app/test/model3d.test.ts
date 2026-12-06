@@ -11,7 +11,7 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as path from "node:path";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { dataDir } = vi.hoisted(() => {
   const base = process.env.TEMP ?? process.env.TMPDIR ?? "/tmp";
@@ -37,6 +37,7 @@ import { createModel3dStore } from "../src/main/model3d/store.js";
 import { registerModel3d } from "../src/main/model3d/register.js";
 import { MODEL3D_MAX_PICTURES, groupModels, model3dCostLine, validPictures, type Model3dEvent, type Model3dFile } from "../src/shared/model3d.js";
 import { createSceneScript, scriptText } from "../src/main/model3d/script.js";
+import { createModel3dServers } from "../src/main/model3d/servers.js";
 import { fitWithin } from "../src/renderer/src/model3d/pictures.js";
 import { storedView } from "../src/renderer/src/components/ViewTabs.js";
 
@@ -47,6 +48,8 @@ let server: http.Server;
 let baseUrl = "";
 let mcp: McpManager;
 const callLog = path.join(dataDir, "forma-calls.jsonl");
+/** The user's MCP servers file: Chat's manager and the 3D tab's own servers both start from it. */
+const configPath = path.join(dataDir, "mcp.json");
 /** The servers' own working folder: where a relative path would land without the guard (never the repository). */
 const serverCwd = path.join(dataDir, "server-cwd", "inner");
 const usage = { prompt_tokens: 1200, completion_tokens: 80 };
@@ -78,7 +81,6 @@ beforeAll(async () => {
   // Two servers the user has connected: "forma", and another the 3D Assistant is not given.
   fs.mkdirSync(dataDir, { recursive: true });
   const standin = path.resolve(__dirname, "fixtures/forma-standin.mjs");
-  const configPath = path.join(dataDir, "mcp.json");
   const env = { CALL_LOG: callLog, STANDIN_CWD: serverCwd };
   fs.writeFileSync(configPath, JSON.stringify({ mcpServers: { forma: { command: process.execPath, args: [standin], env }, other: { command: process.execPath, args: [standin], env: { STANDIN_CWD: serverCwd } } } }));
   mcp = new McpManager(configPath);
@@ -99,7 +101,7 @@ beforeEach(() => {
   fs.rmSync(callLog, { force: true });
 });
 
-const formaCalls = (): Array<{ name: string; args: Record<string, unknown> }> => (fs.existsSync(callLog) ? fs.readFileSync(callLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+const formaCalls = (): Array<{ name: string; args: Record<string, unknown>; pid: number }> => (fs.existsSync(callLog) ? fs.readFileSync(callLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 const toolNames = (i: number): string[] => (requests[i].tools ?? []).map((t) => t.function.name);
 const systemOf = (i: number): string => String(requests[i].messages[0].content);
 const lastUserText = (i: number): string => {
@@ -133,6 +135,48 @@ function harness(opts: { only?: string[]; onDemand?: string[]; vision?: boolean;
     log: (line) => logs.push(line),
   });
   return { root, store, work: path.join(root, "work"), session, asked, events, logs };
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Tabs a test built: their own servers are stopped after it. */
+const tabs: Array<{ dispose(): void }> = [];
+afterEach(() => {
+  for (const t of tabs.splice(0)) t.dispose();
+});
+
+/** The tab as main wires it (register.ts): its own servers, started from `config`, and its IPC handlers by channel. */
+function tab(opts: { config?: string; selected?: () => string[]; vision?: boolean; requestApproval?: () => Promise<ApprovalDecision>; releaseApprovals?: () => void; logs?: string[] } = {}) {
+  const handlers = new Map<string, (...a: unknown[]) => unknown>();
+  const events: Model3dEvent[] = [];
+  const root = path.join(dataDir, `register-${++roots}`);
+  const host = registerModel3d({
+    handle: (ch: string, fn: (...a: unknown[]) => unknown) => handlers.set(ch, fn),
+    on: (ch: string, fn: (...a: unknown[]) => unknown) => handlers.set(ch, fn),
+    send: (_ch: string, payload: unknown) => events.push(payload as Model3dEvent),
+    root,
+    provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model: "openai/gpt-test", baseUrl, helperModel: "openai/gpt-test", maxIterations: 20 }),
+    modelHasVision: () => opts.vision ?? false,
+    modelRates: () => null,
+    requestApproval: opts.requestApproval ?? (async () => "allow"),
+    releaseApprovals: opts.releaseApprovals ?? (() => {}),
+    mcpConfigPath: opts.config ?? configPath,
+    selectedServers: opts.selected ?? (() => ["forma"]),
+    skill: () => "SKILL BODY",
+    missingKeyMessage: () => "No key.",
+    log: (line: string) => opts.logs?.push(line),
+  });
+  tabs.push(host);
+  const call = (channel: string, ...args: unknown[]): unknown => handlers.get(channel)!({}, ...args);
+  const idle = async (): Promise<void> => {
+    for (let i = 0; i < 500 && host.assistantBusy(); i++) await sleep(10);
+  };
+  /** A message as the page sends it; resolves when its request has ended. */
+  const send = async (text: unknown, pictures?: unknown): Promise<unknown> => {
+    const started = await call("model3d:send", text, pictures);
+    if (started) await idle();
+    return started;
+  };
+  return { host, events, root, work: path.join(root, "work"), call, send, idle };
 }
 
 describe("paths a 3D tool writes: inside the working folder only", () => {
@@ -201,7 +245,8 @@ describe("which tools the 3D Assistant has", () => {
     await session.send("Model a valve.");
     expect(requests).toHaveLength(0);
     expect(store.load().display.at(-1)).toEqual({ kind: "notice", text: NO_TOOLS });
-    expect(events).toEqual([{ type: "notice", text: NO_TOOLS }]);
+    // Busy at once (the tab's servers may still be starting), then the notice.
+    expect(events).toEqual([{ type: "busy", busy: true }, { type: "notice", text: NO_TOOLS }, { type: "busy", busy: false }]);
   });
 
   it("only the servers ticked 3D, in its first request; 'On demand' does not hold them back here", async () => {
@@ -360,50 +405,56 @@ describe("review fixes (2026-12-06)", () => {
   });
 
   it("Stop releases the approvals still waiting (as Chat's Stop does); closing the window stops a running request and leaves an idle one alone", async () => {
-    const handlers = new Map<string, (...a: unknown[]) => unknown>();
     let released = 0;
+    let waiting = false;
     let decide: (d: ApprovalDecision) => void = () => {};
-    const host = registerModel3d({
-      handle: (ch: string, fn: (...a: unknown[]) => unknown) => handlers.set(ch, fn),
-      on: (ch: string, fn: (...a: unknown[]) => unknown) => handlers.set(ch, fn),
-      send: () => {},
-      root: path.join(dataDir, `register-${++roots}`),
-      provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model: "openai/gpt-test", baseUrl, helperModel: "openai/gpt-test", maxIterations: 20 }),
-      modelHasVision: () => false,
-      modelRates: () => null,
-      requestApproval: () => new Promise<ApprovalDecision>((r) => { decide = r; }),
+    const t = tab({
+      requestApproval: () =>
+        new Promise<ApprovalDecision>((r) => {
+          waiting = true;
+          decide = r;
+        }),
       releaseApprovals: () => {
         released += 1;
+        waiting = false;
         decide("deny");
       },
-      mcpTools: () => splitMcpTools(mcp.getTools(), [], ["forma"]),
-      servers: () => [],
-      skill: () => "SKILL BODY",
-      missingKeyMessage: () => "No key.",
-      log: () => {},
-    } as unknown as Parameters<typeof registerModel3d>[0]);
-    host.dispose();
+    });
+    const approvalWaits = async (): Promise<void> => {
+      for (let i = 0; i < 500 && !waiting; i++) await sleep(10);
+      expect(waiting, "the approval is waiting").toBe(true);
+    };
+    t.host.dispose();
     expect(released, "nothing running: nothing to release").toBe(0);
     script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1,1,1)", out: ["held.glb"] } }] }, { text: "Stopped." }];
-    expect(await handlers.get("model3d:send")!({}, "Model a box.")).toBe(true);
-    for (let i = 0; i < 100 && !host.assistantBusy(); i++) await new Promise((r) => setTimeout(r, 10));
-    await new Promise((r) => setTimeout(r, 300)); // the approval is now waiting
-    handlers.get("model3d:stop")!({});
+    expect(await t.call("model3d:send", "Model a box.")).toBe(true);
+    await approvalWaits();
+    t.call("model3d:stop");
     expect(released).toBe(1);
-    for (let i = 0; i < 300 && host.assistantBusy(); i++) await new Promise((r) => setTimeout(r, 10));
-    expect(host.assistantBusy(), "the request ended").toBe(false);
-    expect(formaCalls(), "the call the user never approved did not run").toEqual([]);
+    await t.idle();
+    expect(t.host.assistantBusy(), "the request ended").toBe(false);
+    expect(formaCalls().filter((c) => c.name === "eval"), "the call the user never approved did not run").toEqual([]);
     // Closing the window while a call waits for approval: the same release, and the request ends.
     script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1,1,1)", out: ["held2.glb"] } }] }, { text: "Stopped." }];
-    expect(await handlers.get("model3d:send")!({}, "Model another box.")).toBe(true);
-    for (let i = 0; i < 100 && !host.assistantBusy(); i++) await new Promise((r) => setTimeout(r, 10));
-    await new Promise((r) => setTimeout(r, 300));
-    host.dispose();
+    expect(await t.call("model3d:send", "Model another box.")).toBe(true);
+    await approvalWaits();
+    t.host.dispose();
     expect(released).toBe(2);
-    for (let i = 0; i < 300 && host.assistantBusy(); i++) await new Promise((r) => setTimeout(r, 10));
-    expect(host.assistantBusy()).toBe(false);
-    expect(formaCalls()).toEqual([]);
-  });
+    await t.idle();
+    expect(t.host.assistantBusy()).toBe(false);
+    expect(formaCalls().filter((c) => c.name === "eval")).toEqual([]);
+  }, 30_000);
+
+  it("Stop while the tab's servers are still starting ends the request when they are up, without a model call", async () => {
+    const t = tab();
+    script = [{ text: "Should not be asked." }];
+    expect(await t.call("model3d:send", "Model a box.")).toBe(true);
+    expect(t.host.assistantBusy(), "busy at once, while the servers start").toBe(true);
+    t.call("model3d:stop");
+    await t.idle();
+    expect(requests).toHaveLength(0);
+    expect(t.events.filter((e) => e.type === "notice")).toEqual([{ type: "notice", text: "Stopped." }]);
+  }, 30_000);
 });
 
 describe("what the model is told with each message", () => {
@@ -544,7 +595,7 @@ describe("each model's script beside it (2026-12-06)", () => {
     expect(fs.readFileSync(path.join(work, "second.forma"), "utf8")).toContain("#: Note: a call failed in a way the app could not follow");
   });
 
-  it("the script outlives New chat, as Forma's scene does; a restart of the servers starts it again", async () => {
+  it("the script follows the scene, not the conversation: clearing the chat alone keeps it; a scene said to be empty starts it again (the tab's servers say so, below)", async () => {
     const { session, work } = harness();
     script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1, 1, 1)" } }] }, { text: "One." }];
     await session.send("A box.");
@@ -552,7 +603,11 @@ describe("each model's script beside it (2026-12-06)", () => {
     script = [{ calls: [{ name: "forma__eval", args: { code: "b = box(2, 2, 2)", out: ["two.glb"], scene: true } }] }, { text: "Two." }];
     await session.send("Another.");
     expect(blocksIn(path.join(work, "two.forma"))).toEqual(["a = box(1, 1, 1)", "b = box(2, 2, 2)"]);
-    session.forgetScenes();
+    session.forgetScenes(["other"]);
+    script = [{ calls: [{ name: "forma__eval", args: { code: "b2 = box(2, 2, 2)", out: ["two-b.glb"], scene: true } }] }, { text: "Still." }];
+    await session.send("And one more.");
+    expect(blocksIn(path.join(work, "two-b.forma")), "another server's scene: forma's script stays").toHaveLength(3);
+    session.forgetScenes(["forma"]);
     script = [{ calls: [{ name: "forma__eval", args: { code: "c = box(3, 3, 3)", out: ["three.glb"], scene: true } }] }, { text: "Three." }];
     await session.send("A third.");
     expect(blocksIn(path.join(work, "three.forma"))).toEqual(["c = box(3, 3, 3)"]);
@@ -646,46 +701,143 @@ describe("pictures for reference (2026-12-06)", () => {
     expect(fitWithin(800, 600, 1568)).toEqual({ width: 800, height: 600 });
   });
 
-  it("the send handler: a picture with no words goes with a line saying what it is; a bad picture refuses the message; a server restart forgets the scripts, a switch change does not", async () => {
-    const handlers = new Map<string, (...a: unknown[]) => unknown>();
-    const root = path.join(dataDir, `register-${++roots}`);
-    const host = registerModel3d({
-      handle: (ch: string, fn: (...a: unknown[]) => unknown) => handlers.set(ch, fn),
-      on: (ch: string, fn: (...a: unknown[]) => unknown) => handlers.set(ch, fn),
-      send: () => {},
-      root,
-      provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model: "openai/gpt-test", baseUrl, helperModel: "openai/gpt-test", maxIterations: 20 }),
-      modelHasVision: () => true,
-      modelRates: () => null,
-      requestApproval: async () => "allow",
-      releaseApprovals: () => {},
-      mcpTools: () => splitMcpTools(mcp.getTools(), [], ["forma"]),
-      servers: () => [],
-      skill: () => "SKILL BODY",
-      missingKeyMessage: () => "No key.",
-      log: () => {},
-    } as unknown as Parameters<typeof registerModel3d>[0]);
-    const send = async (text: unknown, pictures?: unknown): Promise<unknown> => {
-      const started = await handlers.get("model3d:send")!({}, text, pictures);
-      if (started) for (let i = 0; i < 50 && !host.assistantBusy(); i++) await new Promise((r) => setTimeout(r, 10));
-      for (let i = 0; i < 300 && host.assistantBusy(); i++) await new Promise((r) => setTimeout(r, 10));
-      return started;
-    };
-    expect(await send("Like this.", [{ ...photo, mime: "image/svg+xml" }])).toBe(false);
-    expect(await send("   ", [])).toBe(false);
+  it("the send handler: a picture with no words goes with a line saying what it is; a bad picture or no message refuses it", async () => {
+    const t = tab({ vision: true });
+    expect(await t.send("Like this.", [{ ...photo, mime: "image/svg+xml" }])).toBe(false);
+    expect(await t.send("   ", [])).toBe(false);
     expect(requests).toHaveLength(0);
-    script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1, 1, 1)" } }] }, { text: "Noted." }];
-    expect(await send("", [photo])).toBe(true);
+    script = [{ text: "Noted." }];
+    expect(await t.send("", [photo])).toBe(true);
     expect(userParts(0)[0].text).toMatch(/^Use the attached pictures as reference\./);
     expect(userParts(0)[1]).toEqual({ type: "image_url", image_url: { url: PHOTO } });
-    const work = path.join(root, "work");
-    host.serversChanged({ restarted: false });
-    script = [{ calls: [{ name: "forma__eval", args: { code: "b = box(2, 2, 2)", out: ["kept.glb"], scene: true } }] }, { text: "Kept." }];
-    expect(await send("Add a box.")).toBe(true);
-    expect(blocksIn(path.join(work, "kept.forma"))).toEqual(["a = box(1, 1, 1)", "b = box(2, 2, 2)"]);
-    host.serversChanged({ restarted: true });
-    script = [{ calls: [{ name: "forma__eval", args: { code: "c = box(3, 3, 3)", out: ["fresh.glb"], scene: true } }] }, { text: "Fresh." }];
-    expect(await send("A new one.")).toBe(true);
-    expect(blocksIn(path.join(work, "fresh.forma"))).toEqual(["c = box(3, 3, 3)"]);
   });
+});
+
+// The tests that start the tab's own servers wait for real processes: 30 s, not 5, so a busy machine (the full suite
+// runs files side by side) does not fail them.
+describe("the 3D tab's own Forma process (2026-12-06)", () => {
+  /** A copy of the user's MCP servers file that a test may change; `edit` rewrites one server's entry. */
+  function ownConfig() {
+    const file = path.join(dataDir, `mcp-3d-${++roots}.json`);
+    fs.copyFileSync(configPath, file);
+    const edit = (name: string, change: (entry: Record<string, unknown>) => void): void => {
+      const all = JSON.parse(fs.readFileSync(file, "utf8")) as { mcpServers: Record<string, Record<string, unknown>> };
+      change(all.mcpServers[name]);
+      fs.writeFileSync(file, JSON.stringify(all));
+    };
+    return { file, edit };
+  }
+  const evalPids = (): number[] => [...new Set(formaCalls().filter((c) => c.name === "eval").map((c) => c.pid))];
+
+  it("starts when the tab is first used, not with the app; only the servers ticked 3D; processes apart from Chat's", async () => {
+    const t = tab();
+    // What main does after its own MCP reload at startup: the tab's servers do not start for it.
+    t.host.serversChanged();
+    await sleep(300);
+    expect(t.events.filter((e) => e.type === "servers").at(-1)).toEqual({ type: "servers", servers: [{ name: "forma", connected: false, toolCount: 0 }] });
+    // Opening the tab starts them; the page hears when they are up.
+    t.call("model3d:open");
+    for (let i = 0; i < 300 && !t.events.some((e) => e.type === "servers" && e.servers[0]?.connected); i++) await sleep(10);
+    expect(t.events.filter((e) => e.type === "servers").at(-1)).toEqual({ type: "servers", servers: [{ name: "forma", connected: true, toolCount: 4 }] });
+    // A call from Chat and one from the tab land in two different processes of the same server.
+    await mcp.getTools()["forma__eval"].run({ code: "chat = box(1, 1, 1)" }, "");
+    script = [{ calls: [{ name: "forma__eval", args: { code: "tab = box(1, 1, 1)" } }] }, { text: "Done." }];
+    await t.send("A box.");
+    const [chat, ours] = formaCalls().filter((c) => c.name === "eval");
+    expect(chat.args.code).toBe("chat = box(1, 1, 1)");
+    expect(ours.args.code).toBe("tab = box(1, 1, 1)");
+    expect(ours.pid).not.toBe(chat.pid);
+    // "other" is connected in Chat but not ticked 3D: the tab has none of its tools.
+    expect(toolNames(0).filter((n) => n.includes("__")).sort()).toEqual(["forma__eval", "forma__export", "forma__inspect", "forma__tx"]);
+  }, 30_000);
+
+  it("New chat empties the tab's scene (in the tab's process only), its script starts again, and each message says what the scene holds", async () => {
+    const t = tab();
+    script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1, 1, 1)" } }] }, { text: "One." }, { text: "Still one." }];
+    await t.send("A box.");
+    expect(lastUserText(0)).toContain("The 3D scene of forma is empty: to change a model of the gallery, rebuild it from its script first.");
+    await t.send("Is it there?");
+    expect(lastUserText(2)).toContain("The 3D scene of forma holds what 1 evaluation in this chat built.");
+    const [tabPid] = evalPids();
+    await t.call("model3d:clear");
+    expect(formaCalls().filter((c) => c.name === "tx")).toEqual([{ name: "tx", args: { action: "reset" }, pid: tabPid }]);
+    script = [{ calls: [{ name: "forma__eval", args: { code: "b = box(2, 2, 2)", out: ["two.glb"], scene: true } }] }, { text: "Two." }];
+    await t.send("Another.");
+    expect(lastUserText(3)).toContain("The 3D scene of forma is empty");
+    expect(blocksIn(path.join(t.work, "two.forma"))).toEqual(["b = box(2, 2, 2)"]);
+  }, 30_000);
+
+  it("starts again only when a ticked server's entry or the ticks change, or one failed; each start empties the scenes", async () => {
+    const { file, edit } = ownConfig();
+    let selected = ["forma"];
+    let resets = 0;
+    const servers = createModel3dServers({ configPath: file, selected: () => selected, reset: () => (resets += 1), changed: () => {} });
+    tabs.push({ dispose: () => void servers.shutdown() });
+    const pid = async (): Promise<number> => {
+      await servers.tools()["forma__inspect"].run({}, "");
+      return formaCalls().at(-1)!.pid;
+    };
+    await servers.sync();
+    expect(servers.tools(), "not started by a sync").toEqual({});
+    await servers.ready();
+    expect(resets).toBe(1);
+    const first = await pid();
+    await servers.ready();
+    edit("other", (e) => (e.env = { ...(e.env as object), EXTRA: "1" }));
+    await servers.sync();
+    expect([await pid(), resets], "an untouched entry and an unrelated edit: the same process").toEqual([first, 1]);
+    edit("forma", (e) => (e.env = { ...(e.env as object), EXTRA: "1" }));
+    await servers.sync();
+    const second = await pid();
+    expect([second === first, resets], "forma's entry changed: started again").toEqual([false, 2]);
+    selected = ["forma", "other"];
+    await servers.sync();
+    expect(resets).toBe(3);
+    expect(Object.keys(servers.tools()).filter((n) => n.startsWith("other__"))).toHaveLength(4);
+    // A ticked server that cannot start says why; the next use tries again.
+    edit("other", (e) => (e.command = path.join(dataDir, "no-such-program.exe")));
+    await servers.sync();
+    expect(servers.servers().map((s) => [s.name, s.connected, !!s.error])).toEqual([["forma", true, false], ["other", false, true]]);
+    await servers.ready();
+    expect(resets, "tried again").toBe(5);
+    selected = ["forma", "gone"];
+    await servers.sync();
+    expect(servers.servers()[1]).toEqual({ name: "gone", connected: false, toolCount: 0, error: "not in the MCP servers list" });
+    // Stopped (the window closed): no tools, and the next use starts a new process.
+    const third = await pid();
+    await servers.shutdown();
+    expect(servers.tools()).toEqual({});
+    const alive = (p: number): boolean => {
+      try {
+        process.kill(p, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    for (let i = 0; i < 200 && alive(third); i++) await sleep(10);
+    expect(alive(third), "the process ended").toBe(false);
+    await servers.ready();
+    expect(await pid()).not.toBe(third);
+  }, 30_000);
+
+  it("through the tab: a restart of its servers starts the scripts again; an edit of another server leaves the scene and the script alone", async () => {
+    const { file, edit } = ownConfig();
+    const t = tab({ config: file });
+    script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1, 1, 1)" } }] }, { text: "One." }];
+    await t.send("A box.");
+    edit("other", (e) => (e.args = [...(e.args as string[]), "--unused"]));
+    t.host.serversChanged();
+    script = [{ calls: [{ name: "forma__eval", args: { code: "b = box(2, 2, 2)", out: ["kept.glb"], scene: true } }] }, { text: "Kept." }];
+    await t.send("Add a box.");
+    expect(blocksIn(path.join(t.work, "kept.forma"))).toEqual(["a = box(1, 1, 1)", "b = box(2, 2, 2)"]);
+    expect(evalPids()).toHaveLength(1);
+    edit("forma", (e) => (e.args = [...(e.args as string[]), "--unused"]));
+    t.host.serversChanged();
+    script = [{ calls: [{ name: "forma__eval", args: { code: "c = box(3, 3, 3)", out: ["fresh.glb"], scene: true } }] }, { text: "Fresh." }];
+    await t.send("A new one.");
+    expect(blocksIn(path.join(t.work, "fresh.forma"))).toEqual(["c = box(3, 3, 3)"]);
+    expect(evalPids(), "a new process").toHaveLength(2);
+    expect(lastUserText(4)).toContain("The 3D scene of forma is empty");
+  }, 30_000);
 });

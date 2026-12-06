@@ -312,3 +312,8 @@ store tests. Each entry below: what happened, what to do instead, how you can te
 - Happened: (2026-12-06) a Python heredoc that inserted TypeScript with `\n` and `\r?\n` wrote real line breaks into `script.ts`; typecheck caught it ("Unterminated string literal"). The same pattern had worked minutes earlier, so the cause was the quoting path, not the code.
 - Do: insert code that contains `\n`, `\d` or a regex through the Write or Edit tool; after any scripted edit, run typecheck (or `node --check`) and grep the escapes before going on.
 - Tell: a TS error about an unterminated string or template right after a scripted edit. Guard: typecheck in the gate.
+
+## A request that waits before its agent runs must re-check what changed meanwhile
+- Happened: (2026-12-06) the 3D tab's send now waits for its own servers to start. A restart during that wait reset the agent with `stale` (the session was busy), so the request then ran on the old agent, whose tools pointed at the closed process; and Stop during the wait found no agent to stop. Both were caught by tests written for the restart rules.
+- Do: when an `await` is added before the point where a request builds or uses its agent, re-check after it everything that can change meanwhile (stale agent, Stop, the tool set) and act on it there; claim `busy` before the await.
+- Tell: a request after a settings or server change that fails with a closed-connection error, or one that Stop cannot end. Guard: `app/test/model3d.test.ts` ("through the tab: a restart of its servers ...", "Stop while the tab's servers are still starting ...").

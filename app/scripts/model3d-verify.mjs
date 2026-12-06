@@ -18,6 +18,7 @@
  *  10. the agent reads the valve's saved script (test-valve.forma), rebuilds the scene from it in one eval, changes it
  *      and saves test-valve-v2 with its own script
  *  11. Forma's own CLI rebuilds both .glb files from their scripts, byte for byte
+ *  12. the tab runs its own Forma process (one more than Chat's, from first use); New chat empties its scene only
  *
  *   npm run build                       (first; or build elsewhere and pass --app)
  *   node scripts/model3d-verify.mjs [--app <dir>] [--out ../tasks/screenshots] [--port 9345] [--forma <forma-mcp.mjs>]
@@ -99,6 +100,17 @@ function turnOf(body) {
     attached: start >= 0 ? blocksOf(messages[start]).filter((b) => b.type === "image") : [],
   };
 }
+/** The Forma MCP processes the app started (its descendants whose command line runs forma-mcp), by process id. */
+function formaProcesses(appPid) {
+  const r = spawnSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const all = JSON.parse(r.stdout || "[]");
+  const mine = new Set([appPid]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const p of all) if (mine.has(p.ParentProcessId) && !mine.has(p.ProcessId)) (mine.add(p.ProcessId), (grew = true));
+  }
+  return all.filter((p) => mine.has(p.ProcessId) && /forma-mcp/.test(p.CommandLine ?? "")).map((p) => p.ProcessId).sort((a, b) => a - b);
+}
 /** A PNG's size from its header. */
 const pngSize = (b64) => {
   const b = Buffer.from(b64 ?? "", "base64");
@@ -119,10 +131,12 @@ function respond(body) {
   if (turn.text.includes(ASK2)) {
     seen2.push({ turn });
     const k = turn.results.length;
-    if (k === 0) return { blocks: [use("model3d_read_script", { name: "test-valve" })], usage: usage(4000, 30) };
-    if (k === 1) return { blocks: [use("forma__tx", { action: "reset" })], usage: usage(4500, 20) };
-    if (k === 2) return { blocks: [use("forma__eval", { code: turn.results[0] })], usage: usage(4600, 300) };
-    if (k === 3) return { blocks: [use("forma__eval", { code: STEM, out: ["test-valve-v2.glb", "test-valve-v2.png"], scene: true, view: "iso", size: 512 })], usage: usage(4800, 60) };
+    // First a look at the scene: New chat has emptied it (the tab's own Forma).
+    if (k === 0) return { blocks: [use("forma__inspect", {})], usage: usage(3900, 20) };
+    if (k === 1) return { blocks: [use("model3d_read_script", { name: "test-valve" })], usage: usage(4000, 30) };
+    if (k === 2) return { blocks: [use("forma__tx", { action: "reset" })], usage: usage(4500, 20) };
+    if (k === 3) return { blocks: [use("forma__eval", { code: turn.results[1] })], usage: usage(4600, 300) };
+    if (k === 4) return { blocks: [use("forma__eval", { code: STEM, out: ["test-valve-v2.glb", "test-valve-v2.png"], scene: true, view: "iso", size: 512 })], usage: usage(4800, 60) };
     return { blocks: [{ type: "text", text: "test-valve-v2: the same valve with a 140 mm stem." }], usage: usage(5000, 30) };
   }
   if (!turn.text.includes(ASK)) return { blocks: [{ type: "text", text: "(stand-in: no script for this request)" }], usage: usage(10, 5) };
@@ -220,6 +234,9 @@ try {
   check("1", "the real Forma server connects; its 3D switch is off at first, and ticking it is saved (On demand stays as it was)", before === false && JSON.stringify(saved) === '["forma"]' && (await row.locator(".mcp-on-demand input").isChecked()), `row: ${status}; saved: ${JSON.stringify(saved)}`);
   await page.locator(".settings-modal .modal-actions button.primary").click();
   await page.locator(".settings-modal").waitFor({ state: "detached", timeout: 5000 });
+  // Chat's Forma runs from startup; ticking "3D" starts nothing until the tab is used.
+  await sleep(1000);
+  const formaBefore = formaProcesses(run.child.pid);
 
   /* ---------- 2. the tab ---------- */
   const tabs = await page.locator('[role="tab"].view-tab').allTextContents();
@@ -278,6 +295,7 @@ try {
   // 7. The cost.
   const cost = (await page.locator('[data-testid="model3d-cost"]').textContent())?.trim() ?? "";
   const first = seen[0];
+  const formaAfter = formaProcesses(run.child.pid);
   await page.locator('[data-testid="model3d-detail"] button', { hasText: "Close" }).click();
   await shot(page, "05-after-run");
   check("7", "the request ends with its cost line; the first request had the four Forma tools and the 3d:forma skill", /^Last request: \$\d/.test(cost) && /model calls/.test(cost) && /4 tool calls/.test(cost) && !!first && ["forma__eval", "forma__inspect", "forma__tx", "forma__export"].every((n) => first.tools.includes(n)) && first.system.includes("# 3D props with Forma"), `${cost}; tools: ${first?.tools.filter((n) => n.startsWith("forma__")).join(", ")}`);
@@ -328,7 +346,7 @@ try {
   await shot(page, "07-reference-attached");
   await page.locator(".m3-composer .send").click();
   const ended = Date.now() + 120_000;
-  while (Date.now() < ended && !(seen2.at(-1)?.turn.results.length >= 4)) {
+  while (Date.now() < ended && !(seen2.at(-1)?.turn.results.length >= 5)) {
     const ask = page.locator(".modal", { has: page.locator(".approval-detail") });
     if (await ask.count()) await ask.getByRole("button", { name: /Allow all forma tools/ }).click().catch(() => {});
     await sleep(250);
@@ -343,8 +361,8 @@ try {
 
   /* ---------- 10. the saved script, read back and changed ---------- */
   const second = seen2.at(-1)?.turn;
-  const readBack = second?.results[0] ?? "";
-  const replay = second?.results[2] ?? "";
+  const readBack = second?.results[1] ?? "";
+  const replay = second?.results[3] ?? "";
   const v2 = blocksIn(path.join(work, "test-valve-v2.forma"));
   const card2 = page.locator('.m3-card[data-stem="test-valve-v2"]');
   await card2.waitFor({ timeout: 15_000 });
@@ -360,10 +378,31 @@ try {
     return { stem, status: r.status, same, error: r.status ? (r.stderr || r.stdout).trim().split("\n")[0] : "" };
   });
   check("11", "forma-3d's own CLI rebuilds test-valve.glb and test-valve-v2.glb from their .forma scripts, byte for byte", rebuilt.every((r) => r.same), rebuilt.map((r) => `${r.stem}: exit ${r.status}, ${r.same ? "identical" : `differs ${r.error}`}`).join("; "));
+
+  /* ---------- 12. the tab's own Forma process ---------- */
+  const formaEnd = formaProcesses(run.child.pid);
+  const inspected = second?.results[0] ?? "";
+  const said = (t) => /The 3D scene of forma is empty/.test(t ?? "");
+  const tabOwn = formaAfter.filter((p) => !formaBefore.includes(p));
+  check(
+    "12",
+    "the 3D tab runs its own Forma: one process (Chat's) before the tab is used, a second once it is; New chat empties the tab's scene (inspect: parts=0) without restarting either; each request is told the scene is empty",
+    formaBefore.length === 1 && formaAfter.length === 2 && tabOwn.length === 1 && JSON.stringify(formaEnd) === JSON.stringify(formaAfter) && /parts=0/.test(inspected) && said(seen[0]?.turn.text) && said(second?.text),
+    `forma processes: before ${formaBefore.join(",") || "none"}, after the first request ${formaAfter.join(",")}, at the end ${formaEnd.join(",")}; inspect after New chat: ${inspected.split("\n")[0]}`
+  );
 } catch (e) {
   check("run", "the run finished", false, e instanceof Error ? e.stack ?? e.message : String(e));
 } finally {
-  if (run) await quit(run);
+  if (run) {
+    await quit(run);
+    // Neither Forma (Chat's or the tab's) outlives the app.
+    let left = formaProcesses(run.child.pid);
+    for (let i = 0; i < 20 && left.length; i++) {
+      await sleep(250);
+      left = formaProcesses(run.child.pid);
+    }
+    if (left.length) problems.push(`Forma processes left after the app quit: ${left.join(", ")}`);
+  }
   await stub.close?.();
 }
 

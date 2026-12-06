@@ -3,7 +3,8 @@
  * tx, export) and the same habits: `out` / `path` / `paths` are written exactly where they say, a `.png` also comes
  * back as a picture, a script containing "EMPTY" fails as a rolled-back strict eval does, and one containing "NOWRITE"
  * fails as an eval whose file could not be written does (after the scene changed). Every call that reaches it
- * is appended to the file named by CALL_LOG, with its arguments, so a test can see the paths it was given. Used by
+ * is appended to the file named by CALL_LOG, with its arguments and the process id, so a test can see the paths it
+ * was given and which process got them. Used by
  * test/model3d.test.ts. (Forma itself is GPL-3.0 and is not a dependency of Cascade.)
  */
 import * as fs from "node:fs";
@@ -58,7 +59,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
 
 server.setRequestHandler(CallToolRequestSchema, async (req) => {
   const { name, arguments: args = {} } = req.params;
-  log({ name, args });
+  // The process too: the 3D tab runs its own (a test tells the tab's calls from Chat's by it).
+  log({ name, args, pid: process.pid });
   if (name === "eval") {
     if (String(args.code).includes("EMPTY")) return { content: [{ type: "text", text: "ERR: line 1: invariant violation on 'a': empty result (auto-rolled back)" }], isError: true };
     // The scene changed, then the file could not be written (as Forma answers a path it cannot open): no "line N".

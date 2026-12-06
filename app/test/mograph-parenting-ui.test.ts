@@ -188,6 +188,7 @@ describe("dragging a timeline row", () => {
           onReparent: (c: Reparent) => void changes.push(c),
           notice: (t: string) => void notices.push(t),
           zoom: 1,
+          onZoom: () => undefined,
           graph: false,
           control: createRef<TimelineControl>(),
         })

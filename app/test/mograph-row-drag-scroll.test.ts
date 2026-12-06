@@ -90,6 +90,7 @@ function render(scrollTop: number): { notices: string[]; view: HTMLElement; scro
         onReparent: () => undefined,
         notice: (text: string) => void notices.push(text),
         zoom: 4,
+        onZoom: () => undefined,
         graph: false,
         control: createRef<TimelineControl>(),
       })

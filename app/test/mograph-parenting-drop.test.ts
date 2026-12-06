@@ -233,6 +233,7 @@ describe("dragging a row out of more than its parent", () => {
           onReparent: (c: Reparent) => void changes.push(c),
           notice: () => undefined,
           zoom: 4,
+          onZoom: () => undefined,
           graph: false,
           control: createRef<TimelineControl>(),
         })

@@ -17,7 +17,8 @@
  *      folds, files, turns off and edits several keyframes at once
  *   8. the assistant makes images with the active art generator (a stand-in, no credits)
  *   9. files are dragged into the project, and assets onto the timeline and the preview
- *  10. layers: colors, finding an object in the timeline, clicking through a pile, deselecting, reordering
+ *  10. layers: colors, finding an object in the timeline, clicking through a pile, deselecting, reordering;
+ *      the wheel zooms the timeline around the playhead, numpad minus and plus close and open every row
  *  11. the graph editor, and the values of several keyframes changed together
  *  12. the properties panel: always there, and nothing moves when the selection changes
  *  13. layer blocks: an object, or all of a folder, trimmed to part of the video
@@ -62,6 +63,7 @@ import { verifyPanel } from "./mograph-verify-panel.mjs";
 import { answerParent, verifyParent } from "./mograph-verify-parent.mjs";
 import { BOARD_BRIEF, answerBoard, asBrief, briefOf, holdStill, sendPrompt as sendThroughBoard, storyboardStep, verifyStoryboard } from "./mograph-verify-storyboard.mjs";
 import { answerText, verifyText } from "./mograph-verify-text.mjs";
+import { verifyZoomFold } from "./mograph-verify-zoom.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -1068,6 +1070,9 @@ try {
 
   /* ---------- 5j2. layers: colors, find, click through, deselect, reorder ---------- */
   await verifyLayers({ page, check, shot, sleep, project, stageFrame, centerOf, dragMouse, comparePngs, stillAt });
+
+  /* ---------- 5j2b. the timeline: wheel zoom around the playhead, numpad minus and plus close and open every row ---------- */
+  await verifyZoomFold({ page, check, shot, sleep, scrubTo });
 
   /* ---------- 5j3. the graph editor, values of several keyframes, the properties panel, layer blocks ---------- */
   await verifyCurves({ page, check, shot, sleep, project, stageFrame, centerOf, dragMouse, scrubTo });

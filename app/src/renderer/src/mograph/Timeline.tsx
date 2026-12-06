@@ -13,6 +13,9 @@
  * change what is in front of what.
  *
  * Drag on the ruler to scrub. Shift-drag on the ruler to mark a section to loop.
+ *
+ * The wheel zooms, around the playhead (`timeline-view.ts`); Shift+wheel and the scrollbars scroll. With the pointer
+ * over the timeline, numpad minus closes every row and numpad plus opens every row (the workspace's keys).
  */
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { askName } from "../components/NamePromptDialog.js";
@@ -22,7 +25,7 @@ import { folderTag, moveLayers, renameFolder, setColorTag, setFolder, setFolderT
 import { gsapSteps } from "../../../shared/mograph/gsap-block.js";
 import { addTrack, freeProperties, moveKeyframes, removeTrack, snapToFrame, upsertKeyframe, type KeyframeRef } from "../../../shared/mograph/ops.js";
 import { formatTime, normalizeLoop, type LoopRegion } from "../../../shared/mograph/playback.js";
-import { dropTarget, folderKey, foldersOf, listedFolder, moments, objectKey, timelineRows, type DropTarget } from "../../../shared/mograph/rows.js";
+import { dropTarget, folderKey, foldersOf, listedFolder, moments, objectKey, rowKeys, timelineRows, type DropTarget } from "../../../shared/mograph/rows.js";
 import { blockOf, liveSpans } from "../../../shared/mograph/span.js";
 import { COLOR_TAGS, LIMITS, own, type ColorTag, type MographElement, type MographSpec } from "../../../shared/mograph/spec.js";
 import type { MographAsset } from "../../../shared/mograph/types.js";
@@ -32,6 +35,7 @@ import { GraphEditor } from "./GraphEditor.js";
 import { adds, followPointer, has, pressed, without } from "./pointer.js";
 import type { Reparent } from "./reparent.js";
 import { TagMenu, type TagTarget } from "./TagMenu.js";
+import { wheelZoom, zoomAnchor, zoomsTimeline } from "./timeline-view.js";
 import { useClosedRows } from "./useClosedRows.js";
 
 interface Props {
@@ -57,6 +61,8 @@ interface Props {
   /** Say something to the artist (why a drop was refused). */
   notice(text: string): void;
   zoom: number;
+  /** The wheel zoomed the timeline to this. */
+  onZoom(zoom: number): void;
   /** The graph editor is open. */
   graph: boolean;
   /** What the workspace's keys ask of the timeline. */
@@ -66,6 +72,10 @@ interface Props {
 export interface TimelineControl {
   /** Bring the selected object's track into view and point it out. */
   find(): void;
+  /** Open every row (false: close every row): each object, also those inside others and in folders, and each folder. */
+  setAllOpen(open: boolean): void;
+  /** Whether the pointer is over the timeline. */
+  isPointerOver(): boolean;
 }
 
 const TICK_STEPS = [100, 250, 500, 1000, 2000, 5000, 10_000, 30_000, 60_000];
@@ -112,7 +122,7 @@ function Choices({ label, title, icon, value, className = "", onChoose, children
   );
 }
 
-export function Timeline({ projectId, spec, assets, clock, readOnly, selected, onSelect, selectedElement, onSelectElement, loopRegion, onLoopRegion, onScrub, onDropAsset, edit, seal, onReparent, notice, zoom, graph, control }: Props) {
+export function Timeline({ projectId, spec, assets, clock, readOnly, selected, onSelect, selectedElement, onSelectElement, loopRegion, onLoopRegion, onScrub, onDropAsset, edit, seal, onReparent, notice, zoom, onZoom, graph, control }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const playheadRef = useRef<HTMLDivElement>(null);
   const rulerRef = useRef<HTMLDivElement>(null);
@@ -164,14 +174,65 @@ export function Timeline({ projectId, spec, assets, clock, readOnly, selected, o
   // An asset dragged over the timeline takes the playhead along: it goes in there.
   const drop = useDropTarget((dt) => !readOnly && isAssetDrag(dt), onDropAsset, (e) => rulerRef.current && onScrub(snapToFrame(spec, msAt(e.clientX, rulerRef.current))));
 
-  // The playhead follows the clock without re-rendering the rows.
-  useEffect(() => {
+  // The playhead follows the clock without re-rendering the rows. (Placed in the same commit as a new lane width and
+  // the scroll a wheel zoom sets with it, so no frame shows it anywhere else.)
+  useLayoutEffect(() => {
     const place = (ms: number): void => {
       if (playheadRef.current) playheadRef.current.style.transform = `translateX(${labelW + (ms / duration) * laneW}px)`;
     };
     place(clock.get());
     return clock.subscribe(place);
   }, [clock, duration, laneW, labelW]);
+
+  /** A wheel zoom waiting for the lanes to take their new width: the zoom asked for, the playhead's time, and where in the view it stays. */
+  const zooming = useRef<{ zoom: number; ms: number; x: number } | null>(null);
+  /**
+   * Where the last wheel zoom put the playhead, and where it left the view. The next notch keeps that place while
+   * nothing else has moved: measured again from a view scrolled to whole pixels, it would creep notch by notch.
+   */
+  const placed = useRef<{ zoom: number; ms: number; x: number; left: number } | null>(null);
+  const looked = useRef({ zoom, laneW, labelW, duration });
+  looked.current = { zoom, laneW, labelW, duration };
+  // Native and not passive: a React wheel listener cannot keep the list from scrolling.
+  useEffect(() => {
+    const view = scrollRef.current;
+    if (!view) return;
+    const onWheel = (e: WheelEvent): void => {
+      if (!zoomsTimeline(e)) return;
+      // Claimed also at either end of the zoom's range, so the list never scrolls instead; Ctrl+wheel is claimed too,
+      // so it zooms the timeline and not the page.
+      e.preventDefault();
+      const now = looked.current;
+      // (Notches that cancelled out before a draw left the zoom as it is: there is nothing to draw, and that place is stale.)
+      const pending = zooming.current && zooming.current.zoom !== now.zoom ? zooming.current : null;
+      const from = pending?.zoom ?? now.zoom;
+      const next = wheelZoom(from, e, window.innerHeight);
+      if (next === from) return;
+      // A second notch before the lanes are drawn again keeps the place the first one took.
+      if (pending) pending.zoom = next;
+      else {
+        const ms = clock.get();
+        const last = placed.current;
+        const x = last && last.zoom === now.zoom && last.ms === ms && last.left === view.scrollLeft ? last.x : zoomAnchor(now.labelW + (ms / now.duration) * now.laneW - view.scrollLeft, now.labelW, view.clientWidth);
+        zooming.current = { zoom: next, ms, x };
+      }
+      onZoom(next);
+    };
+    view.addEventListener("wheel", onWheel, { passive: false });
+    return () => view.removeEventListener("wheel", onWheel);
+  }, [clock, onZoom]);
+  // The lanes have their new width: scroll so that the playhead is where it was on screen.
+  useLayoutEffect(() => {
+    const view = scrollRef.current;
+    const z = zooming.current;
+    zooming.current = null;
+    placed.current = null;
+    if (!view || z?.zoom !== zoom) return;
+    const left = labelW + (z.ms / duration) * laneW - z.x;
+    view.scrollLeft = left;
+    // At an end of the view it could not scroll that far: the playhead is elsewhere, and the next notch starts from there.
+    if (Math.abs(view.scrollLeft - left) < 1) placed.current = { zoom, ms: z.ms, x: z.x, left: view.scrollLeft };
+  }, [zoom, laneW, labelW, duration]);
 
   const ticks = useMemo(() => {
     const step = TICK_STEPS.find((s) => (s / duration) * laneW >= 64) ?? TICK_STEPS[TICK_STEPS.length - 1];
@@ -212,6 +273,12 @@ export function Timeline({ projectId, spec, assets, clock, readOnly, selected, o
       const folder = listedFolder(spec, el.id);
       if (folder) setClosed([folderKey(folder)], false);
       setFound({ id: el.id });
+    },
+    setAllOpen(open) {
+      setClosed(rowKeys(spec), !open);
+    },
+    isPointerOver() {
+      return !!scrollRef.current?.matches(":hover");
     },
   }));
   useLayoutEffect(() => {

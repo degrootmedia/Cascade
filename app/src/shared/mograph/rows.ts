@@ -29,6 +29,9 @@ export const objectKey = (id: string): string => `object:${id}`;
 
 export const foldersOf = (spec: MographSpec): string[] => [...new Set(spec.elements.flatMap((e) => (e.folder ? [e.folder] : [])))];
 
+/** Every row that can be closed: each object, however deep inside others it is, and each folder. */
+export const rowKeys = (spec: MographSpec): string[] => [...spec.elements.map((e) => objectKey(e.id)), ...foldersOf(spec).map(folderKey)];
+
 /** The outermost object this one is inside, or itself. */
 function outermost(spec: MographSpec, id: string): MographElement | undefined {
   const el = spec.elements.find((e) => e.id === id);

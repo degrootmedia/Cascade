@@ -34,6 +34,7 @@ import { StoryboardPanel } from "./StoryboardPanel.js";
 import { TextEditor } from "./TextEditor.js";
 import { TextInspector } from "./TextInspector.js";
 import { Timeline, type TimelineControl } from "./Timeline.js";
+import { foldKey, takesText, ZOOM_MAX, ZOOM_MIN } from "./timeline-view.js";
 import { useAssetImport } from "./useAssetImport.js";
 import { forgetClosedRows } from "./useClosedRows.js";
 import { useMographProject } from "./useMographProject.js";
@@ -296,9 +297,20 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
     if (!active || !spec) return;
     const frame = 1000 / spec.meta.fps;
     const onKey = (e: KeyboardEvent): void => {
-      if (isTyping(e.target) || dialogIsOpen()) return;
+      if (dialogIsOpen()) return;
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
+      // Numpad minus and plus close and open every row of the timeline, only with the pointer over it. Typing in a
+      // field they type; a slider, checkbox or list that kept the focus takes no minus or plus, so it does not stop them.
+      const fold = foldKey(e);
+      if (fold && !takesText(e.target as Element | null) && timeline.current?.isPointerOver()) {
+        e.preventDefault();
+        e.stopPropagation();
+        keptKeys.current.add(key);
+        timeline.current.setAllOpen(fold === "open");
+        return;
+      }
+      if (isTyping(e.target)) return;
       // The other views stay mounted behind this one and listen for the same
       // keys on the window (Production's undo, the animatic's Space, the node
       // graph's Delete). While Mograph is showing, its keys are its alone.
@@ -589,7 +601,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
           </label>
           <label className="mg-field mg-inline">
             <span>Zoom</span>
-            <input type="range" min={1} max={8} step={0.25} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} aria-label="Timeline zoom" />
+            <input type="range" min={ZOOM_MIN} max={ZOOM_MAX} step={0.25} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} aria-label="Timeline zoom" title="The wheel over the timeline zooms too, around the playhead" />
           </label>
           <button className={"mg-btn" + (graph ? " on" : "")} aria-pressed={graph} onClick={() => setGraph(!graph)} title="Show the selected property as a curve over time: its value or its speed" data-testid="mograph-graph-toggle">
             Graph
@@ -619,6 +631,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
             onReparent={reparent}
             notice={ctl.setNotice}
             zoom={zoom}
+            onZoom={setZoom}
             graph={graph}
             control={timeline}
           />

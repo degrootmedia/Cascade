@@ -1982,9 +1982,10 @@ private videoRefsAssign = videoRefsAssign;
           if (v) return v;
         }
         if (!directUrl) throw new Error(`OpenArt returned no video (${text.slice(0, 120) || "empty reply"})`);
-        const res = await fetch(directUrl);
-        if (!res.ok) throw new Error(`Couldn't download the generated video (HTTP ${res.status})`);
-        const buf = Buffer.from(await res.arrayBuffer());
+        // Time-limited and retried like every other result download: a
+        // stalled transfer fails (the receipt below keeps the URL for a
+        // Fetch) instead of holding the job forever.
+        const { buf } = await downloadBytes([directUrl], { attempts: 3, kind: "video" });
         if (this.isExcludedInput(buf, exclude)) throw videoUnavailableError(historyId ?? "", "the reply only returned an uploaded input");
         return { buf, ext: this.videoExtFromUrl(directUrl) };
       } catch (e) {

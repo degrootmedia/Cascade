@@ -240,3 +240,8 @@ Append a few lines at the end of every session: completed, blocked, next.
 - Evidence: app 3,691 tests (typecheck clean, `npm run build` clean); 17 mutations caught; two independent review rounds (5 defects + 1 nit, all fixed red-first).
 - Not changed (for Chuck): image wait cap stays 150 s (the per-production image queue would stall); one receipt slot per shot; reference images and character sheets keep no receipt. No live runs (need credits).
 - Next: merged to master and pushed (asked for).
+
+## 2026-12-06 - OpenArt video download time-limited; todo.md brought up to date (branch `feature/pending-jobs`)
+- Completed: the OpenArt MCP transport's direct-URL clip download goes through `downloadBytes` (180 s per attempt, 3 attempts); a stalled transfer now fails and the receipt keeps the URL for a Fetch, where it used to hold the job forever. Source guards in `pending-job-target.test.ts` normalize CRLF (they failed after a checkout). todo.md now lists every open item: the image wait cap decision, a live Fetch check (with a developer-only short-wait setting to build first), the five earlier live runs, and, ready to build, receipts per node, receipts for reference images and character sheets, and time limits on the last three requests without one. Finished sections moved to the archive.
+- Evidence: app 3,692 tests (typecheck clean, `npm run build` clean); the new test hung on the old code.
+- Blocked: nothing. Not committed (not asked).

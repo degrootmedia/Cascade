@@ -1476,6 +1476,35 @@ describe("OpenArtClient pending-video contingency", () => {
     }
   });
 
+  it("a clip download that stalls is time-limited, gives up, and keeps the URL for a Fetch", async () => {
+    const mcp = fakeMcp({
+      openart_model_list: () => JSON.stringify([{ model: "veo-3", displayName: "Veo 3", media: ["image"], modes: ["video"] }]),
+      openart_model_form_get: () => JSON.stringify({ jsonSchema: { properties: {} } }),
+      openart_generate_video: () => "Done! Your clip is at https://example.invalid/stall.mp4",
+    });
+    const client = new OpenArtClient(mcp);
+    const s = shot();
+    const realFetch = globalThis.fetch;
+    const signals: unknown[] = [];
+    // A transfer that never answers: only a time limit (an abort signal) ends
+    // it. Its timeout is simulated at once instead of waited for.
+    globalThis.fetch = vi.fn((_url: string, init?: RequestInit) => {
+      signals.push(init?.signal);
+      if (init?.signal) return Promise.reject(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      return new Promise<Response>(() => {});
+    }) as unknown as typeof fetch;
+    try {
+      await expect(
+        client.generateVideoClip(prod(), s, { model: "auto", resolution: "1080p", durationSec: 5, prompt: "animate" }, () => {})
+      ).rejects.toThrow(/Couldn't download/i);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(signals.length).toBeGreaterThan(1); // retried
+    expect(signals.every((sig) => sig instanceof AbortSignal)).toBe(true);
+    expect(s.pendingVideoGen).toMatchObject({ url: "https://example.invalid/stall.mp4", prompt: "animate" });
+  }, 15_000);
+
   it("does not record a dead (FAILED) video job as pending", async () => {
     const mcp = fakeMcp({
       openart_model_list: () => JSON.stringify([{ model: "veo-3", displayName: "Veo 3", media: ["image"], modes: ["video"] }]),

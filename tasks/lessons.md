@@ -309,8 +309,8 @@ store tests. Each entry below: what happened, what to do instead, how you can te
 - Tell: state that "comes back" after a reset, only while an agent built before the reset is still in use. Guard: `app/test/model3d.test.ts` ("the script outlives New chat ...; a restart of the servers starts it again", and the send-handler test).
 
 ## Code with backslash escapes goes through Write/Edit, not a script's string literal
-- Happened: (2026-12-06) a Python heredoc that inserted TypeScript with `\n` and `\r?\n` wrote real line breaks into `script.ts`; typecheck caught it ("Unterminated string literal"). The same pattern had worked minutes earlier, so the cause was the quoting path, not the code.
-- Do: insert code that contains `\n`, `\d` or a regex through the Write or Edit tool; after any scripted edit, run typecheck (or `node --check`) and grep the escapes before going on.
+- Happened: (2026-12-06) a Python heredoc that inserted TypeScript with `\n` and `\r?\n` wrote real line breaks into `script.ts`; typecheck caught it ("Unterminated string literal"). The same pattern had worked minutes earlier, so the cause was the quoting path, not the code. Again the same day with `node -e '...'` from Git Bash: Windows argument parsing turned `\\r\\n` inside the script into a real carriage return and line break in a test file (vitest then found "no tests").
+- Do: insert code that contains `\n`, `\d` or a regex through the Write or Edit tool, or put the script in a file written with Write and run that; never inline it in `node -e` or a heredoc. After any scripted edit, run typecheck (or `node --check`) and grep the escapes before going on.
 - Tell: a TS error about an unterminated string or template right after a scripted edit. Guard: typecheck in the gate.
 
 ## A request that waits before its agent runs must re-check what changed meanwhile
@@ -342,3 +342,8 @@ store tests. Each entry below: what happened, what to do instead, how you can te
 - Happened: (2026-12-06, found by the independent review) every provider cleared the shot's one pending-receipt slot at the start of a job, before submitting. A job that failed before it submitted (an expired draft, no credits, a failed upload) wiped another node's live receipt, and the runner's save copied that deletion to disk. My draft-finalize change copied the same pattern into a path that had never touched the slot.
 - Do: replace a value in a shared slot at the moment the replacement exists (here the submit hook), and clear it only when this job finished or it is this job's own. When copying a pattern from a sibling path, ask what it does on the failure that comes before the interesting part.
 - Tell: a Fetch or other saved state that vanishes after an unrelated action failed early. Guard: the "fails before it submits leaves ... as it was" tests in `app/test/higgsfield-cli.test.ts`, `openart-cli.test.ts`, `openart.test.ts`.
+
+## Source guards read the file as git checks it out: normalize line endings
+- Happened: (2026-12-06) new guards in `app/test/pending-job-target.test.ts` matched `index.ts` across lines with `\n`. They passed on the LF working copy they were written against; after a `git checkout master` and back, core.autocrlf rewrote the file with CRLF and two guards failed. A fresh Windows clone would have failed the same way.
+- Do: a test that reads source text normalizes it first (`.replace(/\r\n/g, "\n")`, see `mainSource()` there). Run the suite once more after any branch switch before committing.
+- Tell: a source-guard test that fails right after a checkout with no code change, on a multi-line pattern. Guard: `mainSource()` in `app/test/pending-job-target.test.ts`.

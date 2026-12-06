@@ -30,6 +30,10 @@ import {
 
 class PendingError extends Error {}
 
+/** `src/main/index.ts` as text, line endings normalized: a Windows checkout has
+ *  CRLF (core.autocrlf), and the guards below match across lines. */
+const mainSource = (): string => fs.readFileSync(path.resolve(__dirname, "../src/main/index.ts"), "utf8").replace(/\r\n/g, "\n");
+
 /** A stand-in for the providers' image call, to their contract: clear any
  *  older receipt and record the new one at submit (in memory and through
  *  `onPending`), then time out; the catch puts a fresh untagged receipt on the
@@ -150,7 +154,7 @@ describe("a timed-out image job's receipt keeps the node that asked", () => {
   });
 
   it("main: the 720p retry offer counts only a receipt the failed call left, not another node's", () => {
-    const src = fs.readFileSync(path.resolve(__dirname, "../src/main/index.ts"), "utf8");
+    const src = mainSource();
     const start = src.indexOf("async function emit720pRetryOffer(");
     const offer = src.slice(start, src.indexOf("\n  }\n", start));
     expect(offer).toContain("const leftPending = !!shot.pendingVideoGen && shot.pendingVideoGen !== args.olderPending;");
@@ -178,7 +182,7 @@ describe("a timed-out image job's receipt keeps the node that asked", () => {
   // The IPC handlers live in the Electron main entry (no unit harness can call
   // them): pin that each node's image job goes through generateTagged.
   it("main: the image node, the edit/upscale/camera-grid nodes and the classic edit tag their receipts", () => {
-    const src = fs.readFileSync(path.resolve(__dirname, "../src/main/index.ts"), "utf8");
+    const src = mainSource();
     const block = (marker: string, end: string): string => {
       const start = src.indexOf(marker);
       expect(start, marker).toBeGreaterThanOrEqual(0);
@@ -255,7 +259,7 @@ describe("a failed video job's receipt names where its clip belongs", () => {
   });
 
   it("main: every video job that can leave a receipt tags it this way, and none tags the slot by hand", () => {
-    const src = fs.readFileSync(path.resolve(__dirname, "../src/main/index.ts"), "utf8");
+    const src = mainSource();
     expect(src).not.toMatch(/pendingVideoGen\.target = /);
     for (const marker of [
       'handle("production:generateVideo"',
@@ -276,7 +280,7 @@ describe("a failed video job's receipt names where its clip belongs", () => {
   });
 
   it("main: a sequence job's receipt is stored on its anchor shot, and a Fetch lands the clip on the sequence node", () => {
-    const src = fs.readFileSync(path.resolve(__dirname, "../src/main/index.ts"), "utf8");
+    const src = mainSource();
     const block = (marker: string): string => {
       const start = src.indexOf(marker);
       expect(start, marker).toBeGreaterThanOrEqual(0);

@@ -45,7 +45,7 @@ import { buildRefNameIndex, canonicalRefName, nextNumberedRefName, refAliasConfl
 import type { ReferenceSaveOptions } from "../shared/ipc/production.js";
 import { createMediaService, type MediaService } from "./media.js";
 import type { Production, ProductionScene, ProductionShot, GraphGenItem, GraphEditNode, GraphVideoNode, GraphSource, 
-GenParams, TweenBlock, ProductionStyle, CustomRef, UpscaleData, PendingImageGen, ShotSequence, BoardRepairReport, BoardRelinkProposal, BoardPipeRestore } from "../shared/ipc.js";
+GenParams, TweenBlock, ProductionStyle, CustomRef, UpscaleData, PendingImageGen, PendingVideoGen, PendingVideoTarget, ShotSequence, BoardRepairReport, BoardRelinkProposal, BoardPipeRestore } from "../shared/ipc.js";
 import * as shotter from "./shotter.js";
 import { extractVideoStillFrame, videoStillName } from "./video-still.js";
 import { queueVideoFilePostProcess } from "./video-faststart.js";
@@ -2745,6 +2745,14 @@ export function newEditNode(shot: ProductionShot, prompt: string, source?: Graph
   return node;
 }
 
+/** Put `node` on `shot` unless an edit node with its id is there already. A
+ *  classic edit makes its node in the job's memory and stores it with the
+ *  job's receipt, so a Fetch after a quit or crash mid-wait still finds the
+ *  node, and a node made meanwhile can't take its id. */
+export function ensureEditNode(shot: ProductionShot, node: GraphEditNode): void {
+  if (!getEditNode(shot, node.id)) (shot.graphEditNodes ??= []).push({ ...node });
+}
+
 /** True when `ancestorId` is reachable from `nodeId` by following source pipes
  *  (used to reject edit→edit cycles). */
 export function editNodeDependsOn(shot: ProductionShot, nodeId: string, ancestorId: string): boolean {
@@ -4248,8 +4256,8 @@ export function wireEditNodeToCurrentFrame(shot: ProductionShot, node?: GraphEdi
  *  reference), then become the output feed. Pass a pre-created `node` (from
  *  `newEditNode`, so the caller could resolve its source before generating);
  *  otherwise one is created here. Returns the node's id. */
-export function recordBoardEdit(shot: ProductionShot, rel: string, prompt: string, model: string, node?: GraphEditNode, params?: GenParams, resolution?: string): string {
-  const target = node ?? newEditNode(shot, prompt, chainSourceForEdit(shot));
+/** The classic edit dialog's picks, as the edit node's own. */
+function applyEditPicks(target: GraphEditNode, prompt: string, model: string, params?: GenParams, resolution?: string): void {
   target.prompt = prompt;
   // The model chosen in the classic dialog becomes this node's own pick —
   // per-node model persistence (see GraphEditNode.model).
@@ -4259,6 +4267,21 @@ export function recordBoardEdit(shot: ProductionShot, rel: string, prompt: strin
   if (params && Object.keys(params).length) target.params = { ...params };
   // Same for the dialog's resolution tier.
   if (typeof resolution === "string" && resolution.trim()) target.resolution = resolution.trim();
+}
+
+/** The node a classic edit makes, chained like `recordBoardEdit`'s, with the
+ *  dialog's picks on it from the start: it is stored with the job's receipt
+ *  at submit, and the job's commit keeps a stored node's own fields (taking
+ *  only its takes), so picks set only on completion would be lost. */
+export function newClassicEditNode(shot: ProductionShot, prompt: string, model: string, params?: GenParams, resolution?: string): GraphEditNode {
+  const node = newEditNode(shot, prompt, chainSourceForEdit(shot));
+  applyEditPicks(node, prompt, model, params, resolution);
+  return node;
+}
+
+export function recordBoardEdit(shot: ProductionShot, rel: string, prompt: string, model: string, node?: GraphEditNode, params?: GenParams, resolution?: string): string {
+  const target = node ?? newEditNode(shot, prompt, chainSourceForEdit(shot));
+  applyEditPicks(target, prompt, model, params, resolution);
   recordGraphEditGen(shot, target.id, rel, prompt, model);
   shot.graphEditPrompt = prompt;
   // The fresh edit becomes the output feed through the one write-through:
@@ -4480,13 +4503,15 @@ export function completeUpscaleGeneration(shot: ProductionShot, rel: string, mod
  * are excluded (the recheck handler writes the sheet itself). Legacy
  * records without a target keep their `surface` routing; a target whose
  * edit node was deleted meanwhile falls back to the image node, staying
- * node-local either way.
+ * node-local either way. A classic edit (the storyboard's Edit frame) lands
+ * on the edit node it made and becomes the output, as it would have done on
+ * completion.
  */
 export function completePendingImageGeneration(shot: ProductionShot, rel: string, pending: PendingImageGen): void {
   const target = pending.target;
   if (target?.kind === "editgen") {
     if (getEditNode(shot, target.nodeId)) {
-      completeEditGeneration(shot, target.nodeId, rel, pending.prompt, pending.model, "node");
+      completeEditGeneration(shot, target.nodeId, rel, pending.prompt, pending.model, pending.surface === "classic" ? "classic" : "node");
       return;
     }
     completeImageGeneration(shot, rel, pending.prompt, pending.model, "node");
@@ -4497,6 +4522,68 @@ export function completePendingImageGeneration(shot: ProductionShot, rel: string
     return;
   }
   completeImageGeneration(shot, rel, pending.prompt, pending.model, pending.surface === "node" || target ? "node" : "classic");
+}
+
+/** Who asked for an image job: the node (`target`) and the surface it was
+ *  started from. Carried on the job's pending receipt. */
+export type PendingImageTag = Required<Pick<PendingImageGen, "surface" | "target">>;
+
+/**
+ * Run one image generation on `shot` so a receipt it leaves names the node
+ * that asked. `run` gets `tagReceipt` for the sink that stores the receipt on
+ * disk at submit. The provider also puts an untagged receipt on the in-memory
+ * shot, and a failed job's runner saves that shot over the disk copy, so the
+ * same tag goes on the in-memory receipt when the call fails. Only a receipt
+ * this call put there is tagged: a call that fails before it submits leaves an
+ * older receipt (another node's) as it was.
+ */
+export async function generateTagged<T>(
+  shot: ProductionShot,
+  tag: PendingImageTag,
+  run: (tagReceipt: (rec: PendingImageGen) => PendingImageGen) => Promise<T>
+): Promise<T> {
+  const tagReceipt = (rec: PendingImageGen): PendingImageGen => ({ ...rec, ...tag });
+  const older = shot.pendingImageGen;
+  try {
+    return await run(tagReceipt);
+  } catch (e) {
+    if (shot.pendingImageGen && shot.pendingImageGen !== older) shot.pendingImageGen = tagReceipt(shot.pendingImageGen);
+    throw e;
+  }
+}
+
+/**
+ * Land a fetched video job's clip on the video node that asked (node
+ * surface, bound like a direct generation). A draft finalize
+ * (`target.replacesTake`) replaces its draft take in place, as the live
+ * finalize does, and returns the draft's file for the caller to trash; if
+ * that take is gone meanwhile, or for any other job, the clip lands as a new
+ * take and null is returned.
+ */
+export function completePendingVideoNode(shot: ProductionShot, rel: string, pending: PendingVideoGen): string | null {
+  const target = pending.target?.kind === "videoNode" ? pending.target : undefined;
+  const nodeId = target?.nodeId ?? "vid0";
+  const replaced = target?.replacesTake ? replaceVideoGenTake(shot, nodeId, target.replacesTake, rel) : null;
+  if (replaced) return replaced;
+  completeVideoGeneration(shot, nodeId, rel, pending.prompt, pending.model, pending.draftJobId, "node");
+  return null;
+}
+
+/**
+ * The video twin of `generateTagged`: run one video job on `shot` so a
+ * receipt it leaves names where its clip belongs (`target`; the sink is given
+ * the same target). Only a receipt this call put in the slot is tagged: one
+ * that fails before it submits leaves an older receipt (another node's) as it
+ * was.
+ */
+export async function generateTaggedVideo<T>(shot: ProductionShot, target: PendingVideoTarget, run: () => Promise<T>): Promise<T> {
+  const older = shot.pendingVideoGen;
+  try {
+    return await run();
+  } catch (e) {
+    if (shot.pendingVideoGen && shot.pendingVideoGen !== older) shot.pendingVideoGen = { ...shot.pendingVideoGen, target };
+    throw e;
+  }
 }
 
 /**

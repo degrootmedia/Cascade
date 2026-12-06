@@ -1694,6 +1694,34 @@ describe("OpenArtClient generation recorder", () => {
     expect(shot.pendingVideoGen).toBeUndefined();
   });
 
+  it("a job that never records a receipt of its own leaves an older one (another node's) as it was", async () => {
+    const folder = path.join(dataDir, "prod-older-kept");
+    fs.mkdirSync(path.join(folder, "boards"), { recursive: true });
+    fs.writeFileSync(path.join(folder, "boards", "shot-0100.jpg"), Buffer.from("jpeg-bytes"));
+    const prod = makeProduction({
+      meta: { id: "prod-1", name: "Test Production", folder, createdAt: "", updatedAt: "", stepDone: 0, shotCount: 0 },
+    });
+    const list = () => JSON.stringify([{ model: "veo-3", displayName: "Veo 3", media: ["image"], modes: ["video"] }, { model: "m", media: ["image"], modes: [] }]);
+    const form = () => JSON.stringify({ jsonSchema: { properties: {} } });
+    // The submit itself fails (no job), or the vendor fails it at once (no id to keep).
+    for (const reply of [() => { throw new Error("socket hang up"); }, () => ({ text: '{"status":"FAILED"}', images: [], uris: [] })]) {
+      const client = new OpenArtClient(fakeMcp({ openart_model_list: list, openart_model_form_get: form, openart_generate_video: reply, openart_generate_image: reply }));
+      const olderVideo: PendingVideoGen = { historyId: "h-vid1", prompt: "older", model: "veo-3", at: "", target: { kind: "videoNode", nodeId: "vid1" } };
+      const vshot: ProductionShot = { id: "s1", number: "0100", audio: "", visual: "", artwork: "boards/shot-0100.jpg", pendingVideoGen: olderVideo };
+      const seenVideo: (PendingVideoGen | null)[] = [];
+      await expect(client.generateVideoClip(prod, vshot, { model: "veo-3", resolution: "1080p", durationSec: 5, prompt: "animate", onPending: (rec) => { seenVideo.push(rec); } }, () => {})).rejects.toThrow();
+      expect(vshot.pendingVideoGen).toBe(olderVideo);
+      expect(seenVideo).toEqual([]);
+
+      const olderImage: PendingImageGen = { historyId: "h-older", prompt: "older", model: "m", at: "", surface: "node", target: { kind: "imagegen" } };
+      const ishot: ProductionShot = { id: "s1", number: "0100", audio: "", visual: "", pendingImageGen: olderImage };
+      const seenImage: (PendingImageGen | null)[] = [];
+      await expect(client.imageGenFn(prod, "m")!("An upscale", [], ishot, undefined, (rec) => { seenImage.push(rec); })).rejects.toThrow();
+      expect(ishot.pendingImageGen).toBe(olderImage);
+      expect(seenImage).toEqual([]);
+    }
+  });
+
   it("fails loudly on a stale video pick instead of billing another model", async () => {
     const folder = path.join(dataDir, "prod-stale-video");
     fs.mkdirSync(path.join(folder, "boards"), { recursive: true });

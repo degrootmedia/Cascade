@@ -14,7 +14,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { mergeGraphLayoutPatch } from "../../../../shared/graph/layout.js";
-import type { GenParams, GraphLayout, GraphLayoutPatch, GraphVideoNode, OpenArtModelChoice, Production, ProductionShot, SequenceSegment, ShotSequence } from "../../../../shared/ipc.js";
+import type { GenParams, GraphLayout, GraphLayoutPatch, GraphVideoNode, OpenArtModelChoice, PendingVideoGen, Production, ProductionShot, SequenceSegment, ShotSequence } from "../../../../shared/ipc.js";
 import { normalizeSequenceSegments, sequenceSelectedTake, sequenceSegmentLine, sequenceTotalDuration } from "../../../../shared/ipc.js";
 import { resolveShotDisplay } from "../../../../shared/selected-output.js";
 import {
@@ -52,6 +52,22 @@ export function sequenceFrameRefs(prod: Production, seq: ShotSequence): GraphRef
       locked: true,
     }];
   });
+}
+
+/** A sequence video job that outlived its wait: its receipt sits on the member
+ *  shot it ran against (the anchor) and names this sequence's node. Returns
+ *  that shot (Fetch rechecks it) and the receipt as the canvas reads it (a
+ *  video-node target), or null. Only board shots: `production:recheckVideo`
+ *  looks there. */
+export function sequencePendingVideo(prod: Production, seq: ShotSequence): { shotId: string; pending: PendingVideoGen } | null {
+  for (const shot of prod.scenes.flatMap((s) => s.shots)) {
+    const pending = shot.pendingVideoGen;
+    const target = pending?.target;
+    if (pending && target?.kind === "sequence" && target.sequenceId === seq.id) {
+      return { shotId: shot.id, pending: { ...pending, target: { kind: "videoNode", nodeId: target.nodeId } } };
+    }
+  }
+  return null;
 }
 
 /** The ordered wired inputs (member shot ids and/or reference ids) a video
@@ -107,7 +123,7 @@ export interface SequenceEditVideoGenOpts {
 }
 
 /** Statement of what the sequence's graph can host. */
-export function SequenceGraphModal({ prod, seq, imageModels, videoModels, endFrameModelIds, videoEditUnavailable, busyNodeIds, readOnly, framePromptFor, onClose, onGraphField, onDocUndo, onDocRedo, canUndo, canRedo, historyRestoreTick, onGenerate, onGenerateEditVideo, onDropFile, onPasteFiles, onRenameRef, onWaveformColorRef, onSaveGenerationAsReference, onVideoStillSaved, onDeleteGeneration, onDetach }: {
+export function SequenceGraphModal({ prod, seq, imageModels, videoModels, endFrameModelIds, videoEditUnavailable, busyNodeIds, readOnly, framePromptFor, onClose, onGraphField, onDocUndo, onDocRedo, canUndo, canRedo, historyRestoreTick, onGenerate, onGenerateEditVideo, onDropFile, onPasteFiles, onRenameRef, onWaveformColorRef, onSaveGenerationAsReference, onVideoStillSaved, onDeleteGeneration, onDetach, onFetchVideo }: {
   prod: Production;
   seq: ShotSequence;
   imageModels: OpenArtModelChoice[];
@@ -144,11 +160,17 @@ export function SequenceGraphModal({ prod, seq, imageModels, videoModels, endFra
   onVideoStillSaved?: (next: Production) => void;
   onDeleteGeneration?: (rel: string) => void;
   onDetach?: () => void;
+  /** Recheck the orphaned sequence video job on this member shot (its
+   *  anchor) and land the clip on the sequence's video node. */
+  onFetchVideo?: (shotId: string) => Promise<void>;
 }) {
+  // An orphaned sequence job's receipt (on its anchor member shot) shows as
+  // Fetch on the video node that asked.
+  const pendingVideo = useMemo(() => sequencePendingVideo(prod, seq), [prod, seq]);
   const gshot = useMemo(() => {
     const base: ProductionShot = { id: seq.id, number: seq.name, audio: "", visual: "" };
-    return { ...(seq.graph ?? {}), ...base };
-  }, [seq]);
+    return { ...(seq.graph ?? {}), ...base, ...(pendingVideo ? { pendingVideoGen: pendingVideo.pending } : {}) };
+  }, [seq, pendingVideo]);
 
   // Per-member effective prompts (fetched by the workspace), seeded into each
   // timeline row and restored by Revert.
@@ -380,6 +402,7 @@ export function SequenceGraphModal({ prod, seq, imageModels, videoModels, endFra
       onRunImageGen={async () => {}}
       onRunVideoGen={runVideoGen}
       onRunEditVideo={runEditVideo}
+      onFetchVideo={() => (pendingVideo && onFetchVideo ? onFetchVideo(pendingVideo.shotId) : Promise.resolve())}
       onRunEditGen={async () => {}}
       onSelectGraphGen={(kind, index, nodeId) => selectGen(kind, index, nodeId)}
       onCycleGraphGen={(kind, dir, nodeId) => cycleGen(kind, dir, nodeId)}

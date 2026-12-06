@@ -36,6 +36,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { assetPath, writeShotVideo, type ImageGenFn } from "../pipeline.js";
 import { downloadBytes, tryDownloadBytes, DownloadError } from "./download.js";
+import { GenerationFailedError } from "./job-outcome.js";
 import {
   IMAGE_URL_RX,
   parseJsonLooseArray,
@@ -513,7 +514,7 @@ export class OpenArtCliProvider implements MediaProvider {
           throw e; // even the status probe fails — surface the original error
         }
         const gs = openArtCreationStatus(getOut);
-        if (gs.failed) throw new Error(`OpenArt generation ${gs.status.toLowerCase() || "failed"} (${historyId.slice(0, 8)}…).`);
+        if (gs.failed) throw new GenerationFailedError(`OpenArt generation ${gs.status.toLowerCase() || "failed"} (${historyId.slice(0, 8)}…).`);
         if (OPENART_JOB_DONE_RX.test(gs.status)) {
           waitOut = getOut;
           break;
@@ -523,13 +524,13 @@ export class OpenArtCliProvider implements MediaProvider {
       }
     }
     const { status, failed } = openArtCreationStatus(waitOut);
-    if (failed) throw new Error(`OpenArt generation ${status.toLowerCase() || "failed"} (${historyId.slice(0, 8)}…).`);
+    if (failed) throw new GenerationFailedError(`OpenArt generation ${status.toLowerCase() || "failed"} (${historyId.slice(0, 8)}…).`);
     if (status && !OPENART_JOB_DONE_RX.test(status)) {
       // No terminal status yet — one `creation get` before calling it pending.
       try {
         const getOut = await this.cli(["creation", "get", historyId], 60_000);
         const gs = openArtCreationStatus(getOut);
-        if (gs.failed) throw new Error(`OpenArt generation ${gs.status.toLowerCase() || "failed"} (${historyId.slice(0, 8)}…).`);
+        if (gs.failed) throw new GenerationFailedError(`OpenArt generation ${gs.status.toLowerCase() || "failed"} (${historyId.slice(0, 8)}…).`);
         const urls = openArtCreationResultUrls(getOut, video);
         if (urls.length) {
           const got = await tryDownloadBytes(urls, { attempts: 3, kind: video ? "video" : "image" });
@@ -537,7 +538,7 @@ export class OpenArtCliProvider implements MediaProvider {
           if (buf) return { buf, ext: OpenArtCliProvider.extOf(got!.url, video), historyId };
         }
       } catch (e) {
-        if (e instanceof Error && /failed|cancel/i.test(e.message)) throw e;
+        if (e instanceof GenerationFailedError) throw e;
       }
       throw new OpenArtCliPendingError(historyId);
     }
@@ -600,8 +601,10 @@ export class OpenArtCliProvider implements MediaProvider {
     let projectId: string | null | undefined;
 
     return async (prompt: string, refs: { name: string; dataUrl: string }[], shot?: ProductionShot, _params?: Record<string, string | number | boolean | string[]>, onPending?: (rec: PendingImageGen | null) => void): Promise<Buffer> => {
+      // A newer job takes the receipt slot when it submits (the submit hook
+      // overwrites it), never before: a job that fails before that leaves an
+      // older receipt (another node's) as it was. A success still clears it.
       const supersededPending = !!shot?.pendingImageGen;
-      if (shot?.pendingImageGen) delete shot.pendingImageGen;
 
       let models: OpenArtModelChoice[] = [];
       try {
@@ -664,7 +667,7 @@ export class OpenArtCliProvider implements MediaProvider {
             const rec = submitRec(e.historyId);
             if (shot) shot.pendingImageGen = rec;
             if (!submitted) onPending?.(rec);
-          } else if (submitted && /failed|cancel/i.test(e instanceof Error ? e.message : "")) {
+          } else if (submitted && e instanceof GenerationFailedError) {
             if (shot?.pendingImageGen) delete shot.pendingImageGen;
             onPending?.(null);
           }
@@ -695,7 +698,7 @@ export class OpenArtCliProvider implements MediaProvider {
         return null;
       }
       const { failed, status } = openArtCreationStatus(out);
-      if (failed) throw new Error(`OpenArt generation ${status.toLowerCase() || "failed"} (${rec.historyId.slice(0, 8)}…).`);
+      if (failed) throw new GenerationFailedError(`OpenArt generation ${status.toLowerCase() || "failed"} (${rec.historyId.slice(0, 8)}…).`);
       const urls = openArtCreationResultUrls(out, false);
       if (!urls.length) {
         const direct = out.match(IMAGE_URL_RX)?.[0];
@@ -724,7 +727,7 @@ export class OpenArtCliProvider implements MediaProvider {
         return null;
       }
       const { failed, status } = openArtCreationStatus(out);
-      if (failed) throw new Error(`OpenArt generation ${status.toLowerCase() || "failed"} (${rec.historyId.slice(0, 8)}…).`);
+      if (failed) throw new GenerationFailedError(`OpenArt generation ${status.toLowerCase() || "failed"} (${rec.historyId.slice(0, 8)}…).`);
       const urls = openArtCreationResultUrls(out, true);
       const direct = out.match(VIDEO_URL_RX)?.[0];
       const candidates = direct && !urls.includes(direct) ? [...urls, direct] : urls;
@@ -830,9 +833,10 @@ export class OpenArtCliProvider implements MediaProvider {
       args.push("--aspect-ratio", "16:9");
       if (projectId) args.push("--project", projectId);
 
-      // A fresh submission supersedes any earlier pending job.
+      // A newer job takes the receipt slot when it submits, never before: a
+      // job that fails before that leaves an older receipt (another node's)
+      // as it was. A success still clears it.
       const supersededVideoPending = !!shot?.pendingVideoGen;
-      if (shot.pendingVideoGen) delete shot.pendingVideoGen;
       emit(`Shot ${shot.number}: submitting video job via ${modelId} (OpenArt CLI)…`);
       let done: { buf: Buffer; ext: string; historyId: string };
       let videoSubmitted = false;
@@ -864,7 +868,7 @@ export class OpenArtCliProvider implements MediaProvider {
           const rec = videoRec(e.historyId, e.url);
           shot.pendingVideoGen = rec;
           if (!videoSubmitted) opts.onPending?.(rec);
-        } else if (videoSubmitted && /failed|cancel/i.test(e instanceof Error ? e.message : "")) {
+        } else if (videoSubmitted && e instanceof GenerationFailedError) {
           if (shot.pendingVideoGen) delete shot.pendingVideoGen;
           opts.onPending?.(null);
         }

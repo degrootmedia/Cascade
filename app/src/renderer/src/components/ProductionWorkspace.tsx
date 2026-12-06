@@ -5374,6 +5374,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                   onStitchTween={() => graphShotId ? stitchTweenShot(graphShotId) : Promise.resolve()}
                   onUnstitchTween={() => graphShotId ? unstitchTweenShot(graphShotId) : Promise.resolve()}
                   onFetchVideo={() => graphShotId ? recheckVideo(graphShotId) : Promise.resolve()}
+                  onFetchImage={() => graphShotId ? recheckBoard(graphShotId) : Promise.resolve()}
                   imageGenBusy={graphShotId ? nodeImageBusyAll.has(graphShotId) : false}
                   cameraGridBusy={graphShotId ? (remoteBusy?.cameraGrid ?? []).includes(graphShotId) : false}
                   upscaleBusy={graphShotId ? (remoteBusy?.upscale ?? []).includes(graphShotId) : false}
@@ -5449,6 +5450,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                   onSaveGenerationAsReference={(rel) => saveSequenceGenerationAsReference(seqCanvasId, rel)}
                   onVideoStillSaved={(next) => { applySnapshot(next); void refreshList(); }}
                   onDeleteGeneration={(rel) => deleteSequenceTake(seqCanvasId, rel)}
+                  onFetchVideo={(shotId) => recheckVideo(shotId)}
                   onDetach={detached ? undefined : detachSequence}
                 />
               ) : null;

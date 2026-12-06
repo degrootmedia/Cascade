@@ -19,6 +19,7 @@ import type { McpManager } from "../mcp.js";
 import { assetPath, writeShotVideo, type ImageGenFn, type GenerationRef } from "../pipeline.js";
 import { citePrompt, isAudioRef, resolvePromptRefs, styleRefNames } from "./refs.js";
 import { downloadBytes, tryDownloadBytes, DownloadError, ResultUnavailableError } from "./download.js";
+import { GenerationFailedError } from "./job-outcome.js";
 import type { MediaProvider, ProviderEmit } from "./types.js";
 import { uploadDataUrlReference } from "../openart-upload.js";
 import {
@@ -130,7 +131,7 @@ export class OpenArtImagePendingError extends Error {
 /** Thrown when OpenArt reports the job FAILED/CANCELLED — the job is dead and
  *  nothing can be reclaimed. Distinct from OpenArtImagePendingError so callers
  *  can avoid recording a dead job as pending. */
-export class OpenArtImageFailedError extends Error {
+export class OpenArtImageFailedError extends GenerationFailedError {
   constructor(readonly historyId: string, status: string) {
     super(`OpenArt generation ${status.toLowerCase() || "failed"} (${historyId.slice(0, 8)}…).`);
     this.name = "OpenArtImageFailedError";
@@ -151,7 +152,7 @@ export class OpenArtVideoPendingError extends Error {
 /** Thrown when OpenArt reports a video job FAILED/CANCELLED — the job is dead
  *  and nothing can be reclaimed. Distinct from OpenArtVideoPendingError so
  *  callers avoid recording a dead job as pending. */
-export class OpenArtVideoFailedError extends Error {
+export class OpenArtVideoFailedError extends GenerationFailedError {
   constructor(readonly historyId: string, status: string) {
     super(`OpenArt video generation ${status.toLowerCase() || "failed"} (${historyId.slice(0, 8)}…).`);
     this.name = "OpenArtVideoFailedError";
@@ -1506,16 +1507,13 @@ private videoRefsAssign = videoRefsAssign;
     let projectId: string | null | undefined;
 
     return async (prompt: string, refs: GenerationRef[], shot?: ProductionShot, genParams?: Record<string, string | number | boolean | string[]>, onPending?: (rec: PendingImageGen | null) => void): Promise<Buffer> => {
-      // A fresh submission supersedes any earlier pending job — the new
-      // historyId is the one a future recheck must poll.
-      // The delete is in-memory only; clearPending must also tell the
-      // persistence sink, or a run that never records its own pending (a
-      // synchronous reply with no historyId) strands the stale record.
-      let supersededPending = false;
-      if (shot?.pendingImageGen) {
-        supersededPending = true;
-        delete shot.pendingImageGen;
-      }
+      // A newer job's receipt replaces an older one when it is recorded
+      // (the new historyId is the one a future recheck must poll), never
+      // before: a job that fails before that leaves it as it was. A success
+      // clears it through clearPending, which also tells the persistence
+      // sink, or a run that never records its own pending (a synchronous
+      // reply with no historyId) would strand the stale record.
+      let supersededPending = !!shot?.pendingImageGen;
 
       /** Persist an orphaned job both on the shot (the storyboard flow) and,
        *  when the caller supplied a sink, wherever it stores pending jobs (a
@@ -1933,10 +1931,10 @@ private videoRefsAssign = videoRefsAssign;
         ? `params ${durationKeys.map((k) => `${k}=${JSON.stringify(paramsObj[k])}`).join(", ")}`
         : `⚠ no duration/length param was set (OpenArt may default to 5s). Model form fields: [${formKeys.join(", ")}]${formDurationish.length ? ` — duration-ish: [${formDurationish.join(", ")}]` : ""}${schemaDump ? ` — ${schemaDump}` : ""}${formReplyInfo}`)
     );
-    // A fresh submission supersedes any earlier pending job — the new job is
-    // the one a future Fetch must poll.
+    // A newer job's receipt replaces an older one when it is recorded (the
+    // new job is the one a future Fetch must poll), never before: a job that
+    // fails before that leaves it as it was. A success still clears it.
     const supersededVideoPending = !!shot.pendingVideoGen;
-    if (shot.pendingVideoGen) delete shot.pendingVideoGen;
 
     const { text, images } = await this.mcp.callRawFull(SERVER, toolName, args);
 
@@ -1999,7 +1997,7 @@ private videoRefsAssign = videoRefsAssign;
         if (!(e instanceof OpenArtVideoFailedError) && (historyId || directUrl)) {
           const full = this.recordPendingVideo(shot, videoPendingFields);
           if (full) opts.onPending?.(full);
-        } else if (e instanceof OpenArtVideoFailedError && (videoPendingRecorded || supersededVideoPending)) {
+        } else if (e instanceof OpenArtVideoFailedError && videoPendingRecorded) {
           if (shot.pendingVideoGen) delete shot.pendingVideoGen;
           videoPendingRecorded = false;
           opts.onPending?.(null);

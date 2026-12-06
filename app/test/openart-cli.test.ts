@@ -18,7 +18,8 @@ import {
   OPENART_CLI_ID_PREFIX,
 } from "../src/main/providers/openart-cli.js";
 import type { CliRun } from "../src/main/providers/cli-run.js";
-import type { PendingImageGen, Production, ProductionShot } from "../src/shared/ipc.js";
+import { GenerationFailedError } from "../src/main/providers/job-outcome.js";
+import type { PendingImageGen, PendingVideoGen, Production, ProductionShot } from "../src/shared/ipc.js";
 
 type FakeRun = CliRun;
 
@@ -334,6 +335,77 @@ describe("OpenArtCliProvider.imageGenFn", () => {
     expect(shot.pendingImageGen).toBeUndefined();
   });
 
+  // Only the vendor saying FAILED/CANCELLED ends a job; the CLI's own process
+  // errors ("openart creation wait failed: ...") leave it possibly alive.
+  describe("keeps the receipt unless the vendor says the job failed", () => {
+    it("the wait process errors and the status probe errors too: the receipt is kept", async () => {
+      const seen: (PendingImageGen | null)[] = [];
+      const { run } = fakeRun(
+        baseHandler({
+          "generate image": () => ok(JSON.stringify({ historyId: "h-blip" })),
+          "creation wait": () => fail("Error: read ECONNRESET"),
+          "creation get": () => fail("Error: getaddrinfo ENOTFOUND"),
+        })
+      );
+      const gen = provider(run).imageGenFn(makeProduction())!;
+      const shot: ProductionShot = { id: "s1", number: "0100", audio: "", visual: "" };
+      const err = await gen("A castle", [], shot, undefined, (rec) => { seen.push(rec); }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(err).not.toBeInstanceOf(GenerationFailedError);
+      expect(shot.pendingImageGen).toMatchObject({ historyId: "h-blip", prompt: "A castle" });
+      expect(seen.at(-1)).toMatchObject({ historyId: "h-blip" });
+    });
+
+    it("the wait reports no result and the follow-up get errors: the receipt is kept", async () => {
+      const { run } = fakeRun(
+        baseHandler({
+          "generate image": () => ok(JSON.stringify({ historyId: "h-blip2" })),
+          "creation wait": () => ok(JSON.stringify({ historyId: "h-blip2", status: "RUNNING" })),
+          "creation get": () => fail("Error: request timed out"),
+        })
+      );
+      const gen = provider(run).imageGenFn(makeProduction())!;
+      const shot: ProductionShot = { id: "s1", number: "0100", audio: "", visual: "" };
+      await expect(gen("A castle", [], shot)).rejects.toThrow();
+      expect(shot.pendingImageGen).toMatchObject({ historyId: "h-blip2" });
+    });
+
+    it("the vendor reports the job failed: GenerationFailedError, the receipt is dropped", async () => {
+      const seen: (PendingImageGen | null)[] = [];
+      const { run } = fakeRun(
+        baseHandler({
+          "generate image": () => ok(JSON.stringify({ historyId: "h-dead" })),
+          "creation wait": () => ok(JSON.stringify({ historyId: "h-dead", status: "FAILED" })),
+        })
+      );
+      const gen = provider(run).imageGenFn(makeProduction())!;
+      const shot: ProductionShot = { id: "s1", number: "0100", audio: "", visual: "" };
+      const err = await gen("A castle", [], shot, undefined, (rec) => { seen.push(rec); }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(GenerationFailedError);
+      expect(shot.pendingImageGen).toBeUndefined();
+      expect(seen.at(-1)).toBeNull();
+    });
+
+    it("rechecks of a failed job throw GenerationFailedError (image and video)", async () => {
+      const { run } = fakeRun(baseHandler({ "creation get": () => ok(JSON.stringify({ historyId: "h-x", status: "CANCELLED" })) }));
+      const p = provider(run);
+      await expect(p.recheckPendingImage({ historyId: "h-x", prompt: "p", model: `${OPENART_CLI_ID_PREFIX}nano-banana-2`, at: "" }))
+        .rejects.toBeInstanceOf(GenerationFailedError);
+      await expect(p.recheckPendingVideo({ historyId: "h-x", prompt: "p", model: `${OPENART_CLI_ID_PREFIX}kling-3-omni`, at: "" }))
+        .rejects.toBeInstanceOf(GenerationFailedError);
+    });
+
+    it("a job that fails before it submits leaves an older job's receipt (another node's) as it was", async () => {
+      const { run } = fakeRun(baseHandler({ "generate image": () => fail("Error: not enough credits") }));
+      const olderImage: PendingImageGen = { historyId: "h-older", prompt: "older", model: "m", at: "", surface: "node", target: { kind: "imagegen" } };
+      const imageShot: ProductionShot = { id: "s1", number: "0100", audio: "", visual: "", pendingImageGen: olderImage };
+      const seenImage: (PendingImageGen | null)[] = [];
+      await expect(provider(run).imageGenFn(makeProduction())!("An upscale", [], imageShot, undefined, (rec) => { seenImage.push(rec); })).rejects.toThrow(/credits/);
+      expect(imageShot.pendingImageGen).toBe(olderImage);
+      expect(seenImage).toEqual([]);
+    });
+  });
+
   it("rejects foreign and stale explicit picks instead of billing the wrong model", async () => {
     const { run } = fakeRun(baseHandler());
     const p = provider(run);
@@ -360,6 +432,19 @@ describe("OpenArtCliProvider.generateVideoClip", () => {
     });
   };
   const shot = (): ProductionShot => ({ id: "s1", number: "0100", audio: "", visual: "", artwork: "boards/shot-0100.jpg" });
+
+  it("a video that fails before it submits leaves another node's receipt as it was", async () => {
+    const { run } = fakeRun(baseHandler({ "generate video": () => fail("Error: not enough credits") }));
+    const olderVideo: PendingVideoGen = { historyId: "h-vid1", prompt: "older", model: "m", at: "", target: { kind: "videoNode", nodeId: "vid1" } };
+    const videoShot = { ...shot(), pendingVideoGen: olderVideo };
+    const seenVideo: (PendingVideoGen | null)[] = [];
+    await expect(provider(run).generateVideoClip(prodDir("prod-vid-older-kept"), videoShot, {
+      model: `${OPENART_CLI_ID_PREFIX}kling-3-omni`, resolution: "1080p", durationSec: 5, prompt: "animate",
+      onPending: (rec) => { seenVideo.push(rec); },
+    }, () => {})).rejects.toThrow(/credits/);
+    expect(videoShot.pendingVideoGen).toBe(olderVideo);
+    expect(seenVideo).toEqual([]);
+  });
 
   it("animates a single start frame with duration/resolution/aspect flags and records", async () => {
     const seen: string[][] = [];

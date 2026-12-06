@@ -234,3 +234,9 @@ Append a few lines at the end of every session: completed, blocked, next.
 - Evidence: `app/scripts/assets-menu-verify.mjs` 48/48 on the fix, 29/44 on the unchanged build (15 failures, all Edit externally / Open file folder / preview items); app 3,645 tests, typecheck clean; source guard mutation-checked; independent review found no bugs.
 - Bug #32 (drag into the asset panel): a separate cause. Drops worked in the same run on both builds (empty space, over a tile).
 - Blocked: nothing. Not committed (not asked).
+
+## 2026-12-06 - Pending generation jobs: keep every receipt, land it on the node that asked (branch `feature/pending-jobs`)
+- Completed: only the vendor's FAILED/CANCELLED drops a pending receipt (`GenerationFailedError`; both CLIs, OpenArt MCP, Mograph, the four recheck handlers); a CLI or network error keeps it. A failed or timed-out job's receipt keeps the node that asked (`generateTagged` / `generateTaggedVideo`): edit, upscale and camera-grid images, the classic edit (its node is stored with the receipt), draft finalize (replaces the draft take on Fetch) and shot-sequence clips (`sequence` target, landed in the sequence folder). Fetch on the node-graph image, edit, upscale and camera-grid nodes and on the sequence canvas. A job that fails before it submits no longer wipes another node's receipt. Earlier the same day: the right-click menu fix committed, finished sections archived to `tasks/archive/todo-2026.md`, master pushed.
+- Evidence: app 3,691 tests (typecheck clean, `npm run build` clean); 17 mutations caught; two independent review rounds (5 defects + 1 nit, all fixed red-first).
+- Not changed (for Chuck): image wait cap stays 150 s (the per-production image queue would stall); one receipt slot per shot; reference images and character sheets keep no receipt. No live runs (need credits).
+- Next: merged to master and pushed (asked for).

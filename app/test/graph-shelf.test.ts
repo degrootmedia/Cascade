@@ -38,7 +38,7 @@ let lastGraph: { edges: Array<{ id: string }> } | null = null;
 let lastShotPatch: Record<string, unknown> = {};
 let renames: Array<[string, string]> = [];
 
-function Harness({ initial, shotPatch, prodPatch, refs, layout, saveRef, upscaleUnavailable, videoEditUnavailable, draftUpgradeAvailable, imageModels, videoModels, fetchVideo }: { initial?: string; shotPatch?: Record<string, unknown>; prodPatch?: Record<string, unknown>; refs?: typeof REFS; layout?: Record<string, unknown>; saveRef?: () => { id: string; name: string; artwork: string } | null; upscaleUnavailable?: boolean; videoEditUnavailable?: boolean; draftUpgradeAvailable?: boolean; imageModels?: unknown[]; videoModels?: unknown[]; fetchVideo?: () => void }) {
+function Harness({ initial, shotPatch, prodPatch, refs, layout, saveRef, upscaleUnavailable, videoEditUnavailable, draftUpgradeAvailable, imageModels, videoModels, fetchVideo, fetchImage }: { initial?: string; shotPatch?: Record<string, unknown>; prodPatch?: Record<string, unknown>; refs?: typeof REFS; layout?: Record<string, unknown>; saveRef?: () => { id: string; name: string; artwork: string } | null; upscaleUnavailable?: boolean; videoEditUnavailable?: boolean; draftUpgradeAvailable?: boolean; imageModels?: unknown[]; videoModels?: unknown[]; fetchVideo?: () => void; fetchImage?: () => void }) {
   const [prompt, setPrompt] = useState(initial ?? P0);
   // References are stateful here so a "Save as reference" action can append the
   // created ref and the shelf re-render, like the real workspace's `apply()`.
@@ -85,6 +85,7 @@ function Harness({ initial, shotPatch, prodPatch, refs, layout, saveRef, upscale
     onRunVideoGen: async () => {},
     onRunEditGen: async () => {},
     onFetchVideo: async () => { fetchVideo?.(); },
+    onFetchImage: async () => { fetchImage?.(); },
     onSelectGraphGen: () => {},
     onCycleGraphGen: () => {},
     onGraphField: (patch: Record<string, unknown>) => { if (patch.graph) lastGraph = patch.graph as { edges: Array<{ id: string }> }; lastShotPatch = patch; setShotState((prev) => ({ ...prev, ...patch })); },
@@ -109,7 +110,7 @@ function Harness({ initial, shotPatch, prodPatch, refs, layout, saveRef, upscale
   });
 }
 
-function renderModal(opts: { initial?: string; shotPatch?: Record<string, unknown>; prodPatch?: Record<string, unknown>; refs?: typeof REFS; layout?: Record<string, unknown>; saveRef?: () => { id: string; name: string; artwork: string } | null; upscaleUnavailable?: boolean; videoEditUnavailable?: boolean; draftUpgradeAvailable?: boolean; imageModels?: unknown[]; videoModels?: unknown[]; fetchVideo?: () => void } = {}): { root: any; host: HTMLDivElement } {
+function renderModal(opts: { initial?: string; shotPatch?: Record<string, unknown>; prodPatch?: Record<string, unknown>; refs?: typeof REFS; layout?: Record<string, unknown>; saveRef?: () => { id: string; name: string; artwork: string } | null; upscaleUnavailable?: boolean; videoEditUnavailable?: boolean; draftUpgradeAvailable?: boolean; imageModels?: unknown[]; videoModels?: unknown[]; fetchVideo?: () => void; fetchImage?: () => void } = {}): { root: any; host: HTMLDivElement } {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -603,6 +604,48 @@ describe("node-graph tool panel", () => {
 
     await act(async () => { root.unmount(); });
     document.body.removeChild(host);
+  });
+
+  // A timed-out image job's receipt names the node that asked; that node, and
+  // only that one, offers Fetch (the storyboard card already did).
+  describe("Fetch on the image nodes for an orphaned image job", () => {
+    const GEN = { path: "boards/a.jpg", prompt: "p", model: "auto", at: "2026-01-01T00:00:00.000Z" };
+    const nodes = {
+      graphEditNodes: [{ id: "edit0", prompt: "edit", genIndex: 0, gens: [GEN] }, { id: "edit1", prompt: "edit 2", genIndex: 0, gens: [GEN] }],
+      graphUpscale: { gens: [GEN], genIndex: 0 },
+      graphCameraGrid: { cols: 4, rows: 4, sheetPath: "references/grids/g.png" },
+    };
+    const receipt = (target: Record<string, unknown> | undefined, surface: string | undefined) => ({
+      pendingImageGen: { historyId: "h-img", prompt: "p", model: "auto", at: "2026-01-01T00:00:00.000Z", ...(surface ? { surface } : {}), ...(target ? { target } : {}) },
+    });
+    const cases: Array<{ name: string; target: Record<string, unknown> | undefined; node: string; surface?: string }> = [
+      { name: "the image-gen node", target: { kind: "imagegen" }, node: ".prod-graph-node.prod-graph-imagegen" },
+      { name: "the image-gen node for a node-view job from before targets", target: undefined, node: ".prod-graph-node.prod-graph-imagegen" },
+      { name: "the edit node that asked", target: { kind: "editgen", nodeId: "edit1" }, node: '.react-flow__node[data-id="editgen:edit1"]' },
+      { name: "the upscale node", target: { kind: "upscale" }, node: ".prod-graph-node.prod-graph-upscale" },
+      { name: "the camera-grid node", target: { kind: "cameragrid" }, node: ".prod-graph-node.prod-graph-camera" },
+      // The result lands where the recheck puts it: a classic storyboard job on
+      // the image-gen node, an edit whose node was deleted on the image-gen node.
+      { name: "the image-gen node for a classic storyboard job", target: undefined, surface: "", node: ".prod-graph-node.prod-graph-imagegen" },
+      { name: "the image-gen node when the edit node is gone", target: { kind: "editgen", nodeId: "edit9" }, node: ".prod-graph-node.prod-graph-imagegen" },
+    ];
+    for (const { name, target, node, surface = "node" } of cases) {
+      it(`shows on ${name}, on no other node, and fetches`, async () => {
+        let fetched = 0;
+        const { root, host } = renderModal({ fetchImage: () => { fetched++; }, shotPatch: { ...nodes, ...receipt(target, surface) } });
+        await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+        const buttons = host.querySelectorAll<HTMLButtonElement>(".prod-graph-gen-fetch");
+        expect(buttons).toHaveLength(1);
+        const owner = host.querySelector(node);
+        expect(owner, node).toBeTruthy();
+        expect(owner!.contains(buttons[0])).toBe(true);
+        await act(async () => { buttons[0].click(); await new Promise((r) => setTimeout(r, 0)); });
+        expect(fetched).toBe(1);
+        await act(async () => { root.unmount(); });
+        document.body.removeChild(host);
+      });
+    }
+
   });
 
   it("dragging a tool tile places the node pair; removing returns it to the panel", async () => {

@@ -408,6 +408,10 @@ interface ImageGenData extends Record<string, unknown> {
   onSaveFields: (patch: Partial<ProductionShot>) => void;
   /** Open a generation in the lightbox (same zoom as reference nodes). */
   onZoom: (name: string, artwork: string, kind?: "image" | "video", rel?: string, nav?: ZoomNav) => void;
+  /** A job for this node outlived its wait and its receipt lands here: show Fetch. */
+  pending: boolean;
+  /** Re-poll the orphaned job and land the result on this node when ready. */
+  onFetch: () => Promise<void>;
 }
 type ImageGenFlowNode = Node<ImageGenData, "imagegen">;
 
@@ -616,6 +620,10 @@ interface EditGenData extends Record<string, unknown> {
   onModelSchema: (model: string) => Promise<CliModelSchema | null>;
   /** Open a generation in the lightbox (same zoom as reference nodes). */
   onZoom: (name: string, artwork: string, kind?: "image" | "video", rel?: string, nav?: ZoomNav) => void;
+  /** A job for this node outlived its wait and its receipt lands here: show Fetch. */
+  pending: boolean;
+  /** Re-poll the orphaned job and land the result on this node when ready. */
+  onFetch: () => Promise<void>;
 }
 type EditGenFlowNode = Node<EditGenData, "editgen">;
 
@@ -743,6 +751,10 @@ interface CameraGridNodeData extends Record<string, unknown> {
   busy?: boolean;
   onModelSchema: (model: string) => Promise<CliModelSchema | null>;
   onZoom: (name: string, artwork: string, kind?: "image" | "video", rel?: string, nav?: ZoomNav) => void;
+  /** A job for this node outlived its wait and its receipt lands here: show Fetch. */
+  pending: boolean;
+  /** Re-poll the orphaned job and land the result on this node when ready. */
+  onFetch: () => Promise<void>;
 }
 type CameraGridFlowNode = Node<CameraGridNodeData, "cameraGrid">;
 
@@ -784,6 +796,10 @@ interface UpscaleNodeData extends Record<string, unknown> {
   onSave: (patch: Partial<UpscaleData>) => void;
   onModelSchema: (model: string) => Promise<CliModelSchema | null>;
   onZoom: (name: string, artwork: string, kind?: "image" | "video", rel?: string, nav?: ZoomNav) => void;
+  /** A job for this node outlived its wait and its receipt lands here: show Fetch. */
+  pending: boolean;
+  /** Re-poll the orphaned job and land the result on this node when ready. */
+  onFetch: () => Promise<void>;
 }
 type UpscaleFlowNode = Node<UpscaleNodeData, "upscale">;
 
@@ -1066,6 +1082,42 @@ const OutputNodeView = memo(function OutputNodeView({ id, data, selected }: Node
   );
 });
 
+/** The node a shot's pending image receipt lands on when fetched, as
+ *  `production:recheckBoard` places it (`completePendingImageGeneration` and
+ *  its camera-grid branch): the edit node that asked while it exists, the
+ *  upscale or camera-grid node, else the image-gen node (a classic storyboard
+ *  job, an image-node job, an edit whose node is gone). Null: nothing pending. */
+function pendingImageNode(shot: ProductionShot): "imagegen" | "upscale" | "cameragrid" | `editgen:${string}` | null {
+  const pending = shot.pendingImageGen;
+  if (!pending) return null;
+  const target = pending.target;
+  if (target?.kind === "editgen" && (shot.graphEditNodes ?? []).some((n) => n.id === target.nodeId)) return `editgen:${target.nodeId}`;
+  if (target?.kind === "upscale" || target?.kind === "cameragrid") return target.kind;
+  return "imagegen";
+}
+
+/** "⤓ Fetch" on the node a job's receipt lands on, for a job that outlived its
+ *  wait (or whose result would not download): asks the vendor again and lands
+ *  the result on the node when it is ready. */
+function PendingFetchButton({ job, result, busy, onFetch }: { job: string; result: string; busy: boolean; onFetch: () => Promise<void> }) {
+  const [fetching, setFetching] = useState(false);
+  const fetchPending = async () => {
+    if (fetching) return;
+    setFetching(true);
+    try { await onFetch(); } finally { setFetching(false); }
+  };
+  return (
+    <button
+      className="prod-btn prod-graph-gen-fetch nodrag"
+      disabled={fetching || busy}
+      onClick={() => { void fetchPending(); }}
+      title={`The ${job} job outlived its wait (or its download failed) — recheck and download the ${result} when ready`}
+    >
+      {fetching ? "Fetching…" : "⤓ Fetch"}
+    </button>
+  );
+}
+
 const ImageGenNodeView = memo(function ImageGenNodeView({ id, data }: NodeProps<ImageGenFlowNode>) {
   const updateNodeInternals = useUpdateNodeInternals();
   // Content-sized: when the preview / strip / Advanced panel changes height,
@@ -1181,6 +1233,7 @@ const ImageGenNodeView = memo(function ImageGenNodeView({ id, data }: NodeProps<
           <button className="prod-graph-ref-btn nodrag" disabled={busy} onClick={() => data.onCycle(-1)} title="Newer generation">›</button>
         </div>
       )}
+      {data.pending && <PendingFetchButton job="image" result="image" busy={busy} onFetch={data.onFetch} />}
       <button
         className="prod-btn primary prod-graph-gen-go nodrag"
         title={busy ? "Generating… click to queue another" : "Generate this frame"}
@@ -1210,7 +1263,6 @@ const VideoGenNodeView = memo(function VideoGenNodeView({ id, data }: NodeProps<
   const [params, setParams] = useState<GenParams>(data.savedParams ?? {});
   const [downsampleVideoRefs, setDownsampleVideoRefs] = useState(data.savedDownsampleVideoRefs ?? false);
   const busy = data.busy === true;
-  const [fetching, setFetching] = useState(false);
   const [upgrading, setUpgrading] = useState(false);
   const genMenu = useGenerationMenu();
   const [opts, setOpts] = useState<VideoModelOptions | null>(null);
@@ -1291,11 +1343,6 @@ const VideoGenNodeView = memo(function VideoGenNodeView({ id, data }: NodeProps<
   };
   const run = async () => {
     await data.onGenerate(data.nodeId, effModel, effectiveResolution, durationSec, cleanParams(params));
-  };
-  const fetchPending = async () => {
-    if (fetching) return;
-    setFetching(true);
-    try { await data.onFetch(); } finally { setFetching(false); }
   };
   const selectedItem = data.items[data.selected];
   const canUpgrade = !!selectedItem?.draftJobId;
@@ -1391,16 +1438,7 @@ const VideoGenNodeView = memo(function VideoGenNodeView({ id, data }: NodeProps<
           {upgrading ? "Upgrading…" : "↑ Finalize 1080p"}
         </button>
       )}
-      {data.pending && (
-        <button
-          className="prod-btn prod-graph-gen-fetch nodrag"
-          disabled={fetching || busy}
-          onClick={() => { void fetchPending(); }}
-          title="The video job outlived its wait (or its download failed) — recheck and download the clip when ready"
-        >
-          {fetching ? "Fetching…" : "⤓ Fetch"}
-        </button>
-      )}
+      {data.pending && <PendingFetchButton job="video" result="clip" busy={busy} onFetch={data.onFetch} />}
       <button className="prod-btn primary prod-graph-gen-go nodrag" disabled={busy} onClick={() => { void run(); }}>
         {busy ? "Generating…" : <>Generate<GenerationCostSuffix req={videoCostReq} /></>}
       </button>
@@ -1461,7 +1499,6 @@ const EditVideoNodeView = memo(function EditVideoNodeView({ id, data }: NodeProp
   const [schema, setSchema] = useState<CliModelSchema | null>(null);
   const [opts, setOpts] = useState<VideoModelOptions | null>(null);
   const busy = data.busy === true;
-  const [fetching, setFetching] = useState(false);
   const prompt = data.savedPrompt ?? "";
   const variant = editFamilyVariant(data.mode);
   const genjutsu = variant.genjutsu !== null;
@@ -1496,11 +1533,6 @@ const EditVideoNodeView = memo(function EditVideoNodeView({ id, data }: NodeProp
     if (!genjutsu && !prompt.trim()) return;
     if (genjutsu && imageRefCount < 1) return;
     await data.onGenerate(data.nodeId, effModel, effResolution, genjutsu ? 0 : durationSec, prompt.trim(), params);
-  };
-  const fetchPending = async () => {
-    if (fetching) return;
-    setFetching(true);
-    try { await data.onFetch(); } finally { setFetching(false); }
   };
   // Live per-config quote (Higgsfield CLI only) for the node's Edit button,
   // including the resolution/length picks when they are pinned.
@@ -1593,16 +1625,7 @@ const EditVideoNodeView = memo(function EditVideoNodeView({ id, data }: NodeProp
           <button className="prod-graph-ref-btn nodrag" disabled={busy} onClick={() => data.onCycle(data.nodeId, -1)} title="Newer edit">›</button>
         </div>
       )}
-      {data.pending && (
-        <button
-          className="prod-btn prod-graph-gen-fetch nodrag"
-          disabled={fetching || busy}
-          onClick={() => { void fetchPending(); }}
-          title="The video-edit job outlived its wait (or its download failed) — recheck and download the clip when ready"
-        >
-          {fetching ? "Fetching…" : "⤓ Fetch"}
-        </button>
-      )}
+      {data.pending && <PendingFetchButton job="video-edit" result="clip" busy={busy} onFetch={data.onFetch} />}
       <div className="prod-graph-gen-controls">
         <button className="prod-btn primary prod-graph-gen-go nodrag" disabled={busy || !canRun} title={genjutsu && imageRefCount < 1 ? "Wire or @-cite at least one image reference first" : undefined} onClick={() => { void run(); }}>
           {busy ? variant.busyLabel : <>{variant.goLabel}<GenerationCostSuffix req={editVideoCostReq} /></>}
@@ -1740,6 +1763,7 @@ const EditGenNodeView = memo(function EditGenNodeView({ id, data }: NodeProps<Ed
           <button className="prod-graph-ref-btn nodrag" disabled={busy} onClick={() => data.onCycle(-1)} title="Newer edit">›</button>
         </div>
       )}
+      {data.pending && <PendingFetchButton job="edit" result="image" busy={busy} onFetch={data.onFetch} />}
       <button
         className="prod-btn primary prod-graph-gen-go nodrag"
         title={busy ? "Generating… click to queue another" : "Run this edit"}
@@ -2175,6 +2199,7 @@ const CameraGridNodeView = memo(function CameraGridNodeView({ id, data }: NodePr
         >
           {busy ? genButtonLabel({ running: true, pending: gen.pending }, "Generate") : <>{data.sheetUrl ? "Regenerate" : "Generate"}<GenerationCostSuffix req={costReq} /></>}
         </button>
+        {data.pending && <PendingFetchButton job="camera-grid" result="sheet" busy={busy} onFetch={data.onFetch} />}
       </div>
       {data.sheetUrl ? (
         <button
@@ -2305,6 +2330,7 @@ const UpscaleNodeView = memo(function UpscaleNodeView({ id, data }: NodeProps<Up
           <button className="prod-graph-ref-btn nodrag" disabled={busy} onClick={() => data.onCycle(-1)} title="Newer upscale">›</button>
         </div>
       )}
+      {data.pending && <PendingFetchButton job="upscale" result="image" busy={busy} onFetch={data.onFetch} />}
       <button
         className="prod-btn primary prod-graph-gen-go nodrag"
         disabled={!effModel}
@@ -2845,7 +2871,7 @@ function defaultPosition(id: string, availIds: string[], taggedIds: string[]): {
 /* Modal                                                               */
 /* ------------------------------------------------------------------ */
 
-export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, styleValue, includeBrand, magicActive = false, magicBusy = false, onToggleMagic, onRegenMagicShot, imageModels, videoModels, endFrameModelIds = null, upscaleUnavailable = false, videoEditUnavailable = false, genjutsuUnavailable = false, draftUpgradeAvailable = false, hiddenTools, hidePalette = false, subjectLabel, defaultImageModel, defaultImageResolution, initialLayout, onPromptChange, onStyleChange, onToggleBrand, onDropFile, onPasteFiles, onStyleDetached, onRunImageGen, onRunVideoGen, onUpgradeDraft = async () => {}, onRunEditGen, onRunEditVideo = async () => {}, onRunCameraGrid = async () => {}, onImportCameraGridImage = async () => null, onExportCameraGrid = async () => null, onRunUpscale = async () => {}, onRunTweenBlock = async () => {}, onStitchTween = async () => {}, onUnstitchTween = async () => {}, onFetchVideo = async () => {}, imageGenBusy = false, cameraGridBusy = false, upscaleBusy = false, videoBusyNodeIds = [], editVideoBusyNodeIds = [], editBusyNodeIds = [], busyTweenBlock = null, tweenStitching = false, onSelectGraphGen, onCycleGraphGen, onDeleteGeneration = () => {}, onSaveAsReference = () => {},
+export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, styleValue, includeBrand, magicActive = false, magicBusy = false, onToggleMagic, onRegenMagicShot, imageModels, videoModels, endFrameModelIds = null, upscaleUnavailable = false, videoEditUnavailable = false, genjutsuUnavailable = false, draftUpgradeAvailable = false, hiddenTools, hidePalette = false, subjectLabel, defaultImageModel, defaultImageResolution, initialLayout, onPromptChange, onStyleChange, onToggleBrand, onDropFile, onPasteFiles, onStyleDetached, onRunImageGen, onRunVideoGen, onUpgradeDraft = async () => {}, onRunEditGen, onRunEditVideo = async () => {}, onRunCameraGrid = async () => {}, onImportCameraGridImage = async () => null, onExportCameraGrid = async () => null, onRunUpscale = async () => {}, onRunTweenBlock = async () => {}, onStitchTween = async () => {}, onUnstitchTween = async () => {}, onFetchVideo = async () => {}, onFetchImage = async () => {}, imageGenBusy = false, cameraGridBusy = false, upscaleBusy = false, videoBusyNodeIds = [], editVideoBusyNodeIds = [], editBusyNodeIds = [], busyTweenBlock = null, tweenStitching = false, onSelectGraphGen, onCycleGraphGen, onDeleteGeneration = () => {}, onSaveAsReference = () => {},
   onSaveGenerationAsReference = async () => undefined, onVideoStillSaved, onEditNodePrompt = () => {}, onSequenceSegments, onRevertFramePrompt, sequenceFramePrompts, onRenameRef, onWaveformColorRef, onGraphField, onDocUndo, onDocRedo, canUndo = false, canRedo = false, historyRestoreTick = 0, onPipeImageToVideo, onPipeEditToVideo = () => {}, onPipeRefToVideo = () => {}, onPipeImageToOutput, onPipeVideoToOutput, onPipeTweenToOutput = () => {}, onPipeUpscaleToOutput = () => {}, onPipeEditToOutput, onPipeRefToOutput, onTweenRefs = () => {}, onUnpipeImageGen, onUnpipeImageToVideo, onUnpipeVideoGen, onUnpipeTweenGen = () => {}, onUnpipeEditGen, onUnpipeOutput, onSaveLayout, onClose, readOnly = false, onDetach }: {
   prod: Production;
   shot: ProductionShot;
@@ -2944,6 +2970,8 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
   onUnstitchTween?: () => Promise<void>;
   /** Recheck a shot's pending video job (any flow) and download/apply the clip. */
   onFetchVideo?: () => Promise<void>;
+  /** Recheck a shot's pending image job and land the image on the node that asked. */
+  onFetchImage?: () => Promise<void>;
   /** Lifted in-flight flags so "Generating…" survives the modal unmounting
    *  (the workspace owns them per shot). */
   imageGenBusy?: boolean;
@@ -3832,8 +3860,8 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
   // Node callbacks change identity every parent render; routing them through
   // a ref keeps node data (and node object identities) stable across renders,
   // which keeps React Flow's selection bookkeeping from fighting re-renders.
-  const cb = useRef({ graph: shot.graph, prodId: prod.meta.id, shotId: shot.id, onPromptChange, onStyleChange, onToggleBrand, prompt, videoPromptValue, videoNodes, videoPromptValues, taggedVideoByNode, editPromptValues, editNodes, setLightbox, styles, styleValue, initialLayout, onStyleDetached, onRunImageGen, onRunVideoGen, onUpgradeDraft, onRunEditGen, onRunEditVideo, onRunCameraGrid, onImportCameraGridImage, onExportCameraGrid, onEditNodePrompt, onRenameRef, onRunTweenBlock, onStitchTween, onFetchVideo, onSelectGraphGen, onCycleGraphGen, onDeleteGeneration, onSaveAsReference, onSaveGenerationAsReference, onGraphField, onPipeImageToVideo, onPipeEditToVideo, onPipeRefToVideo, onPipeImageToOutput, onPipeVideoToOutput, onPipeTweenToOutput, onPipeUpscaleToOutput, onPipeEditToOutput, onPipeRefToOutput, onTweenRefs, onOpenTweenTimeline: () => setTweenOpen(true), onUnpipeImageGen, onUnpipeImageToVideo, onUnpipeVideoGen, onUnpipeTweenGen, onUnpipeEditGen, onUnpipeOutput, references, graphStyleConnected: shot.graphStyleConnected, graphVideoStyleConnected: shot.graphVideoStyleConnected, graphVideoNodes: shot.graphVideoNodes, graphOutputVideoNodeId: shot.graphOutputVideoNodeId, graphEditNodes: shot.graphEditNodes, graphOutputSource: shot.graphOutputSource, graphOutputRefId: shot.graphOutputRefId, graphOutputEditNodeId: shot.graphOutputEditNodeId, graphEditToVideo: shot.graphEditToVideo, graphVideoSourceRefId: shot.graphVideoSourceRefId, graphVideoSourceEditNodeId: shot.graphVideoSourceEditNodeId, graphTweenRefIds: shot.graphTweenRefIds, allVideoNodes, editVidNodes, graphCameraGrid: shot.graphCameraGrid, graphUpscale: shot.graphUpscale, onRunUpscale, graphSequence: shot.graphSequence, onSequenceSegments, onRevertFramePrompt, sequenceFramePrompts });
-  cb.current = { graph: shot.graph, prodId: prod.meta.id, shotId: shot.id, onPromptChange, onStyleChange, onToggleBrand, prompt, videoPromptValue, videoNodes, videoPromptValues, taggedVideoByNode, editPromptValues, editNodes, setLightbox, styles, styleValue, initialLayout, onStyleDetached, onRunImageGen, onRunVideoGen, onUpgradeDraft, onRunEditGen, onRunEditVideo, onRunCameraGrid, onImportCameraGridImage, onExportCameraGrid, onEditNodePrompt, onRenameRef, onRunTweenBlock, onStitchTween, onFetchVideo, onSelectGraphGen, onCycleGraphGen, onDeleteGeneration, onSaveAsReference, onSaveGenerationAsReference, onGraphField, onPipeImageToVideo, onPipeEditToVideo, onPipeRefToVideo, onPipeImageToOutput, onPipeVideoToOutput, onPipeTweenToOutput, onPipeUpscaleToOutput, onPipeEditToOutput, onPipeRefToOutput, onTweenRefs, onOpenTweenTimeline: () => setTweenOpen(true), onUnpipeImageGen, onUnpipeImageToVideo, onUnpipeVideoGen, onUnpipeTweenGen, onUnpipeEditGen, onUnpipeOutput, references, graphStyleConnected: shot.graphStyleConnected, graphVideoStyleConnected: shot.graphVideoStyleConnected, graphVideoNodes: shot.graphVideoNodes, graphOutputVideoNodeId: shot.graphOutputVideoNodeId, graphEditNodes: shot.graphEditNodes, graphOutputSource: shot.graphOutputSource, graphOutputRefId: shot.graphOutputRefId, graphOutputEditNodeId: shot.graphOutputEditNodeId, graphEditToVideo: shot.graphEditToVideo, graphVideoSourceRefId: shot.graphVideoSourceRefId, graphVideoSourceEditNodeId: shot.graphVideoSourceEditNodeId, graphTweenRefIds: shot.graphTweenRefIds, allVideoNodes, editVidNodes, graphCameraGrid: shot.graphCameraGrid, graphUpscale: shot.graphUpscale, onRunUpscale, graphSequence: shot.graphSequence, onSequenceSegments, onRevertFramePrompt, sequenceFramePrompts };
+  const cb = useRef({ graph: shot.graph, prodId: prod.meta.id, shotId: shot.id, onPromptChange, onStyleChange, onToggleBrand, prompt, videoPromptValue, videoNodes, videoPromptValues, taggedVideoByNode, editPromptValues, editNodes, setLightbox, styles, styleValue, initialLayout, onStyleDetached, onRunImageGen, onRunVideoGen, onUpgradeDraft, onRunEditGen, onRunEditVideo, onRunCameraGrid, onImportCameraGridImage, onExportCameraGrid, onEditNodePrompt, onRenameRef, onRunTweenBlock, onStitchTween, onFetchVideo, onFetchImage, onSelectGraphGen, onCycleGraphGen, onDeleteGeneration, onSaveAsReference, onSaveGenerationAsReference, onGraphField, onPipeImageToVideo, onPipeEditToVideo, onPipeRefToVideo, onPipeImageToOutput, onPipeVideoToOutput, onPipeTweenToOutput, onPipeUpscaleToOutput, onPipeEditToOutput, onPipeRefToOutput, onTweenRefs, onOpenTweenTimeline: () => setTweenOpen(true), onUnpipeImageGen, onUnpipeImageToVideo, onUnpipeVideoGen, onUnpipeTweenGen, onUnpipeEditGen, onUnpipeOutput, references, graphStyleConnected: shot.graphStyleConnected, graphVideoStyleConnected: shot.graphVideoStyleConnected, graphVideoNodes: shot.graphVideoNodes, graphOutputVideoNodeId: shot.graphOutputVideoNodeId, graphEditNodes: shot.graphEditNodes, graphOutputSource: shot.graphOutputSource, graphOutputRefId: shot.graphOutputRefId, graphOutputEditNodeId: shot.graphOutputEditNodeId, graphEditToVideo: shot.graphEditToVideo, graphVideoSourceRefId: shot.graphVideoSourceRefId, graphVideoSourceEditNodeId: shot.graphVideoSourceEditNodeId, graphTweenRefIds: shot.graphTweenRefIds, allVideoNodes, editVidNodes, graphCameraGrid: shot.graphCameraGrid, graphUpscale: shot.graphUpscale, onRunUpscale, graphSequence: shot.graphSequence, onSequenceSegments, onRevertFramePrompt, sequenceFramePrompts });
+  cb.current = { graph: shot.graph, prodId: prod.meta.id, shotId: shot.id, onPromptChange, onStyleChange, onToggleBrand, prompt, videoPromptValue, videoNodes, videoPromptValues, taggedVideoByNode, editPromptValues, editNodes, setLightbox, styles, styleValue, initialLayout, onStyleDetached, onRunImageGen, onRunVideoGen, onUpgradeDraft, onRunEditGen, onRunEditVideo, onRunCameraGrid, onImportCameraGridImage, onExportCameraGrid, onEditNodePrompt, onRenameRef, onRunTweenBlock, onStitchTween, onFetchVideo, onFetchImage, onSelectGraphGen, onCycleGraphGen, onDeleteGeneration, onSaveAsReference, onSaveGenerationAsReference, onGraphField, onPipeImageToVideo, onPipeEditToVideo, onPipeRefToVideo, onPipeImageToOutput, onPipeVideoToOutput, onPipeTweenToOutput, onPipeUpscaleToOutput, onPipeEditToOutput, onPipeRefToOutput, onTweenRefs, onOpenTweenTimeline: () => setTweenOpen(true), onUnpipeImageGen, onUnpipeImageToVideo, onUnpipeVideoGen, onUnpipeTweenGen, onUnpipeEditGen, onUnpipeOutput, references, graphStyleConnected: shot.graphStyleConnected, graphVideoStyleConnected: shot.graphVideoStyleConnected, graphVideoNodes: shot.graphVideoNodes, graphOutputVideoNodeId: shot.graphOutputVideoNodeId, graphEditNodes: shot.graphEditNodes, graphOutputSource: shot.graphOutputSource, graphOutputRefId: shot.graphOutputRefId, graphOutputEditNodeId: shot.graphOutputEditNodeId, graphEditToVideo: shot.graphEditToVideo, graphVideoSourceRefId: shot.graphVideoSourceRefId, graphVideoSourceEditNodeId: shot.graphVideoSourceEditNodeId, graphTweenRefIds: shot.graphTweenRefIds, allVideoNodes, editVidNodes, graphCameraGrid: shot.graphCameraGrid, graphUpscale: shot.graphUpscale, onRunUpscale, graphSequence: shot.graphSequence, onSequenceSegments, onRevertFramePrompt, sequenceFramePrompts };
   // The prompt-commit wrappers below are created once (stable), so they
   // read the live Magic flag through a ref, not the first render's prop.
   const magicActiveRef = useRef(magicActive);
@@ -3921,6 +3949,7 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
     },
     onRunEditVideo: (nodeId: string, model: string, resolution: string, durationSec: number, prompt: string, params?: GenParams) => cb.current.onRunEditVideo?.(nodeId, model, resolution, durationSec, prompt, params) ?? Promise.resolve(),
     onFetchVideo: () => cb.current.onFetchVideo?.() ?? Promise.resolve(),
+    onFetchImage: () => cb.current.onFetchImage?.() ?? Promise.resolve(),
     /** Re-derive a board take's JPEG preview from its original, then bump its
      *  media revision and re-render so the node shows the fresh pixels. */
     onRefreshGen: async (rel: string) => {
@@ -4210,6 +4239,8 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
         generation: grid?.generation,
         models: imageModels.filter((m) => modelOnSurface(m, "image:generate")),
         savedModel: grid?.model,
+        pending: pendingImageNode(shot) === "cameragrid",
+        onFetch: stable.onFetchImage,
         savedResolution: grid?.resolution,
         savedParams: grid?.params,
         defaultModel: defaultImageModel,
@@ -4266,6 +4297,8 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
         savedResolution: node?.resolution,
         savedParams: node?.params,
         defaultModel: defaultImageModel,
+        pending: pendingImageNode(shot) === "upscale",
+        onFetch: stable.onFetchImage,
         defaultResolution: defaultImageResolution,
         productionQuality: prod.openArt?.quality,
         items: (node?.gens ?? []).map((g) => ({ url: graphMediaUrl(prod.meta.id, g.path), prompt: g.prompt, path: g.path })),
@@ -4534,6 +4567,8 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
         style: fixedWidth(300),
         data: {
           nodeId: editNode.id,
+          pending: pendingImageNode(shot) === `editgen:${editNode.id}`,
+          onFetch: stable.onFetchImage,
           models: imageModels.filter((m) => modelOnSurface(m, "image:edit")),
           defaultResolution: prod.openArt?.resolution ?? "1k",
           savedModel: editNode.model,
@@ -4867,6 +4902,8 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
           defaultResolution: prod.openArt?.resolution ?? "1k",
           savedModel: shot.graphImageModel,
           savedResolution: shot.graphImageResolution,
+          pending: pendingImageNode(shot) === "imagegen",
+          onFetch: stable.onFetchImage,
           productionQuality: prod.openArt?.quality,
           savedParams: shot.graphImageParams,
           items: (shot.graphImageGens ?? []).map((g) => ({ url: graphMediaUrl(prod.meta.id, g.path), prompt: g.prompt, path: g.path })),

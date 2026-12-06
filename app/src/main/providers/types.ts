@@ -114,16 +114,19 @@ export interface MediaProvider {
 
   /**
    * Recheck a pending image job and return the finished bytes, or null when
-   * it's still rendering (or the result still can't be fetched). Throws when
-   * the job is dead (FAILED/CANCELLED — nothing left to reclaim).
+   * it's still rendering (or the result still can't be fetched). Throws
+   * `GenerationFailedError` when the job is dead (FAILED/CANCELLED — nothing
+   * left to reclaim): only that drops the receipt. Any other throw (no
+   * network, a CLI that won't start) leaves it for another Fetch.
    */
   recheckPendingImage(rec: PendingImageGen): Promise<Buffer | null>;
 
   /**
    * Recheck a pending video job and return the finished bytes + file
    * extension, or null when it's still rendering (or the result still can't be
-   * fetched). Throws when the job is dead (FAILED/CANCELLED — nothing left to
-   * reclaim).
+   * fetched). Throws `GenerationFailedError` when the job is dead
+   * (FAILED/CANCELLED — nothing left to reclaim); any other throw leaves the
+   * receipt, as for `recheckPendingImage`.
    */
   recheckPendingVideo(rec: PendingVideoGen): Promise<{ buf: Buffer; ext: string } | null>;
 
@@ -224,7 +227,7 @@ export interface MediaProvider {
   /** Recheck an orphaned workflow job and download its outputs (bytes
    *  only — landing + billing are the caller's, mirroring
    *  `recheckPendingImage`/`recheckPendingVideo`). Null while still
-   *  rendering; throws when the job is dead. */
+   *  rendering; throws `GenerationFailedError` when the job is dead. */
   recheckWorkflow?(rec: PendingWorkflowGen): Promise<WorkflowFetchResult | null>;
 }
 

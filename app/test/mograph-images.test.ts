@@ -20,6 +20,7 @@ import type { McpManager } from "../src/main/mcp.js";
 import { OpenArtClient } from "../src/main/providers/openart.js";
 import type { MediaProvider } from "../src/main/providers/types.js";
 import { createImageMaker } from "../src/main/mograph/image-maker.js";
+import { GenerationFailedError } from "../src/main/providers/job-outcome.js";
 import { costOf, formatCost } from "../src/main/mograph/session.js";
 import { emptyTally } from "../src/shared/usage.js";
 import * as store from "../src/main/mograph/store.js";
@@ -121,6 +122,22 @@ describe("the image maker: every paid image ends up in the project", () => {
     store.saveProject({ ...store.loadProject(p.id), imageJobs: [] });
   });
 
+  it("keeps the receipt when asking the generator fails for any reason but its own 'failed'", async () => {
+    const p = store.createProject("Beach");
+    const answer = async (onPending: (r: PendingImageGen | null) => void): Promise<Buffer> => {
+      onPending(receipt());
+      throw new Error("higgsfield generate wait failed: network unreachable");
+    };
+    const offline = fakeArt(answer, {
+      recheck: async () => {
+        throw new Error("higgsfield generate get failed: network unreachable");
+      },
+    });
+    expect(await offline.maker.make(p.id, [want()])).toEqual([{ later: true }]);
+    expect(store.loadProject(p.id).imageJobs).toHaveLength(1);
+    store.saveProject({ ...store.loadProject(p.id), imageJobs: [] });
+  });
+
   it("keeps an image that could not be saved, and gets it again without a second bill", async () => {
     const p = store.createProject("Beach");
     const folder = store.assetsDir(p.id);
@@ -177,7 +194,7 @@ describe("the image maker: every paid image ends up in the project", () => {
     store.saveProject({ ...store.loadProject(p.id), imageJobs: [job("dead")] });
     await fakeArt(async () => PNG, {
       recheck: async () => {
-        throw new Error("FAILED");
+        throw new GenerationFailedError("FAILED");
       },
     }).maker.collect(p.id);
     expect(store.loadProject(p.id).imageJobs).toEqual([]);
@@ -188,7 +205,7 @@ describe("the image maker: every paid image ends up in the project", () => {
     const p = store.createProject("Beach");
     let n = 0;
     const refused = async (): Promise<never> => {
-      throw new Error("refused by the content filter");
+      throw new GenerationFailedError("refused by the content filter");
     };
     const { maker } = fakeArt(
       async (onPending) => {

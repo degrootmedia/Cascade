@@ -8,7 +8,7 @@ import { describe, it, expect } from "vitest";
 import { createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { act } from "react";
-import { SequenceGraphModal, sequenceFrameRefs } from "../src/renderer/src/components/production/sequence-graph.js";
+import { SequenceGraphModal, sequenceFrameRefs, sequencePendingVideo } from "../src/renderer/src/components/production/sequence-graph.js";
 import type { Production, ShotSequence } from "../src/shared/ipc.js";
 
 class ROStub { observe() {} unobserve() {} disconnect() {} }
@@ -69,10 +69,11 @@ function seq(): ShotSequence {
 
 const generated: Array<Record<string, unknown>> = [];
 
-function Harness({ initial }: { initial: ShotSequence }) {
+function Harness({ initial, prod = PROD, onFetchVideo }: { initial: ShotSequence; prod?: unknown; onFetchVideo?: (shotId: string) => Promise<void> }) {
   const [seqState, setSeqState] = useState(initial);
   return createElement(SequenceGraphModal, {
-    prod: PROD,
+    prod,
+    onFetchVideo,
     seq: seqState,
     imageModels: [],
     videoModels: [VIDEO_MODEL],
@@ -92,11 +93,11 @@ function Harness({ initial }: { initial: ShotSequence }) {
   } as never);
 }
 
-function renderCanvas(s: ShotSequence = seq()): { host: HTMLDivElement } {
+function renderCanvas(s: ShotSequence = seq(), extra: { prod?: unknown; onFetchVideo?: (shotId: string) => Promise<void> } = {}): { host: HTMLDivElement } {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  act(() => { root.render(createElement(Harness, { initial: s })); });
+  act(() => { root.render(createElement(Harness, { initial: s, ...extra })); });
   return { host };
 }
 
@@ -261,5 +262,47 @@ describe("sequence canvas (the node graph, hosted on the sequence)", () => {
     expect(node(host, "editvideo")).toBeTruthy();
     expect(node(host, "editvideo:ev1")).toBeTruthy();
     expect(node(host, "editvideoprompt:ev1")).toBeTruthy();
+  });
+});
+
+describe("Fetch on the sequence canvas for an orphaned sequence video job", () => {
+  /** PROD with one member shot carrying a receipt for `target`. */
+  function prodWithReceipt(shotId: string, target: Record<string, unknown>): unknown {
+    const p = structuredClone(PROD as unknown as Production);
+    const shot = p.scenes[0].shots.find((s) => s.id === shotId)!;
+    shot.pendingVideoGen = { historyId: "h-seq", prompt: "p", model: "higgsfield-cli:seedance", at: "", target: target as never };
+    return p;
+  }
+  const fetchOn = (host: HTMLElement, id: string) => node(host, id)?.querySelector(".prod-graph-gen-fetch") as HTMLButtonElement | null;
+
+  it("the video node the job was for shows Fetch, which rechecks the shot holding the receipt", async () => {
+    const asked: string[] = [];
+    const s = seq();
+    s.graph!.graphVideoNodes = [{ id: "vid0", prompt: "" }, { id: "vid1", prompt: "" }];
+    const { host } = renderCanvas(s, {
+      prod: prodWithReceipt("s2", { kind: "sequence", sequenceId: "sq1", nodeId: "vid1" }),
+      onFetchVideo: async (shotId) => { asked.push(shotId); },
+    });
+    expect(fetchOn(host, "videogen")).toBeNull();
+    const btn = fetchOn(host, "videogen:vid1");
+    expect(btn).toBeTruthy();
+    await act(async () => { btn!.click(); });
+    expect(asked).toEqual(["s2"]);
+  });
+
+  it("no Fetch for a receipt that belongs to another sequence or to the shot's own canvas", () => {
+    for (const target of [
+      { kind: "sequence", sequenceId: "other", nodeId: "vid0" },
+      { kind: "videoNode", nodeId: "vid0" },
+    ]) {
+      const { host } = renderCanvas(seq(), { prod: prodWithReceipt("s1", target) });
+      expect(fetchOn(host, "videogen"), JSON.stringify(target)).toBeNull();
+    }
+  });
+
+  it("finds the receipt on whichever board shot holds it", () => {
+    const p = prodWithReceipt("s1", { kind: "sequence", sequenceId: "sq1", nodeId: "vid0" }) as Production;
+    expect(sequencePendingVideo(p, seq())).toMatchObject({ shotId: "s1", pending: { historyId: "h-seq", target: { kind: "videoNode", nodeId: "vid0" } } });
+    expect(sequencePendingVideo(PROD as unknown as Production, seq())).toBeNull();
   });
 });

@@ -29,172 +29,93 @@ Deferred (not asked for):
 Dropped: "3D-model (ModelgenClient) generations aren't billed to the ledger" (Per-project expenses): no
 `ModelgenClient` or other 3D-model vendor generation is left in `app/src`.
 
-# Non-timing-out generation downloads + per-surface Fetch (pending jobs)
+# Pending generation jobs: keep every receipt, land it on the node that asked, Fetch on the image nodes (2026-12-06, branch `feature/pending-jobs`)
 
-User report: generation downloads shouldn't time out (image gens sometimes take
-a long time; a Higgsfield image gen just timed out). When a timeout or any
-post-submit error happens, the node/panel that submitted should show a **Fetch**
-button that pulls down *that specific job's* result.
+Asked for: the open part of the older pending-jobs plan (user report: a Higgsfield image generation timed out; the
+node or panel that submitted should offer a Fetch that pulls down that job's result). That plan (archived,
+"superseded") designed a new registry; most of what it wanted now exists in another form, so this plan closes the
+gaps instead.
 
-## Findings (verified in code)
+Already in place (survey of the current code):
+- Per-shot receipts `pendingImageGen` / `pendingVideoGen`, written to disk at submit by `pendingImageSink` /
+  `pendingVideoSink` (`main/index.ts`), cleared on success; the three runners save on failure.
+- Fetch/recheck: board card (image + video), video and edit-video nodes, tween blocks, style frames, Image Suite;
+  Mograph collects its own on open. Downloads retry and are time-bounded (`providers/download.ts`).
 
-- Only the **classic board** surface has any recovery: providers set
-  `shot.pendingImageGen` (a single per-shot field) on the *wait-timeout* only, and
-  `production:recheckBoard` reclaims it into `graphImageGens` via
-  `recordGraphImageGen`. `BoardCard` renders the `◷` recheck.
-- Recovery is **lost on every other surface**: `generateFrameNode` /
-  `generateEditNode` run under `runProductionStep`, and all video runs under
-  `runVideoJob` — on error those runners rethrow *before* the commit
-  (`rebaseProduction`), so a pending record written by the provider never hits
-  disk. `generateReferenceImage`/`generateCharacterSheet`/`generateStyleFrame`
-  (and `suite:generate`) have no pending concept at all.
-- Recovery is only recorded for a **timeout**, not for a download failure or a
-  CLI/MCP error. In `higgsfield-cli.ts:createAndWait`, a `fetchBytes` failure
-  throws `Couldn't download…` with the `jobId` dropped; a `generate wait` process
-  failure (`cli()`) also drops it. `OpenArt` video's 20-min deadline throws a
-  plain `Error` with the `historyId` dropped (`openart.ts:897`). So even video
-  "recovery" would need the handle carried on every failure.
-- The single-slot `shot.pendingImageGen` also can't disambiguate destinations:
-  an edit-node run writes the same field, but `recheckBoard` always lands the
-  result in the image-gen node — a latent wrong-destination bug.
-- Wait caps: image = 150 s (`higgsfield-cli.ts:122`, `openart.ts:74`), video =
-  20 min. The download `fetch` itself is unbounded (no AbortController) — the
-  timeout the user hit is the **wait cap**, not the download.
+Gaps found (each checked in the code):
+1. A receipt is dropped while its job may still be alive. Both CLI transports decide "the job failed" by matching
+   `/failed|cancel/` in the error text, and their own process errors read "higgsfield generate wait failed: ..." /
+   "openart creation wait failed: ...". A network blip during the wait, with the status probe also failing, deletes
+   the receipt (`higgsfield-cli.ts` 1897, 2096, 2323, 2685, 2891; `openart-cli.ts` 540, 667, 867). The recheck
+   handlers drop a receipt on any error (`recheckBoard`, `recheckStyleFrame`, `suite:recheckEntry`; `recheckVideo`
+   spares only `ResultUnavailableError`), so a failed re-download also loses it.
+2. A timed-out edit, upscale or camera-grid image lands as a plain image-gen frame. The provider puts an untagged
+   receipt on the in-memory shot; the sink tags only the copy it writes to disk; the runner's save on failure copies
+   the in-memory one over it, so `recheckBoard` sees no target. The classic edit (`production:editBoard`) never tags.
+3. The node-graph image nodes (image-gen, edit, upscale, camera grid) show no pending state and no Fetch; only the
+   board card does.
+4. Higgsfield draft finalize (`generateVideoClip` with `draftJobId`) records nothing on a timeout.
+5. Sequence video/edit receipts carry no target: Fetch puts the clip on the anchor shot's `vid0`.
 
-## Decisions (confirmed with user)
+Not changed (to raise with the user):
+- Image wait cap stays 150 s. The older plan raised it to 20 min (a user decision), but image jobs share one queue per
+  production (`enqueueGeneration`): a 20-min wait would hold every other image job on that production. With Fetch
+  working on every surface, the short cap loses nothing.
+- One pending slot per shot and kind: a new job on the same shot replaces the older receipt when it submits, and a
+  success clears it (unchanged rule, `openart.test.ts` "supersedes a stale pending record"). Two jobs running at
+  once on one shot (also a sequence job and its anchor shot's own job) share that slot, so one can overwrite or
+  clear the other's receipt; the runner's save copies a job's in-memory slot over the disk copy, so only a receipt
+  per node would fix it. The draft finalize joins this rule now that it keeps a receipt: a submitted finalize takes
+  the slot like any video job (before, it kept none, and a timed-out finalize was lost).
+- Reference images and character sheets keep no receipt (no shot to hold it); a separate piece of work.
 
-- Scope: **image + video** — every generation surface gets recovery.
-- Timeout: **generous cap + guaranteed recovery**. Raise the image wait cap to
-  match video (20 min); never bound the download fetch; always persist the
-  submitted job so the Fetch button can reclaim it.
-
-## Design
-
-One **pending-jobs registry** on the production, keyed by a typed **surface
-target**; providers throw a typed `MediaJobError` carrying the submitted job's
-handle on any post-submit failure; a single IPC fetch routes the result to the
-target's existing recorder.
-
-- **`shared/ipc/pending.ts`** (new, re-exported from `shared/ipc.ts`):
-  - `PendingJobTarget` union: `imagegen:<shotId>` (classic board + image node —
-    identical destination), `editgen:<shotId>:<nodeId>`, `video:modal:<shotId>`,
-    `video:node:<shotId>`, `editvideo:<shotId>`, `tween:<shotId>:<blockId>`,
-    `reference:<refId|new:name>`, `character:<id|name>`, `style:<styleId>`,
-    `suite`.
-  - `pendingTargetKey(target)` / `parsePendingTargetKey(key)` (one home for the
-    grammar).
-  - `PendingJob` = `{ target, kind, model, prompt, resolution?, aspectRatio?,
-    quality?, durationSec?, params?, sourcePath?, applyToOutput?, jobId?, url?,
-    at }`. `sourcePath`/`applyToOutput` mirror the submit handler so the applier
-    can reproduce it exactly (video node vs modal, edit-video).
-  - `PendingImageGen` → `@deprecated`, migrated on load.
-- **`Production.pendingJobs?: Record<string, PendingJob>`** — main-owned.
-  `normalize` preserves it; `applyRendererState` must NOT copy it from incoming
-  (fresh wins — the renderer never edits it); add to `rebaseProduction`'s
-  top-level copy list. A one-time read migration folds `shot.pendingImageGen`
-  into `imagegen:<shotId>` and deletes the field (gated by
-  `PRODUCTION_SCHEMA_VERSION`, bump).
-- **Provider seam (`providers/types.ts`)**:
-  - `SubmittedJob` handle (`jobId?`, `url?`, `kind`, `model`, `prompt`,
-    `resolution?`, `aspectRatio?`, `quality?`, `durationSec?`, `params?`).
-  - `MediaJobError extends Error { readonly job: SubmittedJob }`. Make the three
-    existing pending errors (`HiggsfieldCliPendingError`,
-    `OpenArtImagePendingError`, `OpenArtCliPendingError`) extend it so existing
-    messages/tests survive; add it to `createAndWait`'s wait-process failure and
-    download-failure throws, and to OpenArt MCP/CLI image download failures and
-    the OpenArt video deadline. Only a failed submit (no id) stays a plain
-    `Error` (nothing spent, nothing to fetch).
-  - Generalize `recheckPendingImage(rec)` → `fetchJob(job: SubmittedJob):
-    Promise<{ buf: Buffer; ext: string } | null>` on `MediaProvider`; each
-    transport re-polls by `jobId` / re-downloads `url` and derives `ext` (video
-    from the URL path; image sniffed from bytes). `null` = still rendering.
-  - Providers stop writing `shot.pendingImageGen`.
-- **Main recording (`index.ts` wiring + one helper)**:
-  - `recordPendingJob(id, target, handle)` / `clearPendingJob(id, target)` /
-    `findPendingJob(id, target)` — load-fresh, mutate, save under
-    `enqueueProduction` (never clobber concurrent jobs). One home so no handler
-    rolls its own.
-  - `runProductionStep`/`runProductionJob`/`runVideoJob` gain an optional
-    `pendingTarget`; their `catch` calls `recordPendingJob` when the error is a
-    `MediaJobError`, then rethrows as today. `boardsOrPrompts` wraps its injected
-    `ImageGenFn` per shot to record `imagegen:<shotId>` inside
-    `generateBoards`'s per-shot catch (that step succeeds, so the registry rides
-    the normal rebase). `suite:generate` records in its own catch.
-  - Each handler **clears its target at submit start** (a re-submit supersedes a
-    stale entry), mirroring the old `delete shot.pendingImageGen`.
-- **Fetch (`production:fetchPendingJob` IPC)**: load `p`, resolve the target's
-  `PendingJob`; `mediaFor(job.model).fetchJob(job)`; `null` → emit "still
-  rendering"; a dead-job `Error` → clear + emit; bytes →
-  `applyFetchedJob(p, job, buf, ext)` (new `pipeline.ts` function, provider-free),
-  bill once via the existing `ledger.recordGeneration` using the job's kept
-  config, clear the entry, save, return the Production. `suite` is bespoke
-  (returns a `SuiteEntry` appended to the suite session file, not the production).
-- **`pipeline.applyFetchedJob(p, job, buf, ext)`** routes on `job.target` to the
-  *existing* recorders: `imagegen` → `writeBoardFrame` +
-  `recordGraphImageGen` + `hookImageGenToOutput`; `editgen` → + `recordGraphEditGen`
-  + `syncBoardOutputToPipe`; `video` → `writeShotVideo` + `recordGraphVideoGen`
-  (+ `applyVideoOutput` when `applyToOutput`); `editvideo` →
-  `recordGraphEditVideoGen`; `tween` → `recordTweenBlockGen`; reference/character/
-  style → write the file and update/create the entry (reuse the handlers' write
-  logic, extracted). Pure over the recorders → unit-testable.
-- **Timeouts**: `IMAGE_WAIT_TIMEOUT_MS` (`higgsfield-cli.ts`) and
-  `IMAGE_WAIT_DEADLINE_MS` (`openart.ts`) → 20 min (matching video); recheck
-  stays 60 s. No timeout is added to the downloads.
-- **Renderer**: shared `<PendingFetchButton>` (busy state + icon, same shape as
-  the existing recheck control) rendered wherever a matching entry exists:
-  `BoardCard` (replace the `◷`), each node-graph gen node
-  (`NodeGraphModal.tsx` — image, edit, video, edit-video, tween blocks), the
-  video modal, `references.tsx` / `RefGenModal`, the character builder, the
-  Design style-frame buttons, and the Image Suite. Clicking calls
-  `fetchPendingJob(prodId, key)` and `setProd(next)` (suite refreshes its
-  session). `BoardCard`'s `pending` prop reads `prod.pendingJobs` instead of
-  `shot.pendingImageGen`.
-- **Docs**: update `CONTEXT.md` (new `PendingJob`/`pendingJobs`, `MediaJobError`,
-  `fetchJob`, image wait cap; `pendingImageGen` deprecated→migrated).
-
-## Plan
-
-- [ ] 1. `shared/ipc/pending.ts`: `PendingJobTarget`, key build/parse,
-      `PendingJob`/`SubmittedJob`; `Production.pendingJobs`; re-export; mark
-      `PendingImageGen` deprecated. Key round-trip unit tests.
-- [ ] 2. `providers/types.ts`: `MediaJobError` + `SubmittedJob`; rename
-      `recheckPendingImage`→`fetchJob({buf,ext})`.
-- [x] 3. Higgsfield CLI: carry the handle on wait-failure, download-failure, and
-      timeout (image + video + edit-video); throw `MediaJobError`; implement
-      `fetchJob` for image/video; drop `shot.pendingImageGen` writes; image cap →
-      20 min. Update `higgsfield-cli.test.ts`.
-- [ ] 4. OpenArt MCP + CLI: same `MediaJobError`/`fetchJob` conversion; carry the
-      `historyId` on image download failure and the video deadline; image cap →
-      20 min. Update `openart.test.ts` / `openart-cli.test.ts`.
-- [ ] 5. `productions.ts`: preserve `pendingJobs` in `normalize`; never copy it
-      in `applyRendererState`; migrate `shot.pendingImageGen` (bump schema
-      version). Add `pendingJobs` to `rebaseProduction`'s copy list (`index.ts`).
-- [ ] 6. `index.ts`: `recordPendingJob`/`clearPendingJob`/`findPendingJob`;
-      `pendingTarget` on the three runners + catch recording; `boardsOrPrompts`
-      per-shot wrapper; clear-at-submit in every generation handler.
-- [ ] 7. `pipeline.applyFetchedJob` + `production:fetchPendingJob` IPC (contract
-      entry + preload mechanically) with reclaim billing.
-- [ ] 8. Renderer `<PendingFetchButton>` + wiring on all surfaces (board, node
-      graph ×5, video modal, references, character, style, suite).
-- [ ] 9. Tests: target keys, provider handle-on-failure (timeout, download fail,
-      dead job) for all three transports, `applyFetchedJob` per target, runner
-      persistence-on-error. `npm run typecheck`, `npm test` (app), `npm run
-      build`.
-- [ ] 10. Live (needs spend approval): force one slow Higgsfield image + one video
-      past the cap, Fetch each, confirm result lands in the right node/panel and
-      bills once. Update `CONTEXT.md`.
-
-## Notes / follow-ups
-
-- Record-at-submit (rather than only on failure) would also survive an app quit
-  mid-wait; it needs the target threaded into the provider call. Out of scope
-  here, noted as the next deepening.
-- Non-shot surfaces use a renderer-knowable key (`reference:new:<name>`,
-  `character:<id|name>`, `style:<id>`, `suite`). If collisions ever matter, add a
-  renderer-supplied `pendingKey` to those request types.
+Plan:
+- [x] 1. `GenerationFailedError` (in its own `providers/job-outcome.ts`, not `types.ts`): the vendor said
+      FAILED/CANCELLED, nothing to reclaim. OpenArt MCP's `OpenArtImageFailedError` / `OpenArtVideoFailedError`
+      extend it; both CLIs throw it where the vendor's status says so (wait, get fallback, recheck; Higgsfield's
+      `waitFailure` asks `generate get` once before deciding). Provider catches, Mograph's `fetchJob` and main's
+      recheck handlers (`recheckBoard`, `recheckVideo`, `recheckStyleFrame`, `suite:recheckEntry`) drop a receipt
+      only on it; any other error keeps the receipt and still surfaces. The `types.ts` recheck docs say so.
+- [x] 2. Image receipts keep their node: `generateTagged` (in `pipeline.ts`, so it is unit-tested) gives the sink its
+      tag and puts the same tag on the in-memory receipt when the call fails; used by the image node,
+      `submitGraphImage` (edit, upscale, camera grid; `pendingTarget` now required) and the classic edit (tagged
+      with the edit node it creates, `surface: "classic"`, so a Fetch also makes it the output).
+- [x] 3. Fetch on the image nodes: one `PendingFetchButton` (the video nodes use it too) shows "⤓ Fetch" on the node
+      the receipt lands on (`pendingImageNode`: the edit node while it exists, upscale, camera grid, else the
+      image-gen node) and calls `recheckBoard`.
+- [x] 4. Draft finalize keeps its receipt (at submit, and on a timeout or failed download) like the normal video
+      path; it is a 1080p job, not a draft. `upgradeDraftVideo` gives it a sink aimed at the node; a submitted
+      finalize that outlives its wait surfaces its own message instead of the "upgrade window" hint. A Fetch lands
+      the clip as a new take beside the draft (the in-place replace is the live path's only).
+- [x] 5. Sequence receipts: `{ kind: "sequence", sequenceId, nodeId }`, stored on the anchor member shot by both
+      sequence handlers; `recheckVideo` moves the clip into the sequence folder and onto that node (a sequence
+      deleted meanwhile falls back to the shot's video node). The sequence canvas shows Fetch on that node
+      (`sequencePendingVideo`). All seven video jobs now tag through `generateTaggedVideo` (no hand-tagging left).
+- [x] 6. Tests first for each (each failed on the old code): CLI wait error with failing probe keeps the receipt,
+      FAILED drops it; recheck rethrow order; edit/upscale/grid timeout lands on its node after the runner's save;
+      Fetch renders on the right node and calls recheck; draft timeout keeps a 1080p receipt; sequence Fetch on the
+      sequence canvas; source guards for the `index.ts` sites. 7 mutations, all caught.
+- [x] 8. Review fixes (independent review found 3 defects + 1 nit, each fixed red-first):
+      - A draft finalize (and, before this work, every provider) cleared the shot's older receipt before submitting,
+        so a job the vendor rejected (an expired draft, no credits) wiped another node's live receipt. Now a newer
+        job takes the slot when it stores its own receipt; a failure before that leaves the older one.
+      - The classic edit's receipt named an edit node that reached disk only at the job's end (a quit mid-wait lost
+        it; a new node could take its id). The node is now stored with the receipt (`ensureEditNode`).
+      - A fetched draft finalize landed as a new take with an empty prompt beside the still-upgradeable draft. It
+        now replaces the draft take in place, as the live finalize does (`replacesTake`, `completePendingVideoNode`).
+      Second look at the fixes found 2 more, both fixed red-first:
+      - Storing the classic edit's node at submit made the commit keep that bare copy (a stored node keeps its own
+        fields), losing the dialog's model/params/resolution on every classic edit. The picks now go on the node
+        when it is made (`newClassicEditNode`; `recordBoardEdit` shares `applyEditPicks`).
+      - The 720p retry offer was hidden whenever any receipt sat on the shot; with older receipts now surviving a
+        failed submit, another node's receipt hid it. It counts only a receipt the failed call left (`olderPending`).
+- [x] 7. Gates: typecheck, app suite, build; independent review (two rounds); todo/progress/lessons; commit; merge to
+      master and push (asked for by the user).
 
 ## Review
-
-_(pending implementation)_
-
----
+- Gates: typecheck clean; app 3,691 passed / 0 failed (15 skipped, as before); `npm run build` clean.
+- 17 mutations (one per fix, including each provider's pre-submit clear), all caught; one more found equivalent
+  (the MCP video FAILED branch: that error only comes after the job's own receipt is recorded) and replaced.
+- Independent review, two rounds: 5 defects + 1 nit, all fixed (item 8). The second round also confirmed the
+  receipt survives a failed submit on every transport and every success path still clears it.
+- Not done: no live run (needs credits); one receipt slot per shot (above).

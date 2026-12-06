@@ -70,22 +70,39 @@ describe("recheck clears pending before best-effort billing", () => {
   }
 });
 
-describe("video recheck keeps the receipt of a finished job it couldn't download", () => {
-  // A FAILED/CANCELLED job is dead and its receipt is dropped. A FINISHED job
-  // whose clip couldn't be fetched (ResultUnavailableError) is reclaimable:
-  // dropping its receipt would strand a paid, finished generation.
-  it("production:recheckVideo only drops the receipt for a dead job", () => {
-    const block = handlerBlock(mainSrc, 'handle("production:recheckVideo"');
-    const recheckAt = block.indexOf("recheckPendingVideo(pending)");
-    expect(recheckAt, "recheck call").toBeGreaterThanOrEqual(0);
-    const catchAt = block.indexOf("catch (e)", recheckAt);
-    const rethrowAt = block.indexOf("throw e;", catchAt);
-    expect(catchAt, "recheck catch").toBeGreaterThan(recheckAt);
-    expect(rethrowAt, "rethrow").toBeGreaterThan(catchAt);
-    const deadJobCatch = block.slice(catchAt, rethrowAt);
-    expect(deadJobCatch).toContain("if (!(e instanceof ResultUnavailableError)) delete shot.pendingVideoGen;");
-    // No second, unconditional delete inside the catch.
-    expect(deadJobCatch.split("delete shot.pendingVideoGen;")).toHaveLength(2);
+describe("a recheck drops a receipt only when the vendor says the job failed", () => {
+  // A FAILED/CANCELLED job is dead (GenerationFailedError) and its receipt is
+  // dropped. Any other error (a network blip, the CLI erroring, a FINISHED job
+  // whose result couldn't be downloaded) leaves a reclaimable job: dropping its
+  // receipt would strand a paid generation.
+  const cases: Array<{ channel: string; recheck: string; drop: string; guarded: string }> = [
+    { channel: 'handle("production:recheckBoard"', recheck: "recheckPendingImage(pending)", drop: "delete shot.pendingImageGen;", guarded: "if (e instanceof GenerationFailedError) delete shot.pendingImageGen;" },
+    { channel: 'handle("production:recheckVideo"', recheck: "recheckPendingVideo(pending)", drop: "delete shot.pendingVideoGen;", guarded: "if (e instanceof GenerationFailedError) delete shot.pendingVideoGen;" },
+    { channel: 'handle("production:recheckStyleFrame"', recheck: "recheckPendingImage(pending)", drop: "delete style.pendingImageGen;", guarded: "if (e instanceof GenerationFailedError) delete style.pendingImageGen;" },
+  ];
+  for (const { channel, recheck, drop, guarded } of cases) {
+    it(`${channel} only drops the receipt for a dead job`, () => {
+      const block = handlerBlock(mainSrc, channel);
+      const recheckAt = block.indexOf(recheck);
+      expect(recheckAt, "recheck call").toBeGreaterThanOrEqual(0);
+      const catchAt = block.indexOf("catch (e)", recheckAt);
+      const rethrowAt = block.indexOf("throw e;", catchAt);
+      expect(catchAt, "recheck catch").toBeGreaterThan(recheckAt);
+      expect(rethrowAt, "rethrow").toBeGreaterThan(catchAt);
+      const deadJobCatch = block.slice(catchAt, rethrowAt);
+      expect(deadJobCatch).toContain(guarded);
+      // No second, unconditional delete inside the catch.
+      expect(deadJobCatch.split(drop)).toHaveLength(2);
+    });
+  }
+
+  it("suite:recheckEntry rethrows any other error before it drops the receipt", () => {
+    const block = handlerBlock(mainSrc, 'handle("suite:recheckEntry"');
+    const catchAt = block.indexOf("catch (e)", block.indexOf("recheckPendingImage(pending)"));
+    const keepAt = block.indexOf("if (!(e instanceof GenerationFailedError)) throw e;", catchAt);
+    const dropAt = block.indexOf("delete dead.pending;", catchAt);
+    expect(keepAt, "other errors rethrown first").toBeGreaterThan(catchAt);
+    expect(dropAt, "receipt dropped after").toBeGreaterThan(keepAt);
   });
 
   it("the bulk fetch never reports a still-pending shot as a cleared failure", () => {

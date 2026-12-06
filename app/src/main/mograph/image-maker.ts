@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { isImageModel, modelOnSurface, type LedgerGenMeta, type MediaProviderId, type OpenArtModelChoice, type PendingImageGen, type Production } from "../../shared/ipc.js";
 import type { MediaProvider } from "../providers/types.js";
+import { GenerationFailedError } from "../providers/job-outcome.js";
 import { imageExtFor } from "../suite.js";
 import * as store from "./store.js";
 import type { ImageRequest, MadeImage } from "./tools.js";
@@ -140,6 +141,12 @@ export function createImageMaker(art: ArtHost, on: { landed(projectId: string): 
     try {
       image = await provider.recheckPendingImage(job.receipt);
     } catch (e) {
+      // Only the generator's own "failed" ends the job. A lost connection or a download that did not finish leaves a
+      // picture that may be made and paid for: keep the receipt and ask again (`collect` gives up after KEPT_MS).
+      if (!(e instanceof GenerationFailedError)) {
+        on.log(`mograph image "${job.name}": ${reason(e)}; asking again later`);
+        return { later: true };
+      }
       on.log(`mograph image "${job.name}" was not made: ${reason(e)}`);
       setJob(projectId, job.id, null);
       return { error: reason(e) };

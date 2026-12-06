@@ -511,9 +511,15 @@ export interface TweenBlock {
  *  to apply the clip to the right field/history). */
 export type PendingVideoTarget =
   | { kind: "videoPath" }
-  | { kind: "videoNode"; sourcePath?: string; nodeId?: string }
+  /** `replacesTake`: a draft finalize; the fetched clip replaces that draft
+   *  take in place, as the live finalize does. */
+  | { kind: "videoNode"; sourcePath?: string; nodeId?: string; replacesTake?: string }
   | { kind: "editVideoNode"; sourcePath?: string }
-  | { kind: "tween"; blockId: string };
+  | { kind: "tween"; blockId: string }
+  /** A shot sequence's video node. The job ran against the sequence's anchor
+   *  member shot (providers are shot-parameterized), so its receipt sits in
+   *  that shot's slot; the clip belongs to the sequence. */
+  | { kind: "sequence"; sequenceId: string; nodeId: string };
 
 /** An async vendor video job that outlived the generating call — the wait
  *  timed out or the finished clip couldn't be downloaded, but the job keeps

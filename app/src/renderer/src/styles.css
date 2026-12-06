@@ -214,7 +214,7 @@ body {
 
 .app { display: flex; height: 100vh; min-width: 0; }
 
-/* ---------- top-level view tabs (Chat â†” Production Assistant) ---------- */
+/* ---------- top-level view tabs (Chat / Production Assistant / Mograph Assistant) ---------- */
 /* App is a column: tab bar on top, active view fills the rest. */
 .app { flex-direction: column; }
 .app-home { flex: 1; display: flex; min-height: 0; min-width: 0; }
@@ -245,17 +245,36 @@ body {
 .media-logo { width: 18px; height: 18px; border-radius: 4px; object-fit: contain; }
 .media-balance { font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) { .media-half { transition: none; } }
+/* A tab stands on the bar's bottom edge: it reaches down over the bar's bottom
+   padding and border (6px + 1px), so the active tab joins the view below it.
+   Active and inactive tabs share every size, so switching moves nothing. The
+   side padding narrows with the window so the labels keep to one line at the
+   window's minimum width. */
 .view-tab {
+  align-self: stretch;
+  margin-bottom: -7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   background: none;
   border: 1px solid transparent;
+  border-top-width: 2px;
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
   color: var(--text-dim);
-  border-radius: 999px;
-  padding: 5px 14px;
+  padding: 0 clamp(8px, 1.2vw, 16px);
   cursor: pointer;
   font-size: 0.88rem;
 }
-.view-tab:hover { color: var(--text); border-color: transparent; box-shadow: 0 0 0 1px var(--accent); }
-.view-tab.active { color: var(--text); background: var(--bg-raised); border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+/* Half the usual hover wash: under Chat the active tab is the bar's own color,
+   and a hovered tab must not outshine it. */
+.view-tab:not(.active):hover { color: var(--text); background: color-mix(in srgb, var(--bg-hover) 50%, transparent); }
+/* The active tab takes the color of the view's top edge (the page; under Chat,
+   the chat history column) and covers the bar's border there, so the tab and
+   the view read as one piece. The accent line on top marks it. */
+.view-tab.active { color: var(--text); background: var(--bg); border-color: var(--border); border-top-color: var(--accent); }
+.view-tabs[data-view="home"] .view-tab.active { background: var(--bg-panel); }
 /* Feature #29: the agent stopped or asked for input while another view was
    showing. A gentle 2.4s glow pulse in the accent color (red tint if it
    stopped on an error); cleared as soon as the Chat view is shown. */

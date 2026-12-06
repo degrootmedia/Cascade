@@ -1,5 +1,47 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# View switcher: buttons -> tabs (2026-12-06)
+
+Asked for: restyle the Chat / Production Assistant / Mograph Assistant switcher (`components/ViewTabs.tsx`, `.view-tab`
+in `styles.css`) as a tab bar: the active tab joins the content below, inactive tabs are muted with a hover state. A
+change to the presentation only: same labels, same switching, same keyboard access, no layout shift.
+
+Findings:
+- The switcher is three native `<button role="tab">` in `<nav class="view-tabs" role="tablist">`, the app's top bar
+  (it also holds the update button, model picker and media toggles on the right). Each view stays mounted after its
+  first visit (`App.tsx` `prodEverOpen`/`mographEverOpen`, `display:none` when hidden), so each keeps its state.
+- No keyboard shortcut switches views (`switchView` is only called from `ViewTabs`). Keyboard access is the native
+  button's: Tab reaches each tab, Enter/Space clicks it.
+- Labels today: "Chat", "Production Assistant", "Mograph Assistant (beta)" (the brief's "PA"/"MA" are its shorthand;
+  the labels stay as they are). Scripts select tabs by `.view-tabs [role=tab]` + text and `.view-tab[aria-selected]`.
+
+Plan:
+- [x] 1. Baseline: side build of HEAD; measure tab-bar/tab geometry per view at narrow and wide widths, screenshots.
+- [x] 2. CSS (keep the classes, roles, handlers; one `data-view` attribute on the bar): tabs sit on the bar's bottom
+      edge; the active tab takes the color of the view's top edge, covers the bar's bottom border, has an accent line
+      on top; inactive tabs muted with a hover. No bold label (it would change the tab's width on every switch). Keep
+      the Chat-tab attention glow working.
+- [x] 3. Build; check: switching works and keeps each view's state, keyboard Tab/Enter/Space, no geometry change
+      between views, no clipping at narrow/wide sizes, no console errors; `npm test`.
+
+## Review
+- Changed: `app/src/renderer/src/styles.css` (`.view-tab` rules) and `components/ViewTabs.tsx` (`data-view={value}` on
+  the `<nav>`, so the Chat tab can take the chat history column's color). Handlers, roles, labels, classes untouched.
+- Active tab: `--bg` under the assistants (their page), `--bg-panel` under Chat (the history column), 2px accent
+  top line, border on three sides, open at the bottom over the bar's border. Hover on inactive tabs: text to `--text`
+  and half the `--bg-hover` wash (the full wash outshone the active Chat tab, which is the bar's own color).
+- Built-app check (scratchpad `tabs-verify.mjs`, base build vs new, display at 150%): at 720/1000/1400/1900 px the
+  bar, tabs, right-hand controls and view top are identical across the three views; 40 frames sampled through each
+  of six switches show one geometry; the views start at the same y as before (43.33). Labels, Tab order, Enter and
+  Space, the Chat draft and the views' DOM nodes are the same as on the base build. No console or main errors.
+- Narrow: at the 720 px minimum the old pills wrapped two labels onto two lines (bar 54.67 px); the tab side padding
+  (`clamp(8px, 1.2vw, 16px)`) keeps them on one line now (bar 43.33). At app zoom 125% + 720 px both wrap (bar 52 vs
+  68 before); at 150% + 720 px the right-hand controls already ran 98 px off-screen before, 62 px now (not this
+  change's to fix: the model picker and media toggles do not shrink).
+- Unchanged and pre-existing: with a Mograph project open, Space is the editor's play/pause key wherever focus is
+  outside a text field (`MographWorkspace.tsx` key handler), including on a focused tab, so Space on a tab does not
+  switch from the Mograph view. Enter does. Same on the base build.
+
 # Mograph Assistant: MCP servers (Blender) as in Chat (2026-12-06) - done, live Blender run pending go-ahead
 
 Asked for: let the Mograph Assistant use the Blender MCP server, as Chat can.

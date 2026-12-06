@@ -12,7 +12,7 @@ import { chatAttentionTitle, type ChatAttention } from "./chat-attention.js";
 
 export function ViewTabs({ value, onChange, rightContent, chatAttention = null }: { value: AppView; onChange: (v: AppView) => void; rightContent?: ReactNode; /** Feature #29: glow the Chat tab while the agent waits for the user. */ chatAttention?: ChatAttention }) {
   return (
-    <nav className="view-tabs" role="tablist">
+    <nav className="view-tabs" role="tablist" data-view={value}>
       <button
         role="tab"
         aria-selected={value === "home"}

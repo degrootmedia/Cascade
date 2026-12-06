@@ -528,8 +528,10 @@ export interface CascadeApi {
   setSubmissionDryRun(v: boolean): Promise<void>;
   /** Reveal the Dev Mode submission log in the OS file manager. */
   openSubmissionLog(): Promise<void>;
-  /** Show the native media context menu (Save as / Copy image / Edit externally / Open file folder) at the given page coords. */
-  showImageMenu(opts: { src: string; x: number; y: number; media?: "image" | "video"; productionId?: string; relPath?: string; dataUrl?: string }): Promise<void>;
+  /** Show the native media context menu (Save as / Copy image / Edit externally / Open file folder) at the given page coords.
+   *  `previewOf`: the `cascade-media://` URL of the file the picture stands for (the app's preview of a 3D model or a
+   *  Lottie animation); "Open file folder" then shows that file, and the picture is not offered for editing. */
+  showImageMenu(opts: { src: string; x: number; y: number; media?: "image" | "video"; productionId?: string; relPath?: string; dataUrl?: string; previewOf?: string }): Promise<void>;
   /** Download an image URL via the native save dialog (same as the native menu's "Save image as…"). */
   saveImage(src: string): Promise<void>;
   /** Copy an image to the clipboard from its own source (production file, data URL, or remote URL — same target shape as `editImageExternally`). `x`/`y` page coords are only a last-resort hit-test fallback for sources main cannot decode. */

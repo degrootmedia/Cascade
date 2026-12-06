@@ -11,7 +11,8 @@
  * the unit tests share one parser.
  */
 
-/** A real production asset on disk: production id + workspace-relative path. */
+/** A real asset on disk: the `cascade-media` host it is served under (a production's id, or `mograph-<id>` /
+ *  `model3d` for a Mograph project's and the 3D tab's files) + its path in that host's folder. */
 export interface ProductionFileRef {
   productionId: string;
   relPath: string;
@@ -49,6 +50,31 @@ export function classifyCopyImageSource(target: CopyImageTarget): CopyImageSourc
   if (typeof target.src === "string" && /^https?:\/\//.test(target.src)) return { kind: "url", url: target.src };
   if (typeof target.x === "number" && typeof target.y === "number") return { kind: "coords", x: target.x, y: target.y };
   return { kind: "none" };
+}
+
+/** What the file items of the media menu act on. */
+export interface MediaMenuTargets {
+  /** "Edit externally": what to open, or null when the item is not offered. */
+  edit: ProductionFileRef | { dataUrl: string } | { src: string } | null;
+  /** "Open file folder": the file to show, or null when there is no file on disk behind the picture. */
+  folder: ProductionFileRef | null;
+}
+
+/**
+ * The targets of the menu's file items. `edit` pins the full-res file (or data URL) when the renderer knows it.
+ * `previewOf` is the `cascade-media://` URL of the file a picture stands for, when the picture is not that file (the
+ * app's own preview of a 3D model or a Lottie animation): its folder is the file's, and the picture is not offered for
+ * editing (it is the app's, made again from the file). Save and Copy always act on the picture itself (`src`).
+ */
+export function mediaMenuTargets(opts: { media: "image" | "video"; src: string; edit?: ProductionFileRef | { dataUrl: string }; previewOf?: string }): MediaMenuTargets {
+  const preview = opts.previewOf ? resolveProductionFile({ src: opts.previewOf }) : null;
+  if (preview) return { edit: null, folder: preview };
+  const src = opts.src;
+  const editable = opts.media === "image" && (!!opts.edit || src.startsWith("cascade-media://") || src.startsWith("data:image/") || /^https?:\/\//.test(src));
+  return {
+    edit: editable ? (opts.edit ?? { src }) : null,
+    folder: opts.edit && "relPath" in opts.edit ? { productionId: opts.edit.productionId, relPath: opts.edit.relPath } : resolveProductionFile({ src }),
+  };
 }
 
 /** Resolve a media target to its production file, or null when it isn't one

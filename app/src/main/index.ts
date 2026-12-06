@@ -29,7 +29,7 @@ import { resolvePromptTemplate, renderPromptTemplate, cameraGridPromptVars } fro
 import { McpManager } from "./mcp.js";
 import { lazyGroupNotes, splitMcpTools } from "./mcp-tools.js";
 import { assetPathInFolder } from "./pipeline.js";
-import { resolveProductionFile, classifyCopyImageSource, type CopyImageTarget } from "./media-menu.js";import { recordBoardEdit, selectBoardFrame, rebaseGenIndex, mergeJobShotNodes, buildEditGenPrompt, getEditNode, newEditNode, chainSourceForEdit, editNodeSelection, recordGraphUpscaleGen, shotVideoDir, shotVideoRelPath, writeShotVideo, resolveOutputRef, applyRefToOutput, refreshRefCopyFromFile, setShotSelectedOutput, syncShotGraphOutput, getVideoNode, mediaFiles } from "./pipeline.js";
+import { resolveProductionFile, classifyCopyImageSource, mediaMenuTargets, type CopyImageTarget } from "./media-menu.js";import { recordBoardEdit, selectBoardFrame, rebaseGenIndex, mergeJobShotNodes, buildEditGenPrompt, getEditNode, newEditNode, chainSourceForEdit, editNodeSelection, recordGraphUpscaleGen, shotVideoDir, shotVideoRelPath, writeShotVideo, resolveOutputRef, applyRefToOutput, refreshRefCopyFromFile, setShotSelectedOutput, syncShotGraphOutput, getVideoNode, mediaFiles } from "./pipeline.js";
 import { findGeneration } from "../shared/generations.js";
 import { createJobLedger, currentJobControls, recordProviderTask, resumeRecoveredJobs, runWithJobLedger } from "./jobs.js";
 import { capabilitiesFor, providerFromModel } from "./providers/capabilities.js";
@@ -384,6 +384,21 @@ function installCsp(ses: Electron.Session = session.defaultSession): void {
 }
 
 /**
+ * The folder behind a `cascade-media` host that is not a production's: a Mograph project's files (`mograph-<id>`) or
+ * the 3D Assistant's working folder (`model3d`). The protocol serves from it and the media menu's file items (Open
+ * file folder, Edit externally, Copy image) read from it, so every picture the page can show, the menu can find.
+ */
+function appMediaFolder(host: string): string | null {
+  return mograph?.mediaFolderForHost(host) ?? model3d?.mediaFolderForHost(host) ?? null;
+}
+
+/** A media target's file on disk when it is a Mograph project's or the 3D tab's (confined to that folder), or null. */
+function appMediaFile(file: { productionId: string; relPath: string }): string | null {
+  const folder = appMediaFolder(file.productionId);
+  return folder ? assetPathInFolder(folder, file.relPath) : null;
+}
+
+/**
  * Serve `cascade-media://<productionId>/<urlencoded-relpath>` from disk by
  * streaming with Range support so <audio>/<video> can seek without buffering
  * whole multi-GB files in the main process. `assetPath` confines the path to
@@ -401,7 +416,7 @@ function registerMediaProtocol(ses: Electron.Session = session.defaultSession): 
       // Folder-only resolution: one media request must not load, clone,
       // or media-bootstrap the whole production document.
       // A Mograph project's files live under their own host (mograph-<id>), the 3D Assistant's under "model3d".
-      const folder = mograph?.mediaFolderForHost(url.hostname) ?? model3d?.mediaFolderForHost(url.hostname) ?? productions.productionFolder(url.hostname);
+      const folder = appMediaFolder(url.hostname) ?? productions.productionFolder(url.hostname);
       if (!folder) return new Response("Unknown production", { status: 404 });
       const rel = decodeURIComponent(url.pathname).replace(/^\/+/, "");
       abs = assetPathInFolder(folder, rel);
@@ -570,17 +585,17 @@ async function openDataUrlExternally(win: BrowserWindow, dataUrl: string): Promi
   await openWithExternalEditor(tmp);
 }
 
-/** Reveal a production asset (image or video) in the OS file manager, selecting
+/** Reveal a media file (a production's, a Mograph project's or the 3D tab's) in the OS file manager, selecting
  *  it when the platform supports it. No-op when it isn't a real file. */
 function revealProductionFile(target: { productionId?: string; relPath?: string; src?: string }): void {
   try {
     const file = resolveProductionFile(target);
     if (!file) return;
-    const p = productions.loadProduction(file.productionId);
-    if (!p) return;
-    const abs = assetPath(p, file.relPath);
-    if (fs.existsSync(abs)) shell.showItemInFolder(abs);
-  } catch { /* not a resolvable/contained production file — nothing to reveal */ }
+    const own = appMediaFile(file);
+    const p = own ? null : productions.loadProduction(file.productionId);
+    const abs = own ?? (p ? assetPath(p, file.relPath) : null);
+    if (abs && fs.existsSync(abs)) shell.showItemInFolder(abs);
+  } catch { /* not a resolvable/contained file — nothing to reveal */ }
 }
 
 /** Open an image in the external editor. Accepts an explicit production file
@@ -590,6 +605,15 @@ function revealProductionFile(target: { productionId?: string; relPath?: string;
 async function openImageExternally(win: BrowserWindow, target: { productionId?: string; relPath?: string; dataUrl?: string; src?: string }): Promise<void> {
   try {
     const file = resolveProductionFile(target);
+    // A Mograph project's or the 3D tab's picture: the file itself (the folder also holds files tools wrote, so
+    // only a picture goes to the image editor).
+    const own = file && appMediaFile(file);
+    if (own) {
+      if (!mediaMimeForPath(own).startsWith("image/")) throw new Error(`Not a picture: ${file.relPath}`);
+      if (!fs.existsSync(own)) throw new Error(`Image not found on disk: ${file.relPath}`);
+      await openWithExternalEditor(own);
+      return;
+    }
     if (file) {
       const p = productions.loadProduction(file.productionId);
       if (!p) throw new Error("Production not found.");
@@ -651,17 +675,19 @@ async function copyImageToClipboard(win: BrowserWindow, target: CopyImageTarget)
     const source = classifyCopyImageSource(target);
     let img: Electron.NativeImage | null = null;
     if (source.kind === "file") {
-      const p = productions.loadProduction(source.file.productionId);
+      // A Mograph project's or the 3D tab's picture is its own file; a production's may have an original behind it.
+      const own = appMediaFile(source.file);
+      const p = own ? null : productions.loadProduction(source.file.productionId);
+      const candidates: string[] = own ? [own] : [];
       if (p) {
-        const candidates: string[] = [];
         const originalRel = originalForJpegRel(p, source.file.relPath);
         if (originalRel) candidates.push(assetPath(p, originalRel));
         candidates.push(assetPath(p, source.file.relPath));
-        for (const abs of candidates) {
-          if (!fs.existsSync(abs)) continue;
-          const candidate = nativeImage.createFromPath(abs);
-          if (!candidate.isEmpty()) { img = candidate; break; }
-        }
+      }
+      for (const abs of candidates) {
+        if (!fs.existsSync(abs)) continue;
+        const candidate = nativeImage.createFromPath(abs);
+        if (!candidate.isEmpty()) { img = candidate; break; }
       }
     } else if (source.kind === "dataUrl") {
       const bytes = dataUrlToBytes(source.dataUrl);
@@ -685,16 +711,15 @@ async function copyImageToClipboard(win: BrowserWindow, target: CopyImageTarget)
  *  native `context-menu` event and the renderer-triggered `image:showMenu` IPC
  *  both funnel through it, so every media element in the app gets the same
  *  options with the same wording. `edit` pins the full-res target when the
- *  renderer knows it; "Open file folder" only appears for real production
- *  files (not inline data URLs or remote links). */
-function popMediaContextMenu(win: BrowserWindow, opts: { media: "image" | "video"; src: string; x: number; y: number; edit?: { productionId: string; relPath: string } | { dataUrl: string } }): void {
+ *  renderer knows it; `previewOf` names the file a picture stands for (see
+ *  `mediaMenuTargets`); "Open file folder" only appears for real files on
+ *  disk (not inline data URLs or remote links). */
+function popMediaContextMenu(win: BrowserWindow, opts: { media: "image" | "video"; src: string; x: number; y: number; edit?: { productionId: string; relPath: string } | { dataUrl: string }; previewOf?: string }): void {
   const src = opts.src;
   const isVideo = opts.media === "video";
-  const canEditExternally = !isVideo && (!!opts.edit || src.startsWith("cascade-media://") || src.startsWith("data:image/") || /^https?:\/\//.test(src));
+  const targets = mediaMenuTargets(opts);
   const editorLabel = externalEditorLabel(settings.getExternalEditor());
-  const fileTarget = opts.edit && "relPath" in opts.edit
-    ? { productionId: opts.edit.productionId, relPath: opts.edit.relPath }
-    : resolveProductionFile({ src });
+  const fileTarget = targets.folder;
   const template: Electron.MenuItemConstructorOptions[] = [
     {
       label: isVideo ? MEDIA_MENU_LABELS.saveVideoAs : MEDIA_MENU_LABELS.saveImageAs,
@@ -716,11 +741,12 @@ function popMediaContextMenu(win: BrowserWindow, opts: { media: "image" | "video
       },
     });
   }
-  if (canEditExternally) {
+  const editTarget = targets.edit;
+  if (editTarget) {
     template.push({
       label: editorLabel,
       click: () => {
-        void openImageExternally(win, opts.edit ?? { src });
+        void openImageExternally(win, editTarget);
       },
     });
   }
@@ -2152,14 +2178,15 @@ function registerIpc() {
     await openWithExternalEditor(abs, { getEditor: () => settings.getAudioEditor() });
   });
 
-  handle("image:showMenu", (_e, opts: { src?: string; x?: number; y?: number; media?: "image" | "video"; productionId?: string; relPath?: string; dataUrl?: string }) => {
+  handle("image:showMenu", (_e, opts: { src?: string; x?: number; y?: number; media?: "image" | "video"; productionId?: string; relPath?: string; dataUrl?: string; previewOf?: string }) => {
     if (!win || typeof opts?.src !== "string" || !opts.src) return;
     const edit = opts.productionId && opts.relPath
       ? { productionId: String(opts.productionId), relPath: String(opts.relPath) }
       : opts.dataUrl
         ? { dataUrl: String(opts.dataUrl) }
         : undefined;
-    popMediaContextMenu(win, { media: opts.media === "video" ? "video" : "image", src: opts.src, x: Number(opts.x) || 0, y: Number(opts.y) || 0, edit });
+    const previewOf = typeof opts.previewOf === "string" && opts.previewOf.startsWith("cascade-media://") ? opts.previewOf : undefined;
+    popMediaContextMenu(win, { media: opts.media === "video" ? "video" : "image", src: opts.src, x: Number(opts.x) || 0, y: Number(opts.y) || 0, edit, previewOf });
   });
 
   // Direct image actions for the storyboard panel's single custom menu (same

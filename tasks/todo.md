@@ -1,5 +1,45 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Right-click menu on the Mograph Assets tab and the 3D gallery (2026-12-06, branch `feature/forma-eval`)
+
+Asked for (work order): reproduce Chuck's "the asset panel's right-click options don't work", fix every option, say
+whether it shares a cause with Bug #32 (drag into the asset panel), verify every option on every asset type. The user
+added: the same problem seems to exist in the 3D Assistant (right-click, go to the folder of the generations).
+
+Reproduced on the unchanged build (`app/scripts/assets-menu-verify.mjs`, real right-clicks, the native menu recorded in
+main through the inspector): the menu appears on every right-click (5/5 on each tile). Save ... as works. Copy image
+works only by hit-testing the page at the click point. "Edit externally" shows "Production not found." and "Open file
+folder" does nothing, on every Mograph asset and on the 3D gallery. On a 3D model or Lottie tile the menu acts on the
+app's own preview picture in `thumbs/`, not on the file.
+
+Cause: the shared media menu (`popMediaContextMenu` in `app/src/main/index.ts`) finds a file on disk only through
+`productions.loadProduction(host)`. The `cascade-media` protocol learnt two more hosts (`mograph-<id>`, `model3d`) that
+serve those tabs' files; the menu's file actions did not.
+
+- [x] 1. One lookup for the folders behind `cascade-media` hosts other than productions, used by the protocol and by the
+      menu's file actions (reveal, edit externally, copy), so a host the page can show is a host the menu can find.
+- [x] 2. A picture that stands for another file (`previewOf`: a 3D model's or a Lottie animation's preview): Save/Copy act
+      on the picture, "Open file folder" shows the file itself, no "Edit externally" (the preview is the app's).
+      Pure target planning in `media-menu.ts`, unit-tested.
+- [x] 3. Mograph Assets: model and Lottie tiles pass `previewOf`.
+- [x] 4. Built-app check (`assets-menu-verify.mjs`) on every tile type + the 3D gallery; unchanged build fails, fixed passes.
+- [x] 5. Bug #32: compare causes; drop files on the panel (empty space and over a tile) in the same run.
+- [x] 6. Gates: typecheck, app suite, the media-menu tests; review; lessons. (Not committed: not asked.)
+
+Review (2026-12-06):
+- Before (unchanged build, same script): 29/44. Menu shown 5/5 on every tile; Save ... as and Copy image worked (Copy only
+  by hit-testing the click point); Edit externally -> "Production not found." and Open file folder -> nothing, on all five
+  Mograph tile types and both 3D gallery pictures; GLB/Lottie tiles offered editing of the app's own preview.
+- After: 48/48 (`tasks/screenshots/2026-12-06T20-00-51-416Z-assets-menu/`): PNG, SVG, MP4, GLB, Lottie tiles, the 3D card
+  and the open model's preview, and a production reference as a regression check; every item checked at the OS edge
+  (bytes saved, clipboard size, path opened, path revealed); no console or main errors. App 3,645 tests; typecheck clean.
+- Bug #32: separate cause. Drag-in is renderer code (`useDropTarget` on `.mg-side` -> `addMographAssetFiles`); the menu
+  is main's file lookup, which drops never touch. Both drop checks passed on both builds (browser drag input; a real
+  Explorer drag was not tried).
+- Harness traps found (lesson written): Playwright over CDP owns downloads; an open inspector keeps Electron alive.
+- Left as is (review nits): Edit externally on a picture of a deleted Mograph project says "Production not found.";
+  the suggested Save name is "assets_photo.png" (the URL encodes the folder; same for productions).
+
 # 3D tab: its own Forma process (2026-12-06, branch `feature/forma-eval`)
 
 Asked for: "give the tab its own process". Today Chat and the tab share one MCP connection per server, so one Forma

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type DragEvent } from "react";
 import { AutoTextarea } from "../components/AutoTextarea.js";
 import { Transcript } from "../components/Transcript.js";
 import { confirmDestructive } from "../components/ConfirmDialog.js";
+import { showImageMenuAt } from "../components/image-context-menu.js";
 import { LIBRARY } from "../../../shared/mograph/library.js";
 import { outputSize } from "../../../shared/mograph/output.js";
 import type { RenderQuality } from "../../../shared/mograph/post.js";
@@ -194,8 +195,18 @@ export function AssetsPanel({ ctl, files, onInsert, onInsertBuiltIn }: { ctl: Mo
             {a.kind === "video" ? (
               // Half a second in: many videos start on black.
               <video src={`${base}${encodeURIComponent(a.rel)}#t=0.5`} aria-label={a.name} preload="metadata" muted {...dragOf(a)} />
+            ) : hasThumb(a) ? (
+              // The app's picture of the model or animation: the right-click menu saves or copies the picture, and
+              // "Open file folder" shows the file itself (pictures and videos get the same menu from main directly).
+              <img
+                src={`${base}${encodeURIComponent(`thumbs/${a.name}.png`)}`}
+                alt={a.name}
+                loading="lazy"
+                {...dragOf(a)}
+                onContextMenu={(e) => showImageMenuAt(e, { src: e.currentTarget.src, previewOf: `${base}${encodeURIComponent(a.rel)}` })}
+              />
             ) : (
-              <img src={`${base}${encodeURIComponent(hasThumb(a) ? `thumbs/${a.name}.png` : a.rel)}`} alt={a.name} loading="lazy" {...dragOf(a)} />
+              <img src={`${base}${encodeURIComponent(a.rel)}`} alt={a.name} loading="lazy" {...dragOf(a)} />
             )}
             <button className="mg-btn mg-asset-add" disabled={ctl.busy} title={a.kind === "video" ? "Put this video in at the playhead" : "Put this in the video, in the middle of the frame"} onClick={() => onInsert(a)}>
               Add to video

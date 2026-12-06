@@ -228,3 +228,9 @@ Append a few lines at the end of every session: completed, blocked, next.
 - Evidence: app 3,638 tests (5 new), typecheck clean, 12 mutations caught, model3d-verify 12/12 with the real Forma (process count 1 -> 2, `parts=0` after New chat, nothing left after quit).
 - Blocked: nothing. Not pushed or merged: merging is Chuck's decision.
 - Next: "Use as layout reference" action.
+
+## 2026-12-06 - Right-click menu on the Mograph Assets tab and the 3D gallery (branch `feature/forma-eval`)
+- Completed: "Open file folder" (did nothing) and "Edit externally" ("Production not found.") now work on every Mograph asset and in the 3D gallery; Copy image reads the file instead of hit-testing the page. One host lookup (`appMediaFolder`) shared by the media protocol and the menu. GLB and Lottie tiles pass `previewOf`: their folder item shows the model or animation itself, and the app's preview is not offered for editing.
+- Evidence: `app/scripts/assets-menu-verify.mjs` 48/48 on the fix, 29/44 on the unchanged build (15 failures, all Edit externally / Open file folder / preview items); app 3,645 tests, typecheck clean; source guard mutation-checked; independent review found no bugs.
+- Bug #32 (drag into the asset panel): a separate cause. Drops worked in the same run on both builds (empty space, over a tile).
+- Blocked: nothing. Not committed (not asked).

@@ -16,6 +16,8 @@ import { windowChannels } from "./ipc-channels/window.js";
 import { cameraGridChannels } from "./ipc-channels/camera-grid.js";
 import { voiceChannels } from "./ipc-channels/voice.js";
 import { mographChannels } from "./ipc-channels/mograph.js";
+import { model3dChannels } from "./ipc-channels/model3d.js";
+import type { Model3dEvent, Model3dView } from "./model3d.js";
 import type { MographSpec } from "./mograph/spec.js";
 import type { MographAsset, MographEventIpc, MographExport, MographMeta, MographProjectView, MographSaveResult, MographVersion, MographVersionMeta, TtsStatus, TtsVoice, VoiceoverOutcome } from "./mograph/types.js";
 import type { MographStoryboard, StoryboardApproval } from "./mograph/storyboard.js";
@@ -597,6 +599,9 @@ export interface CascadeApi {
   /** Server names the Mograph Assistant may use too (none by default). */
   getMcpMograph(): Promise<string[]>;
   setMcpMograph(names: string[]): Promise<void>;
+  /** Server names the 3D Assistant (beta) may use (none by default). */
+  getMcpModel3d(): Promise<string[]>;
+  setMcpModel3d(names: string[]): Promise<void>;
   /** Generation vendors (OpenArt/Higgsfield) with their connection state. */
   listMediaProviders(): Promise<MediaProviderInfo[]>;
   /** Which vendor serves image/video generation (global setting). */
@@ -1390,6 +1395,18 @@ export interface CascadeApi {
   generateMographVoiceover(id: string, voiceId: string): Promise<VoiceoverOutcome>;
   removeMographVoiceover(id: string): Promise<MographProjectView>;
   onMographEvent(cb: (e: MographEventIpc) => void): () => void;
+
+  /* 3D Assistant (beta): one conversation with its own agent, and the models its 3D tools write. */
+  openModel3d(): Promise<Model3dView>;
+  /** Start a request. Progress and the result arrive as 3D events; false when a request is already running. */
+  sendModel3d(text: string): Promise<boolean>;
+  stopModel3d(): void;
+  /** Start a new conversation; the models stay in the gallery. */
+  clearModel3d(): Promise<Model3dView>;
+  /** Show a file of the working folder in Explorer. */
+  revealModel3dFile(name: string): Promise<boolean>;
+  openModel3dFolder(): Promise<boolean>;
+  onModel3dEvent(cb: (e: Model3dEvent) => void): () => void;
 }
 
 /* ---------- IPC channel contract ----------
@@ -1426,6 +1443,7 @@ export const ipcContract = {
   ...cameraGridChannels,
   ...voiceChannels,
   ...mographChannels,
+  ...model3dChannels,
   ...updateChannels,
 } as const satisfies Record<string, IpcChannelSpec>;
 
@@ -1450,6 +1468,7 @@ type SubscriptionMethod =
   | "onDetachedClosed"
   | "onVoiceProgress"
   | "onMographEvent"
+  | "onModel3dEvent"
   | "onUpdateReady"
   | "onModelsChanged"
   | "onUndoRequest"

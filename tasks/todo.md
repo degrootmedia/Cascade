@@ -1,5 +1,81 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Forma evaluation: 3D Assistant (beta) tab, Forma MCP, skill, test props (2026-12-06, branch `feature/forma-eval`)
+
+Asked for (Items 1-7): install Forma (wrong-nebula/forma, GPL-3.0) for Cascade's agent on Windows, wired as a local
+MCP server like Blender; a "3D Assistant (beta)" tab beside Chat / Production Assistant / Mograph Assistant with the
+tab look of the restyle (commit 9dce069, "View switcher: buttons -> tabs"; no "#37" appears anywhere in the repo, so
+that is taken as Feature #37); a flat Cascade skill distilled from Forma's SKILL.md; 2-3 real props (GLB + preview,
+storyboard-usable) and a deliberate bad input; Blender round-trip; licensing; `docs/forma-evaluation.md` with a
+recommendation. Branch only; merging is Chuck's decision.
+
+Findings (read-only):
+- Forma ships an npm package `forma-3d` (0.4.5, no install scripts, no dependencies: JS + a 1 MB WASM engine) with
+  `forma` CLI and `forma-3d-mcp` stdio server (4 tools: eval, inspect, tx, export). Native binaries are released for
+  Linux musl only; a Windows native build needs a Rust toolchain, which is not installed here. So the Windows route is
+  the WASM package. The published 0.4.5 differs from the repo's master (older MCP descriptions, no `load()` of local
+  files over MCP); the tarball was read before running it (only the `.blend` bridge spawns a process: Blender).
+- The MCP server writes every `out` / `path` / `paths` wherever it is told; a relative path lands in the server's
+  working folder, which is the Cascade process's. The 3D surface must resolve paths into its own folder and refuse
+  outside ones.
+- Cascade's MCP stdio transport is cross-spawn, so `npx` works on Windows; a pinned local install started with
+  `node <path>/bin/forma-mcp.mjs` needs no network at startup and cannot drift to a new version.
+- The README tells agents to `curl` a setup file; it was read from the clone instead, and nothing remote was piped.
+- Cascade's loader reads folder skills since 2026-11-25, but the request is a flat file; Forma's SKILL.md (13.7k)
+  fits the 20k cap. The skill is GPL text: written in own words (API facts only, own recipes), checked for overlap.
+
+Decisions (defaults, stated in the report):
+- Install: `npm install --ignore-scripts --prefix %LOCALAPPDATA%\forma-3d forma-3d@0.4.5`; Cascade's `mcp.json`
+  entry `forma` = `node.exe` + that `forma-mcp.mjs` (backup of mcp.json first). Chat: "On demand", like Blender.
+- A per-server "3D" switch in Settings > MCP servers (as "Mograph", off by default), `settings.mcpModel3d`. Inside the
+  3D tab those servers' tools are always attached (On demand does not apply there: the tab exists for them).
+- One persistent 3D session (`<userData>/model3d/session.json`), files in `<userData>/model3d/work/`; "New chat"
+  clears the conversation, keeps the files.
+
+Plan:
+- [x] 1. Install + probe: CLI smoke test (agent-setup step 6, into scratch), MCP probe (tools/list = 4 tools) for the
+      pinned install and for `npx -y -p forma-3d@0.4.5 forma-3d-mcp`. Wire mcp.json (backup), On demand.
+- [x] 2. Shared `src/shared/model3d.ts`: types, `resolveWorkPath` (relative -> work folder, outside refused),
+      `groupModels` (files by stem: glb/png/svg/stl/step/3mf/obj), cost line.
+- [x] 3. Main `src/main/model3d/` (store, session, register): Agent with surface prompt + skill body, MCP tools of the
+      3D servers with the path guard, pictures to a vision model, cost per request, events; IPC channels
+      `model3d:*`, `mcp:model3d` / `mcp:setModel3d`; `index.ts` wiring (onReloaded and the switch reset agents).
+- [x] 4. Renderer: `AppView` "model3d", fourth tab "3D Assistant (beta)" (same `.view-tab` classes), mount on first
+      visit; `model3d/Model3dWorkspace.tsx`: chat (Transcript, composer, Stop, cost), gallery (preview, files,
+      Show in folder), status of the 3D tools; Settings "3D" checkbox (own class).
+- [x] 5. Skill `app/skills/3d/forma.md` (kind/namespace/triggers frontmatter, < 20k, own words); its body is also the
+      3D surface's instructions.
+- [x] 6. Tests: path guard, grouping, storedView, session with a stdio stand-in (always-on tools, path rewrite,
+      outside path refused, files event, prompt), settings switch, skill file (size, frontmatter, tool names, overlap).
+- [x] 7. Built app: `ui:verify` with the four tabs; `scripts/model3d-verify.mjs` (isolated profile, Anthropic stub,
+      the real installed Forma server): approval, eval, GLB + PNG in the gallery, no console errors.
+- [x] 8. Live (real profile, user's model; costs a few dollars at most): two to three props + one bad input through
+      the tab; tokens and cost per generation from the cost lines.
+- [x] 9. Blender 5.2 headless round-trip of the GLBs (import, counts, manifold, materials, size) + a Blender render of
+      the same object beside Forma's preview.
+- [x] 10. `docs/forma-evaluation.md` (mapping to shots/references, tokens, Windows reliability, vs headless Blender,
+      licensing, recommendation); gates (tsc, check:fast, app + core suites, ui:verify); independent review; commit
+      on the branch (no push, no merge).
+
+Review (2026-12-06):
+- Install: pinned WASM package works on Windows (MCP start 0.15 s; npx 1.8 s); no Windows native binary (needs Rust,
+  not installed); docs ahead of 0.4.5 (`features()`, local `load()`); nothing remote piped to a shell.
+- Built: tab, Settings "3D" switch, path guard, gallery, cost line, skill (9.2k, own words: no shared 8-word run with
+  Forma's SKILL.md). Real-profile changes: mcp.json `forma`, settings On demand + 3D (backups `*.bak-forma-eval`).
+- Tests: model3d 22 (mutation: guard or always-on merge removed -> 4-5 fail; stand-in now writes in temp, see
+  lessons), skill 4 (LF and CRLF), settings +1; app 3620 passed (after the review fixes); core check:fast 0 errors; model3d-verify 8/8 with the
+  real Forma server; ui:verify four tabs clean.
+- Live (claude-opus-5-5): valve $0.099, detector $0.088, bad input $0.016 (honest refusal), door $0.189 (no recipe;
+  one refused comprehension fixed), valve after door $0.076 (reset first). 0 console / main.log errors. Found and fixed
+  in the skill: the Forma scene outlives "New chat" (reset first), one `for` per comprehension, cylinders not spheres.
+- Blender 5.2: all 7 GLBs import intact (0 non-manifold, metres, materials); the door's streaks are Forma's renderer
+  only; dark materials read in Blender, not in Forma's preview.
+- Report `docs/forma-evaluation.md`: adopt as an opt-in external beta; never bundle or import Forma (GPL).
+- Independent review: 8 findings. Fixed with mutation-checked tests: 3D agent reset with the others, paths first
+  in the approval, a failed save no longer breaks the conversation, Stop and window close release approvals. Fixed
+  untested: the reply split on tab re-entry, the guard's wording. Kept as limits: guard by argument name, one approval
+  slot app-wide (shared with Mograph), files only grow. Built-app check 8/8 again after the fixes.
+
 # View switcher: buttons -> tabs (2026-12-06)
 
 Asked for: restyle the Chat / Production Assistant / Mograph Assistant switcher (`components/ViewTabs.tsx`, `.view-tab`

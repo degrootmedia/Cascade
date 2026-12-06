@@ -141,6 +141,7 @@ export function McpSection() {
   const [statuses, setStatuses] = useState<McpStatusIpc[]>([]);
   const [onDemand, setOnDemand] = useState<string[]>([]);
   const [forMograph, setForMograph] = useState<string[]>([]);
+  const [for3d, setFor3d] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -183,6 +184,9 @@ export function McpSection() {
     });
     void window.cascade.getMcpMograph().then((next) => {
       if (alive) setForMograph(next);
+    });
+    void window.cascade.getMcpModel3d().then((next) => {
+      if (alive) setFor3d(next);
     });
     return () => {
       alive = false;
@@ -291,6 +295,16 @@ export function McpSection() {
     }
   }
 
+  async function toggle3d(name: string, clicked: boolean) {
+    const next = clicked ? [...new Set([...for3d, name])] : for3d.filter((n) => n !== name);
+    setFor3d(next);
+    try {
+      await window.cascade.setMcpModel3d(next);
+    } catch (e) {
+      setError(cleanIpcError(e));
+    }
+  }
+
   function startAdd() {
     setFormError(null);
     setDraft(newDraft());
@@ -331,7 +345,8 @@ export function McpSection() {
         <>
           Connect Model Context Protocol tool servers to give the agent extra capabilities. Each connected tool still
           asks for your approval before it runs — unless a server is marked “on demand”, which attaches its tools only
-          when you name them. Tick “Mograph” to let the Mograph Assistant use a server too.
+          when you name them. Tick “Mograph” to let the Mograph Assistant use a server too, and “3D” for the 3D
+          Assistant (beta), which always has those tools.
         </>
       }
     >
@@ -417,6 +432,18 @@ export function McpSection() {
                       onChange={(e) => void toggleMograph(name, e.target.checked)}
                     />
                     Mograph
+                  </label>
+                  <label
+                    className="mcp-model3d"
+                    title="Let the 3D Assistant (beta) use this server's tools (always attached there; each call still asks you first)"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={for3d.includes(name)}
+                      disabled={busy}
+                      onChange={(e) => void toggle3d(name, e.target.checked)}
+                    />
+                    3D
                   </label>
                 </div>
               )}

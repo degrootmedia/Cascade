@@ -8,6 +8,8 @@ export const mcpChannels = {
   "mcp:setOnDemand": { method: "setMcpOnDemand", kind: "invoke" },
   "mcp:mograph": { method: "getMcpMograph", kind: "invoke" },
   "mcp:setMograph": { method: "setMcpMograph", kind: "invoke" },
+  "mcp:model3d": { method: "getMcpModel3d", kind: "invoke" },
+  "mcp:setModel3d": { method: "setMcpModel3d", kind: "invoke" },
   "media:listProviders": { method: "listMediaProviders", kind: "invoke" },
   "media:getProvider": { method: "getMediaProvider", kind: "invoke" },
   "media:setProvider": { method: "setMediaProvider", kind: "invoke" },

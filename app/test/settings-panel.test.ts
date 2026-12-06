@@ -128,6 +128,8 @@ function installCascade(mcpConfigText = "", overrides: Record<string, unknown> =
     getMcpOnDemand: async () => [],
     getMcpMograph: async () => [],
     setMcpMograph: async (names: string[]) => { writes.push(["setMcpMograph", names]); },
+    getMcpModel3d: async () => [],
+    setMcpModel3d: async (names: string[]) => { writes.push(["setMcpModel3d", names]); },
     getAppendNoMusicToVideoPrompts: async () => true,
     setAppendNoMusicToVideoPrompts: async (v: boolean) => { writes.push(["setAppendNoMusicToVideoPrompts", v]); },
     getDevMode: async () => false,
@@ -376,6 +378,32 @@ describe("settings MCP section", () => {
     expect(box("Blender", "mcp-on-demand").checked, "On demand is a switch of its own").toBe(false);
     await act(async () => { box("other", "mcp-mograph").click(); });
     expect(writes).toContainEqual(["setMcpMograph", ["Blender"]]);
+    await act(async () => { root.unmount(); });
+    document.body.removeChild(container);
+  });
+
+  it("a connected server has a 3D switch of its own beside Mograph; ticking it saves the server for the 3D Assistant, and nothing else changes (2026-12-06)", async () => {
+    const saved = JSON.stringify({ mcpServers: { forma: { command: "node", args: ["forma-mcp.mjs"] }, Blender: { command: "uvx", args: ["mcp-for-blender"] } } });
+    const { container, root } = await mount("#settings/mcp", saved, {
+      getMcpStatus: async () => [
+        { name: "forma", status: "connected", toolCount: 4 },
+        { name: "Blender", status: "connected", toolCount: 12 },
+      ],
+      getMcpModel3d: async () => ["Blender"],
+    });
+    const row = (name: string) => [...container.querySelectorAll(".mcp-server")].find((r) => r.querySelector(".mcp-server-name")?.textContent === name) as HTMLElement;
+    const box = (name: string, cls: string) => row(name).querySelector(`.${cls} input`) as HTMLInputElement;
+    expect(row("forma").querySelectorAll(".mcp-model3d")).toHaveLength(1);
+    expect(row("forma").querySelector(".mcp-model3d")?.textContent).toBe("3D");
+    expect(box("forma", "mcp-model3d").checked).toBe(false);
+    expect(box("Blender", "mcp-model3d").checked).toBe(true);
+    await act(async () => { box("forma", "mcp-model3d").click(); });
+    expect(writes).toContainEqual(["setMcpModel3d", ["Blender", "forma"]]);
+    expect(box("forma", "mcp-model3d").checked).toBe(true);
+    expect(box("forma", "mcp-mograph").checked, "Mograph is a switch of its own").toBe(false);
+    expect(writes.filter(([w]) => w === "setMcpMograph" || w === "setMcpOnDemand")).toEqual([]);
+    await act(async () => { box("Blender", "mcp-model3d").click(); });
+    expect(writes).toContainEqual(["setMcpModel3d", ["forma"]]);
     await act(async () => { root.unmount(); });
     document.body.removeChild(container);
   });

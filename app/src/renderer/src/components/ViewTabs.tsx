@@ -1,10 +1,10 @@
-/** Slim top-level switcher: Home (chat) ↔ Production Assistant ↔ Mograph Assistant. */
+/** Slim top-level switcher: Home (chat) ↔ Production Assistant ↔ Mograph Assistant ↔ 3D Assistant. */
 
-export type AppView = "home" | "prod" | "mograph";
+export type AppView = "home" | "prod" | "mograph" | "model3d";
 
 /** The view saved from the last run, or Chat when nothing valid is stored. */
 export function storedView(raw: string | null): AppView {
-  return raw === "prod" || raw === "mograph" ? raw : "home";
+  return raw === "prod" || raw === "mograph" || raw === "model3d" ? raw : "home";
 }
 
 import type { ReactNode } from "react";
@@ -38,6 +38,15 @@ export function ViewTabs({ value, onChange, rightContent, chatAttention = null }
         onClick={() => onChange("mograph")}
       >
         Mograph Assistant (beta)
+      </button>
+      <button
+        role="tab"
+        aria-selected={value === "model3d"}
+        className={"view-tab" + (value === "model3d" ? " active" : "")}
+        title="3D props, set pieces and product mock-ups, made with Forma"
+        onClick={() => onChange("model3d")}
+      >
+        3D Assistant (beta)
       </button>
       {rightContent && <div className="view-tabs-right">{rightContent}</div>}
     </nav>

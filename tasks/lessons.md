@@ -292,3 +292,13 @@ store tests. Each entry below: what happened, what to do instead, how you can te
 - Happened: (2026-12-06, found while planning Blender for the Mograph Assistant) MCP tools save returned pictures under the `workspaceRoot` core passes to `run`. Chat always has one; the Mograph agent has none, so core would pass `""` and the pictures would land in `cascade-images/` under whatever folder the app process started in. The same move would also have let core's on-demand matcher read the project state Mograph appends to each message, which names assets (`blender.png` would switch Blender on).
 - Do: before giving an existing tool set to another agent, read each tool's `run(args, workspaceRoot)` and the core paths around it (approval, lazy activation, image handling) for everything they take from the host. Give the new host each one on purpose (here a per-project `work/` folder, and `withoutAppContext` for matching), and test with the real tool source (a stdio stand-in server), not a hand-made AgentTool.
 - Tell: a relative path in a tool's output that names no folder the agent knows, or a feature that switches on by itself after an asset is renamed. Guard: `app/test/mograph-mcp.test.ts`.
+
+## A mutation check of a write guard writes where the guard would have stopped it
+- Happened: (2026-12-06) to prove the 3D tab's path guard was tested, it was removed and the suite run; the stand-in MCP server, started from `app/`, then wrote the test's files into `app/` and `../escape.glb` into the repository root. They were found by `git status` and deleted (stand-in bytes only).
+- Do: give a stand-in that writes files a scratch working folder of its own (`STANDIN_CWD` in `app/test/fixtures/forma-standin.mjs`), so a broken guard writes into temp; run `git status` after any mutation run of code that writes files.
+- Tell: untracked files named like test fixtures (`crate.glb`, `escape.glb`) after a test run. Guard: `app/test/model3d.test.ts` (servers start in `<temp>/server-cwd/inner`).
+
+## A skill's frontmatter lists are comma-separated
+- Happened: (2026-12-06) `triggers:` in `app/skills/3d/forma.md` was written with semicolons; the loader read one long trigger. The skill test caught it.
+- Do: `triggers: a, b, c` (see `app/src/main/skills.ts` header); test a new skill's parsed `triggers` array, not the raw text.
+- Tell: a skill whose `triggers` array has one element with `;` in it. Guard: `app/test/model3d-skill.test.ts`.

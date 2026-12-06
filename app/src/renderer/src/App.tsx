@@ -23,6 +23,7 @@ import { AgentPicker } from "./components/AgentPicker.js";
 import { AgentsPanel } from "./components/AgentsPanel.js";
 import { ViewTabs, storedView, type AppView } from "./components/ViewTabs.js";
 import { MographWorkspace } from "./mograph/MographWorkspace.js";
+import { Model3dWorkspace } from "./model3d/Model3dWorkspace.js";
 import { UpdateButton } from "./components/UpdateButton.js";
 import { chatAttentionAfterEvent, type ChatAttention } from "./components/chat-attention.js";
 import { ProductionWorkspace } from "./components/ProductionWorkspace.js";
@@ -44,6 +45,7 @@ const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 const MemoProductionWorkspace = memo(ProductionWorkspace);
 /** Same reason: the Mograph editor stays mounted behind the other views. */
 const MemoMographWorkspace = memo(MographWorkspace);
+const MemoModel3dWorkspace = memo(Model3dWorkspace);
 
 /** Whether an attachment is an image (rendered as a thumbnail, not a file chip). */
 function isImage(a: ChatAttachment): boolean {
@@ -146,6 +148,11 @@ export function App() {
   const [mographEverOpen, setMographEverOpen] = useState(() => view === "mograph");
   useEffect(() => {
     if (view === "mograph") setMographEverOpen(true);
+  }, [view]);
+  // The 3D Assistant (beta) likewise: a request keeps running and reporting while another view shows.
+  const [model3dEverOpen, setModel3dEverOpen] = useState(() => view === "model3d");
+  useEffect(() => {
+    if (view === "model3d") setModel3dEverOpen(true);
   }, [view]);
   // Feature #29: glow the Chat tab when the agent stops or asks for input
   // while another view is showing; showing the chat clears it.
@@ -985,6 +992,12 @@ export function App() {
         style={view !== "mograph" ? { display: "none" } : { display: "flex", flex: 1, minHeight: 0, minWidth: 0 }}
       >
         {mographEverOpen && <MemoMographWorkspace active={view === "mograph"} model={currentModel} />}
+      </div>
+      <div
+        hidden={view !== "model3d"}
+        style={view !== "model3d" ? { display: "none" } : { display: "flex", flex: 1, minHeight: 0, minWidth: 0 }}
+      >
+        {model3dEverOpen && <MemoModel3dWorkspace active={view === "model3d"} model={currentModel} onOpenSettings={openSettings} />}
       </div>
       <ConfirmHost />
       <NamePromptHost />

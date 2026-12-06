@@ -58,6 +58,7 @@ import { makeVerificationResolver, type VerificationConsentStore } from "./verif
 import { capturePrimaryDisplay } from "./screen-capture.js";
 import { loadSkills, makeReadSkillTool, ensureSkillsDir, seedSkills, parseFrontmatter, MAX_SKILL_CHARS, FILM_SKILL, chatRoutableSkills, skillInstructions } from "./skills.js";
 import { registerMograph } from "./mograph/register.js";
+import { registerModel3d } from "./model3d/register.js";
 import { RECORDER_SWITCHES, STAGE_PARTITION } from "./mograph/stage-window.js";
 import { overrideTtsEndpoint } from "./mograph/voiceover.js";
 import { loadSessionTasks, makeSessionTodoTools } from "./session-tasks.js";
@@ -102,6 +103,8 @@ let agentProductionTools: Record<string, AgentTool> = {};
 let detached: DetachedCanvasController | null = null;
 /** The Mograph Assistant surface (its own agent, store and recorder). */
 let mograph: ReturnType<typeof registerMograph> | null = null;
+/** The 3D Assistant (beta) surface (its own agent and working folder; Forma over MCP). */
+let model3d: ReturnType<typeof registerModel3d> | null = null;
 
 /**
  * Append an internal error to `<userData>/crash.log` and surface a short notice
@@ -397,8 +400,8 @@ function registerMediaProtocol(ses: Electron.Session = session.defaultSession): 
       const url = new URL(req.url);
       // Folder-only resolution: one media request must not load, clone,
       // or media-bootstrap the whole production document.
-      // A Mograph project's files live under their own host (mograph-<id>).
-      const folder = mograph?.mediaFolderForHost(url.hostname) ?? productions.productionFolder(url.hostname);
+      // A Mograph project's files live under their own host (mograph-<id>), the 3D Assistant's under "model3d".
+      const folder = mograph?.mediaFolderForHost(url.hostname) ?? model3d?.mediaFolderForHost(url.hostname) ?? productions.productionFolder(url.hostname);
       if (!folder) return new Response("Unknown production", { status: 404 });
       const rel = decodeURIComponent(url.pathname).replace(/^\/+/, "");
       abs = assetPathInFolder(folder, rel);
@@ -1200,8 +1203,9 @@ function resetAllAgents() {
     e.agent?.stop();
     e.agent = null;
   }
-  // The Mograph agent uses the same provider, model and key.
+  // The Mograph and 3D agents use the same provider, model and key.
   mograph?.resetAgents();
+  model3d?.resetAgent();
 }
 
 /** Provider-aware prompt for a missing API key (label comes from the registry). */
@@ -1351,6 +1355,7 @@ function registerIpc() {
     // Servers connect in the background (at startup a command server can take seconds): a Mograph agent built
     // meanwhile has none of their tools. A running request finishes on the agent it started with.
     mograph?.resetAgents();
+    model3d?.serversChanged();
   };
   /** MCP statuses for the renderer, with media-backed servers carrying
    *  their model-discovery truth alongside the transport state. */
@@ -1983,6 +1988,7 @@ function registerIpc() {
       jobLedger.snapshot().jobs.some((j) => isActiveJobState(j.state)) ||
       [...chats.values()].some((c) => c.running) ||
       !!mograph?.assistantBusy() ||
+      !!model3d?.assistantBusy() ||
       requests.any(),
     onReady: (version) => safeSend("update:ready", version),
   });
@@ -2483,6 +2489,14 @@ function registerIpc() {
   handle("mcp:setMograph", (_e, names: unknown) => {
     settings.setMcpMograph(Array.isArray(names) ? [...new Set(names.filter((n): n is string => typeof n === "string"))] : []);
     mograph?.resetAgents();
+  });
+
+  // The servers the 3D Assistant (beta) may use: only its agent changes.
+  handle("mcp:model3d", () => settings.getMcpModel3d());
+
+  handle("mcp:setModel3d", (_e, names: unknown) => {
+    settings.setMcpModel3d(Array.isArray(names) ? [...new Set(names.filter((n): n is string => typeof n === "string"))] : []);
+    model3d?.serversChanged();
   });
 
   handle("media:listProviders", () =>
@@ -7090,6 +7104,47 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     log: (line) => mainLog(line),
   });
 
+  // ---- 3D Assistant (beta): its own agent over the MCP servers ticked "3D" (Forma first) ----
+  // Its instructions are the bundled 3d:forma skill (the same file Chat lists), read from the app, not the user's copy.
+  const bundledSkills = app.isPackaged ? path.join(process.resourcesPath, "skills") : path.join(app.getAppPath(), "skills");
+  model3d = registerModel3d({
+    handle,
+    on,
+    send: safeSend,
+    root: path.join(app.getPath("userData"), "model3d"),
+    provider: () => ({
+      id: settings.getProviderId(),
+      apiKey: settings.getApiKey(),
+      model: settings.getModel(),
+      baseUrl: settings.getBaseUrl(),
+      helperModel: settings.getHelperModel(),
+      maxIterations: settings.getMaxIterations(),
+      ...agentContext(),
+    }),
+    modelHasVision: (model) => modelVisionCache.get(model) === true,
+    modelRates: (model) => modelRatesCache.get(model) ?? null,
+    requestApproval: (req) => requestApprovalFromUser(req),
+    releaseApprovals: () => rejectPendingApprovals(),
+    // Inside the 3D tab "On demand" does not apply: the tab exists for these tools.
+    mcpTools: () => splitMcpTools(mcp.getTools(), [], settings.getMcpModel3d()),
+    servers: () => {
+      const statuses = mcp.getStatuses();
+      return settings.getMcpModel3d().map((name) => {
+        const s = statuses.find((x) => x.name === name);
+        return { name, connected: s?.status === "connected", toolCount: s?.toolCount ?? 0, ...(s && s.status !== "connected" ? { error: s.error ?? s.status } : {}) };
+      });
+    },
+    skill: () => {
+      try {
+        return parseFrontmatter(fs.readFileSync(path.join(bundledSkills, "3d", "forma.md"), "utf8").slice(0, MAX_SKILL_CHARS)).body.trim() || null;
+      } catch {
+        return null;
+      }
+    },
+    missingKeyMessage: apiKeyRequired,
+    log: (line) => mainLog(line),
+  });
+
   // Every declared channel must be handled — catches contract drift.
   for (const channel of Object.keys(ipcContract)) {
     if (!ipcHandlers.has(channel)) {
@@ -7300,7 +7355,7 @@ function createWindow() {
   // Closing the main window takes the detached canvas with it (Spec 03) so it
   // never lingers as a zombie window after the app's primary surface is gone.
   // The Mograph recorder's hidden window must not outlive the app window.
-  win.on("closed", () => { detached?.close(); mograph?.dispose(); });
+  win.on("closed", () => { detached?.close(); mograph?.dispose(); model3d?.dispose(); });
 
   // Zoom shortcuts. Chromium's built-in binding misses Ctrl+= / Ctrl++ on
   // some layouts, so handle the whole family explicitly (and swallow the key
@@ -7454,5 +7509,6 @@ app.on("window-all-closed", () => {
 
 app.on("before-quit", () => {
   mograph?.dispose();
+  model3d?.dispose();
   void mcp?.shutdown();
 });

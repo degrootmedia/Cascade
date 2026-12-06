@@ -154,6 +154,12 @@ function buildApi(): CascadeApi {
     ipcRenderer.on("mograph:event", listener);
     return () => ipcRenderer.removeListener("mograph:event", listener);
   };
+  // 3D Assistant (beta): agent progress, the gallery's models, costs.
+  api.onModel3dEvent = (cb: (e: import("../shared/model3d.js").Model3dEvent) => void) => {
+    const listener = (_e: unknown, e: import("../shared/model3d.js").Model3dEvent) => cb(e);
+    ipcRenderer.on("model3d:event", listener);
+    return () => ipcRenderer.removeListener("model3d:event", listener);
+  };
   // Only the preload can tell where a dropped file is on disk; main gets the paths.
   api.addMographAssetFiles = (id: string, files: File[]) => ipcRenderer.invoke("mograph:addAssetFiles", id, files.map((f) => webUtils.getPathForFile(f)));
   api.onUpdateReady = (cb: (version: string) => void) => {

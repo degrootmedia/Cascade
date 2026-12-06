@@ -1,0 +1,45 @@
+/* 3D Assistant (beta). Classes are its own (m3-), so nothing here matches another view's selectors. */
+.m3-workspace { flex: 1; min-height: 0; min-width: 0; display: flex; background: var(--bg); }
+.m3-chat { flex: 0 0 clamp(320px, 38%, 560px); min-width: 0; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--bg-panel); }
+.m3-chat .transcript { padding: 14px; }
+.m3-head { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--border); min-height: 36px; }
+.m3-beta { font-size: 0.7rem; color: var(--text-dim); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; }
+.m3-link { margin-left: auto; background: none; border: none; color: var(--accent); font: inherit; font-size: 0.82rem; padding: 2px 4px; cursor: pointer; }
+.m3-link:disabled { color: var(--text-dim); cursor: default; }
+.m3-dim { color: var(--text-dim); }
+.m3-empty { flex: 1; overflow-y: auto; padding: 18px 16px; }
+.m3-empty h3 { margin: 0 0 8px; font-size: 1rem; }
+.m3-empty p { margin: 0 0 10px; font-size: 0.9rem; line-height: 1.5; }
+.m3-examples { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.m3-example { text-align: left; background: var(--bg-raised); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font: inherit; font-size: 0.82rem; line-height: 1.4; cursor: pointer; }
+.m3-example:hover { border-color: var(--accent); }
+.m3-status { border-top: 1px solid var(--border); padding: 6px 14px; display: flex; flex-direction: column; gap: 3px; font-size: 0.8rem; }
+.m3-cost { color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.m3-error { color: var(--danger-soft); }
+.m3-composer.composer { padding: 10px 14px 6px; border-top: 1px solid var(--border); }
+.m3-composer.composer button { padding: 0 16px; }
+.m3-model-line { padding: 0 14px 8px; font-size: 0.72rem; color: var(--text-dim); }
+
+.m3-gallery { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
+.m3-gallery .m3-head { position: sticky; top: 0; background: var(--bg); z-index: 1; }
+.m3-gallery .m3-head .m3-link { margin-left: 0; }
+.m3-servers { margin-left: auto; display: flex; gap: 6px; font-size: 0.78rem; color: var(--text-dim); }
+.m3-server { border: 1px solid var(--border); border-radius: 10px; padding: 1px 8px; }
+.m3-server.on { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, var(--border)); }
+.m3-setup { margin: 14px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel); font-size: 0.88rem; display: flex; align-items: center; gap: 12px; }
+.m3-setup p { margin: 0; flex: 1; line-height: 1.45; }
+.m3-gallery-empty { padding: 28px 16px; text-align: center; font-size: 0.88rem; }
+.m3-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; padding: 14px; }
+.m3-card { display: flex; flex-direction: column; gap: 4px; padding: 6px; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.m3-card:hover { border-color: var(--text-dim); }
+.m3-card.selected { border-color: var(--accent); }
+.m3-card img { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 4px; background: #f4f6f9; }
+.m3-noimg { width: 100%; aspect-ratio: 1; display: flex; align-items: center; justify-content: center; color: var(--text-dim); font-size: 0.8rem; background: var(--bg-inset); border-radius: 4px; }
+.m3-card-name { font-size: 0.84rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m3-card-files { font-size: 0.72rem; color: var(--text-dim); }
+.m3-detail { display: flex; gap: 14px; margin: 14px 14px 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel); }
+.m3-detail-img { width: min(512px, 60%); aspect-ratio: 1; object-fit: contain; border-radius: 4px; background: #f4f6f9; }
+.m3-detail-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; align-items: flex-start; }
+.m3-files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 0.82rem; }
+.m3-files li { display: flex; gap: 8px; align-items: baseline; }
+.m3-files .m3-link { margin-left: 0; padding: 0; }

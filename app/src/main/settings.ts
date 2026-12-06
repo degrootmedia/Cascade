@@ -77,6 +77,11 @@ interface SettingsFile {
    * server's tools open every request they are in, and an image server would be a way round the project's assets.
    */
   mcpMograph: string[];
+  /**
+   * MCP server names the 3D Assistant (beta) may use (Settings > MCP servers, "3D"). None by default. Inside the 3D
+   * Assistant these servers' tools are always attached: the surface exists for them, so "On demand" does not apply.
+   */
+  mcpModel3d: string[];
   /** Which MCP vendor serves image/video generation (global setting). */
   mediaProvider: string;
   /** Custom path to the `higgsfield` CLI binary (null = resolve from PATH). */
@@ -222,6 +227,7 @@ const DEFAULTS: SettingsFile = {
   recentProductions: [],
   mcpOnDemand: ["openart"],
   mcpMograph: [],
+  mcpModel3d: [],
   mediaProvider: "openart",
   higgsfieldCliBinary: null,
   openartCliBinary: null,
@@ -652,6 +658,16 @@ export function getMcpMograph(): string[] {
 
 export function setMcpMograph(names: string[]): void {
   load().mcpMograph = names;
+  save();
+}
+
+/** MCP server names the 3D Assistant (beta) may use (always attached there, whatever "On demand" says). */
+export function getMcpModel3d(): string[] {
+  return load().mcpModel3d ?? [];
+}
+
+export function setMcpModel3d(names: string[]): void {
+  load().mcpModel3d = names;
   save();
 }
 

@@ -1,0 +1,280 @@
+/**
+ * The 3D Assistant's agent (beta): one conversation, its own instructions (the 3D skill), and only the tools of the
+ * MCP servers the user lets it use (Settings > MCP servers > "3D"; Forma first). It shares nothing with the Chat or
+ * Mograph agents except the provider layer: model, key and endpoint come from the same Settings.
+ *
+ * Every file a tool writes goes to the working folder (`paths.ts` rewrites and confines the paths), the gallery is
+ * told after each tool call, and after every request the cost line says what it cost.
+ */
+import { APP_CONTEXT_MARK, Agent, restoreUserMessages, stopMessages, type AgentEvent, type AgentTool, type ApprovalDecision, type ApprovalRequest, type ChatMessage } from "@core";
+import type { AgentEventIpc, DisplayItem } from "../../shared/ipc.js";
+import { applyEvent, clearStreaming } from "../../shared/chat-events.js";
+import { model3dCostLine, type Model3dCost, type Model3dEvent, type Model3dModel } from "../../shared/model3d.js";
+import { addUsage, emptyTally, estimateUsd, promptTokens, type ListRates, type UsageTally } from "../../shared/usage.js";
+import { mcpGroups, type McpToolSet } from "../mcp-tools.js";
+import { PATH_KEYS, confineArgs } from "./paths.js";
+import type { Model3dStore } from "./store.js";
+
+export interface Model3dSessionDeps {
+  store: Model3dStore;
+  provider(): { id: string; apiKey: string | null; model: string; baseUrl: string; helperModel: string; maxIterations: number; promptCache?: { ttl: "1h" | "5m" } | false; compactAtTokens?: number };
+  modelHasVision(model: string): boolean;
+  modelRates?(model: string): ListRates | null;
+  requestApproval(req: ApprovalRequest): Promise<ApprovalDecision>;
+  /** The tools of the servers switched on for 3D. "On demand" does not apply here: both halves are attached. */
+  mcpTools(): McpToolSet;
+  /** The 3D skill's body (its instructions), or null when the file is missing. */
+  skill(): string | null;
+  emit(event: Model3dEvent): void;
+  missingKeyMessage(): string;
+  friendlyError(e: unknown): string;
+  log?(line: string): void;
+}
+
+export const BUSY = "The 3D Assistant is still working on the last request.";
+
+/** What the user is told, without a model call, when no 3D tools are switched on. */
+export const NO_TOOLS =
+  'The 3D Assistant has no 3D tools yet. Open Settings > MCP servers, add Forma (command: node, argument: the path to forma-3d\'s bin/forma-mcp.mjs; or npx -y -p forma-3d forma-3d-mcp) and tick "3D" next to it.';
+
+const ROLE = `You are the 3D Assistant inside Cascade, a desktop app for film, storyboard and motion-graphics production. You build 3D models (props, set pieces, product mock-ups) with the 3D modeling tools the user gave you, so they can serve as storyboard references, start frames and 3D assets.`;
+
+/**
+ * The opening of the agent's instructions. `servers`: the tool prefixes of the 3D servers; `work`: the working folder.
+ * The folder is fixed for the app's profile, so the prompt stays the same between requests (it opens the cached part).
+ */
+export function surfaceIntro(servers: readonly string[], work: string): string {
+  return `${ROLE}
+
+Your tools are those of these MCP servers: ${servers.join(", ")}. A tool's name starts with its server's name and two underscores (${servers[0]}__...), and the user approves each call. You cannot write files or run code otherwise.
+
+Files: every file a tool writes goes in the 3D working folder, ${work}. In the "out", "path" and "paths" arguments (Forma's), a bare file name such as "valve.glb" is saved there and a path outside the folder is refused; for a file argument of any other name, give its full path inside the folder. The user sees the folder as a gallery beside this chat: files that share a name are one model, so give a model and its preview the same name ("metro-valve.glb" and "metro-valve.png"). Use short lowercase names with hyphens. Never overwrite an earlier model unless the user asks you to change that model; for a variant use a new name ("metro-valve-v2").
+
+Finish every model with a .glb and a .png preview of it, then say in two or three sentences what you made, its size in metres, and anything you could not do.`;
+}
+
+/** An MCP tool whose pictures (its previews) reach the model as well as the chat. Core sends them only to a model that can see. */
+function seeing(tool: AgentTool): AgentTool {
+  return {
+    ...tool,
+    run: async (args, ws) => {
+      const out = await tool.run(args, ws);
+      if (typeof out === "string") return out;
+      const pictures = (out.images ?? []).filter((src) => src.startsWith("data:image/"));
+      return pictures.length ? { ...out, modelImages: [...(out.modelImages ?? []), ...pictures] } : out;
+    },
+  };
+}
+
+/**
+ * A 3D tool as this surface gives it: its file paths made absolute inside the working folder (in the approval the
+ * user sees too), a path outside refused before anyone is asked, and the gallery told after each call.
+ */
+export function confinedTool(tool: AgentTool, work: string, after: () => void): AgentTool {
+  const fix = (args: Record<string, unknown>) => confineArgs(work, args);
+  return {
+    ...tool,
+    refuse: (args, ws) => {
+      const r = fix(args);
+      return r.ok ? (tool.refuse?.(r.args, ws) ?? null) : r.error;
+    },
+    // What the user approves: the rewritten paths, first (MCP cuts its detail at 2,000 characters; a script comes before "out").
+    ...(tool.describe ? { describe: (args: Record<string, unknown>, ws: string) => tool.describe!(pathsFirst((fix(args) as { args?: Record<string, unknown> }).args ?? args), ws) } : {}),
+    run: async (args, ws) => {
+      const r = fix(args);
+      // refuse() runs first; this is for a caller that skips it.
+      if (!r.ok) return `ERROR: ${r.error}`;
+      try {
+        return await tool.run(r.args, ws);
+      } finally {
+        after();
+      }
+    },
+  };
+}
+
+/** The same arguments with the file paths first, for the approval prompt. */
+export function pathsFirst(args: Record<string, unknown>): Record<string, unknown> {
+  const first = Object.fromEntries(PATH_KEYS.filter((k) => k in args).map((k) => [k, args[k]]));
+  return { ...first, ...args };
+}
+
+/** Pictures must not pile up in the saved history: keep the words, drop the pixels. */
+export function stripImages(history: ChatMessage[]): ChatMessage[] {
+  return history.map((m) => {
+    if (!Array.isArray(m.content)) return m;
+    const parts = m.content.filter((p) => (p as { type?: string }).type !== "image_url");
+    const dropped = m.content.length - parts.length;
+    return dropped ? { ...m, content: [...parts, { type: "text" as const, text: `[${dropped} preview picture${dropped === 1 ? "" : "s"} shown earlier, not kept]` }] } : m;
+  }) as ChatMessage[];
+}
+
+export function costOf(t: UsageTally, toolCalls: number, provider: string, model: string, rates?: ListRates | null): Model3dCost {
+  const estimate = estimateUsd(t, rates);
+  return {
+    at: new Date().toISOString(),
+    provider,
+    model,
+    modelCalls: t.calls,
+    inputTokens: promptTokens(t),
+    outputTokens: t.output,
+    cachedTokens: t.cacheRead,
+    ...(t.cacheWrite ? { cacheWriteTokens: t.cacheWrite } : {}),
+    ...(t.hasCost ? { costUsd: Math.round(t.costUsd * 1e6) / 1e6 } : estimate !== null ? { costUsd: Math.round(estimate * 1e6) / 1e6, estimated: true } : {}),
+    ...(t.credits > 0 ? { credits: t.credits } : {}),
+    toolCalls,
+  };
+}
+
+/** What the model is told with each message: the gallery as it is now (it changes between messages). */
+export function sessionState(models: readonly Model3dModel[]): string {
+  const list = models.slice(0, 30).map((m) => `${m.stem} (${m.files.map((f) => f.ext).join(", ")})`);
+  return [APP_CONTEXT_MARK, models.length ? `Models in the gallery, newest first: ${list.join("; ")}${models.length > 30 ? `; and ${models.length - 30} older` : ""}.` : "The gallery is empty."].join("\n");
+}
+
+export function createModel3dSession(deps: Model3dSessionDeps) {
+  const { store } = deps;
+  let agent: Agent | null = null;
+  let busy = false;
+  /** Settings changed while a request was running: build a new agent once it has finished. */
+  let stale = false;
+  let usage: UsageTally = emptyTally();
+  let toolCalls = 0;
+
+  const models = (): Model3dModel[] => store.models();
+  const emitModels = (): void => deps.emit({ type: "models", models: models() });
+
+  function ensureAgent(servers: string[], tools: Record<string, AgentTool>): Agent {
+    if (agent) return agent;
+    const prov = deps.provider();
+    if (!prov.apiKey) throw new Error("NO_API_KEY");
+    const skill = deps.skill();
+    if (!skill) throw new Error("The 3D skill file is missing from this installation.");
+    const work = store.workDir();
+    const vision = deps.modelHasVision(prov.model);
+    const extraTools = Object.fromEntries(Object.entries(tools).map(([name, tool]) => [name, seeing(confinedTool(tool, work, emitModels))]));
+    const next: Agent = new Agent({
+      apiKey: prov.apiKey,
+      model: prov.model,
+      baseUrl: prov.baseUrl,
+      helperModel: prov.helperModel,
+      maxIterations: Math.min(prov.maxIterations, 40),
+      promptCache: prov.promptCache ?? false,
+      compactAtTokens: prov.compactAtTokens,
+      visionEnabled: vision,
+      surface: { systemPrompt: `${surfaceIntro(servers, work)}\n\n${skill}` },
+      // Where core saves the pictures a tool returns (cascade-images/): beside the working folder, not in it.
+      workspaceRoot: store.root,
+      extraTools,
+      requestApproval: (req) => deps.requestApproval(req),
+      onEvent: (ev: AgentEvent) => {
+        if (agent !== next) return;
+        if (ev.type === "turn-done" || ev.type === "usage") addUsage(usage, ev.usage);
+        if (ev.type === "tool-start") toolCalls += 1;
+        const s = store.load();
+        s.display = applyEvent(s.display, ev as AgentEventIpc);
+        // Streaming text comes in many small pieces: write the file at the events that end a step. A failed write is
+        // logged, not thrown: core is between a tool call and its result here, and the request saves again at its end.
+        if (ev.type !== "text-delta") {
+          try {
+            store.save(s);
+          } catch (e) {
+            deps.log?.(`[model3d] could not save the conversation: ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }
+        deps.emit({ type: "agent", event: ev as AgentEventIpc });
+      },
+      log: (line) => deps.log?.(`[model3d] ${line}`),
+    });
+    const s = store.load();
+    const said = s.display.flatMap((d) => (d.kind === "user" ? [d.text] : [])).slice(0, -1);
+    next.loadHistory(restoreUserMessages(s.history as ChatMessage[], said));
+    agent = next;
+    return next;
+  }
+
+  async function send(text: string): Promise<void> {
+    if (busy) throw new Error(BUSY);
+    const s = store.load();
+    s.display = [...clearStreaming(s.display), { kind: "user", text } satisfies DisplayItem];
+    store.save(s);
+    const set = deps.mcpTools();
+    const tools = { ...set.tools, ...set.lazy };
+    const servers = mcpGroups({ tools, lazy: {} });
+    if (!servers.length) {
+      // Nothing to model with: say so without spending a model call.
+      s.display = [...s.display, { kind: "notice", text: NO_TOOLS }];
+      store.save(s);
+      deps.emit({ type: "notice", text: NO_TOOLS });
+      return;
+    }
+    busy = true;
+    usage = emptyTally();
+    toolCalls = 0;
+    deps.emit({ type: "busy", busy: true });
+    const prov = deps.provider();
+    let used: Agent | null = null;
+    try {
+      used = ensureAgent(servers, tools);
+      const request = used.send(`${text}\n\n${sessionState(models())}`);
+      // The message is in the history now: save it as unfinished, so it is not lost if the app closes meanwhile.
+      const started = used.getHistory();
+      const p = store.load();
+      p.history = stripImages([...started, ...stopMessages(started)]);
+      store.save(p);
+      await request;
+    } catch (err) {
+      const message = err instanceof Error && err.message === "NO_API_KEY" ? deps.missingKeyMessage() : deps.friendlyError(err);
+      const p = store.load();
+      p.display = [...clearStreaming(p.display), { kind: "notice", text: message }];
+      store.save(p);
+      deps.emit({ type: "agent", event: { type: "error", message } });
+    } finally {
+      try {
+        const p = store.load();
+        if (used) p.history = stripImages(used.getHistory());
+        p.display = clearStreaming(p.display);
+        const cost = usage.calls > 0 ? costOf(usage, toolCalls, prov.id, prov.model, deps.modelRates?.(prov.model)) : null;
+        if (cost) {
+          store.addCost(p, cost);
+          // An ordinary message, not a notice: notices read as errors.
+          p.display = [...p.display, { kind: "assistant", text: `Generation cost: ${model3dCostLine(cost)}` }];
+          deps.log?.(`[model3d] request cost: ${model3dCostLine(cost)}`);
+        }
+        store.save(p);
+        // Told after the save: the page reads the conversation again when the request ends.
+        if (cost) deps.emit({ type: "cost", cost });
+        emitModels();
+      } finally {
+        if (stale) {
+          agent = null;
+          stale = false;
+        }
+        busy = false;
+        deps.emit({ type: "busy", busy: false });
+      }
+    }
+  }
+
+  return {
+    isBusy: (): boolean => busy,
+    send,
+    models,
+    stop(): void {
+      agent?.stop();
+    },
+    /** A new conversation. The files stay. */
+    clear(): void {
+      if (busy) throw new Error(BUSY);
+      agent = null;
+      store.save({ display: [], history: [], costs: store.load().costs });
+    },
+    /** Forget the live agent (model, key, skills or the 3D servers changed). The conversation is on disk. */
+    reset(): void {
+      if (busy) stale = true;
+      else agent = null;
+    },
+  };
+}
+
+export type Model3dSession = ReturnType<typeof createModel3dSession>;

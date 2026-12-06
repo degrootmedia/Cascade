@@ -16,7 +16,7 @@
  * GSAP and its plugins come from the npm package, bundled with the app.
  */
 import type { GsapMotionPath, GsapTween, GsapVars, PlannedTween } from "../../../shared/mograph/gsap-block.js";
-import { planGsap, tweenTargets } from "../../../shared/mograph/gsap-block.js";
+import { customEaseData, parseCustomEase, planGsap, tweenTargets } from "../../../shared/mograph/gsap-block.js";
 import type { MographElement, MographSpec, PropValue } from "../../../shared/mograph/spec.js";
 import { partKey, type TimelineState } from "../../../shared/mograph/timeline.js";
 
@@ -49,6 +49,8 @@ interface Lib {
   gsap: Gsap;
   SplitText: typeof import("gsap/SplitText").SplitText;
   Flip: typeof import("gsap/Flip").Flip;
+  CustomEase: typeof import("gsap/CustomEase").CustomEase;
+  CustomWiggle: typeof import("gsap/CustomWiggle").CustomWiggle;
 }
 
 let lib: Promise<Lib> | null = null;
@@ -56,17 +58,20 @@ let lib: Promise<Lib> | null = null;
 /** GSAP, loaded once and only when a spec has a `gsap` block. ScrollTrigger and ScrollSmoother are left out: a video does not scroll. */
 export function loadGsap(): Promise<Lib> {
   lib ??= (async () => {
-    const [{ gsap }, { SplitText }, { DrawSVGPlugin }, { MotionPathPlugin }, { MorphSVGPlugin }, { Flip }] = await Promise.all([
+    const [{ gsap }, { SplitText }, { DrawSVGPlugin }, { MotionPathPlugin }, { MorphSVGPlugin }, { Flip }, { CustomEase }, { CustomWiggle }] = await Promise.all([
       import("gsap"),
       import("gsap/SplitText"),
       import("gsap/DrawSVGPlugin"),
       import("gsap/MotionPathPlugin"),
       import("gsap/MorphSVGPlugin"),
       import("gsap/Flip"),
+      import("gsap/CustomEase"),
+      import("gsap/CustomWiggle"),
     ]);
-    gsap.registerPlugin(SplitText, DrawSVGPlugin, MotionPathPlugin, MorphSVGPlugin, Flip);
+    // CustomEase before CustomWiggle: a wiggle is made as a CustomEase curve.
+    gsap.registerPlugin(SplitText, DrawSVGPlugin, MotionPathPlugin, MorphSVGPlugin, Flip, CustomEase, CustomWiggle);
     gsap.config({ nullTargetWarn: false });
-    return { gsap, SplitText, Flip };
+    return { gsap, SplitText, Flip, CustomEase, CustomWiggle };
   })();
   // A load that failed is tried again by the next spec that needs it.
   lib.catch(() => (lib = null));
@@ -121,7 +126,7 @@ interface PathRide {
   rest: { x: PropValue; y: PropValue; rotate: PropValue };
 }
 
-export function buildGsap({ gsap, SplitText, Flip }: Lib, spec: MographSpec, state: TimelineState, dom: GsapDom): GsapRunner {
+export function buildGsap({ gsap, SplitText, Flip, CustomEase, CustomWiggle }: Lib, spec: MographSpec, state: TimelineState, dom: GsapDom): GsapRunner {
   const warnings: string[] = [];
   const byId = new Map<string, MographElement>(spec.elements.map((e) => [e.id, e]));
   const plan: PlannedTween[] = spec.gsap ? planGsap(spec.gsap, spec.elements) : [];
@@ -145,6 +150,29 @@ export function buildGsap({ gsap, SplitText, Flip }: Lib, spec: MographSpec, sta
     if (tw.mask) need.mask ??= tw.split;
   }
   const splits = new Map<string, InstanceType<Lib["SplitText"]>>();
+
+  /**
+   * The spec's own eases, made once per build and given to the tweens as functions. Made with the id "" on
+   * purpose: GSAP's ease registry is one for the whole page, so a name would outlive this spec, and a name
+   * like "power2.out" would replace GSAP's own (CustomEase registers whatever id it is given).
+   */
+  const eases = new Map<string, gsap.EaseFunction>();
+  for (const [name, def] of Object.entries(spec.gsap?.eases ?? {})) {
+    try {
+      if ("custom" in def) {
+        const read = parseCustomEase(def.custom);
+        if ("error" in read) throw new Error(read.error);
+        // Only M, C and numbers: the one form GSAP's parser reads the same on every call.
+        eases.set(name, CustomEase.create("", customEaseData(read.points)));
+      } else {
+        const w = def.wiggle;
+        eases.set(name, CustomWiggle.create("", { wiggles: w.wiggles ?? 10, type: w.type ?? "easeOut", ...(w.amplitudeEase ? { amplitudeEase: w.amplitudeEase } : {}), ...(w.timingEase ? { timingEase: w.timingEase } : {}) }));
+      }
+    } catch (e) {
+      // CustomEase throws a bare string for data it cannot read.
+      throw new Error(`The ease "${name}" could not be made: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
 
   const proxyFor = (key: string, names: string[], tw: GsapTween): Record<string, PropValue> => {
     const proxy = proxies.get(key) ?? proxies.set(key, {}).get(key)!;
@@ -172,29 +200,30 @@ export function buildGsap({ gsap, SplitText, Flip }: Lib, spec: MographSpec, sta
     for (const p of plan) {
       const { tween: tw, timing } = p;
       // lazy: false: a value is written the moment the timeline is set to an instant, never a tick later.
-      const common: Record<string, unknown> = { duration: timing.duration, ease: p.ease, lazy: false,...(tw.stagger !== undefined ? { stagger: tw.stagger } : {}), ...(tw.repeat ? { repeat: tw.repeat, yoyo: tw.yoyo === true } : {}) };
+      const common: Record<string, unknown> = { duration: timing.duration, ease: eases.get(p.ease) ?? p.ease, lazy: false,...(tw.stagger !== undefined ? { stagger: tw.stagger } : {}), ...(tw.repeat ? { repeat: tw.repeat, yoyo: tw.yoyo === true } : {}) };
       /**
        * One tween of the plan in the timeline, at the instant the shared plan gives it. It becomes two
        * or three GSAP tweens when its `from` values do not all behave alike: a property this tween is
        * the first to animate shows its `from` value from the start of the video; one that an earlier
-       * tween has animated must wait its turn (see PlannedTween.heldFromStart).
+       * tween has animated must wait its turn (see PlannedTween.heldFromStart). `more`: vars of its own.
        */
-      const add = (targets: unknown, from: Record<string, unknown> | undefined, to: Record<string, unknown> | undefined): gsap.core.Tween[] => {
+      const add = (targets: unknown, from: Record<string, unknown> | undefined, to: Record<string, unknown> | undefined, more: Record<string, unknown> = {}): gsap.core.Tween[] => {
         const t = targets as gsap.TweenTarget;
+        const all = { ...common, ...more };
         const place = (made: gsap.core.Tween): gsap.core.Tween => {
           tl.add(made, timing.start);
           return made;
         };
-        if (!from) return [place(gsap.to(t, { ...to, ...common }))];
+        if (!from) return [place(gsap.to(t, { ...to, ...all }))];
         const out: gsap.core.Tween[] = [];
         for (const held of [true, false]) {
           const f = pick(from, (k) => p.heldFromStart.includes(specName(k)) === held);
           if (!f) continue;
           const goes = pick(to, (k) => k in f);
-          out.push(place(goes ? gsap.fromTo(t, f, { ...goes, ...common, immediateRender: held }) : gsap.from(t, { ...f, ...common, immediateRender: held })));
+          out.push(place(goes ? gsap.fromTo(t, f, { ...goes, ...all, immediateRender: held }) : gsap.from(t, { ...f, ...all, immediateRender: held })));
         }
         const rest = pick(to, (k) => !(k in from));
-        if (rest) out.push(place(gsap.to(t, { ...rest, ...common })));
+        if (rest) out.push(place(gsap.to(t, { ...rest, ...all })));
         return out;
       };
       const [id] = tweenTargets(tw);
@@ -240,7 +269,8 @@ export function buildGsap({ gsap, SplitText, Flip }: Lib, spec: MographSpec, sta
         // A blur cannot be worked out against "no filter": say what it starts or ends as.
         if (from?.filter && !to?.filter) to = { ...to, filter: "blur(0px)" };
         if (to?.filter && !from?.filter) from = { ...from, filter: "blur(0px)" };
-        onNodes.push(...add(units, from, to));
+        // An overshooting ease (back, a wiggle, an own curve) takes the blur below 0, which CSS refuses: it is 0.
+        onNodes.push(...add(units, from, to, from?.filter ? { modifiers: { filter: (v: string) => String(v).replace(/blur\(\s*-[^)]*\)/g, "blur(0px)") } } : {}));
         continue;
       }
 
@@ -252,7 +282,10 @@ export function buildGsap({ gsap, SplitText, Flip }: Lib, spec: MographSpec, sta
           warnings.push(`The line "${id}${tw.part ? ` > ${tw.part}` : ""}" is not on the stage, so it cannot be drawn.`);
           continue;
         }
-        onNodes.push(...add(node, tw.from as Record<string, unknown> | undefined, tw.to as Record<string, unknown> | undefined));
+        // An overshooting ease would ask for less than none of the line (a dash SVG refuses) or more than all.
+        const eased = draws ? (eases.get(p.ease) ?? gsap.parseEase(p.ease)) : undefined;
+        const ends = eased ? { ease: (t: number): number => Math.min(1, Math.max(0, eased(t))) } : {};
+        onNodes.push(...add(node, tw.from as Record<string, unknown> | undefined, tw.to as Record<string, unknown> | undefined, ends));
         continue;
       }
 

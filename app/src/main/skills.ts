@@ -41,7 +41,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
-import type { AgentTool, SkillMeta } from "@core";
+import type { AgentTool, RoutableSkill, SkillMeta } from "@core";
 
 /** Read cap per skill FILE (a flat skill, a SKILL.md, or one reference). */
 export const MAX_SKILL_CHARS = 20_000;
@@ -119,6 +119,11 @@ export interface SkillFrontmatter {
   namespace?: string;
   kind?: SkillMeta["kind"];
   triggers?: string[];
+  /** `auto`: a request with one of the triggers loads the skill on its own (see core skill-router.ts);
+   *  `manual`: only when named. Absent: manual, unless BUILTIN_ROUTES says otherwise. */
+  route?: "auto" | "manual";
+  /** Phrases that keep an automatic route from happening. */
+  notFor?: string[];
 }
 
 /** Remove one level of YAML quoting from a scalar. */
@@ -187,6 +192,10 @@ export function parseFrontmatter(text: string): { meta: SkillFrontmatter; body: 
       meta.namespace = val;
     } else if (key === "triggers") {
       meta.triggers = val.split(",").map((s) => s.trim()).filter(Boolean);
+    } else if (key === "route" && (val === "auto" || val === "manual")) {
+      meta.route = val;
+    } else if (key === "not-for" || key === "not_for") {
+      meta.notFor = val.split(",").map((s) => s.trim()).filter(Boolean);
     } else if (key === "name") {
       meta.name = val;
     } else if (key === "description") {
@@ -263,6 +272,9 @@ interface ResolvedSkill {
   meta: SkillMeta;
   source: SkillSource;
   label: string;
+  /** How a request may load it (frontmatter `route` and `not-for`). */
+  route?: SkillFrontmatter["route"];
+  notFor?: string[];
 }
 
 /** Discover every skill with its metadata, one entry per advertised label. When
@@ -294,7 +306,7 @@ function resolveSkills(dir: string): ResolvedSkill[] {
       ...(meta.kind ? { kind: meta.kind } : {}),
       ...(meta.triggers?.length ? { triggers: meta.triggers } : {}),
     };
-    const resolved: ResolvedSkill = { meta: skill, source, label: labelOf(skill) };
+    const resolved: ResolvedSkill = { meta: skill, source, label: labelOf(skill), ...(meta.route ? { route: meta.route } : {}), ...(meta.notFor?.length ? { notFor: meta.notFor } : {}) };
     const clash = out.findIndex((r) => r.label === resolved.label);
     if (clash === -1) out.push(resolved);
     else if (source.folder && !out[clash].source.folder) out[clash] = resolved;
@@ -304,6 +316,50 @@ function resolveSkills(dir: string): ResolvedSkill[] {
 
 export function loadSkills(dir: string): SkillMeta[] {
   return resolveSkills(dir).map((r) => r.meta);
+}
+
+/** The film pipeline's skill: the one skill a request loads on its own today. */
+export const FILM_SKILL = "production:film";
+
+/**
+ * Automatic routing the app gives a skill whose own file does not say (a copy the user edited before `route`
+ * existed): its trigger phrases and what keeps them from applying. A `route:` line in the skill's file wins.
+ */
+const BUILTIN_ROUTES: Record<string, { triggers: string[]; notFor: string[] }> = {
+  [FILM_SKILL]: {
+    triggers: ["make a short film", "create a film", "storyboard a script", "animate a script", "use cascade productions", "use the production assistant"],
+    notFor: ["motion graphic", "motion graphics", "title card", "logo animation", "explainer", "lower third", "mograph", "film grain", "film poster", "film look", "film style", "film effect"],
+  },
+};
+
+/** Every skill as the router sees it: its label, and for one marked `route: auto` its trigger phrases. */
+export function routableSkills(dir: string): RoutableSkill[] {
+  return resolveSkills(dir).map((s) => {
+    const builtin = BUILTIN_ROUTES[s.label];
+    if (s.route === "manual" || (!s.route && !builtin)) return { label: s.label };
+    const triggers = s.route === "auto" ? (s.meta.triggers ?? []) : builtin.triggers;
+    const notFor = s.notFor ?? builtin?.notFor ?? [];
+    return { label: s.label, autoTriggers: triggers, notFor };
+  });
+}
+
+/** The skills a Chat request may load, given the tools the chat offers (its allowlist): production:film when the
+ *  pipeline's tools are there (without them it could only be refused), any other skill when read_skill is. */
+export function chatRoutableSkills(dir: string, offered: (tool: string) => boolean): RoutableSkill[] {
+  return routableSkills(dir).filter((s) => (s.label === FILM_SKILL ? offered("cascade_create_production") : offered("read_skill")));
+}
+
+/** A skill's instructions as a request loads them: its file (for a folder skill, SKILL.md and the index of its
+ *  other files), exactly what read_skill returns for its name alone. Null when there is no such skill. */
+export function skillInstructions(dir: string, raw: string): string | null {
+  const skill = findSkill(dir, raw);
+  if (!skill) return null;
+  try {
+    const text = fs.readFileSync(skill.source.file, "utf8");
+    return skill.source.folder ? capped(text, SKILL_FILE) + folderSkillIndex(skill) : text.slice(0, MAX_SKILL_CHARS);
+  } catch {
+    return null;
+  }
 }
 
 /** True when `p` is `root` or inside it. Skill and reference paths come from
@@ -500,7 +556,14 @@ function readFolderSkillFile(skill: ResolvedSkill, requested: string): string {
  * file exactly as before. A folder skill returns SKILL.md plus an index of its
  * reference files and scripts; `file` loads one reference on demand.
  */
-export function makeReadSkillTool(dir: string): AgentTool {
+export interface ReadSkillOptions {
+  /** Chat: the model says why it loads a skill (shown on the tool's card), so every skill in use has a reason. */
+  requireReason?: boolean;
+  /** A reason not to give out this skill now (the film pipeline while it is off), or null. */
+  refuse?: (label: string) => string | null;
+}
+
+export function makeReadSkillTool(dir: string, opts: ReadSkillOptions = {}): AgentTool {
   return {
     requiresApproval: false,
     definition: {
@@ -509,7 +572,8 @@ export function makeReadSkillTool(dir: string): AgentTool {
         name: "read_skill",
         description:
           "Read the full instructions of a named skill listed in your system prompt (accepts namespaced names like spec:research). " +
-          "For a folder skill this returns its SKILL.md and lists its reference files; pass `file` to load one of those references.",
+          "For a folder skill this returns its SKILL.md and lists its reference files; pass `file` to load one of those references." +
+          (opts.requireReason ? " Say in `reason` why the skill applies to the user's request: the user sees it." : ""),
         parameters: {
           type: "object",
           properties: {
@@ -518,15 +582,21 @@ export function makeReadSkillTool(dir: string): AgentTool {
               type: "string",
               description: "Folder skills only: a reference file to load, as listed after SKILL.md (e.g. references/layout.md). Omit to read SKILL.md.",
             },
+            ...(opts.requireReason ? { reason: { type: "string", description: "Why this skill applies to the user's request, in a few words" } } : {}),
           },
-          required: ["name"],
+          required: opts.requireReason ? ["name", "reason"] : ["name"],
         },
       },
     },
     run: async (args) => {
       const raw = typeof args.name === "string" ? args.name : "";
       const file = typeof args.file === "string" ? args.file.trim() : "";
+      if (opts.requireReason && !(typeof args.reason === "string" && args.reason.trim())) {
+        return `ERROR: say in "reason" why the skill applies to the user's request (the user sees it), then call read_skill again.`;
+      }
       const skill = findSkill(dir, raw);
+      const refused = skill ? opts.refuse?.(skill.label) : null;
+      if (refused) return `ERROR: ${refused}`;
       let text: string | null = null;
       if (skill) {
         try {
@@ -613,7 +683,24 @@ export function seedSkills(userSkillsDir: string, bundledDir: string): void {
       }
     }
   }
+  // A copy of an earlier version that nobody edited is brought up to date; an edited copy is the user's and stays.
+  for (const [rel, digests] of Object.entries(PREVIOUS_BUNDLED_SKILLS)) {
+    try {
+      const mine = path.join(userSkillsDir, ...rel.split("/"));
+      const current = fs.readFileSync(mine, "utf8");
+      const latest = fs.readFileSync(path.join(bundledDir, ...rel.split("/")), "utf8");
+      if (current !== latest && digests.has(readmeDigest(current))) fs.writeFileSync(mine, latest, "utf8");
+    } catch {
+      // not installed, or not bundled
+    }
+  }
 }
+
+/** SHA-256 (of the LF-normalized text) of bundled skill files as earlier versions shipped them, by path under the
+ *  skills folder. production/film: until 2026-12-05 it routed "produce an animation" to the film pipeline. */
+const PREVIOUS_BUNDLED_SKILLS: Record<string, Set<string>> = {
+  "production/film/SKILL.md": new Set(["daad4c51d86d22a655f0242c5d2bf46d01e13714cb2bbf3cc12daa68f12a08fc"]),
+};
 
 const readmeDigest = (text: string) => createHash("sha256").update(text.replace(/\r\n/g, "\n")).digest("hex");
 

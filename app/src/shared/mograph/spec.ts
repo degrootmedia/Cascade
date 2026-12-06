@@ -22,8 +22,8 @@ import { MAX_SIDE, MIN_SIDE, outputSize, resolutionError } from "./output.js";
 export const MOGRAPH_SPEC_VERSION = 1;
 
 export type MographKind = "2d" | "3d" | "explainer";
-export type ApproachId = "recreate-html" | "screenshots" | "capture" | "three" | "explainer";
-export const APPROACH_IDS: ApproachId[] = ["recreate-html", "screenshots", "capture", "three", "explainer"];
+export type ApproachId = "recreate-html" | "screenshots" | "capture" | "pictures" | "three" | "explainer";
+export const APPROACH_IDS: ApproachId[] = ["recreate-html", "screenshots", "capture", "pictures", "three", "explainer"];
 
 export type ElementType = "text" | "shape" | "image" | "video" | "lottie" | "particles" | "html" | "group" | "cursor" | "highlight" | "icon" | "mesh" | "model" | "light" | "camera";
 
@@ -36,6 +36,10 @@ export type EaseSpec =
   | { type: "hold" };
 
 export type PropValue = number | string;
+
+/** What a track or a folder of the timeline can be marked with, and how the editor draws it. It is never in the picture. */
+export const COLOR_TAGS = { red: "#e5534b", orange: "#f0883e", yellow: "#e3c341", green: "#57ab5a", teal: "#2fb5ad", blue: "#4c8dff", purple: "#a371f7", pink: "#e275ad" } as const;
+export type ColorTag = keyof typeof COLOR_TAGS;
 
 export interface Keyframe {
   /** Milliseconds from the start of the video. */
@@ -56,17 +60,30 @@ export interface MographTrack {
   stagger?: number;
 }
 
-export interface MographElement {
+/** When something is on screen, in ms: hidden before `in` and from `out` on. Absent: from the start, to the end. See span.ts. */
+export interface Trim {
+  in?: number;
+  out?: number;
+}
+
+/** (`in` and `out`: not for a video clip or a Lottie animation, which have `start` and `length`, and not for a camera.) */
+export interface MographElement extends Trim {
   id: string;
   type: ElementType;
   /** Label shown in the editor. */
   name?: string;
-  /** Id of a `group` this element sits inside (inherits its transform). */
+  /**
+   * Id of the element this one moves, turns and scales with, and is hidden and trimmed with: in 2D any element but a
+   * particle layer (x, y then count from its top-left corner before it turns), in 3D a mesh or a model. Only a `group`
+   * parent also passes on its opacity, blur and clip. See parenting.ts.
+   */
   parent?: string;
   /** Turned off: not drawn, not heard and not recorded, and neither is anything inside it. */
   hidden?: boolean;
   /** Folder of the timeline the editor lists it under. Only tidiness: it changes nothing in the picture. */
   folder?: string;
+  /** Color of its track in the editor. Only tidiness, like `folder`. */
+  colorTag?: ColorTag;
   /** Transform origin for rotate/scale. */
   origin?: string;
   /** Values that hold for the whole video unless a track animates them. */
@@ -141,6 +158,8 @@ export interface MographSpec {
   /** Draw order: later elements are in front. */
   elements: MographElement[];
   tracks: MographTrack[];
+  /** By name (a folder itself is only a name its elements share): how the editor marks a folder, and when what is in it is on screen. */
+  folders?: Record<string, { colorTag?: ColorTag } & Trim>;
   /** Voiceover script, by start time. */
   narration?: Array<{ t: number; text: string }>;
   /** Set by the app when a voiceover has been generated; the agent never writes it. */
@@ -197,6 +216,45 @@ export const PROP_DEFAULTS: Record<string, PropValue> = {
 
 export const THREE_TYPES: ElementType[] = ["mesh", "model", "light", "camera"];
 export const is3dElement = (e: { type: ElementType }): boolean => THREE_TYPES.includes(e.type);
+
+/**
+ * Why `parent` cannot hold `child`, or null. In 2D any element but a particle layer can be a parent; in 3D a mesh or
+ * a model. The two worlds are drawn apart, so neither holds the other. (Loops: parentLoops.)
+ */
+export function parentKindError(child: MographElement, parent: MographElement): string | null {
+  if (parent.type === "particles") return `Element "${child.id}" has parent "${parent.id}", a particle layer, which cannot be a parent.`;
+  if (is3dElement(child)) return parent.type === "mesh" || parent.type === "model" ? null : `Element "${child.id}" has parent "${parent.id}", which must be a mesh or model.`;
+  if (is3dElement(parent)) return `Element "${child.id}" has parent "${parent.id}", a 3D element; a 2D element's parent must be another 2D element (not a particle layer).`;
+  return null;
+}
+
+/**
+ * Every loop of parents, once, each starting from its member that comes first in `elements`. Elements that only sit
+ * below a loop are not in it. (Something that is its own parent is said on its own.)
+ */
+export function parentLoops(elements: MographElement[]): string[][] {
+  const byId = new Map(elements.map((e) => [e.id, e]));
+  const order = new Map(elements.map((e, i) => [e.id, i]));
+  const seen = new Set<string>();
+  const loops: string[][] = [];
+  for (const el of elements) {
+    const path: string[] = [];
+    for (let p: MographElement | undefined = el; p && !seen.has(p.id); p = p.parent !== undefined ? byId.get(p.parent) : undefined) {
+      const at = path.indexOf(p.id);
+      if (at >= 0) {
+        const loop = path.slice(at);
+        if (loop.length > 1) {
+          const first = loop.reduce((best, id, i) => (order.get(id)! < order.get(loop[best])! ? i : best), 0);
+          loops.push([...loop.slice(first), ...loop.slice(0, first)]);
+        }
+        break;
+      }
+      path.push(p.id);
+    }
+    for (const id of path) seen.add(id);
+  }
+  return loops;
+}
 
 export const NAMED_EASES = [
   "linear",
@@ -330,8 +388,15 @@ export function validateSpec(raw: unknown): ValidationResult {
     else durationMs = meta.durationMs;
     if (valueError("color", meta.background)) err(`meta.background ${valueError("color", meta.background)}.`);
   }
+  const trimErrors = (x: Record<string, unknown>, at: string): void => {
+    if (x.in !== undefined && !(isNum(x.in) && x.in >= 0 && x.in < Math.max(1, durationMs))) err(`${at}.in must be when it appears, in ms, inside the video.`);
+    // (It may be after the end: the video was longer once.)
+    if (x.out !== undefined && !(isNum(x.out) && x.out > (isNum(x.in) ? x.in : 0))) err(`${at}.out must be when it disappears, in ms, after it appears.`);
+  };
 
   const byId = new Map<string, MographElement>();
+  // Every id written in elements, also on an entry that is wrong in itself (that one says so on its own).
+  const written = new Set<string>();
   const elements = raw.elements;
   if (!Array.isArray(elements)) err("elements must be an array.");
   else if (elements.length === 0) err("A video needs at least one object (elements is empty).");
@@ -341,6 +406,7 @@ export function validateSpec(raw: unknown): ValidationResult {
       const at = `elements[${i}]`;
       if (!isObj(el)) return err(`${at} must be an object.`);
       const id = el.id;
+      if (typeof id === "string") written.add(id);
       if (typeof id !== "string" || !ID_RE.test(id)) return err(`${at}.id must start with a letter and use only letters, digits, _ and -.`);
       if (byId.has(id)) return err(`${at}.id "${id}" is used twice; ids must be unique.`);
       const type = el.type as ElementType;
@@ -350,6 +416,12 @@ export function validateSpec(raw: unknown): ValidationResult {
       if (el.origin !== undefined && !ORIGINS.includes(el.origin as string)) err(`${at}.origin must be one of: ${ORIGINS.join(", ")}.`);
       if (el.hidden !== undefined && typeof el.hidden !== "boolean") err(`${at}.hidden must be true (turned off) or false.`);
       if (el.folder !== undefined && (typeof el.folder !== "string" || !el.folder.trim() || el.folder.length > LIMITS.maxFolder)) err(`${at}.folder must be a folder name of 1 to ${LIMITS.maxFolder} characters.`);
+      if (el.in !== undefined || el.out !== undefined) {
+        if (type === "video" || type === "lottie") err(`${at}: a ${type} element has no in and out. It is shown from "start" for "length" ms.`);
+        else if (type === "camera") err(`${at}: a camera has no in and out.`);
+        else trimErrors(el, at);
+      }
+      if (el.colorTag !== undefined && !own(COLOR_TAGS, el.colorTag)) err(`${at}.colorTag must be one of: ${Object.keys(COLOR_TAGS).join(", ")}.`);
       // A value written beside "props" instead of inside it would be ignored
       // without a word, and the element would sit at its default. Name it.
       const misplaced = Object.keys(el).filter((k) => !!own(catalog, k));
@@ -418,7 +490,7 @@ export function validateSpec(raw: unknown): ValidationResult {
           if (el.size !== undefined && !(Array.isArray(el.size) && el.size.length === 2 && el.size.every((n) => isNum(n) && n >= PARTICLE_LIMITS.minSize && n <= PARTICLE_LIMITS.maxSize) && el.size[0] <= el.size[1])) {
             err(`${at}.size must be the smallest and the largest particle in pixels, for example [1, 3] (${PARTICLE_LIMITS.minSize} to ${PARTICLE_LIMITS.maxSize}).`);
           }
-          if (el.parent !== undefined) err(`${at}.parent: a particle layer is not put inside a group; give it x, y, width and height for a region.`);
+          if (el.parent !== undefined) err(`${at}.parent: a particle layer has no parent; give it x, y, width and height for a region.`);
           break;
         }
         case "model":
@@ -457,22 +529,25 @@ export function validateSpec(raw: unknown): ValidationResult {
           break;
       }
     });
-    // Parents: must exist, be a group, be of the same world (2D or 3D), and not loop.
+    // Parents: must exist, be of a kind that can hold it, and not loop. A removed parent is said once, with its children.
+    const orphans = new Map<string, string[]>();
     for (const el of byId.values()) {
-      if (el.parent === undefined) continue;
+      if (el.parent === undefined || el.type === "particles") continue;
       const parent = byId.get(el.parent);
-      if (!parent) err(`Element "${el.id}" has parent "${el.parent}", which is not an element id.`);
-      else if (is3dElement(el) ? parent.type !== "mesh" && parent.type !== "model" : parent.type !== "group") err(`Element "${el.id}" has parent "${el.parent}", which must be a ${is3dElement(el) ? "mesh or model" : "group"}.`);
+      // A parent that is there but wrong in itself is not in byId: its own error says what to fix.
+      if (!parent && written.has(el.parent)) continue;
+      if (!parent) orphans.set(String(el.parent), [...(orphans.get(String(el.parent)) ?? []), el.id]);
+      else if (parent === el) err(`Element "${el.id}" has itself as parent.`);
       else {
-        const seen = new Set([el.id]);
-        for (let p: MographElement | undefined = parent; p; p = p.parent ? byId.get(p.parent) : undefined) {
-          if (seen.has(p.id)) {
-            err(`Element "${el.id}" is inside its own parent chain.`);
-            break;
-          }
-          seen.add(p.id);
-        }
+        const why = parentKindError(el, parent);
+        if (why) err(why);
       }
+    }
+    for (const [id, children] of orphans) {
+      err(`"${id}" is not an element id, but ${children.map((c) => `"${c}"`).join(", ")} ${children.length === 1 ? "has" : "have"} it as parent. To remove a parent, first move its children to its own parent (or remove their "parent" for the top level), with x, y in that frame; or remove them too.`);
+    }
+    for (const loop of parentLoops([...byId.values()])) {
+      err(`Parents loop: ${[...loop, loop[0]].map((id) => `"${id}"`).join(", which is inside ").replace(", which is inside", " is inside")}. Change the "parent" of one of them.`);
     }
     const cameras = [...byId.values()].filter((e) => e.type === "camera").length;
     const has3d = [...byId.values()].some(is3dElement);
@@ -529,6 +604,15 @@ export function validateSpec(raw: unknown): ValidationResult {
     });
   }
 
+  if (raw.folders !== undefined) {
+    if (!isObj(raw.folders)) err('folders must be an object of folder names, for example { "Background": { "colorTag": "blue" } }.');
+    else
+      for (const [name, look] of Object.entries(raw.folders)) {
+        if (!isObj(look) || (look.colorTag !== undefined && !own(COLOR_TAGS, look.colorTag))) err(`folders["${name}"] must be { "colorTag": one of ${Object.keys(COLOR_TAGS).join(", ")} }.`);
+        else trimErrors(look, `folders["${name}"]`);
+      }
+  }
+
   if (raw.narration !== undefined) {
     if (!Array.isArray(raw.narration)) err("narration must be an array of { t, text }.");
     else
@@ -537,7 +621,7 @@ export function validateSpec(raw: unknown): ValidationResult {
         else if (durationMs && n.t > durationMs) err(`narration[${i}].t (${n.t}) is past the end of the video.`);
       });
   }
-  if (raw.gsap !== undefined) validateGsap(raw.gsap, { byId, tracks: raw.tracks, durationMs }, err);
+  if (raw.gsap !== undefined) validateGsap(raw.gsap, { byId, tracks: raw.tracks, durationMs, fps: isObj(raw.meta) && isNum(raw.meta.fps) ? raw.meta.fps : 0 }, err);
   if (raw.post !== undefined) {
     postErrors(raw.post).forEach(err);
     if (![...byId.values()].some((e) => e.type === "mesh" || e.type === "model")) err("post changes the picture of the 3D scene, and this spec has no mesh or model element. Remove post, or build the scene in 3D.");
@@ -618,13 +702,17 @@ export function offElements(spec: MographSpec): Set<string> {
   return off;
 }
 
+const trimNote = (t: Trim): string => (t.in === undefined && t.out === undefined ? "" : `, only shown from ${t.in ?? 0} to ${t.out === undefined ? "the end" : `${t.out} ms`}`);
+
 /** One line per element and track: what a model or a log needs to see of a spec. */
 export function describeSpec(spec: MographSpec): string {
   const m = spec.meta;
   const out = outputSize(spec);
   const recorded = out.scale === 1 ? "" : ` (recorded at ${out.width}x${out.height})`;
   const lines = [`"${m.title}" ${m.width}x${m.height}${recorded} @ ${m.fps} fps, ${m.durationMs} ms, ${spec.kind}, approach ${spec.approach.id}`];
-  lines.push(`${spec.elements.length} elements: ${spec.elements.map((e) => `${e.id}(${e.type}${e.folder ? `, in "${e.folder}"` : ""}${e.hidden ? ", turned off" : ""})`).join(", ")}`);
+  lines.push(`${spec.elements.length} elements: ${spec.elements.map((e) => `${e.id}(${e.type}${e.parent ? `, parent "${e.parent}"` : e.folder ? `, in "${e.folder}"` : ""}${e.hidden ? ", turned off" : ""}${trimNote(e)})`).join(", ")}`);
+  const trimmed = Object.entries(spec.folders ?? {}).filter(([, f]) => trimNote(f));
+  if (trimmed.length) lines.push(`folders: ${trimmed.map(([name, f]) => `"${name}"${trimNote(f)}`).join("; ")}`);
   lines.push(`${spec.tracks.length} tracks, ${spec.tracks.reduce((n, t) => n + t.keyframes.length, 0)} keyframes`);
   if (spec.gsap) lines.push(describeGsap(spec.gsap, spec.elements));
   if (spec.post) lines.push(`post-processing on the 3D scene: ${["bloom", "grain", "vignette", "grade"].filter((k) => k !== "bloom" || spec.post?.bloom !== false).join(", ")}`);

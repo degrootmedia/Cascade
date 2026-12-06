@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { Agent } from "../src/agent.js";
+import { APP_CONTEXT_MARK, withoutAppContext } from "../src/compact.js";
 
 const base = { apiKey: "x", model: "m", workspaceRoot: process.cwd(), onEvent: () => {}, requestApproval: async () => "deny" as const };
 const tool = (name: string) => ({
@@ -42,6 +43,20 @@ describe("AgentConfig.surface", () => {
     const a = new Agent({ ...base });
     expect(a.toolNames).toContain("write_file");
     expect(systemOf(a)).toMatch(/You are Cascade, a desktop AI assistant/);
+  });
+
+  it("lists its on-demand tool groups as Chat's prompt does, and only when it has some (2026-12-06)", () => {
+    const lazy = new Agent({ ...base, surface: { systemPrompt: "You make motion graphics." }, lazyTools: { Blender__look: tool("Blender__look") }, lazyGroupNotes: [{ name: "Blender", hint: "Activated only on request." }] });
+    expect(systemOf(lazy)).toMatch(/You can use them only after the user explicitly asks by name \(for example, "use Blender"/);
+    expect(systemOf(lazy)).toMatch(/- Blender: Activated only on request\./);
+    expect(lazy.toolNames, "not attached until asked for").not.toContain("Blender__look");
+    const plain = new Agent({ ...base, surface: { systemPrompt: "You make motion graphics." } });
+    expect(systemOf(plain)).toBe("You make motion graphics.");
+  });
+
+  it("the user's words are the message without the block the app adds after them (what switches on-demand tools on)", () => {
+    expect(withoutAppContext(`Make a title card.\n\n${APP_CONTEXT_MARK}\nImage assets: assets/blender.png`)).toBe("Make a title card.");
+    expect(withoutAppContext("Use Blender.")).toBe("Use Blender.");
   });
 
   it("pure chat and reviewer mode ignore a surface", () => {

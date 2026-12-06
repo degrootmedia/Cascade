@@ -6,7 +6,7 @@ The starter Lottie animations and the particle presets in this folder are origin
 
 ## GSAP (GreenSock Animation Platform)
 
-- Package: `gsap` 3.15.x. Used: the core, SplitText, DrawSVGPlugin, MotionPathPlugin, MorphSVGPlugin, Flip. Not used: ScrollTrigger, ScrollSmoother (a video does not scroll).
+- Package: `gsap` 3.15.x. Used: the core, SplitText, DrawSVGPlugin, MotionPathPlugin, MorphSVGPlugin, Flip, CustomEase, CustomWiggle. Not used: ScrollTrigger, ScrollSmoother (a video does not scroll).
 - Notice, as it stands at the top of every GSAP file and is kept in the built app:
 
   > GSAP 3.15.1

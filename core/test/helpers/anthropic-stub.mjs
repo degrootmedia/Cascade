@@ -12,8 +12,103 @@
  *   { status, error: {type, message, details?}, retry? }
  *     - an error response (sent with `x-should-retry: false` unless `retry`)
  * When `validKey` is set, any other key gets a 401 on every route.
+ *
+ * Prompt caching: a request breaking the API's `cache_control` rules (more than
+ * four breakpoints, a 1-hour one after a 5-minute one, one on a thinking or an
+ * empty text block) is refused with a 400, as the API does. With `cache: true`
+ * the stub also keeps a cache as the API documents it, and a reply's usage
+ * (unless the reply sets its own) says what was read from it and written to it.
  */
+import { createHash } from "node:crypto";
 import * as http from "node:http";
+
+/** Tokens a prefix needs before it is cached (Sonnet and Opus 5.5). The stub counts 4 characters as a token. */
+export const CACHE_MIN_TOKENS = 512;
+/** From a breakpoint, how many blocks back the API looks for an earlier cache entry. */
+export const CACHE_LOOKBACK = 20;
+
+const ttlOf = (block) => (block && typeof block === "object" && block.cache_control ? (block.cache_control.ttl ?? "5m") : null);
+const strip = (block) => {
+  if (!block || typeof block !== "object" || !("cache_control" in block)) return block;
+  const { cache_control: _ignored, ...rest } = block;
+  return rest;
+};
+
+/** Every block of a request in the order the API reads them: tools, system, then the messages' blocks. */
+export function cacheUnits(body) {
+  const units = [];
+  for (const tool of body?.tools ?? []) units.push({ where: "tools", block: tool, key: JSON.stringify(["tool", strip(tool)]) });
+  const system = typeof body?.system === "string" ? [{ type: "text", text: body.system }] : (body?.system ?? []);
+  for (const block of system) units.push({ where: "system", block, key: JSON.stringify(["system", strip(block)]) });
+  (body?.messages ?? []).forEach((m, turn) => {
+    const content = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content;
+    content.forEach((block) => units.push({ where: "messages", block, key: JSON.stringify([turn, m.role, strip(block)]) }));
+  });
+  let hash = "";
+  let tokens = 0;
+  for (const u of units) {
+    hash = createHash("sha256").update(hash).update(u.key).digest("hex");
+    tokens += Math.ceil(u.key.length / 4);
+    u.prefix = hash;
+    u.tokens = tokens;
+    u.ttl = ttlOf(u.block);
+  }
+  return units;
+}
+
+/** What the API would refuse about the request's breakpoints, or null. */
+export function cacheRuleError(body) {
+  const units = cacheUnits(body);
+  const marked = units.filter((u) => u.ttl);
+  if (marked.length > 4) return `A maximum of 4 blocks with cache_control may be provided. Found ${marked.length}.`;
+  let seen5m = false;
+  for (const u of marked) {
+    if (u.ttl === "5m") seen5m = true;
+    else if (seen5m) return "a ttl='1h' cache_control block must not come after a ttl='5m' cache_control block. Note that blocks are processed in the following order: `tools`, `system`, `messages`.";
+  }
+  for (const u of marked) {
+    if (u.block.type === "thinking" || u.block.type === "redacted_thinking") return "Thinking blocks cannot be cached directly.";
+    if (u.block.type === "text" && !u.block.text) return "cache_control cannot be set for empty text blocks";
+  }
+  return null;
+}
+
+/**
+ * The usage a request gets from `cache` (a Set of cached prefixes, which this adds to): the longest cached
+ * prefix found from any breakpoint, looking back at most CACHE_LOOKBACK blocks, is read; what lies between it
+ * and each breakpoint is written, at that breakpoint's TTL; the rest is plain input.
+ */
+export function cacheUsage(cache, body) {
+  const units = cacheUnits(body);
+  const total = units.length ? units[units.length - 1].tokens : 0;
+  const marks = units.map((u, i) => (u.ttl ? i : -1)).filter((i) => i >= 0);
+  let read = 0;
+  for (const b of marks) {
+    for (let j = b; j >= Math.max(0, b - CACHE_LOOKBACK); j--) {
+      if (cache.has(units[j].prefix)) {
+        read = Math.max(read, units[j].tokens);
+        break;
+      }
+    }
+  }
+  const written = { "5m": 0, "1h": 0 };
+  let end = read;
+  for (const b of marks) {
+    const u = units[b];
+    if (u.tokens < CACHE_MIN_TOKENS) continue;
+    if (u.tokens > end) {
+      written[u.ttl] += u.tokens - end;
+      end = u.tokens;
+    }
+    cache.add(u.prefix);
+  }
+  return {
+    input_tokens: total - end,
+    cache_read_input_tokens: read,
+    cache_creation_input_tokens: written["5m"] + written["1h"],
+    cache_creation: { ephemeral_5m_input_tokens: written["5m"], ephemeral_1h_input_tokens: written["1h"] },
+  };
+}
 
 export const STUB_MODELS = [
   model("claude-fable-5-2", "Claude Fable 5.2", "fable", "2026-11-09T00:00:00Z"),
@@ -121,6 +216,8 @@ export async function startAnthropicStub(options = {}) {
     /** Page size for GET /v1/models (to exercise pagination). */
     pageSize: options.pageSize ?? 1000,
     validKey: options.validKey ?? null,
+    /** Prompt caching as the API documents it (see cacheUsage), when on. */
+    cache: options.cache ? new Set() : null,
   };
 
   const errorBody = (type, message, details) => JSON.stringify({ type: "error", error: { type, message, ...(details ? { details } : {}) }, request_id: "req_stub" });
@@ -156,8 +253,18 @@ export async function startAnthropicStub(options = {}) {
     }
 
     if (req.method === "POST" && url.pathname === "/v1/messages") {
+      const refused = cacheRuleError(body);
+      if (refused) {
+        res.writeHead(400, { "content-type": "application/json", "x-should-retry": "false", "request-id": "req_stub" });
+        res.end(errorBody("invalid_request_error", refused));
+        return;
+      }
       let reply = state.queue.shift() ?? (state.respond ? state.respond(body, record) : null);
       if (typeof reply === "function") reply = reply(body, record);
+      if (reply && !reply.status && state.cache) {
+        record.cacheUsage = cacheUsage(state.cache, body);
+        reply = { ...reply, usage: { ...record.cacheUsage, ...(reply.usage ?? {}) } };
+      }
       if (!reply) {
         res.writeHead(500, { "content-type": "application/json", "x-should-retry": "false" });
         res.end(errorBody("api_error", "stub: no scripted reply"));
@@ -207,6 +314,10 @@ export async function startAnthropicStub(options = {}) {
     },
     set models(list) {
       state.models = list;
+    },
+    /** Turn the emulated prompt cache on (empty) or off. */
+    set cache(on) {
+      state.cache = on ? new Set() : null;
     },
     close() {
       server.closeAllConnections?.();

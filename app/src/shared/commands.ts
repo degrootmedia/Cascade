@@ -54,6 +54,11 @@ const COMMANDS: Record<string, { template: string; planMode?: boolean }> = {
   commit: {
     template: "Use the code:commit skill: stage and commit the intended changes. {rest}",
   },
+  // Turns the film pipeline on for the chat: the production:film skill is loaded (skill-router.ts) and the
+  // production tools may make changes.
+  film: {
+    template: "Use the production:film skill: make this as a Cascade production. {rest}",
+  },
 };
 
 /**

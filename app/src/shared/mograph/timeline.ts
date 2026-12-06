@@ -7,11 +7,13 @@
  *
  * State keys: `<elementId>` for an element, `<elementId>::<part>` for a named
  * node inside an html element, `<elementId>@<n>` for unit n of a split text.
- * An element that is turned off has `off: 1` in its state.
+ * An element that is turned off has `off: 1` in its state, and one that is only
+ * there for part of the video has `shown`: 1 while it is, 0 while it is not.
  */
 import { createTimeline } from "animejs";
-import { clipAt, clipTiming } from "./clip.js";
+import { clipAt, clipTiming, isClip, isShown } from "./clip.js";
 import { easeFn } from "./easing.js";
+import { liveSpans } from "./span.js";
 import { ELEMENT_PROPS, offElements, splitUnits, staticValue, type MographSpec, type MographTrack, type PropValue } from "./spec.js";
 
 export type TimelineState = Record<string, Record<string, PropValue>>;
@@ -63,8 +65,10 @@ export function compileTimeline(spec: MographSpec): CompiledTimeline {
   }
   const durationMs = spec.meta.durationMs;
   for (const id of offElements(spec)) state[id].off = 1;
-  // Video clips and Lottie animations are on screen for a stretch of the video and show a moment of their own.
-  const clips = spec.elements.filter((e) => e.type === "video" || e.type === "lottie");
+  // Video clips and Lottie animations show a moment of their own.
+  const clips = spec.elements.filter(isClip);
+  const spans = liveSpans(spec);
+  const partly = spec.elements.map((el) => ({ el, ...spans.get(el.id)! })).filter(({ el, from, to }) => isClip(el) || from > 0 || to < durationMs);
   // A 3D model's own animation and a particle layer run on the video's clock.
   const models = spec.elements.filter((e) => e.type === "model" || e.type === "particles");
   for (const el of [...clips, ...models]) {
@@ -78,12 +82,8 @@ export function compileTimeline(spec: MographSpec): CompiledTimeline {
     seek(ms) {
       const at = Math.max(0, Math.min(durationMs, ms));
       tl.seek(at);
-      // A clip's state also says whether it is on screen and which moment of its file it shows.
-      for (const el of clips) {
-        const c = clipAt(el, at, durationMs);
-        state[el.id].shown = c.shown ? 1 : 0;
-        state[el.id].time = c.time;
-      }
+      for (const { el, from, to } of partly) state[el.id].shown = isShown(from, to, at, durationMs) ? 1 : 0;
+      for (const el of clips) state[el.id].time = clipAt(el, at, durationMs).time;
       for (const el of models) state[el.id].time = at;
     },
   };

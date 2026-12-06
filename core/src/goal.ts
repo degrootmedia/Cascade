@@ -185,12 +185,15 @@ export function planContinuation(rec: GoalRecord | null, autoContinue: boolean):
   return { continue: true, reason: "active goal" };
 }
 
+/** How a continuation turn begins: the app writes it, not the user (compaction tells them apart by this). */
+export const GOAL_CONTINUATION_OPENING = "Continue the active goal:";
+
 /** The instruction text for the continuation turn (a normal agent turn). */
 export function continuationPrompt(rec: GoalRecord): string {
   const prod = rec.productionId ? ` The work targets production ${rec.productionId}; read its current progress from the production file before acting.` : "";
   const cp = rec.lastCheckpoint ? ` Last checkpoint: ${rec.lastCheckpoint}` : "";
   return (
-    `Continue the active goal: ${rec.goal}.${prod}${cp} ` +
+    `${GOAL_CONTINUATION_OPENING} ${rec.goal}.${prod}${cp} ` +
     `Check the current state first, then take the next concrete step. ` +
     `Ask for approval whenever a step needs it, and mark the goal done or blocked when it is.`
   );

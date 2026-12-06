@@ -191,3 +191,104 @@ store tests. Each entry below: what happened, what to do instead, how you can te
 - Happened: (2026-12-04, found by review, not by a user) the Mograph gsap timeline was built from nodes measured wherever the playhead stood when the spec loaded, so one instant gave two pictures. Every check until then took its stills going forward from a fresh load, which is the one order that hides this. A library can also keep a clock of its own behind an option that reads as off: tsParticles 3.9 watches its canvas for a resize even with `resize: { enable: false }`.
 - Do: for anything recorded, take the same instants twice, the second time in another order and after a visit to a different instant, and compare bytes (`scripts/mograph-verify-libs.mjs`, the A9 checks). Build anything measured on the page from a fixed instant (`startGsap` in `mograph-stage/stage.ts`). For a library that runs by the clock, read how it starts its timers and observers instead of trusting the option's name (`tame` in `mograph-stage/particle-layer.ts`).
 - Tell: a still that differs from the same frame of an export, or two exports of one video that differ in whole shapes. (A few antialiased edge pixels of one frame are Chromium's rasterizer, not the app's state: see the Review in `tasks/todo.md` for 2026-12-04.)
+
+## A drop sent to an element proves nothing about dropping on it
+- Happened: the Mograph Assets panel took files only over its own content and not while another tab was open, yet the built-app check passed: it dispatched a `drop` event on `.mg-assets` itself (2026-12-04).
+- Do: send drags through the browser by position (DevTools `Input.dispatchDragEvent` with real file paths; Playwright's mouse for drags inside the app), aim at the empty parts too, and only count a drop the page accepted on `dragover`.
+- Tell: a drag check that names the element it drops on. Guard: `app/scripts/mograph-verify-drop.mjs`.
+
+## Compaction must never summarize what the user wrote
+- Happened: (2026-12-04, reported by the operator) a five-shot Mograph brief lost everything after 0:06. Compaction cut every old message to 1,000 characters, had a small model summarize that, and deleted the original from the history and the saved project, while the chat kept showing the whole brief. Screenshots counted at their base64 length, so it ran during the very first request. Nothing was shown or logged, so the agent could only say the brief "seems truncated".
+- Do: fold only what the agent did (its replies, tool calls, results); keep the user's messages word for word, and shorten only a giant paste, with a mark. Weigh pictures by what they cost the model, not by their bytes. Show every compaction in the chat and write one counts-only line per request to `main.log`. Test compaction on the request body over a session long enough to compact more than once, on both wire formats. Then test what the first version missed (found by review the same day): what the second and third compaction still know of the first (earlier notes reach the summarizer whole), one request too long to fold (it must compact once, not every check), a turn the app started (goal continuation), and the app closing mid-request (the saved history and the saved chat must agree).
+- Tell: the agent says something the user wrote is cut off or missing while the chat shows it whole. Read that session's `request to ...` lines in `main.log` ("N messages from the user (... all whole)"). Guards: `core/test/brief-survives.test.ts`, `core/test/compaction-review.test.ts`; built app: `app/scripts/brief-verify.mjs` (pass `--app` an old build to see it fail).
+
+## What the app adds to a turn shares the user's turn: match the user's words, and dedupe after what removes things
+- Happened: (2026-12-05, found by review and in the built-app check) a routed skill is an app-written message inside the user's turn. The stand-in matched "motion graphic" in that skill's own text, not in what the user typed, and the check hung on an approval nobody answered. The router's "already loaded" check ran before the compaction that could fold the earlier copy, so naming the skill again sent no skill at all. The cost readout's per-chat update created an empty transcript for a chat the window had never opened, so opening it showed nothing.
+- Do: a stand-in or a rule that reacts to "what the user asked" reads the user's own message, never the whole turn. A dedupe ("already there, don't add it again") runs after every step that can remove the thing in that same request. A state update for something not loaded (a chat, a project) must not create it empty: loading checks for "present", not "has the right content".
+- Tell: a check that hangs or answers differently once app-written text joins the turn; the model says it has no instructions it was just given; a chat that opens blank only after something happened to it in the background. Guards: `core/test/skill-router.test.ts` ("a routed skill and compaction"), `app/test/chat-usage-unopened.test.ts`.
+
+## A billed response that fails still costs money
+- Happened: (2026-12-05, found by review) the cost readout counted only replies that succeeded. A reply cut off at the output limit, a refusal, an empty reply or a refused notes call throws after the API has billed it, and the OpenAI path retried empty generations without counting them.
+- Do: when an error is raised from a response that arrived, attach that response's usage to the error and count it before the error is shown; when a call is retried, add the failed tries to the result.
+- Tell: the readout's total is below the provider's own figures over a session with errors in it. Guard: `core/test/usage-on-error.test.ts`.
+- Also (second review, same day): an error that one catch counts and rethrows is counted again by the next catch, so take an error's usage once (`takeUsages`); and a retried call is several calls, so return failed tries beside the result instead of adding them into it.
+
+## Phrase routing: probe with questions, negations and lookalikes, and lean towards a miss
+- Happened: (2026-12-05) the film skill's triggers were checked only with requests to make a film and a motion graphic. Two review passes found 20+ sentences that loaded it wrongly ("How do I open the Production Assistant?", "make a film poster", "I can't use the production assistant"), and a load turns the film pipeline on for the chat for good.
+- Do: before shipping a trigger, run it against questions about the thing, negations, the phrase inside a longer name, and statements that mention the place or tool; when a wrong load does more harm than a miss (here a miss costs one sentence: "use the Production Assistant" or /film), make the rules refuse doubtful cases.
+- Tell: a notice "Skill: production:film" on a message that did not ask for a film. Guards: `core/test/skill-router.test.ts`, `app/test/skill-routing.test.ts`.
+
+## An "only X changed" check compares against the state just before the action
+- Happened: (2026-12-05) the Mograph text check "the panel edit changes only the title's words" compared the saved spec with the scene as first loaded. Two earlier steps had already changed other texts on purpose, so the check failed on a correct edit and looked like a bug in the panel.
+- Do: in a sequence of end-to-end steps, take a snapshot right before each action and diff against it (`specBeforePanel` in `app/scripts/mograph-verify-text.mjs`), not against the opening state.
+- Tell: an "only X changed" failure that names something an earlier step changed.
+
+## A shortcut that skips a rebuild must keep every reason the rebuild had
+- Happened: (2026-12-05, found by review) the Mograph stage's new words-only path (redraw only the texts whose words changed) was taken after a build that had warned, so the recorder, which keeps one stage for every render, kept an image that had failed and refused to export a file that was back. The old rule "a stage that warned is rebuilt on its next load" lived in one variable (`builtFrom`); the new path read another (`builtShape`).
+- Do: when adding a faster path next to a rebuild, list every reason the rebuild runs (assets that failed, a flag from the caller, a library that must be restarted) and gate the new path on all of them; test it with the caller that never asks for a rebuild (here the recorder in `app/src/main/mograph/stage-window.ts`).
+- Tell: a warning that survives a fix of its cause, or an export that fails once and then works. Guard: `app/test/mograph-text-stage.test.ts` ("a stage that could not load an image is built again on the next change").
+
+## A live edit applied on every keystroke must be measured from where the editing began
+- Happened: (2026-12-05, found by review) typing over a Mograph text rescaled its typewriter (`chars`) keyframes from the previous keystroke's words, so the short words on the way ("L", "La") pulled a part-way keyframe down for good.
+- Do: any edit that derives a value from the old one (rescale, offset, snap) keeps the session's starting state and computes each keystroke from it (`setText(..., base)` in `app/src/shared/mograph/elements.ts`); test by typing the words letter by letter, not by setting the final words at once.
+- Tell: a value that is right when pasted and wrong when typed. Guard: `app/test/mograph-text-fields.test.ts` ("typing over a typewriter...").
+
+## Sibling keys share one namespace, whatever component they are on
+- Happened: (2026-12-05, found by the end-to-end run) the new Mograph Parent picker was keyed by the selected object's id, beside the text inspector keyed by the same id. In the built app React gave no warning and left a stale picker in the panel at every text selected: 7 pickers after a long session, found only because a Playwright locator is strict.
+- Do: give a conditional child a key only when it must reset state, and then prefix it with what it is (`parent:${id}`); a component with no state needs none. Before adding a child to a panel, read its siblings' keys.
+- Tell: the same control twice in a panel, or controls naming objects no longer selected. Guard: `app/scripts/mograph-verify-parent.mjs` ("the properties panel has one Parent picker").
+
+## A new element must not borrow a class that other code counts or selects by
+- Happened: (2026-12-05) the Parent picker took the class `mg-inspector` for its padding; an end-to-end selector `.mg-inspector` ("the keyframe inspector is showing") then matched two elements, and the rule `.mg-inspector ~ .mg-props-empty` hid the panel's hint whenever an object was selected.
+- Do: grep a class in the styles, the tests and the scripts before reusing it on something new; give the new element its own class and copy the few rules it needs.
+- Tell: a strict-mode locator error or a hint that disappears after a UI addition.
+
+## A pixel twin built from another page's measurements is exact only at that page's scale
+- Happened: (2026-12-05) the parenting e2e compares each recorded frame with a "group twin" whose size was measured in the preview. At a display scale of 150% the recorder lays a text out a fraction of a pixel differently, so the twin's dot (not the real one, which reads its pivot in the recorder) moved: 82 pixels, at most 2/255, failed "pixel for pixel".
+- Do: before allowing a tolerance, make the check say where the pixels differ (a bounding box) and allow only that place and size, with 100% scale kept exact. A drag in a list that scrolls near its edge follows the target until it stops moving.
+- Tell: the same count of differing pixels at every instant of a moving scene (the difference is in something that does not move with it). Guard: `app/scripts/mograph-verify-parent.mjs` ("recorded ... every frame is the group twin's").
+
+## Give a library only the input it parses without keeping state
+- Happened: (2026-12-05) GSAP 3.15.1 CustomEase tests path data with a `/g` regex and `.test()`, so `lastIndex` carries over between calls: the same curve that mixes `C` with another command parses, then throws "Invalid CustomEase", then parses again. A reload or a second stage load would have built a different timeline.
+- Do: normalise what a library gets to the one form it reads statelessly (Mograph custom eases reach GSAP only as `M`/`C` and separated plain numbers, `customEaseData`), and test creating the same thing twice in a row. Register nothing by name in a page-wide registry (custom eases are created with id `""`).
+- Tell: a value that is right on one call and wrong on the next with the same input. Guard: `app/test/mograph-libs.test.ts` ("gives GSAP only M, C and plain numbers, which it reads the same every time").
+
+## A brief shared by several writers carries its wording into all of them
+- Happened: (2026-12-05) six agents adapted outside skills from one shared brief. To keep them consistent, the brief listed the avoid-list items in the words of the one source whose licence is unstated; the LottieFiles adaptation then repeated that list almost word for word, and the notices claimed nothing was copied. Review caught it.
+- Do: when a source may only be paraphrased, keep its wording out of every shared instruction (state the rule in your own words, or point to the one paraphrased file), and run the word-overlap check on every file that came from the same brief, not only the one adapted from that source.
+- Tell: the overlap check passes on the paraphrased file but a sibling file shares its distinctive lists. Guard: `app/test/mograph-motion-skills-review.test.ts`.
+
+## A test double must answer as the real handler does
+- Happened: (2026-12-05) the Storyboard UI tests mocked `approveMographStoryboard` to return a board already marked built. Main returns it unbuilt until the build's write passes, so the panel really showed "not built yet · the build stopped or failed" during every build, and no test saw it. A review found it by rewriting the mock to match the store.
+- Do: build an IPC mock's answer from what the main handler returns (call the real store function in the mock where one can), and when a handler's result changes, grep the tests' mocks of it.
+- Tell: a UI state the tests never reach although the real flow passes through it every time. Guard: `app/test/mograph-storyboard-ui.test.ts` ("· being built").
+
+## Python on Windows writes CRLF unless told not to
+- Happened: (2026-12-05) agents edited LF files (a skill .md, a test) with Python's text mode; Windows turned every line ending into CRLF, which `.gitattributes` forbids for surface-skills.
+- Do: open files for writing with `newline=''` (or write bytes); check with `git ls-files --eol <file>` after a scripted edit.
+- Tell: `w/crlf` in `git ls-files --eol` on a file that was `w/lf`.
+
+## A run with no scale flag is at the display's scale, which here is already 150%
+- Happened: (2026-12-06) `mograph-verify.mjs` with no `--scale` was taken as the 100% run; this display is at 150%, so both runs were at 1.5 (the full-window screenshots were both 1629x1076). The first explicit `--scale 1` run found a defect the two others had missed.
+- Do: always pass `--scale 1` and `--scale 1.5` explicitly; read the "Display scale" line (devicePixelRatio) that report.json now records.
+- Tell: equal full-window screenshot sizes across two runs that were meant to differ.
+
+## Nothing placed inside a scrolling list may be what its auto-scroll scrolls into
+- Happened: (2026-12-06) holding a timeline row over the last row near the bottom edge: the drop hint, drawn inside the list, made it 22 px taller; the drag's auto-scroll scrolled into that space, the row left the pointer, the hint went away, the list snapped back. The drop target flipped between "refused" and none every few frames, so a drop there had a random result (an intermittent e2e timeout).
+- Do: bound auto-scroll by the rows' own extent, not the container's scroll size, and re-compute the drop target only when the list really scrolled (`Timeline.tsx` row-drag `scroll`).
+- Tell: a drag check that fails now and then, only at the list's edge, with the highlight alternating while the pointer is still. Guard: `app/test/mograph-row-drag-scroll.test.ts`.
+
+## A step the agent must take before a tool is a gate in that tool, not a sentence
+- Happened: (2026-12-06) SKILL.md and references/storyboard.md both told the Mograph agent to read `motion:motion-graphics` and `motion:motion-design` before proposing a storyboard. In the live Metro run it read two Mograph references and proposed without either motion skill; the offline stand-ins never showed it because they follow the script, not the instruction.
+- Do: when skipping a step costs quality the user is paying for, make the tool refuse until the step is done (nothing saved, the refusal says what to do). Work out "done" from what the project already saves (the transcript's tool cards span requests and restarts), make every stand-in model take the step, and keep one check that the refusal fires first.
+- Tell: a live run whose tool list lacks a read the instructions require. Guard: `boardSkillsGate` in `app/src/shared/mograph/storyboard.ts`; group 22 in `app/scripts/mograph-verify.mjs`; the judge's `read-motion-skill`.
+
+## Same page state, different pixels: Chromium's partial raster
+- Happened: (2026-12-06) the Metro live check's 9.25 s still differed when exported again after a later frame (52 pixels, each exactly 1 level, in straight rows and columns inside the scaled paper image). The stage's DOM, gsap and particle state were identical; Chromium redraws only the changed part of a tile over earlier pixels, and that partial redraw is 1 level off along its edges over a scaled image. A spec reload that visits t=0 and comes back in one task was enough to trigger it. The same cause was behind the "2D exported twice" puzzle of 2026-12-04.
+- Do: keep `disable-partial-raster` (`RECORDER_SWITCHES` in `app/src/main/mograph/stage-window.ts`, appended app-wide in `index.ts`). To tell app state from browser drawing, dump the stage's DOM and library state at capture and compare them, not only the pixels; never read a canvas back with `getImageData` in such a probe (it moves the canvas off the GPU and changes how it draws).
+- Tell: differences of exactly 1 level forming lines along element box edges, with identical page state. Guard: `app/test/mograph-recorder-raster.test.ts`; `app/scripts/mograph-verify-libs.mjs` A9 "over a still picture".
+
+## A tool handed to a second agent brings what its first agent gave it
+- Happened: (2026-12-06, found while planning Blender for the Mograph Assistant) MCP tools save returned pictures under the `workspaceRoot` core passes to `run`. Chat always has one; the Mograph agent has none, so core would pass `""` and the pictures would land in `cascade-images/` under whatever folder the app process started in. The same move would also have let core's on-demand matcher read the project state Mograph appends to each message, which names assets (`blender.png` would switch Blender on).
+- Do: before giving an existing tool set to another agent, read each tool's `run(args, workspaceRoot)` and the core paths around it (approval, lazy activation, image handling) for everything they take from the host. Give the new host each one on purpose (here a per-project `work/` folder, and `withoutAppContext` for matching), and test with the real tool source (a stdio stand-in server), not a hand-made AgentTool.
+- Tell: a relative path in a tool's output that names no folder the agent knows, or a feature that switches on by itself after an asset is renamed. Guard: `app/test/mograph-mcp.test.ts`.

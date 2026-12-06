@@ -1,6 +1,7 @@
 /** Mograph Assistant: the documents and events that cross between main and the renderer. */
 import type { AgentEventIpc, DisplayItem } from "../ipc.js";
 import type { MographSpec } from "./spec.js";
+import type { MographStoryboard } from "./storyboard.js";
 
 export interface MographMeta {
   id: string;
@@ -31,18 +32,27 @@ export interface GenerationCost {
   outputTokens: number;
   /** Input tokens served from the provider's prompt cache, when it reports them. */
   cachedTokens: number;
+  /** Input tokens written to the prompt cache (part of `inputTokens`), when there were any. */
+  cacheWriteTokens?: number;
   /** In USD, when the provider's prices are known; otherwise absent. */
   costUsd?: number;
   /** True when `costUsd` was worked out from list prices instead of reported by the provider. */
   estimated?: boolean;
   /** Provider credits, for providers that bill in credits. */
   credits?: number;
-  /** Pictures made for this request, and the art generator that bills for them (not part of the costs above). */
-  images?: { count: number; by: string };
+  /** Pictures made for this request, the art generator that bills for them and, when it says, the price in its credits (not part of the costs above). */
+  images?: { count: number; by: string; credits?: number };
   /** Spec writes after the first one (0 to 3). */
   fixPasses: number;
   /** Problems the last render check still reported. */
   issuesLeft: number;
+}
+
+/** The pictures' part of a cost line: " · 2 images, 24 credits billed by OpenArt". */
+export function imageCost({ images }: GenerationCost): string {
+  if (!images) return "";
+  const credits = images.credits === undefined ? "" : `, ${images.credits.toLocaleString("en-US")} credit${images.credits === 1 ? "" : "s"}`;
+  return ` · ${images.count} image${images.count === 1 ? "" : "s"}${credits} billed by ${images.by}`;
 }
 
 export interface MographAsset {
@@ -95,6 +105,10 @@ export interface MographProjectView {
   assetBase: string;
   /** The assistant is working on this project right now (the editor is read-only until it finishes). */
   busy: boolean;
+  /** The shot list the user approves before the agent writes a spec (null: none yet). */
+  storyboard: MographStoryboard | null;
+  /** The agent may write no spec or picture until a storyboard is approved (a new project; see needsStoryboard). */
+  storyboardNeeded: boolean;
 }
 
 export type MographEvent =
@@ -106,6 +120,8 @@ export type MographEvent =
   | { type: "assets"; assets: MographAsset[] }
   /** A video being converted for this project, by file name; null when there is none left. */
   | { type: "importing"; name: string | null }
+  /** The storyboard changed (proposed, approved, reordered or a change discarded). */
+  | { type: "storyboard"; storyboard: MographStoryboard | null; storyboardNeeded: boolean }
   | { type: "export"; phase: "frames" | "encode" | "done" | "error" | "cancelled"; done?: number; total?: number; export?: MographExport; message?: string };
 
 export interface MographEventIpc {

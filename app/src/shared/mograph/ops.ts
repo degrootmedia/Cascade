@@ -5,7 +5,7 @@
  * video, on the frame grid).
  */
 import { easeFn } from "./easing.js";
-import { ELEMENT_PROPS, PART_PROPS, UNIT_PROPS, splitUnits, staticValue, validateSpec, type EaseSpec, type Keyframe, type MographSpec, type MographTrack, type PropValue } from "./spec.js";
+import { ELEMENT_PROPS, PART_PROPS, UNIT_PROPS, is3dElement, splitUnits, staticValue, validateSpec, type EaseSpec, type Keyframe, type MographSpec, type MographTrack, type PropValue, type Trim } from "./spec.js";
 
 export const frameMs = (spec: MographSpec): number => 1000 / spec.meta.fps;
 
@@ -120,6 +120,46 @@ export function setKeyframeValue(spec: MographSpec, trackIndex: number, kfIndex:
   return withTrack(spec, trackIndex, (tr) => ({ ...tr, keyframes: tr.keyframes.map((k, i) => (i === kfIndex ? { ...k, value } : k)) }));
 }
 
+/** Properties that are a part of something: less than none and more than all of it mean nothing. */
+const PARTS = ["opacity", "draw", "press", "dim", "metalness", "roughness"];
+
+/** What one pixel of a sideways drag adds to a property's number. */
+export function valueStep(spec: MographSpec, track: MographTrack): number {
+  const el = spec.elements.find((e) => e.id === track.target);
+  return PARTS.includes(track.property) || /^scale/.test(track.property) || (!!el && is3dElement(el) && !/^rot|^fov/.test(track.property)) ? 0.01 : 1;
+}
+
+/**
+ * Give a keyframe another value and change the ones selected with it by the same percentage. (Only those of the same
+ * property of the same object.) Zero has no percentage: when either keyframe began at 0, the same amount is added
+ * instead. `from` is the video as the drag found it: a drag is always worked out from there, so it cannot add up.
+ */
+export function changeValues(spec: MographSpec, refs: KeyframeRef[], lead: KeyframeRef, value: number, from: MographSpec = spec): MographSpec {
+  const was = keyframeAt(from, lead)?.value;
+  const track = spec.tracks[lead.track];
+  if (typeof was !== "number" || !track) return spec;
+  const inRange = (v: number): number => (PARTS.includes(track.property) ? Math.max(0, Math.min(1, v)) : v);
+  const to = inRange(value);
+  const keyframes = track.keyframes.map((k, index) => {
+    const old = from.tracks[lead.track].keyframes[index]?.value;
+    const isLead = index === lead.index;
+    if (typeof old !== "number" || !(isLead || refs.some((r) => r.track === lead.track && r.index === index))) return k;
+    const v = isLead ? to : to === was ? old : inRange(Math.round((old === 0 || was === 0 ? old + to - was : (old * to) / was) * 10_000) / 10_000);
+    return v === k.value ? k : { ...k, value: v };
+  });
+  return keyframes.every((k, i) => k === track.keyframes[i]) ? spec : withTrack(spec, lead.track, (tr) => ({ ...tr, keyframes }));
+}
+
+/** After a drag in the preview changed keyframes at the playhead: the same change for those selected together with them. */
+export function changeSelected(from: MographSpec, next: MographSpec, refs: KeyframeRef[], ms: number): MographSpec {
+  const t = snapToFrame(from, ms);
+  return refs.reduce((s, lead) => {
+    const value = keyframeAt(s, lead)?.value;
+    const there = Math.abs((keyframeAt(from, lead)?.t ?? Infinity) - t) < 0.0005;
+    return there && typeof value === "number" ? changeValues(s, refs, lead, value, from) : s;
+  }, next);
+}
+
 /** Add a keyframe at an instant (or replace the value of one already there). */
 export function upsertKeyframe(spec: MographSpec, trackIndex: number, ms: number, value?: PropValue): MographSpec {
   const track = spec.tracks[trackIndex];
@@ -216,10 +256,12 @@ export function setDuration(spec: MographSpec, durationMs: number): MographSpec 
   });
   // A narration cue past the new end is spoken from the end; its words are kept.
   const narration = spec.narration?.map((cue) => (cue.t > next.meta.durationMs ? { ...cue, t: next.meta.durationMs } : cue));
-  // A video clip that started past the new end starts on the last frame instead.
+  // What started past the new end starts on the last frame instead.
   const lastFrame = Math.round((frames - 1) * f * 1000) / 1000;
-  const elements = spec.elements.map((e) => ((e.type === "video" || e.type === "lottie") && (e.start ?? 0) > lastFrame ? { ...e, start: lastFrame } : e));
-  return { ...next, elements, tracks, ...(narration ? { narration } : {}) };
+  const inside = <T extends Trim>(x: T): T => ((x.in ?? 0) > lastFrame ? { ...x, in: lastFrame } : x);
+  const elements = spec.elements.map((e) => ((e.type === "video" || e.type === "lottie") && (e.start ?? 0) > lastFrame ? { ...e, start: lastFrame } : inside(e)));
+  const folders = spec.folders && Object.fromEntries(Object.entries(spec.folders).map(([name, folder]) => [name, inside(folder)]));
+  return { ...next, elements, tracks, ...(folders ? { folders } : {}), ...(narration ? { narration } : {}) };
 }
 
 /** The frame at or before an instant. */

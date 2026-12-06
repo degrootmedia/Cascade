@@ -3,6 +3,7 @@ export const sessionChannels = {
   "sessions:list": { method: "listSessions", kind: "invoke" },
   "sessions:search": { method: "searchSessions", kind: "invoke" },
   "sessions:load": { method: "loadSession", kind: "invoke" },
+  "sessions:usage": { method: "getChatUsage", kind: "invoke" },
   "sessions:activate": { method: "activateSession", kind: "send" },
   "sessions:new": { method: "newSession", kind: "invoke" },
   "sessions:current": { method: "getCurrentSessionId", kind: "invoke" },

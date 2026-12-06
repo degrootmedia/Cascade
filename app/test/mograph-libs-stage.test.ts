@@ -8,6 +8,7 @@
 import { describe, expect, it } from "vitest";
 import { buildGsap, loadGsap, type GsapDom } from "../src/renderer/src/mograph-stage/gsap-timeline.js";
 import { createStage } from "../src/renderer/src/mograph-stage/stage.js";
+import { easeFn } from "../src/shared/mograph/easing.js";
 import { starterSpec, type MographSpec } from "../src/shared/mograph/spec.js";
 import { compileTimeline } from "../src/shared/mograph/timeline.js";
 
@@ -142,6 +143,53 @@ describe("stage with a gsap block", () => {
     run.dispose();
   });
 
+  it("an ease that overshoots never writes a negative blur on the letters, or a negative length of line (review 2026-12-05)", async () => {
+    const spec = moving();
+    spec.elements.push({ id: "words", type: "text", text: "one two three", split: "words", props: { x: 0, y: 0, width: 400, fontSize: 40 } });
+    spec.elements.push({ id: "line", type: "shape", shape: "path", d: "M 0 0 L 200 0", props: { x: 100, y: 500, stroke: "#ffffff", strokeWidth: 4 } });
+    // back.in dips below its start before it leaves; elastic.out swings past its end and back.
+    spec.gsap = {
+      tweens: [
+        { target: "words", split: "words", from: { blur: 8 }, duration: 1, ease: "elastic.out", position: 0 },
+        { target: "words", split: "words", to: { blur: 6 }, duration: 1, ease: "back.in(3)", position: 1 },
+        { target: "line", from: { drawSVG: "0%" }, duration: 1, ease: "back.inOut(4)", position: 2 },
+      ],
+    };
+    const holder = document.createElement("div");
+    holder.textContent = "one two three";
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    line.setAttribute("d", "M 0 0 L 200 0");
+    // (jsdom lays nothing out: the line's length and box as a browser gives them.)
+    Object.assign(line, { getTotalLength: () => 200, getBBox: () => ({ x: 0, y: 0, width: 200, height: 0 }) });
+    svg.appendChild(line);
+    document.body.append(holder, svg);
+    const dom: GsapDom = { text: () => holder, path: () => line, part: () => undefined, root: () => undefined, size: () => ({ w: 0, h: 0 }) };
+    const timeline = compileTimeline(spec);
+    const run = buildGsap(await loadGsap(), spec, timeline.state, dom);
+    const blurs: number[] = [];
+    const dashes: number[] = [];
+    for (let ms = 0; ms <= 3000; ms += 20) {
+      run.seek(ms / 1000, {});
+      for (const span of holder.querySelectorAll<HTMLElement>("div, span")) {
+        const f = span.style.filter;
+        if (!f) continue;
+        const m = /^blur\((-?[\d.e+-]+)px\)$/.exec(f);
+        expect([ms, f, !!m]).toEqual([ms, f, true]);
+        blurs.push(Number(m![1]));
+      }
+      // ("none": the whole line, as GSAP writes it.)
+      for (const v of (line.style.strokeDasharray || "").split(/[ ,]+/).filter((d) => d && d !== "none")) dashes.push(parseFloat(v));
+    }
+    expect(blurs.length).toBeGreaterThan(0);
+    expect(Math.min(...blurs)).toBeGreaterThanOrEqual(0);
+    expect(dashes.length).toBeGreaterThan(0);
+    expect(Math.min(...dashes)).toBeGreaterThanOrEqual(0);
+    run.dispose();
+    holder.remove();
+    svg.remove();
+  });
+
   it("a build that fails halfway leaves the nodes as they were", async () => {
     const spec = moving();
     spec.elements.push({ id: "words", type: "text", text: "one two three", props: { x: 0, y: 0, width: 400, fontSize: 40 } });
@@ -165,6 +213,86 @@ describe("stage with a gsap block", () => {
     // The words were split and hidden by then; none of that is left.
     expect(holder.innerHTML).toBe("one two three");
     holder.remove();
+  });
+
+  it("an ease of the spec's own is the curve it describes, at any instant in any order, also after a reload", async () => {
+    const spec = moving();
+    spec.tracks = [];
+    spec.gsap = {
+      // The same curve twice: as path data, and as the four numbers of a CSS Bezier.
+      eases: { half: { custom: "M0,0 C0.5,0 0.5,1 1,1" }, css: { custom: "0.5,0,0.5,1" } },
+      tweens: [
+        { target: "a", to: { x: 500 }, duration: 2, ease: "half", position: 0 },
+        { target: "b", to: { x: 500 }, duration: 2, ease: "css", position: 0 },
+      ],
+    };
+    const { at, stage, loaded } = await stageWith(spec);
+    expect(loaded.warnings).toEqual([]);
+    expect(at(0).a.x).toBe(100);
+    // The curve is symmetric: halfway in time is halfway there.
+    expect(at(1000).a.x).toBeCloseTo(300, 6);
+    expect(at(2000).a.x).toBeCloseTo(500, 6);
+    // The tracks' Bezier (anime.js), an implementation of its own, gives the same point a quarter of the way in.
+    const quarter = 100 + 400 * easeFn({ type: "bezier", x1: 0.5, y1: 0, x2: 0.5, y2: 1 })(0.25);
+    expect(Math.abs(at(500).a.x - quarter)).toBeLessThan(0.5);
+    expect(Math.abs(at(500).a.x - 200)).toBeGreaterThan(50);
+    for (const t of [250, 500, 1500]) expect([t, at(t).b.x]).toEqual([t, at(t).a.x]);
+
+    const times = [0, 250, 500, 1000, 1500, 2000, 3000];
+    const forward = times.map((t) => JSON.stringify(at(t)));
+    const backward = [...times].reverse().map((t) => JSON.stringify(at(t))).reverse();
+    expect(backward).toEqual(forward);
+    const shuffled = [1500, 0, 3000, 500, 250, 2000, 1000];
+    expect(shuffled.map((t) => JSON.stringify(at(t)))).toEqual(shuffled.map((t) => forward[times.indexOf(t)]));
+    for (let n = 0; n < 3; n++) expect((await stage.load(spec, "cascade-media://mograph-test/")).warnings).toEqual([]);
+    expect(times.map((t) => JSON.stringify(at(t)))).toEqual(forward);
+  });
+
+  it("a wiggle swings both ways around where it started, ends there, and the next tween starts from there", async () => {
+    const spec = moving();
+    spec.tracks = [];
+    spec.gsap = {
+      eases: { shake: { wiggle: { wiggles: 4 } } },
+      tweens: [
+        { target: "a", to: { rotate: 10 }, duration: 1, ease: "shake", position: 0.5 },
+        { target: "a", to: { rotate: 30 }, duration: 1, ease: "none", position: 2 },
+      ],
+    };
+    const { at } = await stageWith(spec);
+    const swing: number[] = [];
+    for (let t = 500; t <= 1500; t += 10) swing.push(at(t).a.rotate);
+    expect(Math.max(...swing)).toBeGreaterThan(5);
+    expect(Math.min(...swing)).toBeLessThan(-3);
+    expect(swing.every((v) => Math.abs(v) <= 10 + 1e-9)).toBe(true);
+    const ends = (): number[] => [at(1500).a.rotate, at(1900).a.rotate, at(2500).a.rotate];
+    const [end, before, next] = ends();
+    expect(end).toBeCloseTo(0, 6);
+    expect(before).toBeCloseTo(0, 6);
+    expect(next).toBeCloseTo(15, 6);
+    // The same values the other way round.
+    const back: number[] = [];
+    for (let t = 1500; t >= 500; t -= 10) back.push(at(t).a.rotate);
+    expect(back.reverse()).toEqual(swing);
+    expect([at(2500).a.rotate, at(1900).a.rotate, at(1500).a.rotate]).toEqual([next, before, end]);
+  });
+
+  it("the eases of one spec do not leak into the next", async () => {
+    const withSnap = (curve: string): MographSpec => {
+      const spec = moving();
+      spec.tracks = [];
+      spec.gsap = { eases: { snap: { custom: curve } }, tweens: [{ target: "a", to: { x: 500 }, duration: 2, ease: "snap", position: 0 }] };
+      return spec;
+    };
+    const times = [250, 500, 1000, 1500];
+    const { stage, at } = await stageWith(withSnap("0.9,0,0.1,1"));
+    const first = times.map((t) => at(t).a.x);
+    await stage.load(withSnap("0.1,0.9,0.2,1"), "cascade-media://mograph-test/");
+    const second = times.map((t) => at(t).a.x);
+    expect(second).not.toEqual(first);
+    const fresh = await stageWith(withSnap("0.1,0.9,0.2,1"));
+    expect(times.map((t) => fresh.at(t).a.x)).toEqual(second);
+    // Nothing is registered with GSAP by name: its ease registry is one for the whole page.
+    expect((await loadGsap()).gsap.parseEase("snap")).toBeUndefined();
   });
 
   it("a spec without the block is drawn by its tracks alone, and taking the block out puts the element back", async () => {

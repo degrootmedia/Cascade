@@ -194,3 +194,19 @@ Append a few lines at the end of every session: completed, blocked, next.
 - Completed: `app/src/main/updater.ts` (electron-updater) and the "Restart to update" button; written outside this folder and brought in on the operator's request. It waits for chats, the Mograph Assistant, ledger jobs and the requests in `LOST_BY_RESTART`; `build/installer.nsh` no longer closes another open Cascade during an update. The skills fixture `_README.md` was git-ignored, so `skills.test.ts` failed in a fresh clone: it is in Git now.
 - Evidence: real updates of a separately named test app on this machine, from a local server (by the button, on closing, and with a second window open). Releases are made with Publisher (`D:\Publisher`), which tests and builds a committed branch in a copy.
 - Next: anyone pulling `master` runs `npm install` in `app/` (one new package). The first release is installed by hand; after that Cascade updates itself.
+
+## 2026-12-05 - Mograph: edit a text's words (canvas, panel, assistant)
+- Completed: double-click a text in the preview types over it (Enter or click-away keeps, Escape puts back, Shift+Enter new line); Words field in the properties panel; live spec/preview/panel; one undo step per editing; assistant changes words by `/elements/<id>/text` (skill paragraph, patch paths by id); agent edits undoable; wrap rule decided (width: wraps and grows downward, long word breaks; no width: grows sideways). Review: 12 confirmed findings fixed with mutation-checked tests. App 3217 tests, e2e 221/221 at scale 1 and 1.5, ui:verify clean.
+- Blocked: nothing.
+- Next: object parenting (research and design critique done; plan for approval).
+
+## 2026-12-05 - Mograph: object parenting (spec, renderers, timeline, assistant, guardrails)
+- Completed: `parent` widened (any 2D element but particles; 3D mesh/model as before; no 2D/3D mix); a child moves, turns, scales, hides and is trimmed with its parent, only a group also passes on opacity, blur and clip; 2D holder copies the parent's transform in the stage (preview = recorder). Timeline drag "Into X" / "Out of X" with a pill, a Parent picker, × keeps children (moved up in place, the notice says where); every change keeps the child on screen (2D and 3D keyframe math), one undo step. Loops refused with one message in the drag pill, the picker and the validator. SKILL.md bullet (19,995 / 20,000) plus references. Review: 18 confirmed findings fixed, 8 refuted.
+- Evidence: app 3323 tests (101 parenting), core 325, build, e2e 241/241 at scale 1 and 1.5, ui:verify clean; see the review in tasks/todo.md.
+- Blocked: nothing. The assistant acceptance ran on the local stand-in model (no live key here).
+- Next: one live run of "a price tag that follows a moving van" with a real model; nothing committed (not asked).
+
+## 2026-12-06 - Mograph storyboard first (#53) + motion skills (LottieFiles, awesomeclaude, GSAP) + CustomEase
+- Completed: #53 storyboard before any spec (separate project artifact, approval pause in a Storyboard tab, spec built shot by shot into per-shot folders, scoped changes); six motion skills under 20k with notices; CustomEase/CustomWiggle in the gsap block; two review rounds (34 + 14 defects fixed red-first); verify scripts adapted (group 22 "storyboard first"); judge + live Metro script. Live: full run 22 PASS / 2 FAIL → fixed (motion-skill read gate; Chromium partial raster made stills depend on visit order) → board-only live 8/8. Gates: app 3581 passed / 0 failed, core 325, mograph-verify 263/263 at 1 and 1.5, brief-verify 22/22, ui:verify clean.
+- Blocked: nothing.
+- Next: optional second full live Metro run with both fixes (~$1 + ~84 OpenArt credits); commit when the user asks.

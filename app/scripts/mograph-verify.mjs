@@ -16,6 +16,21 @@
  *   7. video clips, SVG drawings and 3D models go into a video, and the timeline
  *      folds, files, turns off and edits several keyframes at once
  *   8. the assistant makes images with the active art generator (a stand-in, no credits)
+ *   9. files are dragged into the project, and assets onto the timeline and the preview
+ *  10. layers: colors, finding an object in the timeline, clicking through a pile, deselecting, reordering
+ *  11. the graph editor, and the values of several keyframes changed together
+ *  12. the properties panel: always there, and nothing moves when the selection changes
+ *  13. layer blocks: an object, or all of a folder, trimmed to part of the video
+ *  14. a text's words: typed over it in the preview, in the properties panel,
+ *      and changed by the assistant; undo puts them back
+ *  15. parenting: a child follows its parent in the preview and the export;
+ *      parenting and unparenting in the timeline keep it in place; loops refused
+ *  16. storyboard first: a new video's brief gets a shot list before any spec;
+ *      the pause blocks nothing; reorder, ask for changes, approve; the spec is
+ *      built one folder per shot; a change after approval rebuilds only the
+ *      shots it touches (the scope check and its fix pass); the tab badges in
+ *      a narrow window. Every flow above that starts a new video approves its
+ *      storyboard in the Storyboard tab first (sendPrompt), as a user does
  *
  *   npm run build                       (first; or build elsewhere and pass --app)
  *   node scripts/mograph-verify.mjs [--app <dir with package.json + main>] [--scale 1.5] [--out ../tasks/screenshots] [--port 9341]
@@ -37,8 +52,16 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { answerKites, startArt, verifyImages } from "./mograph-verify-images.mjs";
+import { verifyBlocks } from "./mograph-verify-blocks.mjs";
+import { verifyCurves } from "./mograph-verify-curves.mjs";
+import { verifyDrops } from "./mograph-verify-drop.mjs";
+import { verifyLayers } from "./mograph-verify-layers.mjs";
 import { answerMetro, verifyLibs } from "./mograph-verify-libs.mjs";
 import { verifyObjects } from "./mograph-verify-objects.mjs";
+import { verifyPanel } from "./mograph-verify-panel.mjs";
+import { answerParent, verifyParent } from "./mograph-verify-parent.mjs";
+import { BOARD_BRIEF, answerBoard, asBrief, briefOf, holdStill, sendPrompt as sendThroughBoard, storyboardStep, verifyStoryboard } from "./mograph-verify-storyboard.mjs";
+import { answerText, verifyText } from "./mograph-verify-text.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -128,6 +151,8 @@ const titleSpec = {
     { target: "title", property: "y", keyframes: [{ t: 0, value: 290 }, { t: 800, value: 250, ease: "outCubic" }] },
     { target: "rule", property: "scaleX", keyframes: [{ t: 600, value: 0 }, { t: 1500, value: 1, ease: "outExpo" }] },
     { target: "tagline", property: "opacity", keyframes: [{ t: 1400, value: 0 }, { t: 2100, value: 1, ease: "outCubic" }] },
+    // The tagline settles until the storyboard's final hold (the last 1 s) begins: the card never stands still longer than that.
+    { target: "tagline", property: "y", keyframes: [{ t: 1400, value: 436 }, { t: 3000, value: 420, ease: "outCubic" }] },
   ],
 };
 
@@ -159,7 +184,8 @@ function demoSpec(asset, target) {
       { target: "screen", property: "scale", keyframes: [{ t: 1200, value: 1 }, { t: 2100, value: s, ease: "inOutCubic" }] },
       { target: "screen", property: "x", keyframes: [{ t: 1200, value: 0 }, { t: 2100, value: camX, ease: "inOutCubic" }] },
       { target: "screen", property: "y", keyframes: [{ t: 1200, value: 0 }, { t: 2100, value: camY, ease: "inOutCubic" }] },
-      { target: "ring", property: "opacity", keyframes: [{ t: 2200, value: 0 }, { t: 2400, value: 1, ease: "outCubic" }, { t: 4400, value: 1 }, { t: 4700, value: 0, ease: "inCubic" }] },
+      // The ring is gone by 4.2 s: the storyboard's final hold (the last 0.8 s) stays still.
+      { target: "ring", property: "opacity", keyframes: [{ t: 2200, value: 0 }, { t: 2400, value: 1, ease: "outCubic" }, { t: 3900, value: 1 }, { t: 4200, value: 0, ease: "inCubic" }] },
       { target: "pointer", property: "opacity", keyframes: [{ t: 2300, value: 0 }, { t: 2500, value: 1 }] },
       { target: "pointer", property: "x", keyframes: [{ t: 2500, value: Math.round(cx - 220) }, { t: 3200, value: Math.round(cx), ease: "inOutCubic" }] },
       { target: "pointer", property: "y", keyframes: [{ t: 2500, value: Math.round(cy - 160) }, { t: 3200, value: Math.round(cy), ease: "inOutCubic" }] },
@@ -177,14 +203,45 @@ function demoSpec(asset, target) {
 /** Where the control is in the screenshot; set once the screenshot has been taken. */
 let demoTarget = null;
 const seen = { title: [], demo: [], three: [], explainer: [], chat: [] };
+/** The explainer's storyboard: one shot per scene of the reference's scene list (title 3 s, steps 6.5 s, stat 3.5 s, bullets 4.5 s, statement 3.5 s). */
+const EXPLAINER_SHOTS = [
+  ["intro", 3000, "The title"],
+  ["steps", 6500, "Three steps"],
+  ["stat", 3500, "The number"],
+  ["bullets", 4500, "What you get"],
+  ["close", 3500, "The closing line"],
+];
+/**
+ * The storyboard the stand-in proposes for each flow's brief (storyboardStep), routed as respond routes: as long as
+ * the video its script writes, the final hold where that video stands still. The shots' reads name none of the words
+ * respond routes on.
+ */
+function boardFor(words) {
+  if (/a price tag that follows a moving van/.test(words)) return { ms: 4000 }; // the van stops at 3.2 s
+  if (/kites/.test(words)) return { ms: 4000 }; // the sky's push ends at 3.2 s
+  if (/Metro 2033/.test(words)) return { ms: 10_000, holdMs: 1000 }; // both Metro scenes stop moving at 9 s
+  if (/Northwind/.test(words)) return { ms: 4000, holdMs: 1000 }; // the tagline settles until 3 s
+  if (/screenshot/i.test(words)) return { ms: 5000 }; // the ring is gone by 4.2 s
+  if (/\b3D\b/.test(words)) return { ms: 5000, holdMs: 1000 }; // the reference's moves end at 4 s (holdStill)
+  if (/explain/i.test(words)) return { shots: EXPLAINER_SHOTS, holdMs: 1000 }; // the template keeps the last 1 s still
+  return {};
+}
 function respond(body) {
-  const turn = turnOf(body);
   const usage = (i, o) => ({ input_tokens: i, output_tokens: o });
   if (!systemOf(body).includes("You are the Mograph Assistant")) {
     if (!body?.tools?.length) return { blocks: [{ type: "text", text: "Chat check" }], usage: usage(30, 4) };
     seen.chat.push(body);
     return { blocks: [{ type: "text", text: "Chat is still here, answering as before." }], usage: usage(900, 12) };
   }
+  // Storyboard first (#53). The storyboard group's brief has a stand-in of its own (every request of that video).
+  if (BOARD_BRIEF.test(briefOf(body))) return answerBoard(body, use, usage);
+  // Any other brief on a new video gets its storyboard first. The request that Approve starts reads as that brief
+  // (asBrief), so each script below runs as it always did, its steps counted from the approval.
+  const board = storyboardStep(body, use, usage, { board: boardFor });
+  if (board) return board;
+  const turn = turnOf(asBrief(body));
+  if (/a price tag that follows a moving van/.test(turn.text)) return answerParent(turn, use, usage, systemOf(body));
+  if (/^Change the title to/.test(turn.text)) return answerText(turn, use, usage, systemOf(body));
   if (/kites/.test(turn.text)) return answerKites(turn, use, usage);
   if (/Metro 2033/.test(turn.text)) return answerMetro(turn, use, usage);
   if (/Northwind/.test(turn.text)) {
@@ -210,7 +267,8 @@ function respond(body) {
     if (turn.results.length === 1) {
       const m = /```json\n([\s\S]*?)```/.exec(turn.results[0]);
       if (!m) return { blocks: [{ type: "text", text: "The 3D reference could not be loaded." }], usage: usage(5400, 20) };
-      return { blocks: [use("mograph_set_spec", { spec: JSON.parse(m[1]) })], usage: usage(8200, 1100) };
+      // The reference turns its shapes and moves its camera to the last frame; the storyboard holds the last 1 s still.
+      return { blocks: [use("mograph_set_spec", { spec: holdStill(JSON.parse(m[1]), 1000) })], usage: usage(8200, 1100) };
     }
     return { blocks: [{ type: "text", text: "**Approach:** three, because the request is for 3D shapes and a camera move.\n**What it shows:** a cube and a ring pop in and turn while the camera arcs around them; a title fades in.\n**Length:** 5 s.\n**Still wrong:** nothing." }], usage: usage(9600, 80) };
   }
@@ -221,7 +279,9 @@ function respond(body) {
     if (turn.results.length === 1) {
       const m = /```json\n([\s\S]*?)```/.exec(turn.results[0]);
       if (!m) return { blocks: [{ type: "text", text: "The explainer reference could not be loaded." }], usage: usage(5400, 20) };
-      return { blocks: [use("mograph_build_explainer", JSON.parse(m[1]))], usage: usage(7100, 420) };
+      // One scene per shot of the approved storyboard, in its order: the template takes each shot's length and holds the end still.
+      const input = JSON.parse(m[1]);
+      return { blocks: [use("mograph_build_explainer", { ...input, scenes: input.scenes.map((s, i) => ({ ...s, shot: EXPLAINER_SHOTS[i][0] })) })], usage: usage(7100, 420) };
     }
     return { blocks: [{ type: "text", text: "**Approach:** explainer, because the request is to explain a process, with no real software on screen.\n**What it shows:** a title, three steps, one number, three benefits and a closing line.\n**Length:** 21 s.\n**Still wrong:** nothing." }], usage: usage(8300, 70) };
   }
@@ -344,11 +404,8 @@ async function dragMouse(page, from, to, opts = {}) {
   await sleep(1100); // the debounced save
 }
 const opacityOf = (page, id) => stageFrame(page).evaluate((el) => Number(getComputedStyle(document.querySelector(`[data-el="${el}"]`)).opacity), id);
-async function sendPrompt(page, text) {
-  const box = page.locator(".mg-composer textarea");
-  await box.fill(text);
-  await box.press("Enter");
-}
+/** Send through the composer. A brief on a new video gets its storyboard approved in the Storyboard tab first (mograph-verify-storyboard.mjs). */
+const sendPrompt = sendThroughBoard;
 /** Compare two PNGs pixel by pixel inside the app (it has a PNG decoder; this script does not). */
 function comparePngs(page, a, b, region) {
   return page.evaluate(
@@ -390,6 +447,8 @@ const outFile = (id, file) => path.join(userData, "mographs", id, "out", file);
 
 let run;
 let exportedCopy = null;
+/** The page's devicePixelRatio at the start: what "the display's own" scale was (a run without --scale on a 150% display is a run at 1.5, not at 1). */
+let measuredScale = null;
 try {
   run = await launch();
   const { page } = run;
@@ -419,6 +478,7 @@ try {
   fs.writeFileSync(path.join(outDir, "01-chat-before.png"), productShot);
   shots.push(path.join(outDir, "01-chat-before.png"));
   const dpr = await page.evaluate(() => window.devicePixelRatio);
+  measuredScale = dpr;
   const sendBox = await page.locator(".composer .send, .composer button").last().boundingBox();
   demoTarget = { x: Math.round(sendBox.x * dpr), y: Math.round(sendBox.y * dpr), width: Math.round(sendBox.width * dpr), height: Math.round(sendBox.height * dpr) };
 
@@ -474,6 +534,7 @@ try {
   const laneBefore = await marker.evaluate((el) => el.parentElement.getBoundingClientRect().width);
   await marker.click(); // select it: the inspector opens under the timeline
   await sleep(300);
+  await marker.scrollIntoViewIfNeeded();
   const mb = await marker.boundingBox();
   const laneWidth = await marker.evaluate((el) => el.parentElement.getBoundingClientRect().width);
   check("6", "selecting a keyframe does not rescale the timeline under the pointer", Math.abs(laneWidth - laneBefore) < 0.5, `lane ${laneBefore}px before, ${laneWidth}px after`);
@@ -812,6 +873,7 @@ try {
   const withColor = await project(page, pid);
   const ci = withColor.spec.tracks.findIndex((tr) => tr.target === "title" && tr.property === "color");
   // A keyframe at 0 s sits half under the row labels: click its visible half.
+  await page.locator(`[data-kf="${ci}:0"]`).scrollIntoViewIfNeeded();
   const kfBox = await page.locator(`[data-kf="${ci}:0"]`).boundingBox();
   await page.mouse.click(kfBox.x + kfBox.width * 0.75, kfBox.y + kfBox.height / 2);
   await page.locator('[data-testid="mograph-color"]').click();
@@ -1004,11 +1066,31 @@ try {
   /* ---------- 5j. tidy timeline, several keyframes at once, SVG and 3D models ---------- */
   await verifyObjects({ page, check, shot, shots, sleep, project, stageFrame, centerOf, dragMouse, comparePngs, stillAt, dropFiles, scrubTo, outDir, scratch, ffmpegBin });
 
+  /* ---------- 5j2. layers: colors, find, click through, deselect, reorder ---------- */
+  await verifyLayers({ page, check, shot, sleep, project, stageFrame, centerOf, dragMouse, comparePngs, stillAt });
+
+  /* ---------- 5j3. the graph editor, values of several keyframes, the properties panel, layer blocks ---------- */
+  await verifyCurves({ page, check, shot, sleep, project, stageFrame, centerOf, dragMouse, scrubTo });
+  await verifyPanel({ page, check, shot, sleep });
+  await verifyBlocks({ page, check, shot, sleep, project, stageFrame, centerOf, scrubTo, stillAt });
+
+  /* ---------- 5j4. a text's words: in the preview, in the panel, by the assistant ---------- */
+  await verifyText({ page, check, shot, sleep, project, stageFrame, sendPrompt, problems });
+
+  /* ---------- 5j5. parenting: in the spec, in the export, in the timeline, by the assistant ---------- */
+  await verifyParent({ page, check, shot, sleep, project, stageFrame, sendPrompt, problems, stillAt, comparePngs, scrubTo, centerOf, outFile, outDir, scratch, ffmpegBin, displayScale });
+
   /* ---------- 5k. images from the art generator ---------- */
   await verifyImages({ page, check, shot, sleep, project, art, sendPrompt, stageFrame, scrubTo });
 
+  /* ---------- 5k2. drag and drop: files into the project, assets into the video ---------- */
+  await verifyDrops({ page, check, shot, sleep, project, scratch, ffmpegBin });
+
   /* ---------- 5l. animation libraries: GSAP, Lottie, particles, post-processing ---------- */
   await verifyLibs({ page, check, shot, sleep, project, stageFrame, sendPrompt, stillAt, dropFiles, scrubTo, outDir, scratch, ffmpegBin, userData, problems, expectedLog });
+
+  /* ---------- 5m. storyboard first: the shot list, approved, before any spec ---------- */
+  await verifyStoryboard({ page, check, shot, shots, project, outDir, problems, modelRequests: () => stub.requests.length });
   await page.locator(".mg-project", { hasText: "Built in 3D" }).click();
   await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent === "Built in 3D", null, { timeout: 10_000 });
 
@@ -1091,12 +1173,13 @@ for (const f of ["main.log", "crash.log"]) {
 }
 try { fs.copyFileSync(path.join(userData, "main.log"), path.join(outDir, "main.log")); } catch { /* none */ }
 const failed = checks.filter((c) => !c.ok);
-fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify({ displayScale: displayScale || "the display's own", checks, problems, shots, video: exportedCopy, modelRequests: stub.requests.length, voiceRequests: voiceRequests.length }, null, 2));
+fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify({ displayScale: displayScale || "the display's own", devicePixelRatio: measuredScale, checks, problems, shots, video: exportedCopy, modelRequests: stub.requests.length, voiceRequests: voiceRequests.length }, null, 2));
 fs.rmSync(userData, { recursive: true, force: true });
 fs.rmSync(scratch, { recursive: true, force: true });
 fs.rmSync(workspace, { recursive: true, force: true });
 
 console.log(`\nOutput: ${outDir}`);
+console.log(`Display scale: ${displayScale || "the display's own"} (devicePixelRatio ${measuredScale ?? "not measured"}).`);
 console.log(problems.length ? `PROBLEMS (${problems.length}):\n${problems.map((p) => "  " + p).join("\n")}` : "No renderer/main errors logged.");
 console.log(`${checks.length - failed.length}/${checks.length} checks passed.`);
 process.exit(failed.length || problems.length ? 1 : 0);

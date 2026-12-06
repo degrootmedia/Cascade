@@ -1,7 +1,9 @@
 ---
 namespace: production
 kind: sequential
-triggers: make a short film, create a film, produce an animation, storyboard a script, animate a script, use cascade productions, production assistant
+route: auto
+triggers: make a short film, create a film, storyboard a script, animate a script, use cascade productions, use the production assistant
+not-for: motion graphic, motion graphics, title card, logo animation, explainer, lower third, mograph, film grain, film poster, film look, film style, film effect
 ---
 Produces a short film end-to-end inside a Cascade production using the cascade_* tools, so the script, frames, and clips are all written into the production folder.
 

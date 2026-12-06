@@ -12,6 +12,7 @@ Write a spec by hand with `mograph_set_spec` only when no template fits.
 2. Open with a `title` scene. Close with a `statement` or a `title` that says what to do next.
 3. Keep words short. Limits are below; a longer text is refused, not shrunk.
 4. If the user wants narration, write `say` for each scene: one or two spoken sentences. At a normal pace a scene needs about 1 second per 2.5 words, so set `durationMs` to fit.
+5. With an approved storyboard: one scene per shot, `shot` set to its id, in the storyboard's order. The scene then takes the shot's length (leave `durationMs` out) and its timeline folder is named by the id. A scene lasts at least 1.5 s, and the last one at least 2.7 s (its entrance, then the final hold still), so plan explainer shots that long when you propose them; a shorter shot needs a new storyboard, or the video written with `mograph_set_spec`.
 
 ## Templates
 
@@ -55,5 +56,5 @@ Numbers in brackets are the most characters allowed. Every scene also accepts `s
 
 - Each scene is a `group` named `s1`, `s2`, ... Its parts are named after it: `s1-heading`, `s1-rule`, `s1-sub`, `s2-heading`, `s2-step1-icon`, `s2-step1-label`, `s2-step1-text`, `s3-value`, `s3-label`, `s4-heading`, `s4-bullet1`, `s4-bullet1-dot`, `s5-text`.
 - To change words, colors, sizes or timing, call `mograph_get_spec` to see the indexes, then `mograph_patch_spec`.
-- To add, remove or reorder scenes, call `mograph_build_explainer` again with the new scene list. That replaces the whole video, including any hand edits, so do it before fine-tuning, not after.
+- To add, remove or reorder scenes, call `mograph_build_explainer` again with the new scene list. That replaces the whole video, including any hand edits, so do it before fine-tuning, not after. With a storyboard, such a change is a new storyboard first.
 - The render check still runs. If it reports overlapping text, the words are too long for the layout: shorten them.

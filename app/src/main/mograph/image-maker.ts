@@ -40,10 +40,17 @@ export interface ImageJob {
 
 /** Order one image. The vendor's receipt comes as soon as there is one. */
 type Submit = (onReceipt: (receipt: PendingImageGen | null) => void) => Promise<Buffer>;
+/** An image that can be ordered, and how to ask what it costs. */
+interface Order {
+  submit: Submit;
+  price(): Promise<number | null>;
+}
 
 /** How soon an image that was not ready is asked for again, and how old it may get. */
 const RETRY_MS = 30_000;
 const KEPT_MS = 7 * 24 * 60 * 60 * 1000;
+/** How long a finished image waits for its price. */
+const PRICE_MS = 5000;
 
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -176,17 +183,29 @@ export function createImageMaker(art: ArtHost, on: { landed(projectId: string): 
     }
   }
 
+  /** Order one image and ask for its price meanwhile: the price never holds up the order. */
+  async function order(projectId: string, provider: MediaProvider, r: ImageRequest, { submit, price }: Order): Promise<MadeImage> {
+    const asked = price();
+    const made = await makeOne(projectId, provider, r, submit);
+    if ("error" in made) return made;
+    const credits = await Promise.race([asked, new Promise<null>((done) => setTimeout(done, PRICE_MS, null))]);
+    return credits === null ? made : { ...made, credits };
+  }
+
   /** Everything that can fail before an image is ordered, and paid for. */
-  async function prepare(projectId: string, provider: MediaProvider, requests: ImageRequest[], wanted?: string): Promise<Submit[]> {
+  async function prepare(projectId: string, provider: MediaProvider, requests: ImageRequest[], wanted?: string): Promise<Order[]> {
     const models = provider.isAvailable() ? (await art.models()).filter((m) => isImageModel(m) && modelOnSurface(m, "image:generate")) : [];
     if (!models.length) throw new Error(`${provider.displayName} is not connected, or it listed no image models.`);
     return Promise.all(
-      requests.map(async (r): Promise<Submit> => {
+      requests.map(async (r): Promise<Order> => {
         const model = await choose(provider, models, wanted, r.transparent);
         const references = r.references.map((rel) => reference(projectId, rel));
         const generate = provider.imageGenFn(asProduction(projectId), model.id, r.resolution, on.log, r.shape);
         if (!generate) throw new Error(`${provider.displayName} is not connected.`);
-        return (onReceipt) => generate(r.prompt, references, undefined, model.params, onReceipt);
+        return {
+          submit: (onReceipt) => generate(r.prompt, references, undefined, model.params, onReceipt),
+          price: async () => (await provider.imagePrice?.({ model: model.id, kind: "image", resolution: r.resolution, aspectRatio: r.shape, params: model.params }, references.length > 0)) ?? null,
+        };
       })
     );
   }
@@ -206,9 +225,9 @@ export function createImageMaker(art: ArtHost, on: { landed(projectId: string): 
         if (stop.aborted) resolve(null);
         else stop.addEventListener("abort", () => resolve(null), { once: true });
       });
-      const submits = await Promise.race([stopped, prepare(projectId, provider, requests, wanted)]);
-      if (!submits || stop.aborted) throw new Error("the user pressed Stop.");
-      const all = Promise.all(submits.map((submit, i) => makeOne(projectId, provider, requests[i], submit))).then((made) => {
+      const orders = await Promise.race([stopped, prepare(projectId, provider, requests, wanted)]);
+      if (!orders || stop.aborted) throw new Error("the user pressed Stop.");
+      const all = Promise.all(orders.map((o, i) => order(projectId, provider, requests[i], o))).then((made) => {
         if (made.some((m) => "later" in m)) void collect(projectId);
         return made;
       });

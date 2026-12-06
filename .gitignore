@@ -21,6 +21,8 @@ test-workspace/
 # Scratch / probe files
 _*
 !app/test/fixtures/**/_*
+# Licence notices beside skills: "_" keeps the skills loader from listing them, and they must ship.
+!app/surface-skills/**/_NOTICES.md
 probe-*.mjs
 
 # Editor / OS

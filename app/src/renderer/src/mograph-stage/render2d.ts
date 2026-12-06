@@ -30,7 +30,32 @@ export interface Stage2d {
   setPlaying(on: boolean): void;
   /** Resolves when every video clip and particle layer shows the applied instant. */
   settle(): Promise<void>;
+  /** New words for these texts. Each keeps its node (its place, its entry in `nodes`); only what is inside is made again. */
+  retext(elements: MographElement[]): void;
+  /** Hide one text while the editor types over it (null: show it again). */
+  setEditing(id: string | null): void;
+  /** How a text is drawn at the applied state, for a copy laid exactly over it; null if it is not a text. */
+  textLook(id: string, state: TimelineState): TextLook | null;
   dispose(): void;
+}
+
+/** What a copy of a text needs to sit exactly on it: everything in the text's own space (its group's space is the stage's business). */
+export interface TextLook {
+  /** Its transform as the stage writes it, and the point it turns and scales about. */
+  transform: string;
+  origin: string;
+  /** Its width; null: as wide as its longest line. */
+  width: number | null;
+  fontFamily: string;
+  fontWeight: number;
+  italic: boolean;
+  align: "left" | "center" | "right";
+  /** Times the font size. */
+  lineHeight: number;
+  fontSize: number;
+  letterSpacing: number;
+  color: string;
+  split: "none" | "words" | "chars" | "lines";
 }
 
 export interface Stage2dOptions {
@@ -103,6 +128,13 @@ interface Built {
   last: Record<string, string>;
 }
 
+/** Where the children of an element that is not a group are put: a node that takes only that element's transform. */
+interface Holder {
+  node: HTMLElement;
+  of: Built;
+  last: Record<string, string>;
+}
+
 function setStyle(b: { last: Record<string, string> }, key: string, target: { style: CSSStyleDeclaration }, prop: string, value: string): void {
   if (b.last[key] === value) return;
   b.last[key] = value;
@@ -113,6 +145,39 @@ function transformOf(bag: Record<string, PropValue>): string {
   const sx = num(bag.scale, 1) * num(bag.scaleX, 1);
   const sy = num(bag.scale, 1) * num(bag.scaleY, 1);
   return `translate(${px(num(bag.x))}, ${px(num(bag.y))}) rotate(${num(bag.rotate)}deg) scale(${sx}, ${sy})`;
+}
+
+/** What is inside a text node: its words, as units to animate or as the shown and the not-yet-typed part. Used by the build and by `retext`. */
+function fillText(doc: Document, b: Built, el: MographElement): void {
+  const { node } = b;
+  const text = el.text ?? "";
+  if (el.split && el.split !== "none") {
+    b.units = [];
+    const tokens = el.split === "words" ? text.split(/(\s+)/).filter((t) => t.length > 0) : splitUnits(text, el.split);
+    for (const token of tokens) {
+      if (el.split === "words" && /^\s+$/.test(token)) {
+        node.appendChild(doc.createTextNode(token));
+        continue;
+      }
+      const span = doc.createElement("span");
+      span.className = "m-unit";
+      // A line break is a letter of its own when split into chars: inline, so it does break the line (inside an
+      // inline-block it would not). An empty line keeps its height, as it has without a split.
+      const display = el.split === "lines" ? "block" : token === "\n" ? "inline" : "inline-block";
+      span.style.cssText = `display:${display};white-space:pre;${el.split === "lines" && token === "" ? "min-height:1lh;" : ""}`;
+      span.textContent = token;
+      node.appendChild(span);
+      b.units.push(span);
+    }
+  } else {
+    const shown = doc.createElement("span");
+    const hidden = doc.createElement("span");
+    hidden.style.visibility = "hidden";
+    shown.textContent = text;
+    node.append(shown, hidden);
+    b.inner = shown;
+    b.hidden = hidden;
+  }
 }
 
 function buildElement(doc: Document, el: MographElement, opts: BuildContext): Built {
@@ -131,31 +196,10 @@ function buildElement(doc: Document, el: MographElement, opts: BuildContext): Bu
       node.style.textAlign = el.align ?? "left";
       node.style.lineHeight = String(el.lineHeight ?? 1.2);
       node.style.whiteSpace = "pre-wrap";
-      const text = el.text ?? "";
-      if (el.split && el.split !== "none") {
-        built.units = [];
-        const tokens = el.split === "words" ? text.split(/(\s+)/).filter((t) => t.length > 0) : splitUnits(text, el.split);
-        for (const token of tokens) {
-          if (el.split === "words" && /^\s+$/.test(token)) {
-            node.appendChild(doc.createTextNode(token));
-            continue;
-          }
-          const span = doc.createElement("span");
-          span.className = "m-unit";
-          span.style.cssText = `display:${el.split === "lines" ? "block" : "inline-block"};white-space:pre;`;
-          span.textContent = token;
-          node.appendChild(span);
-          built.units.push(span);
-        }
-      } else {
-        const shown = doc.createElement("span");
-        const hidden = doc.createElement("span");
-        hidden.style.visibility = "hidden";
-        shown.textContent = text;
-        node.append(shown, hidden);
-        built.inner = shown;
-        built.hidden = hidden;
-      }
+      // A plain text with a width keeps inside it: a word longer than the width breaks rather than sticking out.
+      // (A split text wraps between its units, as it always has: its units are boxes of their own.)
+      if (!el.split || el.split === "none") node.style.overflowWrap = "break-word";
+      fillText(doc, built, el);
       break;
     }
     case "shape": {
@@ -301,19 +345,22 @@ function buildElement(doc: Document, el: MographElement, opts: BuildContext): Bu
   return built;
 }
 
+/** Outside its time an element is see-through, with everything inside it. It keeps its place: motion can be measured from it. */
+const opacityOf = (bag: Record<string, PropValue>): number => (bag.shown === 0 ? 0 : num(bag.opacity, 1));
+
 function applyElement(b: Built, bag: Record<string, PropValue>, state: TimelineState): void {
   const { el, node } = b;
   if (el.type === "particles") {
     // Never `display: none`: the layer's canvas takes its size from its box, also while the layer is turned off.
     setStyle(b, "off", node, "visibility", bag.off ? "hidden" : "inherit");
     setStyle(b, "transform", node, "transform", b.sized ? `translate(${px(num(bag.x))}, ${px(num(bag.y))})` : "none");
-    setStyle(b, "opacity", node, "opacity", String(num(bag.opacity, 1)));
-    if (!bag.off) b.particles?.seek(num(bag.time));
+    setStyle(b, "opacity", node, "opacity", String(opacityOf(bag)));
+    if (!bag.off && bag.shown !== 0) b.particles?.seek(num(bag.time));
     return;
   }
   setStyle(b, "off", node, "display", bag.off ? "none" : "block");
   setStyle(b, "transform", node, "transform", transformOf(bag));
-  setStyle(b, "opacity", node, "opacity", String(num(bag.opacity, 1)));
+  setStyle(b, "opacity", node, "opacity", String(opacityOf(bag)));
   if ("blur" in bag) setStyle(b, "filter", node, "filter", num(bag.blur) > 0 ? `blur(${px(num(bag.blur))})` : "none");
   const w = num(bag.width);
   const h = num(bag.height);
@@ -458,6 +505,10 @@ export function createStage2d(doc: Document, host: HTMLElement, spec: MographSpe
   const root = doc.createElement("div");
   root.className = "m-stage";
   root.style.cssText = `position:absolute;left:0;top:0;width:${spec.meta.width}px;height:${spec.meta.height}px;overflow:hidden;`;
+  // The text the editor types over is hidden by a rule, not by its own style: a gsap autoAlpha writes that style.
+  const rules = doc.createElement("style");
+  rules.textContent = ".m-el[data-editing]{visibility:hidden !important}";
+  root.appendChild(rules);
   const pending: Array<Promise<string | null>> = [];
   const life = { gone: false };
   const context: BuildContext = { ...opts, frame: { width: spec.meta.width, height: spec.meta.height }, pending, life };
@@ -466,17 +517,32 @@ export function createStage2d(doc: Document, host: HTMLElement, spec: MographSpe
     if (is3dElement(el)) continue;
     built.set(el.id, buildElement(doc, el, context));
   }
-  // Attach in spec order (later = in front), each into its group or the stage.
+  // What moves with an element that is not a group goes into a holder of its own, right after that element (so it is
+  // drawn just in front of it). The holder takes the element's transform and nothing else: its children turn and
+  // scale with it, but its opacity, blur and look do not reach them. (A group's children are inside the group's node.)
+  const holders = new Map<string, Holder>();
   for (const b of built.values()) {
-    const parent = b.el.parent ? built.get(b.el.parent)?.node : undefined;
-    (parent ?? root).appendChild(b.node);
+    const parent = b.el.parent ? built.get(b.el.parent) : undefined;
+    if (!parent || parent.el.type === "group" || holders.has(parent.el.id)) continue;
+    const node = doc.createElement("div");
+    node.className = "m-hold";
+    node.dataset.hold = parent.el.id;
+    node.style.cssText = "position:absolute;left:0;top:0;width:0;height:0;";
+    holders.set(parent.el.id, { node, of: parent, last: {} });
+  }
+  // Attach in spec order (later = in front), each into its group, its parent's holder, or the stage.
+  for (const b of built.values()) {
+    const parent = b.el.parent ? built.get(b.el.parent) : undefined;
+    (parent ? (parent.el.type === "group" ? parent.node : holders.get(parent.el.id)!.node) : root).appendChild(b.node);
+    const own = holders.get(b.el.id);
+    if (own) b.node.after(own.node);
   }
   host.appendChild(root);
   const fonts = (doc as Document & { fonts?: { ready: Promise<unknown> } }).fonts;
   const ready = Promise.all([...pending, fonts ? fonts.ready.then(() => null) : Promise.resolve(null)]).then((r) => r.filter((x): x is string => typeof x === "string"));
   const clips = [...built.values()].flatMap((b) => (b.clip ? [b.clip] : []));
-  /** The page's own zoom (stage.ts setZoom): layout sizes come back multiplied by it. */
-  const pageZoom = (): number => parseFloat(doc.documentElement.style.zoom) || 1;
+  /** The text the editor is typing over. */
+  let editing: HTMLElement | null = null;
   const dom: GsapDom = {
     text(id) {
       const b = built.get(id);
@@ -501,8 +567,9 @@ export function createStage2d(doc: Document, host: HTMLElement, spec: MographSpe
     part: (id, name) => built.get(id)?.parts?.get(name),
     root: (id) => (built.get(id)?.node.shadowRoot?.querySelector(".m-html-root") as HTMLElement | null) ?? undefined,
     size(id) {
+      // In the node's own pixels: the page's zoom (stage.ts setZoom) does not reach offsetWidth and offsetHeight.
       const node = built.get(id)?.node;
-      return node ? { w: node.offsetWidth / pageZoom(), h: node.offsetHeight / pageZoom() } : { w: 0, h: 0 };
+      return node ? { w: node.offsetWidth, h: node.offsetHeight } : { w: 0, h: 0 };
     },
   };
   return {
@@ -521,6 +588,56 @@ export function createStage2d(doc: Document, host: HTMLElement, spec: MographSpe
         const bag = state[id];
         if (bag) applyElement(b, bag, state);
       }
+      if (!holders.size) return;
+      // Then the holders: each takes its element's transform, about the point the browser has resolved its origin
+      // to (from its box, its stroke, the page zoom: a text without a width is only measured now). All reads come
+      // after all writes, so this costs one layout.
+      const view = doc.defaultView;
+      const origins = [...holders.values()].map((h) => view?.getComputedStyle(h.of.node).transformOrigin ?? "");
+      [...holders.values()].forEach((h, i) => {
+        setStyle(h, "transform", h.node, "transform", h.of.node.style.transform || "none");
+        setStyle(h, "origin", h.node, "transform-origin", origins[i] || h.of.node.style.transformOrigin);
+      });
+    },
+    retext(elements) {
+      for (const el of elements) {
+        const b = built.get(el.id);
+        if (!b || b.el.type !== "text" || el.type !== "text") continue;
+        b.node.replaceChildren();
+        b.units = b.inner = b.hidden = undefined;
+        b.el = el;
+        fillText(doc, b, el);
+        // Every value is written again: what was cached (how many letters showed, where each unit stood) was for other words.
+        b.last = {};
+      }
+    },
+    setEditing(id) {
+      const b = id ? built.get(id) : undefined;
+      const node = b?.el.type === "text" ? b.node : null;
+      if (editing && editing !== node) delete editing.dataset.editing;
+      editing = node;
+      if (node) node.dataset.editing = "";
+    },
+    textLook(id, state) {
+      const b = built.get(id);
+      const bag = state[id];
+      if (!b || b.el.type !== "text" || !bag) return null;
+      const { el, node } = b;
+      const w = num(bag.width);
+      return {
+        transform: node.style.transform || "none",
+        origin: node.style.transformOrigin || "center",
+        width: w > 0 ? w : null,
+        fontFamily: el.fontFamily ?? DEFAULT_FONT,
+        fontWeight: el.fontWeight ?? 400,
+        italic: el.italic === true,
+        align: el.align ?? "left",
+        lineHeight: el.lineHeight ?? 1.2,
+        fontSize: num(bag.fontSize, 48),
+        letterSpacing: num(bag.letterSpacing),
+        color: String(bag.color ?? "#ffffff"),
+        split: el.split ?? "none",
+      };
     },
     dispose() {
       life.gone = true;

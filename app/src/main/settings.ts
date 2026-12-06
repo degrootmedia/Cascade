@@ -45,6 +45,12 @@ interface SettingsFile {
   autonomousByDefault: boolean;
   /** Max model turns per agent send for long agentic tasks (default 250). */
   maxIterations: number;
+  /** Anthropic prompt caching of agent requests (default on). See getContextSettings. */
+  promptCache?: boolean;
+  /** How long a conversation stays cached between requests (default 1 hour). */
+  cacheTtl?: "1h" | "5m";
+  /** Compact conversations above this many thousand tokens; absent or null: automatic. */
+  compactAtK?: number | null;
   /**
    * Automated verification commands the user approved "for this workspace",
    * keyed by absolute workspace path. On the first successful mutation in a
@@ -66,6 +72,11 @@ interface SettingsFile {
    * schema set is large and rarely needed.
    */
   mcpOnDemand: string[];
+  /**
+   * MCP server names the Mograph Assistant may use too (Settings > MCP servers, "Mograph"). None by default: a
+   * server's tools open every request they are in, and an image server would be a way round the project's assets.
+   */
+  mcpMograph: string[];
   /** Which MCP vendor serves image/video generation (global setting). */
   mediaProvider: string;
   /** Custom path to the `higgsfield` CLI binary (null = resolve from PATH). */
@@ -210,6 +221,7 @@ const DEFAULTS: SettingsFile = {
   recentWorkspaces: [],
   recentProductions: [],
   mcpOnDemand: ["openart"],
+  mcpMograph: [],
   mediaProvider: "openart",
   higgsfieldCliBinary: null,
   openartCliBinary: null,
@@ -523,6 +535,52 @@ export function setMaxIterations(v: number): number {
   return next;
 }
 
+/** Bounds of the compaction threshold, in thousands of tokens. */
+export const MIN_COMPACT_AT_K = 20;
+export const MAX_COMPACT_AT_K = 500;
+/** The automatic threshold: with caching, sending the history again is cheap and every compaction rewrites the
+ *  cache, so it waits longer; without, it compacts at about today's 120,000 characters. */
+export const AUTO_COMPACT_AT_K = { cached: 100, uncached: 30 } as const;
+
+export interface ContextSettings {
+  promptCache: boolean;
+  cacheTtl: "1h" | "5m";
+  /** Thousands of tokens; null: automatic (AUTO_COMPACT_AT_K). */
+  compactAtK: number | null;
+}
+
+const clampCompactAtK = (v: unknown): number | null =>
+  typeof v === "number" && Number.isFinite(v) ? Math.min(MAX_COMPACT_AT_K, Math.max(MIN_COMPACT_AT_K, Math.round(v))) : null;
+
+/** Prompt caching and compaction, as Settings → Advanced → Agent shows them. */
+export function getContextSettings(): ContextSettings {
+  const s = load();
+  return { promptCache: s.promptCache !== false, cacheTtl: s.cacheTtl === "5m" ? "5m" : "1h", compactAtK: clampCompactAtK(s.compactAtK) };
+}
+
+/** Change some of them (each checked and clamped); returns all of them as stored. */
+export function setContextSettings(patch: Partial<ContextSettings>): ContextSettings {
+  const s = load();
+  if (typeof patch.promptCache === "boolean") s.promptCache = patch.promptCache;
+  if (patch.cacheTtl === "1h" || patch.cacheTtl === "5m") s.cacheTtl = patch.cacheTtl;
+  if ("compactAtK" in patch) s.compactAtK = clampCompactAtK(patch.compactAtK);
+  save();
+  return getContextSettings();
+}
+
+/**
+ * What an agent on this endpoint gets: prompt caching only where the endpoint speaks the Anthropic API (the
+ * direct key), and the compaction threshold in tokens (the automatic one depends on whether caching applies).
+ */
+export function contextFor(anthropicEndpoint: boolean): { promptCache: { ttl: "1h" | "5m" } | false; compactAtTokens: number } {
+  const c = getContextSettings();
+  const cached = anthropicEndpoint && c.promptCache;
+  return {
+    promptCache: cached ? { ttl: c.cacheTtl } : false,
+    compactAtTokens: (c.compactAtK ?? (cached ? AUTO_COMPACT_AT_K.cached : AUTO_COMPACT_AT_K.uncached)) * 1000,
+  };
+}
+
 /**
  * Verification commands approved "for this workspace" (absolute path key), or
  * null when none were approved. Read on the first mutation of a chat so a
@@ -584,6 +642,16 @@ export function getMcpOnDemand(): string[] {
 
 export function setMcpOnDemand(names: string[]): void {
   load().mcpOnDemand = names;
+  save();
+}
+
+/** MCP server names the Mograph Assistant may use (on demand there too when marked so). */
+export function getMcpMograph(): string[] {
+  return load().mcpMograph ?? [];
+}
+
+export function setMcpMograph(names: string[]): void {
+  load().mcpMograph = names;
   save();
 }
 

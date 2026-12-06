@@ -41,6 +41,10 @@ export function describeChanges(from: MographSpec, to: MographSpec): string[] {
   if (removed.length) out.push(`Removed: ${list(removed)}.`);
   if (changed.length) out.push(`Changed: ${list(changed)}.`);
 
+  const order = (elements: MographElement[]): string[] => elements.map((e) => e.id).filter((id) => a.has(id) && b.has(id));
+  if (!same(order(from.elements), order(to.elements))) out.push("Layer order changed.");
+  if (!same(from.folders ?? {}, to.folders ?? {})) out.push("Folder colors or times changed.");
+
   const ta = new Map(from.tracks.map((t) => [trackKey(t), t]));
   const tb = new Map(to.tracks.map((t) => [trackKey(t), t]));
   const animAdded = [...tb.keys()].filter((k) => !ta.has(k));

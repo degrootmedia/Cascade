@@ -12,6 +12,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { analyzeLayout, sampleTimes, screenshotTimes, type RenderReport } from "../../shared/mograph/check.js";
 import { clipTiming } from "../../shared/mograph/clip.js";
+import { liveSpans } from "../../shared/mograph/span.js";
 import { outputSize } from "../../shared/mograph/output.js";
 import type { RenderQuality } from "../../shared/mograph/post.js";
 import { offElements, type MographSpec } from "../../shared/mograph/spec.js";
@@ -93,15 +94,16 @@ export interface SoundTrack {
   volume?: number;
 }
 
-/** The sound of every video clip that has any, cut and timed like its picture. */
+/** The sound of every video clip that has any, cut and timed like its picture (also where its folder or group is trimmed). */
 export function clipSound(spec: MographSpec, assets: MographAsset[], abs: (rel: string) => string | null): SoundTrack[] {
   const off = offElements(spec);
+  const spans = liveSpans(spec);
   return spec.elements.flatMap((el) => {
-    const { start, length, trim, speed, volume } = clipTiming(el);
+    const { start, trim, speed, volume } = clipTiming(el);
     if (el.type !== "video" || volume <= 0 || off.has(el.id) || !assets.some((a) => a.rel === el.src && a.hasAudio)) return [];
     const file = abs(el.src!);
-    const playMs = Math.min(length, spec.meta.durationMs - start);
-    return file && playMs > 0 ? [{ abs: file, startMs: start, part: { trimMs: trim, playMs }, speed, volume }] : [];
+    const { from, to } = spans.get(el.id)!;
+    return file && to > from ? [{ abs: file, startMs: from, part: { trimMs: trim + (from - start) * speed, playMs: to - from }, speed, volume }] : [];
   });
 }
 

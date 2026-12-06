@@ -42,19 +42,29 @@ describe("stage picking", () => {
     const stage = await stageWith(twoScenes());
     stage.seek(500);
     // On top are a fully transparent shape and the text of a scene that has not faded in yet.
-    expect(stage.hit(600, 340)).toBe("s1-heading");
+    expect(stage.hits(600, 340)[0]).toBe("s1-heading");
+  });
+
+  it("reports everything that can be picked there, topmost first, each once", async () => {
+    const spec = twoScenes();
+    spec.tracks = [];
+    spec.elements.find((e) => e.id === "s2")!.props!.opacity = 1;
+    const stage = await stageWith(spec);
+    const pile = document.elementsFromPoint(0, 0);
+    document.elementsFromPoint = () => pile.flatMap((node) => [node, node]); // the letters of a text are in the pile too
+    expect(stage.hits(600, 340)).toEqual(["s2-text", "s1-heading"]);
   });
 
   it("follows the playhead: once the next scene is up, its element is the one picked", async () => {
     const stage = await stageWith(twoScenes());
     stage.seek(3000);
-    expect(stage.hit(600, 340)).toBe("s2-text");
+    expect(stage.hits(600, 340)[0]).toBe("s2-text");
   });
 
   it("picks nothing where everything under the pointer is invisible, and never a group", async () => {
     const stage = await stageWith(twoScenes());
     stage.seek(2000); // the cut: both scenes are at opacity 0
-    expect(stage.hit(600, 340)).toBeNull();
+    expect(stage.hits(600, 340)).toEqual([]);
   });
 });
 
@@ -88,7 +98,7 @@ describe("stage on a scaled display", () => {
     };
     stage.setZoom(0.5);
     stage.seek(500);
-    expect(stage.hit(600, 340)).toBe("s1-heading");
+    expect(stage.hits(600, 340)[0]).toBe("s1-heading");
     expect(asked).toEqual([[300, 170]]);
   });
 

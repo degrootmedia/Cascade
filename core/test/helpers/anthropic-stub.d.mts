@@ -28,7 +28,38 @@ export interface StubRequest {
   headers: Record<string, string | string[] | undefined>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   body: any;
+  /** With the emulated cache on: what this request read from it and wrote to it. */
+  cacheUsage?: CacheUsage;
 }
+
+export interface CacheUsage {
+  input_tokens: number;
+  cache_read_input_tokens: number;
+  cache_creation_input_tokens: number;
+  cache_creation: { ephemeral_5m_input_tokens: number; ephemeral_1h_input_tokens: number };
+}
+
+export interface CacheUnit {
+  where: "tools" | "system" | "messages";
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  block: any;
+  /** The block without its breakpoint, as JSON (with its turn and role for message blocks). */
+  key: string;
+  /** A digest of every block up to and including this one. */
+  prefix: string;
+  /** Tokens up to and including this block (4 characters a token). */
+  tokens: number;
+  ttl: "5m" | "1h" | null;
+}
+
+export const CACHE_MIN_TOKENS: number;
+export const CACHE_LOOKBACK: number;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function cacheUnits(body: any): CacheUnit[];
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function cacheRuleError(body: any): string | null;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function cacheUsage(cache: Set<string>, body: any): CacheUsage;
 
 export type StubReply = StubMessageReply | StubErrorReply;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -41,6 +72,8 @@ export interface AnthropicStub {
   enqueue(...replies: Array<StubReply | StubResponder>): void;
   set respond(fn: StubResponder | null);
   set models(list: Array<Record<string, unknown>>);
+  /** Turn the emulated prompt cache on (empty) or off. */
+  set cache(on: boolean);
   close(): Promise<void>;
 }
 
@@ -53,4 +86,5 @@ export function startAnthropicStub(options?: {
   pageSize?: number;
   validKey?: string;
   port?: number;
+  cache?: boolean;
 }): Promise<AnthropicStub>;

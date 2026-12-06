@@ -14,22 +14,32 @@ import { addAsset, addBuiltIn, newElementId } from "../../../shared/mograph/elem
 import { followKeyframes, removeKeyframes, setDuration, type KeyframeRef } from "../../../shared/mograph/ops.js";
 import { FRAME_RATES, outputSize, resolutionChoices, setFps, setResolution } from "../../../shared/mograph/output.js";
 import { advance, formatTime, type LoopRegion } from "../../../shared/mograph/playback.js";
+import { ASSET_DRAG, CHAT_DRAG, isAssetDrag, isChatDrag, isFileDrag, useDropTarget } from "./asset-drag.js";
 import { createClock } from "./clock.js";
 import { is3dElement, type MographSpec } from "../../../shared/mograph/spec.js";
+import { currentRevision, needsStoryboard, storyboardState } from "../../../shared/mograph/storyboard.js";
 import type { MographAsset, MographVersion } from "../../../shared/mograph/types.js";
+import type { Keep } from "../../../shared/mograph/parenting.js";
 import { ClipInspector } from "./ClipInspector.js";
 import { Gizmo } from "./Gizmo.js";
 import { KeyframeInspector } from "./KeyframeInspector.js";
 import { LayerInspector } from "./LayerInspector.js";
 import { Object3dInspector } from "./Object3dInspector.js";
 import { AssetsPanel, ChatPanel, ExportPanel } from "./panels.js";
+import { ParentPicker } from "./ParentPicker.js";
+import { movesOf, reparentEdit, type Reparent } from "./reparent.js";
+import type { StageClient } from "./stage-client.js";
 import { StageView } from "./StageView.js";
-import { Timeline } from "./Timeline.js";
+import { StoryboardPanel } from "./StoryboardPanel.js";
+import { TextEditor } from "./TextEditor.js";
+import { TextInspector } from "./TextInspector.js";
+import { Timeline, type TimelineControl } from "./Timeline.js";
+import { useAssetImport } from "./useAssetImport.js";
 import { forgetClosedRows } from "./useClosedRows.js";
 import { useMographProject } from "./useMographProject.js";
 import { VersionsPanel } from "./VersionsPanel.js";
 
-type SideTab = "chat" | "assets" | "versions" | "export";
+type SideTab = "chat" | "storyboard" | "assets" | "versions" | "export";
 const noWarnings = (): void => undefined;
 
 const isTyping = (t: EventTarget | null): boolean => {
@@ -37,15 +47,18 @@ const isTyping = (t: EventTarget | null): boolean => {
   return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
 };
 
-/** A dialog on screen owns the keyboard (one left open in a hidden view does not count). */
-const dialogIsOpen = (): boolean => Array.from(document.querySelectorAll('.modal-backdrop, [aria-modal="true"]')).some((el) => el.getClientRects().length > 0);
+/** A dialog or menu on screen owns the keyboard (one left open in a hidden view does not count). */
+const dialogIsOpen = (): boolean => Array.from(document.querySelectorAll('.modal-backdrop, [aria-modal="true"], [role="menu"]')).some((el) => el.getClientRects().length > 0);
+
+/** "Where is it on the timeline?": the numpad's period, or the one beside the letters. (With NumLock off the numpad key is Delete.) */
+const isFindKey = (e: { key: string; code?: string }): boolean => e.key === "." || (e.code === "NumpadDecimal" && e.key !== "Delete");
 
 /** The keys the editor uses when focus is not in a text field. */
-export function isEditorKey(e: { key: string; ctrlKey: boolean; metaKey: boolean }): boolean {
+export function isEditorKey(e: { key: string; code?: string; ctrlKey: boolean; metaKey: boolean }): boolean {
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
   if (mod) return key === "z" || key === "y";
-  return [" ", "delete", "backspace", "arrowleft", "arrowright", "home", "end", "escape"].includes(key);
+  return isFindKey(e) || [" ", "delete", "backspace", "arrowleft", "arrowright", "home", "end", "escape"].includes(key);
 }
 
 function TimeReadout({ clock, durationMs, fps }: { clock: ReturnType<typeof createClock>; durationMs: number; fps: number }) {
@@ -69,7 +82,10 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
   const [loopRegion, setLoopRegion] = useState<LoopRegion | null>(null);
   const [selected, setSelected] = useState<KeyframeRef[]>([]);
   const [selectedElement, setSelectedElement] = useState<string | null>(null);
+  /** The text whose words are being typed over it in the preview. */
+  const [editingText, setEditingText] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
+  const [graph, setGraph] = useState(false);
   const [side, setSide] = useState<SideTab>("chat");
   const [warnings, setWarnings] = useState<string[]>([]);
   /** A quicker preview: no bloom, half the particles. Only the preview; an export chooses for itself. */
@@ -77,6 +93,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
   /** A saved version shown beside the current video. */
   const [compare, setCompare] = useState<MographVersion | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const timeline = useRef<TimelineControl>(null);
   /** The video as it was when the Length field was entered (see the field). */
   const lengthBase = useRef<MographSpec | null>(null);
   const projectId = ctl.meta?.id ?? null;
@@ -87,6 +104,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
   useEffect(() => {
     setSelected([]);
     setSelectedElement(null);
+    setEditingText(null);
     setLoopRegion(null);
     setPlaying(false);
     setCompare(null);
@@ -105,9 +123,11 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
   }, [spec]);
   useEffect(() => {
     if (selectedElement && spec && !spec.elements.some((e) => e.id === selectedElement)) setSelectedElement(null);
+    // The text typed over is gone (undone, taken out by the assistant), or the assistant has started: the field closes, keeping what was typed.
+    if (editingText && (readOnly || spec?.elements.find((e) => e.id === editingText)?.type !== "text")) setEditingText(null);
     if (spec && clock.get() > spec.meta.durationMs) clock.set(spec.meta.durationMs);
     if (spec && loopRegion && loopRegion.endMs > spec.meta.durationMs) setLoopRegion(null);
-  }, [spec, selectedElement, loopRegion, clock]);
+  }, [spec, selectedElement, editingText, readOnly, loopRegion, clock]);
 
   // Playback: one animation-frame loop moves the clock; the stage and the playhead follow it.
   const loopRef = useRef({ loop, loopRegion, durationMs });
@@ -134,6 +154,20 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
   useEffect(() => {
     if (!active) setPlaying(false);
   }, [active]);
+
+  // A request that ends with a new storyboard revision waiting for approval opens the Storyboard tab.
+  // (A video opened with one waiting does not: its tab has the dot.)
+  const boardRev = ctl.storyboard ? currentRevision(ctl.storyboard).rev : 0;
+  const boardWaits = !!ctl.storyboard && ctl.storyboard.status !== "approved";
+  const seenBoard = useRef<{ project: string | null; rev: number }>({ project: null, rev: 0 });
+  useEffect(() => {
+    const seen = seenBoard.current;
+    if (seen.project !== projectId) seenBoard.current = { project: projectId, rev: boardRev };
+    else if (!ctl.busy) {
+      if (boardWaits && boardRev > seen.rev) setSide("storyboard");
+      seen.rev = Math.max(seen.rev, boardRev);
+    }
+  }, [projectId, boardRev, boardWaits, ctl.busy]);
 
   // The voiceover follows the playhead.
   const voiceFile = spec?.voiceover?.file ?? null;
@@ -168,7 +202,94 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
     });
   }, [clock]);
 
+  const deselect = useCallback(() => {
+    setSelected([]);
+    setSelectedElement(null);
+  }, []);
+  /** Type a text's words over it: the playhead stops (the field is laid over the text as it is now) and the text is selected. */
+  const editText = useCallback((id: string) => {
+    setPlaying(false);
+    setSelected([]);
+    setSelectedElement(id);
+    setEditingText(id);
+  }, []);
+
   const { edit, seal, undo, redo } = ctl;
+
+  // The current preview's stage and the spec it last drew: a change of parent asks it where things are on screen.
+  const shown = useRef<{ client: StageClient | null; spec: MographSpec | null }>({ client: null, spec: null });
+  const onShown = useRef(new Set<() => void>());
+  const onDrawn = useCallback((client: StageClient | null, drawnSpec: MographSpec | null) => {
+    shown.current = { client, spec: drawnSpec };
+    for (const f of [...onShown.current]) f();
+  }, []);
+  /** The stage once it shows `target` (null when it does not within a moment: the change is then made without it). */
+  const stageShowing = useCallback(
+    (target: MographSpec): Promise<StageClient | null> =>
+      new Promise((resolve) => {
+        const check = (): void => {
+          const { client, spec: drawnSpec } = shown.current;
+          if (client && drawnSpec === target) finish(client);
+        };
+        const timer = window.setTimeout(() => finish(null), 1500);
+        const finish = (client: StageClient | null): void => {
+          window.clearTimeout(timer);
+          onShown.current.delete(check);
+          resolve(client);
+        };
+        onShown.current.add(check);
+        check();
+      }),
+    []
+  );
+  const latest = useRef({ spec, readOnly, projectId });
+  latest.current = { spec, readOnly, projectId };
+  /**
+   * How many changes of parent have been made. One made while another waited for the stage is not in `latest` until
+   * the next render: the waiting one, made on the video as it was, would undo it.
+   */
+  const reparents = useRef(0);
+  /**
+   * Change an object's parent, or remove objects (their children stay, with the removed one's parent), as one step
+   * of undo, keeping what changes parent where it is on screen at the playhead: when something moves to another
+   * parent, playback stops and the stage, once it shows this video, says where the spaces are. If another video is
+   * opened meanwhile, nothing is done; if this one changes meanwhile, nothing is done and the artist is told.
+   */
+  const reparent = useCallback(
+    async (change: Reparent): Promise<void> => {
+      const base = latest.current.spec;
+      const project = latest.current.projectId;
+      if (!base || latest.current.readOnly) return;
+      const made = reparents.current;
+      const moves = movesOf(base, change);
+      let frames: Record<string, Keep | null> | null = {};
+      if (moves.length) {
+        setPlaying(false);
+        const at = clock.get();
+        const client = await stageShowing(base);
+        if (latest.current.projectId !== project) return;
+        frames = client ? await client.parentFrames(moves, at).catch(() => null) : null;
+        if (latest.current.projectId !== project) return;
+      }
+      if (latest.current.readOnly) return;
+      if (latest.current.spec !== base || reparents.current !== made) {
+        ctl.setNotice("The video changed before that could be done. Try again.");
+        return;
+      }
+      const r = reparentEdit(base, change, frames);
+      if (r.error) {
+        ctl.setNotice(r.error);
+        return;
+      }
+      if (r.spec === base) return;
+      reparents.current++;
+      edit(() => r.spec);
+      seal();
+      if (r.notice) ctl.setNotice(r.notice);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [clock, edit, seal, stageShowing, ctl.setNotice]
+  );
   /** Keys whose press this editor kept to itself, until they are released. */
   const keptKeys = useRef(new Set<string>());
   useEffect(() => {
@@ -209,8 +330,10 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
         e.preventDefault();
         scrub(Math.min(spec.meta.durationMs, clock.get() + frame));
       } else if (!mod && e.key === "Escape") {
-        setSelected([]);
-        setSelectedElement(null);
+        deselect();
+      } else if (!mod && isFindKey(e)) {
+        e.preventDefault();
+        timeline.current?.find();
       } else if (!mod && e.key === "Home") {
         scrub(0);
       } else if (!mod && e.key === "End") {
@@ -228,7 +351,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("keyup", onKeyUp, true);
     };
-  }, [active, spec, readOnly, selected, edit, seal, undo, redo, togglePlay, scrub, clock]);
+  }, [active, spec, readOnly, selected, edit, seal, undo, redo, togglePlay, scrub, deselect, clock]);
 
   const assetsKey = useMemo(() => ctl.assets.map((a) => `${a.rel}:${a.bytes}`).join("|"), [ctl.assets]);
 
@@ -254,6 +377,19 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
     }
   };
 
+  const files = useAssetImport(ctl);
+  // The whole side panel takes files, whichever tab is open: the Assets tab opens to show where they go.
+  const sideDrop = useDropTarget(
+    (dt) => isFileDrag(dt) || (side === "assets" && isChatDrag(dt)),
+    (dt) => (isChatDrag(dt) ? files.setFound(dt.getData(CHAT_DRAG)) : files.addFiles(dt.files)),
+    () => setSide("assets")
+  );
+  const insertDropped = (dt: DataTransfer): void => {
+    const asset = ctl.assets.find((a) => a.rel === dt.getData(ASSET_DRAG));
+    if (asset) insert(asset);
+  };
+  const stageDrop = useDropTarget((dt) => !readOnly && isAssetDrag(dt), insertDropped);
+
   if (ctl.loading || !spec || !ctl.meta) return <div className="mg-root mg-loading">Loading…</div>;
 
   /** Put something new in the video at the playhead and select it. */
@@ -272,10 +408,12 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
   const hasHeavy = !!spec.post || spec.elements.some((e) => e.type === "particles");
   const quality = draft && hasHeavy ? "draft" : "final";
   const object = selected.length ? undefined : spec.elements.find((e) => e.id === selectedElement);
+  /** A video the storyboard's shots can be found in (not the starter title card of a new project). */
+  const hasVideo = !needsStoryboard({ versions: ctl.versions, spec });
   const file = ctl.assets.find((a) => object && a.rel === object.src);
 
   return (
-    <div className="mg-root" data-testid="mograph-root">
+    <div className="mg-root" data-testid="mograph-root" data-storyboard={storyboardState(ctl.storyboard, ctl.storyboardNeeded)} data-project-id={ctl.meta.id}>
       <aside className="mg-projects" aria-label="Mograph videos">
         <button className="mg-btn primary mg-new" onClick={() => void ctl.create("Untitled")}>
           New video
@@ -301,7 +439,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
             {outputSize(spec).width} × {outputSize(spec).height} · {spec.meta.fps} fps · approach: {spec.approach.id}
           </span>
         </header>
-        <div className={"mg-stages" + (compare ? " compare" : "")}>
+        <div className={"mg-stages" + (compare ? " compare" : "") + (stageDrop.over ? " mg-drop" : "")} {...stageDrop.on}>
           {compare && <StageView key="compare" spec={compare.spec} assetBase={ctl.meta.assetBase} clock={clock} assetsKey={assetsKey} onWarnings={noWarnings} caption={`Version: ${compare.label}`} quality={quality} testId="mograph-stage-compare" />}
           <StageView
             key="current"
@@ -313,8 +451,30 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
             caption={compare ? "Current" : undefined}
             playing={playing}
             quality={quality}
+            onBlank={deselect}
+            onDrawn={onDrawn}
             overlay={(client, scale, drawn) => (
-              <Gizmo client={client} scale={scale} drawn={drawn} spec={spec} clock={clock} selected={selectedElement} onSelect={setSelectedElement} readOnly={readOnly} edit={edit} seal={seal} onGrab={() => setPlaying(false)} />
+              <>
+                <Gizmo
+                  client={client}
+                  scale={scale}
+                  drawn={drawn}
+                  spec={spec}
+                  clock={clock}
+                  selected={selectedElement}
+                  keyframes={selected}
+                  onSelect={(id) => (id ? setSelectedElement(id) : deselect())}
+                  readOnly={readOnly}
+                  edit={edit}
+                  seal={seal}
+                  onGrab={() => setPlaying(false)}
+                  editing={editingText}
+                  onEditText={editText}
+                />
+                {editingText && (
+                  <TextEditor key={editingText} client={client} scale={scale} drawn={drawn} spec={spec} id={editingText} readOnly={readOnly} edit={edit} seal={seal} cancelEdit={ctl.cancelEdit} notice={ctl.setNotice} onClose={() => setEditingText(null)} />
+                )}
+              </>
             )}
           />
         </div>
@@ -343,7 +503,7 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
               Section {formatTime(loopRegion.startMs)} to {formatTime(loopRegion.endMs)} ×
             </button>
           ) : (
-            <span className="mg-dim">Shift-drag on the ruler to loop a section</span>
+            <span className="mg-dim mg-loop-hint">Shift-drag on the ruler to loop a section</span>
           )}
           {hasHeavy && (
             <label className="mg-check-inline" title="A quicker preview: no glow (bloom) and half the particles. Exports are not affected: choose their quality in the Export tab.">
@@ -431,49 +591,79 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
             <span>Zoom</span>
             <input type="range" min={1} max={8} step={0.25} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} aria-label="Timeline zoom" />
           </label>
+          <button className={"mg-btn" + (graph ? " on" : "")} aria-pressed={graph} onClick={() => setGraph(!graph)} title="Show the selected property as a curve over time: its value or its speed" data-testid="mograph-graph-toggle">
+            Graph
+          </button>
         </div>
 
-        <Timeline
-          projectId={ctl.meta.id}
-          spec={spec}
-          assets={ctl.assets}
-          clock={clock}
-          readOnly={readOnly}
-          selected={selected}
-          onSelect={setSelected}
-          selectedElement={selectedElement}
-          onSelectElement={setSelectedElement}
-          loopRegion={loopRegion}
-          onLoopRegion={(r) => {
-            setLoopRegion(r);
-            if (r) setLoop(true);
-          }}
-          onScrub={scrub}
-          edit={edit}
-          seal={seal}
-          zoom={zoom}
-        />
-        {selected.length > 0 && <KeyframeInspector spec={spec} selected={selected} readOnly={readOnly} edit={edit} seal={seal} onSelect={setSelected} />}
-        {object?.type === "video" && <ClipInspector clip={object} hasAudio={!!file?.hasAudio} readOnly={readOnly} edit={edit} seal={seal} />}
-        {(object?.type === "lottie" || object?.type === "particles") && <LayerInspector el={object} durationMs={durationMs} readOnly={readOnly} edit={edit} seal={seal} />}
-        {object && is3dElement(object) && <Object3dInspector el={object} spec={spec} animations={file?.animations ?? []} clock={clock} readOnly={readOnly} edit={edit} seal={seal} />}
+        <div className={"mg-lower" + (graph ? " graph" : "")}>
+          <Timeline
+            projectId={ctl.meta.id}
+            spec={spec}
+            assets={ctl.assets}
+            clock={clock}
+            readOnly={readOnly}
+            selected={selected}
+            onSelect={setSelected}
+            selectedElement={selectedElement}
+            onSelectElement={setSelectedElement}
+            loopRegion={loopRegion}
+            onLoopRegion={(r) => {
+              setLoopRegion(r);
+              if (r) setLoop(true);
+            }}
+            onScrub={scrub}
+            onDropAsset={insertDropped}
+            edit={edit}
+            seal={seal}
+            onReparent={reparent}
+            notice={ctl.setNotice}
+            zoom={zoom}
+            graph={graph}
+            control={timeline}
+          />
+          {/* Always here, whatever is selected: the tracks beside it never move. */}
+          <aside className="mg-props" aria-label="Properties" data-testid="mograph-properties">
+            {/* (No key: it keeps no state, and a text's inspector beside it is keyed by the same id.) */}
+            {selectedElement && <ParentPicker spec={spec} id={selectedElement} readOnly={readOnly} onReparent={reparent} />}
+            {selected.length > 0 && <KeyframeInspector spec={spec} clock={clock} selected={selected} readOnly={readOnly} edit={edit} seal={seal} onSelect={setSelected} />}
+            {object?.type === "text" && <TextInspector key={object.id} el={object} spec={spec} readOnly={readOnly} edit={edit} seal={seal} cancelEdit={ctl.cancelEdit} notice={ctl.setNotice} />}
+            {object?.type === "video" && <ClipInspector clip={object} hasAudio={!!file?.hasAudio} readOnly={readOnly} edit={edit} seal={seal} />}
+            {(object?.type === "lottie" || object?.type === "particles") && <LayerInspector el={object} durationMs={durationMs} readOnly={readOnly} edit={edit} seal={seal} />}
+            {object && is3dElement(object) && <Object3dInspector el={object} spec={spec} animations={file?.animations ?? []} clock={clock} readOnly={readOnly} edit={edit} seal={seal} />}
+            {/* (Hidden by the styles after one of these.) */}
+            <p className="mg-props-empty">Select a keyframe to see its properties.</p>
+          </aside>
+        </div>
         {voiceFile && <audio ref={audioRef} src={`${ctl.meta.assetBase}${encodeURIComponent(voiceFile)}?v=${voiceStamp}`} preload="auto" />}
       </section>
 
-      <aside className="mg-side">
+      <aside className={"mg-side" + (sideDrop.over ? " mg-drop" : "")} {...sideDrop.on}>
         <nav className="mg-side-tabs" role="tablist" aria-label="Mograph panels">
-          {(["chat", "assets", "versions", "export"] as const).map((t) => (
-            <button key={t} role="tab" aria-selected={side === t} className={"mg-side-tab" + (side === t ? " active" : "")} onClick={() => setSide(t)}>
-              {t === "chat" ? "Assistant" : t === "assets" ? `Assets (${ctl.assets.filter((a) => a.kind !== "audio").length})` : t === "versions" ? `Versions (${ctl.versions.length})` : "Export"}
-            </button>
-          ))}
+          {(["chat", "storyboard", "assets", "versions", "export"] as const).map((t) => {
+            const name = t === "chat" ? "Assistant" : t === "storyboard" ? "Storyboard" : t === "assets" ? "Assets" : t === "versions" ? "Versions" : "Export";
+            // The dot and the count are never cut: in a narrow panel the name gives way first.
+            const badge = t === "storyboard" ? (boardWaits ? " •" : "") : t === "assets" ? ` (${ctl.assets.filter((a) => a.kind !== "audio").length})` : t === "versions" ? ` (${ctl.versions.length})` : "";
+            // (The title is the whole label.)
+            const title = t === "storyboard" && boardWaits ? "Storyboard: waiting for your approval" : name + badge;
+            return (
+              <button key={t} role="tab" aria-selected={side === t} className={"mg-side-tab" + (side === t ? " active" : "")} title={title} onClick={() => setSide(t)} onDragEnter={(e) => t === "assets" && isChatDrag(e.dataTransfer) && setSide(t)}>
+                <span className="mg-side-tab-name">{name}</span>
+                {badge && <span className="mg-side-tab-badge">{badge}</span>}
+              </button>
+            );
+          })}
         </nav>
         <div className="mg-side-body" hidden={side !== "chat"}>
-          <ChatPanel ctl={ctl} model={model} />
+          <ChatPanel ctl={ctl} model={model} onReviewStoryboard={() => setSide("storyboard")} />
+        </div>
+        {/* Always here, like the chat, so moves not saved yet and words being typed survive a look at another tab; made anew for each project. */}
+        <div className="mg-side-body" hidden={side !== "storyboard"}>
+          <StoryboardPanel key={ctl.meta?.id ?? ""} ctl={ctl} spec={spec} onSeek={hasVideo ? (ms) => scrub(Math.min(ms, durationMs)) : undefined} onOpenChat={() => setSide("chat")} />
         </div>
         {side === "assets" && (
           <div className="mg-side-body">
-            <AssetsPanel ctl={ctl} onInsert={insert} onInsertBuiltIn={insertBuiltIn} />
+            <AssetsPanel ctl={ctl} files={files} onInsert={insert} onInsertBuiltIn={insertBuiltIn} />
           </div>
         )}
         {side === "versions" && (

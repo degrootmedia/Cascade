@@ -19,6 +19,9 @@ export interface ClipTiming {
   volume: number;
 }
 
+/** What plays from a file and can be moved along the timeline: a video clip or a Lottie animation. */
+export const isClip = (el: MographElement): boolean => el.type === "video" || el.type === "lottie";
+
 export const CLIP_SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4];
 
 const round = (ms: number): number => Math.round(ms * 1000) / 1000;
@@ -34,13 +37,13 @@ export const clipTiming = (el: MographElement, durationMs?: number): ClipTiming 
 /** Keyframe times are rounded to a thousandth of a ms, frame times are not: half a ms keeps a clip from starting one frame late. */
 const SLACK_MS = 0.5;
 
+/** Whether what is there from one instant to another is on screen. With the playhead parked on the end of the video, what runs to that end is. */
+export const isShown = (from: number, to: number, ms: number, durationMs: number): boolean => ms >= from - SLACK_MS && (ms < to - SLACK_MS || to >= durationMs - SLACK_MS);
+
 /** Whether a clip is on screen at an instant of the video, and the moment of the file it shows (it waits on its first frame and holds its last). */
 export function clipAt(el: MographElement, ms: number, durationMs: number): { shown: boolean; time: number } {
   const { start, length, trim, speed } = clipTiming(el, durationMs);
-  const end = start + length;
-  // A clip that runs to the end of the video still shows with the playhead parked on that end.
-  const shown = ms >= start - SLACK_MS && (ms < end - SLACK_MS || end >= durationMs - SLACK_MS);
-  return { shown, time: round(trim + clamp(ms - start, 0, length) * speed) };
+  return { shown: isShown(start, start + length, ms, durationMs), time: round(trim + clamp(ms - start, 0, length) * speed) };
 }
 
 /** The place and size of a picture shown whole in the middle of the frame, enlarged at most `grow` times. */
@@ -55,8 +58,7 @@ export function fitted(spec: MographSpec, asset: MographAsset, grow: number): { 
 }
 
 const patch = (spec: MographSpec, id: string, next: Partial<MographElement>): MographSpec => ({ ...spec, elements: spec.elements.map((e) => (e.id === id ? { ...e, ...next } : e)) });
-/** What has a bar on the timeline: a video clip or a Lottie animation. */
-const find = (spec: MographSpec, id: string): MographElement | undefined => spec.elements.find((e) => e.id === id && (e.type === "video" || e.type === "lottie"));
+const find = (spec: MographSpec, id: string): MographElement | undefined => spec.elements.find((e) => e.id === id && isClip(e));
 
 /** Slide a clip along the timeline. It may hang over the end of the video (that part is not shown), but it always starts inside it. */
 export function moveClip(spec: MographSpec, id: string, toMs: number): MographSpec {

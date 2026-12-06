@@ -57,6 +57,26 @@ function writeCrate(dir, ffmpegBin) {
   fs.writeFileSync(path.join(dir, "crate.gltf"), JSON.stringify(gltf));
 }
 
+/** A new project with a spec of ours, opened in the editor. */
+export async function openNew(page, spec) {
+  const had = new Set((await page.evaluate(() => window.cascade.listMographs())).map((m) => m.id));
+  await page.locator(".mg-new").click();
+  await page.waitForFunction((n) => document.querySelectorAll(".mg-projects li").length === n, had.size + 1, { timeout: 10_000 });
+  await page.waitForTimeout(500);
+  const id = (await page.evaluate(() => window.cascade.listMographs())).find((m) => !had.has(m.id)).id;
+  await page.evaluate(
+    async ({ id, spec }) => {
+      const saved = await window.cascade.saveMographSpec(id, (await window.cascade.openMograph(id)).rev, spec);
+      if (!saved.ok) throw new Error(saved.error);
+      await window.cascade.renameMograph(id, spec.meta.title); // tells the editor what was saved
+    },
+    { id, spec }
+  );
+  await page.waitForFunction((t) => document.querySelector(".mg-head h2")?.textContent === t, spec.meta.title, { timeout: 10_000 });
+  await page.waitForTimeout(700);
+  return id;
+}
+
 export async function verifyObjects(h) {
   const { page, check, shot, shots, sleep, project, stageFrame, centerOf, dragMouse, comparePngs, stillAt, dropFiles, scrubTo, outDir, scratch, ffmpegBin } = h;
   const button = (name) => page.getByRole("button", { name, exact: true });
@@ -67,28 +87,9 @@ export async function verifyObjects(h) {
     await sleep(1100);
   };
   const titleIs = (title) => page.waitForFunction((t) => document.querySelector(".mg-head h2")?.textContent === t, title, { timeout: 10_000 });
-  /** A new project with a spec of ours, opened in the editor. */
-  const openNew = async (spec) => {
-    const had = new Set((await page.evaluate(() => window.cascade.listMographs())).map((m) => m.id));
-    await page.locator(".mg-new").click();
-    await page.waitForFunction((n) => document.querySelectorAll(".mg-projects li").length === n, had.size + 1, { timeout: 10_000 });
-    await sleep(500);
-    const id = (await page.evaluate(() => window.cascade.listMographs())).find((m) => !had.has(m.id)).id;
-    await page.evaluate(
-      async ({ id, spec }) => {
-        const saved = await window.cascade.saveMographSpec(id, (await window.cascade.openMograph(id)).rev, spec);
-        if (!saved.ok) throw new Error(saved.error);
-        await window.cascade.renameMograph(id, spec.meta.title); // tells the editor what was saved
-      },
-      { id, spec }
-    );
-    await titleIs(spec.meta.title);
-    await sleep(700);
-    return id;
-  };
 
   /* ---------- a tidy timeline ---------- */
-  const id = await openNew(scene);
+  const id = await openNew(page, scene);
   const start = await specOf(id);
   const rowsOf = (object) => page.locator(`[data-object="${object}"] .mg-tl-row`).count();
   const perMs = async () => (await page.locator('[data-testid="mograph-ruler"]').boundingBox()).width / 4000;
@@ -108,6 +109,7 @@ export async function verifyObjects(h) {
   await nameOf("sky").click();
   await nameOf("sun").click({ modifiers: ["Control"] });
   await nameOf("hill").click({ modifiers: ["Shift"] });
+  await nameOf("sky").hover(); // (its menus show on the row being pointed at)
   await page.getByLabel("Folder of sky", { exact: true }).selectOption({ label: "New folder…" });
   const dialog = page.getByRole("dialog", { name: "New folder" }).locator("input");
   await dialog.fill("Background");
@@ -125,7 +127,7 @@ export async function verifyObjects(h) {
   await sleep(700);
   const listed = await page.locator("[data-folder], [data-object]").evaluateAll((els) => els.map((el) => el.dataset.folder ?? el.dataset.object));
   const inFolder = filed.elements.filter((e) => e.folder === "Background").map((e) => e.id);
-  check("12", "selected objects go into a new folder together; the folder closes to one row and stays closed", inFolder.join() === "sky,sun,hill" && listed.join() === "Background,heading", `in the folder: ${inFolder.join(", ")}; rows after leaving and coming back: ${listed.join(", ")}`);
+  check("12", "selected objects go into a new folder together; the folder closes to one row and stays closed", inFolder.join() === "sky,sun,hill" && listed.join() === "heading,Background", `in the folder: ${inFolder.join(", ")}; rows after leaving and coming back: ${listed.join(", ")}`);
 
   // Off: the whole folder, then on again.
   const allOn = await stillAt(id, 3000);
@@ -177,7 +179,7 @@ export async function verifyObjects(h) {
   const artDir = path.join(scratch, "art");
   writeCrate(artDir, ffmpegBin);
   fs.writeFileSync(path.join(artDir, "badge.svg"), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><rect width="160" height="90" fill="#22cc88"/><circle cx="40" cy="45" r="20" fill="#113355"/></svg>');
-  const artId = await openNew({ ...start, meta: { ...start.meta, title: "Art" }, elements: [start.elements[3]], tracks: [] });
+  const artId = await openNew(page, { ...start, meta: { ...start.meta, title: "Art" }, elements: [start.elements[3]], tracks: [] });
   await page.locator(".mg-side-tab", { hasText: "Assets" }).click();
   await dropFiles(path.join(artDir, "badge.svg"), path.join(artDir, "crate.gltf"));
   await page.waitForFunction(() => document.querySelectorAll(".mg-asset-add").length === 2, null, { timeout: 60_000 });

@@ -2,16 +2,19 @@
  * The selected keyframes: their time, their value and the ease of the move that
  * arrives at them. The ease picker offers presets (including spring, steps and
  * irregular) and the numbers behind each, with a drawing of the curve. With
- * several selected, every change is made to all of them.
+ * several selected, every change is made to all of them; a value that is dragged
+ * changes the others of its property by the same percentage.
  */
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { EASE_PRESETS, easeFn, easeLabel } from "../../../shared/mograph/easing.js";
-import { moveKeyframe, propKindOf, removeKeyframes, setKeyframeEase, setKeyframeValue, type KeyframeRef } from "../../../shared/mograph/ops.js";
+import { changeValues, moveKeyframe, propKindOf, removeKeyframes, setKeyframeEase, setKeyframeValue, snapToFrame, valueStep, type KeyframeRef } from "../../../shared/mograph/ops.js";
 import { NAMED_EASES, isColor, type EaseSpec, type MographSpec } from "../../../shared/mograph/spec.js";
+import type { Clock } from "./clock.js";
 import { NumField as Num } from "./NumField.js";
 
 interface Props {
   spec: MographSpec;
+  clock: Clock;
   selected: KeyframeRef[];
   readOnly: boolean;
   edit(fn: (spec: MographSpec) => MographSpec, key?: string | null): void;
@@ -78,14 +81,16 @@ function ColorField({ value, disabled, onChange, onDone }: { value: string; disa
   );
 }
 
-export function KeyframeInspector({ spec, selected, readOnly, edit, seal, onSelect }: Props) {
+export function KeyframeInspector({ spec, clock, selected, readOnly, edit, seal, onSelect }: Props) {
   const found = selected.flatMap((ref) => {
     const track = spec.tracks[ref.track];
     const kf = track?.keyframes[ref.index];
     return kf ? [{ ref, track, kf }] : [];
   });
+  // Of several, the one the playhead is on is the one shown.
+  const here = useSyncExternalStore(clock.subscribe, () => found.findIndex((f) => Math.abs(f.kf.t - snapToFrame(spec, clock.get())) < 0.001));
   if (!found.length) return null;
-  const { ref, track, kf } = found[0];
+  const { ref, track, kf } = found[Math.max(0, here)];
   const { track: ti, index: ki } = ref;
   const several = found.length > 1;
   const isColor = propKindOf(spec, track) === "color";
@@ -103,6 +108,10 @@ export function KeyframeInspector({ spec, selected, readOnly, edit, seal, onSele
   /** One value makes sense for all of them when they animate the same property. */
   const sameProperty = found.every((f) => f.track.property === track.property);
   const setValue = (v: number | string): void => toAll(found.map((f) => f.ref), (s, r) => setKeyframeValue(s, r.track, r.index, v), "v");
+  const dragValue = (): ((v: number) => void) => {
+    const step = `${key}:drag:${Date.now()}`;
+    return (v) => edit((s) => changeValues(s, selected, ref, v, spec), step);
+  };
   const value = mixed ? MIXED : pickerValue(ease);
   const otherNamed = (NAMED_EASES as readonly string[]).filter((n) => !PRESET_NAMES.has(n));
 
@@ -117,19 +126,8 @@ export function KeyframeInspector({ spec, selected, readOnly, edit, seal, onSele
         {!sameProperty ? null : isColor ? (
           <ColorField value={String(kf.value)} disabled={readOnly} onChange={setValue} onDone={seal} />
         ) : (
-          <Num label="Value" value={typeof kf.value === "number" ? Math.round(kf.value * 1000) / 1000 : 0} min={-100000} max={100000} step={1} disabled={readOnly} onChange={setValue} onDone={seal} />
+          <Num label="Value" value={typeof kf.value === "number" ? Math.round(kf.value * 1000) / 1000 : 0} min={-100000} max={100000} step={1} disabled={readOnly} onChange={setValue} onDone={seal} drag={{ step: valueStep(spec, track), begin: dragValue }} />
         )}
-        <button
-          className="mg-btn mg-danger"
-          disabled={readOnly}
-          onClick={() => {
-            onSelect([]);
-            edit((s) => removeKeyframes(s, found.map((f) => f.ref)));
-            seal();
-          }}
-        >
-          {several ? `Delete ${found.length} keyframes` : "Delete keyframe"}
-        </button>
       </div>
 
       {eased.length === 0 ? (
@@ -198,6 +196,17 @@ export function KeyframeInspector({ spec, selected, readOnly, edit, seal, onSele
           {!mixed && <CurvePreview ease={ease} />}
         </div>
       )}
+      <button
+        className="mg-btn mg-danger"
+        disabled={readOnly}
+        onClick={() => {
+          onSelect([]);
+          edit((s) => removeKeyframes(s, found.map((f) => f.ref)));
+          seal();
+        }}
+      >
+        {several ? `Delete ${found.length} keyframes` : "Delete keyframe"}
+      </button>
     </div>
   );
 }

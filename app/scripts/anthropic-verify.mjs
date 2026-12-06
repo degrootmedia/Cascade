@@ -67,16 +67,32 @@ const lastTurn = (body) => {
 };
 /** The question asked in the chat with no folder (a chat-title request quotes it too). */
 const isNoFolderQuestion = (text) => /code again/i.test(text) && !/Name this chat/i.test(text);
+/** Output tokens of the two replies of the tool turn; the input side comes from the stand-in's emulated cache. */
+const OUT_TOOL_CALL = 40;
+const OUT_ANSWER = 12;
 const stub = await startAnthropicStub({
   validKey: KEY,
+  // Prompt caching as the API documents it: what each request reads and writes follows from its breakpoints, and a
+  // request that breaks the rules is refused with a 400, as the API would.
+  cache: true,
   respond: (body) => {
     const turn = lastTurn(body);
     // No tools: a one-shot request (connection test, chat title), or a chat with no folder.
     if (!body?.tools?.length) {
       const text = isNoFolderQuestion(turn.text) ? "It was tangerine." : "Launch code check";
-      return { blocks: [{ type: "text", text }], usage: { input_tokens: 30, output_tokens: 4 } };
+      return { blocks: [{ type: "text", text }], usage: { output_tokens: 4 } };
     }
-    if (turn.hasToolResult) return { blocks: [{ type: "text", text: "The launch code is tangerine." }], usage: { input_tokens: 980, output_tokens: 12 } };
+    if (turn.hasToolResult) {
+      const refused = JSON.stringify(body.messages.at(-1).content).includes("film pipeline is not on for this chat");
+      return { blocks: [{ type: "text", text: refused ? "Understood: that belongs in the Mograph Assistant." : "The launch code is tangerine." }], usage: { output_tokens: OUT_ANSWER } };
+    }
+    // What the user asked: the turn's first text (a routed skill's instructions follow it in the same turn).
+    const asked = turn.text.split("\n[Skill loaded by Cascade: ")[0];
+    // A model that reaches for the film pipeline when asked for a motion graphic: the app must refuse it.
+    if (/motion graphic/i.test(asked)) {
+      return { blocks: [{ type: "tool_use", id: "toolu_verify_create", name: "cascade_create_production", input: { name: "Logo spin" } }], usage: { output_tokens: 20 } };
+    }
+    if (/short film about a lighthouse/i.test(asked)) return { blocks: [{ type: "text", text: "A film it is." }], usage: { output_tokens: 5 } };
     if (/launch code/i.test(turn.text)) {
       return {
         blocks: [
@@ -84,12 +100,44 @@ const stub = await startAnthropicStub({
           { type: "text", text: "Let me read the file." },
           { type: "tool_use", id: "toolu_verify_read", name: "read_file", input: { path: "notes.txt" } },
         ],
-        usage: { input_tokens: 900, output_tokens: 40 },
+        usage: { output_tokens: OUT_TOOL_CALL },
       };
     }
-    return { blocks: [{ type: "text", text: "Still here, answering through Anthropic." }], usage: { input_tokens: 1000, output_tokens: 9 } };
+    return { blocks: [{ type: "text", text: "Still here, answering through Anthropic." }], usage: { output_tokens: 9 } };
   },
 });
+
+/** Sonnet 5.5's list prices per million tokens, as core/src/anthropic-rates.ts has them (a 1h write costs 2x input). */
+const SONNET_RATES = { input: 2, output: 10, cacheRead: 0.1 };
+/** The line Chat shows under a reply, worked out here from the stand-in's own figures (shared/usage.ts's format). */
+function expectedReplyLine(requests, outputs) {
+  let input = 0, read = 0, write = 0, out = 0, usd = 0;
+  requests.forEach((r, i) => {
+    const u = r.cacheUsage;
+    const w1h = u.cache_creation.ephemeral_1h_input_tokens;
+    const w5m = u.cache_creation.ephemeral_5m_input_tokens;
+    input += u.input_tokens;
+    read += u.cache_read_input_tokens;
+    write += u.cache_creation_input_tokens;
+    out += outputs[i];
+    const perMillion = u.input_tokens * SONNET_RATES.input + outputs[i] * SONNET_RATES.output + u.cache_read_input_tokens * SONNET_RATES.cacheRead + w5m * SONNET_RATES.input * 1.25 + w1h * SONNET_RATES.input * 2;
+    usd += Math.round((perMillion / 1e6) * 1e8) / 1e8;
+  });
+  const n = (v) => v.toLocaleString("en-US");
+  const from = [read ? `${n(read)} from cache` : "", write ? `${n(write)} written to cache` : ""].filter(Boolean).join(", ");
+  const money = `$${usd < 0.01 ? usd.toFixed(4) : usd.toFixed(2)}`;
+  return `This reply: ${n(input + read + write)} in${from ? ` (${from})` : ""} · ${n(out)} out · ${money} · ${requests.length} calls`;
+}
+/** The breakpoints of a request body: "tools 1h", "system 1h", "messages 5m"… */
+function markersOf(body) {
+  const ttl = (b) => (b.cache_control ? [b.cache_control.ttl ?? "5m"] : []);
+  const blocks = (m) => (Array.isArray(m.content) ? m.content : []);
+  return [
+    ...(body.tools ?? []).flatMap((t) => ttl(t).map((x) => `tools ${x}`)),
+    ...(Array.isArray(body.system) ? body.system : []).flatMap((b) => ttl(b).map((x) => `system ${x}`)),
+    ...(body.messages ?? []).flatMap((m) => blocks(m).flatMap((b) => ttl(b).map((x) => `messages ${x}`))),
+  ];
+}
 
 const checks = [];
 const problems = [];
@@ -265,7 +313,24 @@ try {
   check("c", "the tool really ran: its result went back to the model", toolResult?.tool_use_id === "toolu_verify_read" && JSON.stringify(toolResult.content).includes("tangerine"));
   check("c", "every request of the turn used the saved key and the selected model", messageRequests().slice(before).every((r) => r.headers.authorization === `Bearer ${KEY}`) && turn.every((r) => r.body.model === "claude-sonnet-5-5"));
   check("2", "the agent's tools and skills are sent unchanged", second.tools.some((t) => t.name === "read_file") && second.tools.some((t) => t.name === "run_command") && second.tools.length >= 8 && JSON.stringify(second.system).length > 500, `${second.tools.length} tools`);
-  check("6", "no cache_control is sent", !JSON.stringify(turn.map((r) => r.body)).includes("cache_control"));
+  // Prompt caching (on by default for Anthropic): the tools and the instructions are kept for an hour, the
+  // conversation's end is marked, and the turn's second request reads the first one's start from the cache.
+  const lastTool = turn[0]?.body?.tools?.at(-1);
+  const lastSystem = Array.isArray(turn[0]?.body?.system) ? turn[0].body.system.at(-1) : null;
+  check(
+    "6",
+    "the last tool and the instructions carry 1-hour breakpoints, the conversation's end is marked, at most 4 per request",
+    lastTool?.cache_control?.ttl === "1h" && lastSystem?.cache_control?.ttl === "1h" && turn.every((r) => markersOf(r.body).length <= 4 && markersOf(r.body).some((m) => m.startsWith("messages"))),
+    turn.map((r) => markersOf(r.body).join(", ")).join(" | ")
+  );
+  const reads = turn.map((r) => r.cacheUsage?.cache_read_input_tokens ?? 0);
+  check("6", "the second request of the turn read from the cache everything the first one sent", reads[0] === 0 && reads[1] > 0 && reads[1] === turn[0].cacheUsage.input_tokens + turn[0].cacheUsage.cache_creation_input_tokens, `reads: ${reads.join(", ")}`);
+  // Item 4 of the caching work: the readout under the reply equals the API's own figures for the turn's two calls.
+  const usageLine = page.locator(".msg.usage-line").last();
+  await usageLine.waitFor({ timeout: 10_000 });
+  const shown = ((await usageLine.locator("span").first().textContent()) ?? "").trim();
+  const expected = expectedReplyLine(turn, [OUT_TOOL_CALL, OUT_ANSWER]);
+  check("cost", "the line under the reply shows the API's own tokens and price for the turn", shown === expected, `shown: ${shown} | from the API's figures: ${expected}`);
   await shot(page, "05-agent-turn-with-tool-call");
 
   // (d) switch to another provider and back, with the app left running.
@@ -310,6 +375,44 @@ try {
   const noFolderHistory = JSON.stringify(noFolder?.messages ?? []);
   check("2", "a chat switched to no folder keeps working: its earlier tool round is sent as text, with no tools", !!noFolder && noFolder.tools === undefined && !/"tool_use"|"tool_result"/.test(noFolderHistory) && /Tool result from read_file/.test(noFolderHistory) && /tangerine/.test(noFolderHistory), noFolder ? `${noFolder.messages.length} messages, tools: ${noFolder.tools === undefined ? "none" : noFolder.tools.length}` : "request not found");
   await shot(page, "07b-same-chat-without-folder");
+
+  // Skill routing (caching work, item 2), with the folder back: a short motion graphic loads no skill, and the
+  // production tools refuse to start a film before anyone is asked; a film request loads production:film alone.
+  await page.evaluate((dir) => window.cascade.setSessionWorkspace(dir), workspace);
+  await page.reload();
+  await page.waitForLoadState("domcontentloaded");
+  await page.locator(".composer textarea").waitFor({ timeout: 10_000 });
+  await page.waitForTimeout(1200);
+  const SKILL_MARK = "[Skill loaded by Cascade: ";
+  const beforeMotion = messageRequests().length;
+  await sendMessage(page, "Make a 10-second motion graphic of a spinning logo.");
+  // No approval is answered in this run: reaching the answer proves the refusal came before any prompt.
+  await page.locator(".msg.assistant", { hasText: "Understood: that belongs in the Mograph Assistant." }).waitFor({ timeout: 60_000 });
+  await page.locator(".send").waitFor({ timeout: 30_000 });
+  const motion = messageRequests().slice(beforeMotion).filter((r) => r.body?.tools?.length);
+  const refusal = JSON.stringify(motion.at(-1)?.body?.messages?.at(-1)?.content ?? "");
+  const readSkill = motion[0]?.body?.tools?.find((t) => t.name === "read_skill");
+  check(
+    "routing",
+    "a short motion graphic loads no skill, and the production tools refuse to make a production before anyone is asked",
+    motion.length === 2 && !JSON.stringify(motion.map((r) => r.body.messages)).includes(SKILL_MARK) && refusal.includes("film pipeline is not on for this chat") && refusal.includes("Mograph Assistant") && (await page.getByText(/^Skill: /).count()) === 0,
+    `${motion.length} requests; tool result: ${refusal.slice(0, 120)}`
+  );
+  check("routing", "read_skill asks the model why it reads a skill", JSON.stringify(readSkill?.input_schema?.required ?? []) === '["name","reason"]', JSON.stringify(readSkill?.input_schema?.required));
+  const beforeFilm = messageRequests().length;
+  await sendMessage(page, "Make a short film about a lighthouse keeper.");
+  await page.locator(".msg.assistant", { hasText: "A film it is." }).waitFor({ timeout: 60_000 });
+  await page.locator(".send").waitFor({ timeout: 30_000 });
+  const film = messageRequests().slice(beforeFilm).find((r) => r.body?.tools?.length);
+  const filmMessages = JSON.stringify(film?.body?.messages ?? []);
+  const notice = page.getByText('Skill: production:film — your message says "Make a short film".');
+  check(
+    "routing",
+    "a film request loads production:film alone, right after the message, and the chat says which and why",
+    filmMessages.split(SKILL_MARK).length === 2 && filmMessages.includes(`${SKILL_MARK}production:film, because`) && filmMessages.includes("# production:film") && (await notice.count()) === 1,
+    `skill messages in the request: ${filmMessages.split(SKILL_MARK).length - 1}; notice shown: ${await notice.count()}`
+  );
+  await shot(page, "07c-skill-routing");
 
   // The other main view renders with the provider label too.
   const tab = page.getByRole("tab", { name: "Production Assistant" });

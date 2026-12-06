@@ -28,6 +28,7 @@ import { chatAttentionAfterEvent, type ChatAttention } from "./components/chat-a
 import { ProductionWorkspace } from "./components/ProductionWorkspace.js";
 import { AutoTextarea } from "./components/AutoTextarea.js";
 import { clipboardText } from "./clipboard.js";
+import { chatLine, type ChatUsageTotal } from "../../shared/usage.js";
 import { AttachFileIcon, XIcon } from "./components/icons.js";
 import { expandCommand } from "../../shared/commands.js";
 import { applyEvent, clearStreaming } from "../../shared/chat-events.js";
@@ -114,6 +115,8 @@ export function App() {
   const [todos, setTodos] = useState<Record<string, SessionTasks>>({});
   /** Durable per-chat goals, keyed by session (the objective; todos are steps). */
   const [goals, setGoals] = useState<Record<string, SessionGoal>>({});
+  /** What each chat's model calls have used, for the total under the composer. */
+  const [chatUsage, setChatUsage] = useState<Record<string, ChatUsageTotal | null>>({});
   /** Top-level view: chat home vs. Production Assistant (persisted). */
   const [view, setView] = useState<AppView>(() => {
     try {
@@ -212,7 +215,11 @@ export function App() {
   }
   /** Mutate one chat's transcript and return the new items (ref stays correct now). */
   function updateTranscript(sessionId: string, updater: (items: DisplayItem[]) => DisplayItem[]): DisplayItem[] {
-    const nextItems = updater(transcriptsRef.current[sessionId] ?? []);
+    const prev = transcriptsRef.current[sessionId];
+    const nextItems = updater(prev ?? []);
+    // An update that adds nothing to a chat this window has not loaded (its cost total, after a rename from the
+    // sidebar paid for a title) must not stand in for its transcript: opening the chat still loads it from disk.
+    if (prev === undefined && nextItems.length === 0) return nextItems;
     setTranscript(sessionId, nextItems);
     return nextItems;
   }
@@ -447,8 +454,15 @@ export function App() {
       if (sessionId === currentId) void refreshActiveAgent(sessionId);
     });
     const offEvent = window.cascade.onAgentEvent(({ sessionId, event }) => {
+      const wasLoaded = transcriptsRef.current[sessionId] !== undefined;
       const nextItems = updateTranscript(sessionId, (prev) => applyEvent(prev, event));
       setChatAttention((a) => chatAttentionAfterEvent(a, event, viewRef.current === "home"));
+      if (event.type === "turn-usage" || event.type === "chat-usage") {
+        setChatUsage((p) => ({ ...p, [sessionId]: event.chat }));
+        // A reply that ends in an error (Stop) has no agent-done to save its transcript: save the usage line now.
+        // Only a transcript this window had loaded: otherwise the line alone would replace the saved one.
+        if (event.type === "turn-usage" && wasLoaded) window.cascade.syncDisplay(sessionId, nextItems);
+      }
       if (event.type === "agent-done") {
         setBusyIds((p) => ({ ...p, [sessionId]: false }));
         // Persist the completed transcript to this chat's session file, even
@@ -547,7 +561,10 @@ export function App() {
         }
       }
       if (text) {
-        updateTranscript(id, (prev) => [...prev, { kind: "user", text, attachments: sendAttachments.length ? sendAttachments : undefined }]);
+        const shown = updateTranscript(id, (prev) => [...prev, { kind: "user", text, attachments: sendAttachments.length ? sendAttachments : undefined }]);
+        // Saved before sending (IPC keeps the order): the history saved when the request starts has this message, and
+        // the chat must show it too if the app closes before the reply.
+        window.cascade.syncDisplay(id, shown);
         try {
           await window.cascade.sendMessage(id, text, sendAttachments.length ? sendAttachments : undefined);
         } catch (err) {
@@ -601,6 +618,7 @@ export function App() {
     void window.cascade.getAutonomousMode(id).then(setAutonomousMode);
     void window.cascade.getSessionTodos(id).then((t) => setTodos((p) => ({ ...p, [id]: t }))).catch(() => {});
     void window.cascade.getSessionGoal(id).then((g) => setGoals((p) => ({ ...p, [id]: g }))).catch(() => {});
+    void window.cascade.getChatUsage(id).then((u) => setChatUsage((p) => ({ ...p, [id]: u }))).catch(() => {});
     void refreshActiveAgent(id);
   }
 
@@ -943,6 +961,11 @@ export function App() {
             >
               ↩ Undo
             </button>
+          )}
+          {currentId && (chatUsage[currentId]?.total.calls ?? 0) > 0 && (
+            <span className="chat-usage" title="Every model call made for this chat: its replies, the notes that shorten it, and its title. The price is what the provider reported, or an estimate from list prices where it reports none.">
+              {chatLine(chatUsage[currentId]!)}
+            </span>
           )}
         </div>
           </main>

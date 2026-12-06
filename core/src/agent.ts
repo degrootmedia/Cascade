@@ -13,8 +13,10 @@ import { systemPrompt, pureChatSystemPrompt, skillsPrompt } from "./prompts.js";
 import { planGate } from "./planmode.js";
 import { loadWorkspaceInstructions, resolveSafe, WorkspaceError } from "./workspace.js";
 import { FileJournal } from "./journal.js";
-import { planCompaction, summaryPrompt, summaryMessage } from "./compact.js";
+import { CHARS_PER_TOKEN, DEFAULT_COMPACT_TOKENS, SUMMARY_MAX_TOKENS, applyCompaction, stopMessages, compactionNotice, describeContext, historySize, planCompaction, summaryPrompt, withoutAppContext } from "./compact.js";
 import { formatVerificationFeedback, maxRepairRounds, passed, runVerification, type VerificationConfig, type VerifyResult } from "./verify.js";
+import { routeSkill, routedSkillOf, skillMessage } from "./skill-router.js";
+import { takeUsages } from "./llm-error.js";
 import { contentText, attachmentParts, toolImageContent, type AgentConfig, type AgentTool, type Attachment, type ChatMessage, type ToolCall, type ToolDefinition } from "./types.js";
 
 /** Fallback turn cap for long agentic tasks; the host may override it. */
@@ -68,10 +70,16 @@ export class Agent {
   private resolvedVerification: VerificationConfig | null = null;
   /** Notices queued during construction (before the host can receive events). */
   private pendingNotices: string[] = [];
+  /** A failed compaction was shown once already (it is retried, and logged, every time). */
+  private compactionFailed = false;
   totalCredits = 0;
+  /** The last request's size by the API's own count, next to the estimate in compaction's log line. */
+  private lastPromptTokens: number | null = null;
+  /** The routed skill the request in progress follows (loaded by it, or an earlier copy it found), or null. */
+  private requestSkill: string | null = null;
 
   constructor(private config: AgentConfig) {
-    this.client = new ChatClient(config.apiKey, config.baseUrl);
+    this.client = new ChatClient(config.apiKey, config.baseUrl, config.promptCache ? { anthropic: { cache: config.promptCache, log: config.log } } : {});
     const pureChat = config.pureChat === true;
     const reviewer = config.reviewerMode === true && !pureChat;
     const surface = pureChat || reviewer ? undefined : config.surface;
@@ -84,7 +92,11 @@ export class Agent {
           : { ...TOOLS, ...config.extraTools };
     this.lazyTools = pureChat || reviewer ? {} : (config.lazyTools ?? {});
     this.applySandboxToRunCommand(pureChat);
-    this.toolDefinitions = Object.values(this.tools).map((t) => t.definition);
+    // In name order: the definitions open every request (and its cached part), and the order MCP servers
+    // happened to connect in must not change them between two builds of the agent.
+    this.toolDefinitions = Object.values(this.tools)
+      .map((t) => t.definition)
+      .sort((a, b) => (a.function.name < b.function.name ? -1 : a.function.name > b.function.name ? 1 : 0));
     // Session grants are persisted by the host, so a rebuilt agent re-seeds the
     // "always allow" decisions instead of asking again.
     for (const t of config.initialAllowedTools ?? []) this.sessionAllowed.add(t);
@@ -99,7 +111,8 @@ export class Agent {
       content: pureChat
         ? pureChatSystemPrompt()
         : surface
-          ? surface.systemPrompt.trim() + skillsPrompt(config.skills)
+          ? // A surface with on-demand tools says they exist and that the user must ask for them, as Chat does.
+            surface.systemPrompt.trim() + skillsPrompt(config.skills) + lazyNote
           : systemPrompt({
             workspaceRoot: config.workspaceRoot ?? "",
             skills: config.skills,
@@ -198,6 +211,33 @@ export class Agent {
     }
   }
 
+  /**
+   * The skill this request loads (skill-router.ts), as a message of the app's right after the user's: the tool
+   * list and the instructions stay as they are, so the cached part of the request does too. Not loaded again
+   * while its earlier message is still in the conversation.
+   */
+  private routeSkillFor(userText: string): void {
+    const routing = this.config.skillRouting;
+    if (!routing) return;
+    const route = routeSkill(userText, routing.skills);
+    if (!route) return;
+    // The request follows this skill to its end: compaction keeps its newest copy, whichever request loaded it.
+    this.requestSkill = route.skill;
+    if (this.messages.some((m) => routedSkillOf(m) === route.skill)) {
+      this.config.log?.(`skill ${route.skill} asked for again (${route.how}), and still in the conversation: not loaded twice`);
+      return;
+    }
+    const body = routing.load(route.skill);
+    if (!body) {
+      this.config.log?.(`skill ${route.skill} asked for (${route.how}) but could not be read`);
+      return;
+    }
+    this.messages.push(skillMessage(route, body));
+    this.config.onEvent({ type: "notice", tone: "info", text: `Skill: ${route.skill} — ${route.reason}.` });
+    this.config.log?.(`skill ${route.skill} loaded (${route.how}), ${body.length.toLocaleString("en-US")} characters`);
+    routing.onRoute?.(route);
+  }
+
   /** Move one on-demand group's tools into the active definition set for this session. */
   private enableLazyGroup(group: string): void {
     if (this.enabledLazyGroups.has(group)) return;
@@ -234,8 +274,11 @@ export class Agent {
     this.journal.beginTurn();
 
     try {
-      // Attach any on-demand tool group the user just asked for by name.
-      this.activateLazyToolsFor(userText);
+      // Attach any on-demand tool group the user just asked for by name: in their own words, not in the project
+      // state an app adds after them (an asset named "blender.png" asks for nothing).
+      this.activateLazyToolsFor(withoutAppContext(userText));
+      // A new request follows no skill until routing (after its first compaction) says it does.
+      this.requestSkill = null;
       // Verification bookkeeping for this turn: `dirty` is set only when a
       // mutating tool actually succeeded; `repairRound` bounds the auto-repair
       // feedback loop. Both are inert unless a verification config resolves.
@@ -243,13 +286,20 @@ export class Agent {
       let repairRound = 0;
       this.lastVerifyFailed = false;
       for (let iter = 0; iter < maxIter; iter++) {
-        // Re-check the budget every few iterations: a long autonomous run can
-        // push large tool results (production digests, command output) into the
-        // history for hundreds of turns. Compacting only once before the loop
-        // let the request — and the main-process heap — grow without bound.
-        if (iter % 4 === 0) await this.maybeCompact();
+        // Compaction runs when a request starts, on the turns before it: the request being worked on is never
+        // folded. Two exceptions, checked before every later step: more pictures than a request may carry (one
+        // tool round can add several), and a request whose own steps pass twice the threshold (a long autonomous
+        // run can push large tool results into the history for hundreds of steps).
+        const budget = (this.config.compactAtTokens ?? DEFAULT_COMPACT_TOKENS) * CHARS_PER_TOKEN;
+        if (iter === 0) {
+          await this.maybeCompact(budget);
+          // Load the skill the request asks for, if any, saying which and why: after the compaction, which may
+          // have folded an earlier copy of it (the request's own copy is never folded).
+          this.routeSkillFor(userText);
+        } else await this.maybeCompact(budget * 2);
+        this.config.log?.(describeContext(this.config.model, this.messages, this.toolDefinitions.length));
         let streamedText = "";
-        const { message, usage } = await this.client.complete(
+        const { message, usage, failed } = await this.client.complete(
           this.config.model,
           this.messages,
           this.toolDefinitions,
@@ -259,8 +309,14 @@ export class Agent {
           },
           this.abort.signal
         );
+        // Tries the client retried were billed too: each counted as the call it was.
+        for (const tried of failed ?? []) {
+          this.totalCredits += tried.credits_used ?? 0;
+          onEvent({ type: "usage", purpose: "agent", model: this.config.model, usage: tried });
+        }
         this.totalCredits += usage.credits_used ?? 0;
-        onEvent({ type: "turn-done", usage });
+        this.lastPromptTokens = usage.prompt_tokens ?? this.lastPromptTokens;
+        onEvent({ type: "turn-done", usage, model: this.config.model });
         this.messages.push(message);
         if (streamedText) onEvent({ type: "text-done", text: streamedText });
 
@@ -308,7 +364,12 @@ export class Agent {
       const msg = `Stopped after ${maxIter} turns without a final answer. This usually means the model kept calling tools instead of answering. Send "continue" to keep going, or raise the turn limit in Settings → Advanced → Agent.`;
       onEvent({ type: "error", message: msg });
     } catch (e: unknown) {
+      // A reply that failed after the provider billed it (cut off, refused, empty) is still counted, before the
+      // error that ends the reply.
+      for (const billed of takeUsages(e)) onEvent({ type: "usage", purpose: "agent", model: this.config.model, usage: billed });
       if (this.abort.signal.aborted) {
+        // Without this, the next message would read as part of the stopped request.
+        this.messages.push(...stopMessages(this.messages));
         onEvent({ type: "error", message: "Stopped by user." });
       } else {
         // Log the failing model + raw error so repeated failures across models
@@ -320,21 +381,50 @@ export class Agent {
     }
   }
 
-  /** Fold old turns into a summary when the conversation gets large. Uses
-   *  the provider's cheap background model (config.helperModel) so compaction
-   *  never requests a model the active provider doesn't have. */
-  private async maybeCompact(): Promise<void> {
-    const plan = planCompaction(this.messages);
+  /** Fold old steps into notes when the conversation gets large (what the user
+   *  wrote is kept: see compact.ts). The notes come from the provider's cheap
+   *  background model (config.helperModel), or the agent's own model when that
+   *  one fails, so compaction never asks for a model the provider doesn't have.
+   *  What happened is shown in the chat and written to the host's log. */
+  private async maybeCompact(budget: number): Promise<void> {
+    const plan = planCompaction(this.messages, budget, this.requestSkill);
     if (!plan) return;
-    try {
-      const { text } = await this.client.completeOnce(this.config.helperModel || this.config.model, summaryPrompt(plan.toSummarize));
-      if (text.trim()) {
-        this.messages = [plan.keep[0], summaryMessage(text.trim()), ...plan.keep.slice(1)];
+    const before = historySize(this.messages);
+    const prompt = summaryPrompt(plan.toSummarize);
+    const failures: string[] = [];
+    const signal = this.abort?.signal;
+    for (const model of new Set([this.config.helperModel || this.config.model, this.config.model])) {
+      // Stopped: no further (paid) try; the caller treats the throw as the stop.
+      signal?.throwIfAborted();
+      try {
+        const reply = await this.client.completeOnce(model, prompt, SUMMARY_MAX_TOKENS, signal);
+        // Paid for whether or not it is usable.
+        this.config.onEvent({ type: "usage", purpose: "compaction", model, usage: reply.usage });
+        const notes = reply.text.trim();
+        if (!notes) throw new Error("the model returned no text");
+        this.messages = applyCompaction(plan, notes);
+        const { folded, foldedChars, userMessages, shortened, filesDropped } = plan.stats;
+        this.config.log?.(
+          `compacted ${folded} messages (${foldedChars.toLocaleString("en-US")} characters) into ${notes.length.toLocaleString("en-US")} characters of notes by ${model}; ` +
+            `${userMessages} messages from the user kept${shortened ? `, ${shortened} of them shortened` : " whole"}${filesDropped ? `, ${filesDropped} attached files no longer sent` : ""}; ` +
+            `${before.toLocaleString("en-US")} -> ${historySize(this.messages).toLocaleString("en-US")} characters` +
+            ` (threshold ${(budget / CHARS_PER_TOKEN).toLocaleString("en-US")} tokens, at ${CHARS_PER_TOKEN} characters a token${this.lastPromptTokens ? `; the last request was ${this.lastPromptTokens.toLocaleString("en-US")} tokens by the API's count` : ""})` +
+            `${plan.stats.ofCurrent ? `; ${plan.stats.ofCurrent} of them steps of the request in progress` : ""}`
+        );
+        this.config.onEvent({ type: "notice", tone: "info", text: compactionNotice(plan.stats), detail: notes });
+        return;
+      } catch (e) {
+        // A notes call refused after it was billed still counts.
+        for (const billed of takeUsages(e)) this.config.onEvent({ type: "usage", purpose: "compaction", model, usage: billed });
+        if (signal?.aborted) throw e;
+        failures.push(`${model}: ${friendlyApiError(e)}`);
       }
-    } catch {
-      // Compaction is an optimization; on failure keep full history and let
-      // the provider reject the request if it truly exceeds the window.
     }
+    // Compaction saves space; on failure the whole history is kept and the
+    // provider rejects the request only if it truly exceeds the window.
+    this.config.log?.(`compaction failed, the whole history is kept (${failures.join("; ")})`);
+    if (!this.compactionFailed) this.config.onEvent({ type: "notice", tone: "caution", text: "Older steps could not be summarized, so the whole conversation is still sent with each request.", detail: failures.join("\n") });
+    this.compactionFailed = true;
   }
 
   /**
@@ -437,6 +527,14 @@ export class Agent {
         onEvent({ type: "tool-result", name: call.function.name, result: gate.message, isError: true });
         return { text: gate.message, isError: true };
       }
+    }
+
+    // A tool's own check of whether it may run now (not something the user can approve past).
+    const refusal = spec.refuse?.(args, ws);
+    if (refusal) {
+      const text = `ERROR: ${refusal}`;
+      onEvent({ type: "tool-result", name: call.function.name, result: text, isError: true });
+      return { text, isError: true };
     }
 
     const group = call.function.name.includes("__") ? call.function.name.split("__")[0] : null;

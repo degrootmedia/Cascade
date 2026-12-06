@@ -67,6 +67,39 @@ export function easeFn(spec: EaseSpec | undefined): EaseFn {
   }
 }
 
+/** A cubic Bezier from (0, 0) to (1, 1): what its two handles pull toward. */
+export interface Bezier {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+/**
+ * The handles of the named curves one Bezier can draw (`in...`: x1, y1, x2, y2; `out...` is the same turned around;
+ * `inOut...`: x1 and y1, the other end is the same turned around). Exact for quad, cubic and back; the others are
+ * within 4% of the curve everywhere.
+ */
+const IN_HANDLES: Record<string, [number, number, number, number]> = {
+  Quad: [1 / 3, 0, 2 / 3, 1 / 3], Cubic: [1 / 3, 0, 2 / 3, 0], Quart: [0.44, 0, 0.77, 0], Quint: [0.55, 0, 0.77, -0.1],
+  Sine: [0.34, 0, 0.62, 0.4], Expo: [0.63, 0, 0.85, -0.06], Circ: [0.54, 0, 1, 0.43], Back: [1 / 3, 0, 2 / 3, -0.567],
+};
+const IN_OUT_HANDLES: Record<string, [number, number]> = { Quad: [0.45, 0], Cubic: [0.66, 0], Quart: [0.77, 0], Quint: [0.84, 0], Sine: [0.36, 0], Expo: [0.9, 0], Circ: [0.85, 0], Back: [0.7, -0.36] };
+
+/** The Bezier an ease is, or is as good as. null: no single Bezier moves like it (spring, bounce, elastic, steps, irregular, hold). */
+export function bezierOf(spec: EaseSpec | undefined): Bezier | null {
+  if (spec === undefined || spec === "linear") return { x1: 1 / 3, y1: 1 / 3, x2: 2 / 3, y2: 2 / 3 };
+  if (typeof spec !== "string") return spec.type === "bezier" ? { x1: spec.x1, y1: spec.y1, x2: spec.x2, y2: spec.y2 } : null;
+  const [, way, family] = /^(inOut|in|out)(.+)$/.exec(spec) ?? [];
+  if (way === "inOut") {
+    const h = IN_OUT_HANDLES[family];
+    return h ? { x1: h[0], y1: h[1], x2: 1 - h[0], y2: 1 - h[1] } : null;
+  }
+  const h = IN_HANDLES[family];
+  if (!h) return null;
+  return way === "in" ? { x1: h[0], y1: h[1], x2: h[2], y2: h[3] } : { x1: 1 - h[2], y1: 1 - h[3], x2: 1 - h[0], y2: 1 - h[1] };
+}
+
 /** Short label for an ease, for the editor. */
 export function easeLabel(spec: EaseSpec | undefined): string {
   if (spec === undefined) return "linear";

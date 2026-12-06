@@ -96,6 +96,10 @@ export function createStage3d(host: HTMLElement, spec: MographSpec, density = 1,
       built.apply(state);
       return built.measure(state);
     },
+    frame(state, id) {
+      built.apply(state);
+      return built.frame(id);
+    },
     dispose() {
       disposed = true;
       fx?.dispose();

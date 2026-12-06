@@ -44,6 +44,7 @@ import {
 import { closestResolution, resolutionWeight } from "../../shared/resolution.js";
 import type {
   CliModelSchema,
+  GenerationCostRequest,
   ImageGenAspectRatio,
   ImageModelOptions,
   LedgerGenMeta,
@@ -1454,6 +1455,37 @@ private videoRefsAssign = videoRefsAssign;
 
   // ---- generation -----------------------------------------------------------
 
+  /** The live form of an image model, or null when it can't be read. */
+  private async imageFormProps(modelId: string, mode: string): Promise<Record<string, unknown> | null> {
+    const formRaw = modelId ? this.findTool(/^openart_model_form_get$/) : null;
+    if (!formRaw) return null;
+    try {
+      return this.parseModelFormProperties(await this.mcp.callRaw(SERVER, formRaw, { model: modelId, mode }));
+    } catch {
+      return null;
+    }
+  }
+
+  /** OpenArt's own price for one image, asked with the settings the order is sent with. */
+  async imagePrice(req: GenerationCostRequest, withReferences: boolean): Promise<number | null> {
+    const tool = this.findTool(/^openart_model_cost$/);
+    // (References change the price, and a quote cannot carry them.)
+    if (!tool || withReferences) return null;
+    try {
+      const mode = "text2image";
+      const [models, form] = await Promise.all([this.listModelChoices(), this.imageFormProps(req.model, mode)]);
+      if (!form) return null; // it would price the model's default settings
+      const cfg = { model: req.model, resolution: req.resolution } as OpenArtBoardConfig;
+      const { args } = this.imageGenArgs("", [], cfg, models, null, mode, form, req.aspectRatio as ImageGenAspectRatio | undefined, req.params);
+      const { prompt: _none, ...params } = args.params as Record<string, unknown>;
+      const items = parseJsonLooseObject(await this.mcp.callRaw(SERVER, tool, { ...args, params }))?.items;
+      const total = Array.isArray(items) ? (items[0] as { totalCredits?: unknown } | undefined)?.totalCredits : null;
+      return typeof total === "number" && Number.isFinite(total) ? total : null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Resolve the Step 3 image generator. First (and only in-app) choice is the
    * OpenArt MCP server; returns null when it isn't connected or exposes no
@@ -1550,17 +1582,7 @@ private videoRefsAssign = videoRefsAssign;
       // (aspectRatio, resolution/resolutionTier, imageCount, visualReferences).
       // This is what makes 16:9 and references actually reach the generate call.
       const modelId = this.resolveOpenArtModel(cfgUsed.model, hasRefs, models);
-      let formProps: Record<string, unknown> | null = null;
-      if (modelId) {
-        try {
-          const formRaw = this.findTool(/^openart_model_form_get$/);
-          if (formRaw) {
-            formProps = this.parseModelFormProperties(
-              await this.mcp.callRaw(SERVER, formRaw, { model: modelId, mode })
-            );
-          }
-        } catch { formProps = null; }
-      }
+      const formProps = await this.imageFormProps(modelId, mode);
 
       if (projectId === undefined) {
         projectId = await this.resolveProject(p, onNotice).catch(() => null);

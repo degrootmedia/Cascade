@@ -10,6 +10,12 @@ Use this for the `screenshots` and `capture` approaches. The picture of the prod
 4. If you cannot get pixels, ask the user for screenshots. Do not draw the interface.
 5. Call `mograph_view_asset` on each screenshot you will use. If you can see images, it shows you the screenshot so you can read where the controls are, and tells you how to convert what you see into pixel positions.
 
+## Video, cursor and highlight elements
+
+- **video**: a clip. It is on screen only from `start` (ms, default 0) for `length` ms, so it needs no opacity track to appear or leave. `trim` is how many ms into the file it begins (default 0). `speed` is 0.25 to 4 (default 1). It uses `length` × `speed` ms of the file; after the file's end the last frame holds. `volume` is the clip's own sound, 0 to 1 (default 0: silent).
+- **cursor**: `x`, `y` is the tip. Animate `press` 0 → 1 → 0 over about 250 ms for a click (it shows a ring).
+- **highlight**: a box over a region. `outline` draws a border (`stroke`, `strokeWidth`); `spotlight` also darkens everything outside by `dim` (0 to 1, default 0.6); `fill` fills with `fill`. By default its line is yellow (`#ffd33d`) and 3 px wide.
+
 ## The screen group
 
 Put each screenshot in its own `group` with `"origin": "top left"`. Give the group the screenshot's pixel size. Put the `image` first inside it at `x: 0, y: 0` with no `width` or `height` (its own size). Put highlights and the cursor inside the same group, after the image.

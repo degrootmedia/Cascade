@@ -116,13 +116,47 @@ describe("validateSpec", () => {
     expect(errorsOf(s)[0]).toMatch(/last unit ends at 3400 ms, past the end of the video \(3000\)/);
   });
 
-  it("parents must be groups and cannot loop", () => {
+  it("any 2D element but a particle layer can be a parent", () => {
     const s = base();
     s.elements[1].parent = "title";
-    expect(errorsOf(s)[0]).toMatch(/must be a group/);
-    s.elements.push({ id: "g1", type: "group", parent: "g2" }, { id: "g2", type: "group", parent: "g1" });
-    s.elements[1].parent = "g1";
-    expect(errorsOf(s).join("\n")).toMatch(/inside its own parent chain/);
+    expect(errorsOf(s)).toEqual([]);
+    s.elements.push({ id: "dust", type: "particles", preset: "dust" });
+    s.elements[1].parent = "dust";
+    expect(errorsOf(s)).toEqual(['Element "rule" has parent "dust", a particle layer, which cannot be a parent.']);
+    s.elements[1].parent = "rule";
+    expect(errorsOf(s)).toEqual(['Element "rule" has itself as parent.']);
+  });
+
+  it("names a loop of parents once, and not what only sits below it", () => {
+    const s = base();
+    s.elements.push({ id: "car", type: "group", parent: "wheel" }, { id: "wheel", type: "shape", shape: "ellipse", parent: "car" });
+    s.elements[1].parent = "car"; // below the loop: not a loop of its own
+    expect(errorsOf(s)).toEqual(['Parents loop: "car" is inside "wheel", which is inside "car". Change the "parent" of one of them.']);
+    s.elements.push({ id: "c", type: "group", parent: "car" });
+    s.elements.find((e) => e.id === "wheel")!.parent = "c";
+    expect(errorsOf(s)).toEqual(['Parents loop: "car" is inside "wheel", which is inside "c", which is inside "car". Change the "parent" of one of them.']);
+  });
+
+  it("says once what a removed parent leaves behind, and how to remove one", () => {
+    const s = base();
+    s.elements[0].parent = "car";
+    s.elements[1].parent = "car";
+    expect(errorsOf(s)).toEqual(['"car" is not an element id, but "title", "rule" have it as parent. To remove a parent, first move its children to its own parent (or remove their "parent" for the top level), with x, y in that frame; or remove them too.']);
+  });
+
+  it("keeps 2D and 3D apart, and a particle layer without a parent", () => {
+    const s = base();
+    s.kind = "3d";
+    s.elements.push({ id: "cam", type: "camera", props: { z: 5 } }, { id: "cube", type: "mesh", geometry: "box" }, { id: "sun", type: "light", light: "directional", parent: "cube" });
+    expect(errorsOf(s)).toEqual([]);
+    s.elements[0].parent = "cube";
+    expect(errorsOf(s)).toEqual(['Element "title" has parent "cube", a 3D element; a 2D element\'s parent must be another 2D element (not a particle layer).']);
+    s.elements[0].parent = undefined;
+    s.elements.find((e) => e.id === "sun")!.parent = "rule";
+    expect(errorsOf(s)).toEqual(['Element "sun" has parent "rule", which must be a mesh or model.']);
+    s.elements.find((e) => e.id === "sun")!.parent = "cube";
+    s.elements.push({ id: "dust", type: "particles", parent: "title" });
+    expect(errorsOf(s).join("\n")).toMatch(/a particle layer has no parent; give it x, y, width and height for a region/);
   });
 
   it("a 3D spec needs exactly one camera", () => {

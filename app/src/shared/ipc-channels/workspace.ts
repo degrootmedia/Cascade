@@ -45,6 +45,8 @@ export const settingsChannels = {
   "settings:setDevMode": { method: "setDevMode", kind: "invoke" },
   "settings:getMaxIterations": { method: "getMaxIterations", kind: "invoke" },
   "settings:setMaxIterations": { method: "setMaxIterations", kind: "invoke" },
+  "settings:getContextSettings": { method: "getContextSettings", kind: "invoke" },
+  "settings:setContextSettings": { method: "setContextSettings", kind: "invoke" },
   "settings:getAutonomousByDefault": { method: "getAutonomousByDefault", kind: "invoke" },
   "settings:setAutonomousByDefault": { method: "setAutonomousByDefault", kind: "invoke" },
   "settings:getScreenCaptureEnabled": { method: "getScreenCaptureEnabled", kind: "invoke" },

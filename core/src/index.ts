@@ -11,7 +11,9 @@ export {
   type LlmProtocol,
 } from "./anthropic.js";
 export { costUsd, ratesFor, type ModelRates, type TokenCounts } from "./anthropic-rates.js";
-export { suggestChatTitle, titlePrompt } from "./compact.js";
+export { breakpoints, type CacheTtl, type PromptCacheOptions } from "./anthropic-cache.js";
+export { SKILL_HEADER, routeSkill, routedSkillOf, type RoutableSkill, type SkillRoute } from "./skill-router.js";
+export { APP_CONTEXT_MARK, STOPPED_NOTE, restoreUserMessages, stopMessages, suggestChatTitle, titlePrompt } from "./compact.js";
 export { TOOLS, TOOL_DEFINITIONS, labelCommandRisk, parseArgv, CommandParseError, lineDiff, runCommandArgv, assertLaunchable, DEFAULT_CMD_TIMEOUT_MS } from "./tools.js";
 export {
   SPILL_DIR,

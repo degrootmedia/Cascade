@@ -8,9 +8,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DisplayItem } from "../../../shared/ipc.js";
 import { applyEvent, clearStreaming } from "../../../shared/chat-events.js";
-import { pushEdit, redo, sealEdit, startHistory, undo, type History } from "../../../shared/mograph/history.js";
+import { cancelEdit as cancelOpenEdit, pushEdit, redo, sealEdit, startHistory, undo, type History } from "../../../shared/mograph/history.js";
 import { tryEdit } from "../../../shared/mograph/ops.js";
 import type { MographSpec } from "../../../shared/mograph/spec.js";
+import { storyboardChangeRequest, type MographStoryboard } from "../../../shared/mograph/storyboard.js";
 import type { GenerationCost, MographAsset, MographExport, MographMeta, MographProjectView, MographVersionMeta } from "../../../shared/mograph/types.js";
 
 export interface CheckState {
@@ -44,6 +45,10 @@ export function useMographProject() {
   const [exportState, setExportState] = useState<ExportState | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  /** The shot list the user approves before the assistant writes the video (null: none yet). */
+  const [storyboard, setStoryboard] = useState<MographStoryboard | null>(null);
+  /** The assistant may write nothing until a storyboard is approved (a new video). */
+  const [storyboardNeeded, setStoryboardNeeded] = useState(false);
 
   const idRef = useRef<string | null>(null);
   const specRef = useRef<MographSpec | null>(null);
@@ -58,6 +63,22 @@ export function useMographProject() {
     revRef.current = rev;
     dirtyRef.current = false;
     setHistory(startHistory(spec));
+  }, []);
+
+  /** Counts the assistant's requests: all it writes for one request (its fix passes too) is one undo step. */
+  const requestRef = useRef(0);
+  /** Counts the requests that have ended (see approveStoryboard). */
+  const endedRef = useRef(0);
+  /** The transcript as last drawn. */
+  const displayRef = useRef(display);
+  displayRef.current = display;
+  /** The assistant's spec, as an undo step: Ctrl+Z puts back what was there before its request. */
+  const takeAgentSpec = useCallback((spec: MographSpec, rev: number) => {
+    specRef.current = spec;
+    revRef.current = rev;
+    dirtyRef.current = false;
+    const key = `agent:${requestRef.current}`;
+    setHistory((h) => (h ? pushEdit(h.openKey === key ? h : sealEdit(h), spec, key) : startHistory(spec)));
   }, []);
 
   const flush = useCallback(async (): Promise<void> => {
@@ -110,6 +131,8 @@ export function useMographProject() {
       setAssets(p.assets);
       setImporting(null);
       setExports(p.exports);
+      setStoryboard(p.storyboard);
+      setStoryboardNeeded(p.storyboardNeeded);
       setCheck(null);
       setExportState(null);
       setNotice(null);
@@ -175,11 +198,23 @@ export function useMographProject() {
           break;
         case "busy":
           setBusy(event.busy);
-          if (event.busy) setCheck(null);
-          else void window.cascade.listMographs().then(setList);
+          if (event.busy) {
+            requestRef.current++;
+            setCheck(null);
+          } else {
+            endedRef.current++;
+            setHistory((h) => (h ? sealEdit(h) : h));
+            void window.cascade.listMographs().then(setList);
+          }
+          break;
+        case "storyboard":
+          setStoryboard(event.storyboard);
+          setStoryboardNeeded(event.storyboardNeeded);
           break;
         case "spec":
-          adopt(event.spec, event.rev);
+          // What the assistant wrote can be undone; a version gone back to, a rename or a voiceover starts a new history.
+          if (event.source === "agent") takeAgentSpec(event.spec, event.rev);
+          else adopt(event.spec, event.rev);
           setVersions(event.versions);
           if (event.spec.meta.title) setMeta((m) => (m ? { ...m, title: event.spec.meta.title } : m));
           break;
@@ -206,7 +241,7 @@ export function useMographProject() {
       }
     });
     return off;
-  }, [adopt]);
+  }, [adopt, takeAgentSpec]);
 
   // Leaving the page with an edit not yet written: write it.
   useEffect(() => {
@@ -251,8 +286,27 @@ export function useMographProject() {
     setHistory((h) => (h ? sealEdit(h) : h));
     void flush();
   }, [flush]);
-  const doUndo = useCallback(() => setHistory((h) => (h ? commit(undo(h)) : h)), [commit]);
-  const doRedo = useCallback(() => setHistory((h) => (h ? commit(redo(h)) : h)), [commit]);
+  /**
+   * Take back the edit still open under `key` (typing cancelled with Escape), leaving no undo step. If what `restore`
+   * puts back is still not there (the spec was replaced while typing), it goes back as a step of its own. Saved like any edit.
+   */
+  const cancelEdit = useCallback(
+    (key: string, restore: (spec: MographSpec) => MographSpec) => {
+      // (Words the video cannot take are never put back: the spec stays as it is.)
+      setHistory((h) => (h ? commit(cancelOpenEdit(h, key, (spec) => tryEdit(spec, restore).spec)) : h));
+      void flush();
+    },
+    [commit, flush]
+  );
+  // Like any edit, they clear the notice: it told of the edit just taken back (or of the state before it).
+  const doUndo = useCallback(() => {
+    setNotice(null);
+    setHistory((h) => (h ? commit(undo(h)) : h));
+  }, [commit]);
+  const doRedo = useCallback(() => {
+    setNotice(null);
+    setHistory((h) => (h ? commit(redo(h)) : h));
+  }, [commit]);
 
   const send = useCallback(
     async (text: string): Promise<void> => {
@@ -270,6 +324,54 @@ export function useMographProject() {
     },
     [flush]
   );
+
+  /**
+   * Approve revision `rev` of the storyboard. Main starts the build with a message of its own, shown here as the
+   * user's. A hand edit made just before is saved first, so the assistant builds on it. A refusal is thrown.
+   */
+  const approveStoryboard = useCallback(
+    async (rev: number): Promise<void> => {
+      const id = idRef.current;
+      if (!id) return;
+      await flush();
+      // What the assistant says before the answer arrives goes after the message.
+      const at = displayRef.current.length;
+      const ended = endedRef.current;
+      const r = await window.cascade.approveMographStoryboard(id, rev);
+      if (idRef.current !== id) return;
+      setStoryboard(r.storyboard);
+      setStoryboardNeeded(false);
+      // A request already over (one that called no model sends no cost, which would reload it): the transcript main
+      // saved has the message in it, and how the request ended.
+      if (endedRef.current !== ended) {
+        const p = await window.cascade.openMograph(id);
+        if (p && idRef.current === id) setDisplay(clearStreaming(p.display));
+        return;
+      }
+      setDisplay((prev) => {
+        const i = Math.min(at, prev.length);
+        return [...prev.slice(0, i), { kind: "user", text: r.sent }, ...prev.slice(i)];
+      });
+      setBusy(true);
+    },
+    [flush]
+  );
+  /** Save revision `rev`'s shots in a new order (every shot once): one new revision. A refusal is thrown. */
+  const reorderStoryboard = useCallback(async (rev: number, order: string[]): Promise<void> => {
+    const id = idRef.current;
+    if (!id) return;
+    const b = await window.cascade.reorderMographStoryboard(id, rev, order);
+    if (idRef.current === id) setStoryboard(b);
+  }, []);
+  /** Drop the change waiting for approval: the approved storyboard is the current one again. A refusal is thrown. */
+  const discardStoryboardChange = useCallback(async (): Promise<void> => {
+    const id = idRef.current;
+    if (!id) return;
+    const b = await window.cascade.discardMographStoryboardChange(id);
+    if (idRef.current === id) setStoryboard(b);
+  }, []);
+  /** Ask the assistant for a new revision, in the user's words (sent like a chat message). */
+  const requestStoryboardChanges = useCallback((text: string): Promise<void> => send(storyboardChangeRequest(text)), [send]);
 
   return {
     loading,
@@ -294,10 +396,17 @@ export function useMographProject() {
     setExportState,
     notice,
     setNotice,
+    storyboard,
+    storyboardNeeded,
+    approveStoryboard,
+    reorderStoryboard,
+    discardStoryboardChange,
+    requestStoryboardChanges,
     open,
     create,
     edit,
     seal,
+    cancelEdit,
     undo: doUndo,
     redo: doRedo,
     send,

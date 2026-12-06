@@ -39,7 +39,8 @@ console.log(JSON.stringify(process.argv[2] === "list" ? (process.argv.includes("
   write(
     "generate",
     `const [, , what, id] = process.argv; const all = process.argv.join(" ");
-if (what === "create") {
+if (what === "cost") console.log(JSON.stringify({ credits: 2.5 }));
+else if (what === "create") {
   require("fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(3)) + "\\n");
   console.log(JSON.stringify({ id: (/slow/.test(all) ? "5" : "1") + (/transparent/.test(all) ? "c" : "b") + "111111-2222-4333-8444-" + String(Date.now()).slice(-12), status: "queued" }));
 } else setTimeout(() => console.log(JSON.stringify({ id, status: "completed", result_url: "http://127.0.0.1:${server.address().port}/" + (id[1] === "c" ? "cutout" : "backdrop") + ".png" })), id[0] === "5" ? 8000 : 300);`
@@ -55,7 +56,7 @@ if (what === "create") {
 const spec = (backdrop, kite) => ({
   version: 1,
   kind: "2d",
-  approach: { id: "explainer", reason: "A mood piece told with two generated pictures and a line of text." },
+  approach: { id: "pictures", reason: "A mood piece told with two generated pictures and a line of text." },
   meta: { title: "Kites", width: 1280, height: 720, fps: 30, durationMs: 4000, background: "#0d1117" },
   elements: [
     { id: "sky", type: "image", src: backdrop, props: { x: 0, y: 0, width: 1280, height: 720 } },
@@ -63,7 +64,8 @@ const spec = (backdrop, kite) => ({
     { id: "line", type: "text", text: "Let it fly", fontWeight: 700, props: { x: 700, y: 300, width: 520, fontSize: 88, color: "#ffffff" } },
   ],
   tracks: [
-    { target: "sky", property: "scale", keyframes: [{ t: 0, value: 1 }, { t: 4000, value: 1.1 }] },
+    // The push ends where the storyboard's final hold (the last 0.8 s) begins.
+    { target: "sky", property: "scale", keyframes: [{ t: 0, value: 1 }, { t: 3200, value: 1.1 }] },
     { target: "kite", property: "y", keyframes: [{ t: 0, value: 240 }, { t: 3000, value: 120, ease: "inOutSine" }] },
   ],
 });
@@ -75,7 +77,7 @@ export function answerKites(turn, use, usage) {
   if (/slow/.test(turn.text)) return { blocks: [use("mograph_generate_images", { images: [{ prompt: "a slow sunset", name: "sunset" }] })], usage: usage(5000, 60) };
   if (turn.results.length === 0) {
     const images = [
-      { prompt: "a wide blue sky over a beach, room for text on the right", name: "sky", resolution: "2k" },
+      { prompt: "a wide blue sky over a beach, room for text on the right", style: "35mm photo", name: "sky", resolution: "2k" },
       { prompt: "a red kite, seen from below", name: "kite", shape: "1:1", transparent: true },
     ];
     return { blocks: [use("mograph_generate_images", { images })], usage: usage(5000, 120) };
@@ -84,7 +86,7 @@ export function answerKites(turn, use, usage) {
     const [backdrop, kite] = turn.results[0].match(/assets\/\S+\.png/g) ?? [];
     return { blocks: [use("mograph_set_spec", { spec: spec(backdrop, kite) })], usage: usage(6000, 500) };
   }
-  return { blocks: [{ type: "text", text: "**Approach:** explainer, with two generated pictures." }], usage: usage(6500, 40) };
+  return { blocks: [{ type: "text", text: "**Approach:** pictures, two of them generated." }], usage: usage(6500, 40) };
 }
 
 export async function verifyImages(h) {
@@ -107,7 +109,8 @@ export async function verifyImages(h) {
   check("10", "nobody was asked for permission, and the pictures went back to the model to look at", (await asked.count()) === 0 && kiteTurns[1]?.images === 2, `${kiteTurns[1]?.images} attached`);
   const p = await project(page, id);
   check("10", "both are in the project's assets, marked with what was asked for", p.assets.length === 2 && p.assets.every((a) => a.prompt && a.width), p.assets.map((a) => `${a.rel} ${a.width}x${a.height}`).join(", "));
-  check("10", "the cost line counts them and says who bills for them", /2 images billed by Higgsfield/.test((await page.locator('[data-testid="mograph-cost"]').textContent()) ?? ""), (await page.locator('[data-testid="mograph-cost"]').textContent()) ?? "");
+  check("10", "the style it wanted is part of the order", orders.some((o) => /Style: 35mm photo/.test(flag(o, "prompt"))), flag(orders[0], "prompt"));
+  check("10", "the cost line counts them, with their price and who bills for them", /2 images, 5 credits billed by Higgsfield/.test((await page.locator('[data-testid="mograph-cost"]').textContent()) ?? ""), (await page.locator('[data-testid="mograph-cost"]').textContent()) ?? "");
   await scrubTo(page, 3000, 4000);
   const drawn = await stageFrame(page).evaluate(() => [...document.querySelectorAll('[data-el="sky"] img, img[data-el="sky"], [data-el="kite"] img, img[data-el="kite"]')].map((i) => i.naturalWidth));
   check("10", "the video shows them", JSON.stringify(drawn) === "[1344,400]", JSON.stringify(drawn));

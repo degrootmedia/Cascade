@@ -10,6 +10,8 @@ import { ICON_NAMES } from "../src/shared/mograph/icons.js";
 import { validateSpec, type MographSpec } from "../src/shared/mograph/spec.js";
 import { EXPLAINER_LIMITS, EXPLAINER_TEMPLATES, buildExplainer, type ExplainerInput } from "../src/shared/mograph/templates.js";
 import { compileTimeline, snapshotAt } from "../src/shared/mograph/timeline.js";
+import { STORYBOARD_LIMITS } from "../src/shared/mograph/storyboard.js";
+import { boardIssues } from "../src/shared/mograph/storyboard-check.js";
 import { makeMographTools, newGenerationState, type MographToolHost } from "../src/main/mograph/tools.js";
 import { starterSpec } from "../src/shared/mograph/spec.js";
 
@@ -39,6 +41,103 @@ describe("buildExplainer", () => {
 
   it("files each scene in its own folder of the timeline", () => {
     for (const el of build(exampleCall()).elements) expect([el.id, el.folder?.split(":")[0]]).toEqual([el.id, `Scene ${/^s(\d+)/.exec(el.id)![1]}`]);
+  });
+
+  it("names a scene's folder after its `folder` when it has one, with the scene's in and out (a storyboard's shots)", () => {
+    const spec = build({
+      title: "Shots",
+      scenes: [
+        { template: "title", heading: "Hello", folder: "intro", durationMs: 2000 },
+        { template: "statement", text: "In the middle.", folder: "middle", durationMs: 3000 },
+        { template: "statement", text: "At the end.", folder: "end", durationMs: 2500 },
+      ],
+    });
+    expect(validateSpec(spec).ok).toBe(true);
+    // The first scene starts the video and the last runs to its end: no "in" on the one, no "out" on the other.
+    expect(spec.folders).toEqual({ intro: { out: 2000 }, middle: { in: 2000, out: 5000 }, end: { in: 5000 } });
+    expect([...new Set(spec.elements.filter((e) => e.id.startsWith("s2")).map((e) => e.folder))]).toEqual(["middle"]);
+    // A scene without one is named as before, and has no in/out of its own.
+    const mixed = build({ title: "Mixed", scenes: [{ template: "statement", text: "One.", folder: "one" }, { template: "statement", text: "Two." }] });
+    expect(mixed.folders).toEqual({ one: { out: 3500 } });
+    expect(mixed.elements.find((e) => e.id === "s2")?.folder).toBe("Scene 2: statement");
+    expect(build(exampleCall()).folders).toBeUndefined();
+  });
+
+  it("with a final hold (a storyboard's), the last scene keeps moving gently until the hold and then holds still (review 2026-12-05)", () => {
+    /** When the last keyframe of the video is, and when the last one that changes a value is. */
+    const lastChange = (spec: MographSpec): number => Math.max(...spec.tracks.flatMap((t) => t.keyframes.filter((k, i) => i > 0 && k.value !== t.keyframes[i - 1].value).map((k) => k.t)));
+    const scenes = [
+      { template: "title", heading: "Sync", folder: "intro", durationMs: 3000 },
+      { template: "statement", text: "Everyone sees the latest.", folder: "end", durationMs: 3500 },
+    ];
+    const held = build({ title: "Sync", holdMs: 1000, scenes });
+    expect(validateSpec(held).ok).toBe(true);
+    expect(held.meta.durationMs).toBe(6500);
+    // The statement is in by 3.75 s; a slow push of its scene runs on to 5.5 s, where the hold of 1 s begins.
+    expect(lastChange(held)).toBe(5500);
+    // (From the end of the scene's own fade-in, so the push is long and slow. Review 2, 2026-12-05.)
+    expect(held.tracks.find((t) => t.target === "s2" && t.property === "scale")?.keyframes).toEqual([{ t: 3350, value: 1 }, { t: 5500, value: 1.03, ease: "inOutSine" }]);
+    // Without a hold, nothing changes.
+    expect(build({ title: "Sync", scenes }).tracks.some((t) => t.property === "scale" && t.target === "s2")).toBe(false);
+    // A last scene whose entrance would run into the hold plays it faster, to end where the hold begins.
+    const four = [{ label: "One" }, { label: "Two" }, { label: "Three" }, { label: "Four" }];
+    const steps = build({ title: "Steps", holdMs: 1200, scenes: [scenes[0], { template: "steps", folder: "end", durationMs: 3000, steps: four }] });
+    expect(validateSpec(steps).ok).toBe(true);
+    expect(lastChange(steps)).toBeLessThanOrEqual(6000 - 1200);
+    expect(steps.tracks.filter((t) => t.target.startsWith("s2-")).every((t) => t.keyframes.every((k) => k.t >= 3000))).toBe(true);
+    // One too short for its entrance at even half speed is refused, with the length it needs and the ways out
+    // (a scene that is a storyboard's shot takes the shot's length: review 2, 2026-12-05).
+    expect(errorsOf({ title: "Steps", holdMs: 1200, scenes: [scenes[0], { template: "steps", folder: "end", durationMs: 1500, steps: four }] })).toEqual([
+      'scenes[1] (shot "end") lasts 1.5 s: too short for its entrance and the final hold of 1.2 s; as it is, it needs at least 2.4 s. Propose the storyboard again with that shot longer or the hold shorter, put less in the scene, or write the video with mograph_set_spec.',
+    ]);
+    expect(build({ title: "Steps", holdMs: 1200, scenes: [scenes[0], { template: "steps", folder: "end", durationMs: 2400, steps: four }] }).meta.durationMs).toBe(5400);
+    expect(errorsOf({ title: "Steps", holdMs: 1200, scenes: [scenes[0], { template: "steps", durationMs: 1500, steps: four }] })).toEqual(["scenes[1] lasts 1.5 s: too short for its entrance and the final hold of 1.2 s; as it is, it needs at least 2.4 s. Make it longer, shorten the hold, or put less in it."]);
+  });
+
+  it("every template, with a final hold, ends with a push that runs until the hold and passes the board's checks (review 2, 2026-12-05)", () => {
+    const last: Array<Record<string, unknown>> = [
+      { template: "title", heading: "Bye" },
+      { template: "title", heading: "Bye", sub: "See you soon" },
+      { template: "steps", heading: "How", steps: [{ label: "One" }, { label: "Two" }, { label: "Three", text: "And done." }] },
+      { template: "bullets", heading: "What you get", bullets: ["One", "Two", "Three"] },
+      { template: "stat", value: "3x", label: "faster" },
+      { template: "statement", text: "Bye for now." },
+    ];
+    const failed: string[] = [];
+    let built = 0;
+    for (const scene of last)
+      for (let ms = 1500; ms <= 6000; ms += 50)
+        for (const holdMs of [800, 900, 1000, 1100, 1200]) {
+          const r = buildExplainer({ title: "T", holdMs, scenes: [{ template: "statement", text: "Hello.", folder: "a", durationMs: 3000 }, { ...scene, folder: "b", durationMs: ms }] });
+          if (!r.ok) continue;
+          built++;
+          const issues = boardIssues(r.spec, { shots: [{ id: "a", startMs: 0, endMs: 3000, read: "Hello" }, { id: "b", startMs: 3000, endMs: 3000 + ms, read: "Bye" }], hookMs: 800, holdMs });
+          if (issues.length) failed.push(`${String(scene.template)} ${ms} ms, hold ${holdMs}: ${issues.join(" | ")}`);
+          // A push reads as one when its 3% take no less than 0.4 s.
+          const push = r.spec.tracks.find((t) => t.target === "s2" && t.property === "scale");
+          if (push && push.keyframes[1].t - push.keyframes[0].t < 400) failed.push(`${String(scene.template)} ${ms} ms, hold ${holdMs}: a push of ${push.keyframes[1].t - push.keyframes[0].t} ms`);
+        }
+    expect(built).toBeGreaterThan(2500);
+    expect(failed).toEqual([]);
+  });
+
+  it("the last scene's length the reference asks for builds every template at its fullest with the longest hold (review 2, 2026-12-05)", () => {
+    const said = /the last one at least ([\d.]+) s/.exec(reference);
+    expect(said).not.toBeNull();
+    const ms = Number(said![1]) * 1000;
+    const fullest: Array<Record<string, unknown>> = [
+      { template: "title", heading: "Try it today", sub: "Free for a month" },
+      { template: "steps", heading: "Four steps", steps: [1, 2, 3, 4].map((n) => ({ icon: "check", label: `Step ${n}`, text: "What happens here." })) },
+      { template: "bullets", heading: "What you get", bullets: ["One", "Two", "Three", "Four", "Five"] },
+      { template: "stat", value: "3x", label: "faster than by hand" },
+      { template: "statement", text: "Set it up once. Then forget about it." },
+    ];
+    for (const scene of fullest) expect([scene.template, errorsOf({ title: "T", holdMs: STORYBOARD_LIMITS.maxHoldMs, scenes: [{ template: "title", heading: "Hello", folder: "a", durationMs: 3000 }, { ...scene, folder: "b", durationMs: ms }] })]).toEqual([scene.template, []]);
+  });
+
+  it("refuses two scenes in one folder", () => {
+    expect(errorsOf({ title: "T", scenes: [{ template: "statement", text: "A.", folder: "a" }, { template: "statement", text: "B.", folder: "a" }] })).toEqual(['scenes[1].folder "a" is also the folder of scenes[0]: one folder per scene.']);
+    expect(errorsOf({ title: "T", scenes: [{ template: "statement", text: "A.", folder: " " }] })).toEqual(["scenes[0].folder must be a folder name."]);
   });
 
   it("names every part after its scene, as the reference promises", () => {

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useSettings } from "../context.js";
 import { SettingField } from "../SettingField.js";
-import type { SandboxModeIpc } from "../../../../../shared/ipc.js";
+import type { ContextSettingsIpc, SandboxModeIpc } from "../../../../../shared/ipc.js";
 
 /** Restore the agent defaults (autonomous off, 250 turns, screen capture on). */
 export async function resetAgent(): Promise<void> {
@@ -9,6 +9,7 @@ export async function resetAgent(): Promise<void> {
   await window.cascade.setMaxIterations(250);
   await window.cascade.setScreenCaptureEnabled(true);
   await window.cascade.setSandboxMode("none");
+  await window.cascade.setContextSettings({ promptCache: true, cacheTtl: "1h", compactAtK: null });
 }
 
 /** Agent behavior defaults: autonomous mode + the per-message turn cap. */
@@ -18,6 +19,8 @@ export function AgentSection() {
   const [maxIterations, setMaxIterations] = useState(250);
   const [screenCapture, setScreenCapture] = useState(true);
   const [sandbox, setSandbox] = useState<SandboxModeIpc>("none");
+  const [context, setContext] = useState<ContextSettingsIpc>({ promptCache: true, cacheTtl: "1h", compactAtK: null });
+  const [compactText, setCompactText] = useState("");
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
@@ -26,16 +29,29 @@ export function AgentSection() {
       window.cascade.getMaxIterations(),
       window.cascade.getScreenCaptureEnabled(),
       window.cascade.getSandboxMode(),
+      window.cascade.getContextSettings(),
     ])
-      .then(([auto, max, capture, sandboxMode]) => {
+      .then(([auto, max, capture, sandboxMode, ctx]) => {
         setAutonomousByDefault(auto);
         setMaxIterations(max);
         setScreenCapture(capture);
         setSandbox(sandboxMode);
+        setContext(ctx);
+        setCompactText(ctx.compactAtK === null ? "" : String(ctx.compactAtK));
         setLoaded(true);
       })
       .catch(() => setLoaded(true));
   }, []);
+
+  const saveContext = (patch: Partial<ContextSettingsIpc>): void => {
+    void window.cascade
+      .setContextSettings(patch)
+      .then((next) => {
+        setContext(next);
+        setCompactText(next.compactAtK === null ? "" : String(next.compactAtK));
+      })
+      .catch((err) => setError(String(err)));
+  };
 
   return (
     <>
@@ -80,6 +96,59 @@ export function AgentSection() {
             void window.cascade.setMaxIterations(v).then(setMaxIterations).catch((err) => setError(String(err)));
           }}
         />
+      </SettingField>
+
+      <SettingField
+        label="Prompt caching"
+        help="With an Anthropic API key, the tool list, the instructions and the conversation so far are kept in Anthropic's prompt cache between requests. A request then pays a tenth of the input price for what it has already sent, and the full price only for what is new. Writing to the cache costs more than plain input once (1.25 times for 5 minutes, 2 times for an hour). Other providers are not affected."
+      >
+        <label style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+          <input
+            type="checkbox"
+            checked={context.promptCache}
+            disabled={!loaded}
+            onChange={(e) => saveContext({ promptCache: e.target.checked })}
+          />
+          Cache prompts (Anthropic API key)
+        </label>
+      </SettingField>
+
+      <SettingField
+        label="Keep the conversation cached for"
+        help="An hour suits work with pauses between requests (looking at a render, editing): a pause shorter than this keeps the cache. Five minutes writes for less, but each longer pause writes the whole conversation to the cache again. The tool list and instructions are always kept for an hour."
+      >
+        <select
+          value={context.cacheTtl}
+          disabled={!loaded || !context.promptCache}
+          onChange={(e) => saveContext({ cacheTtl: e.target.value === "5m" ? "5m" : "1h" })}
+        >
+          <option value="1h">1 hour</option>
+          <option value="5m">5 minutes</option>
+        </select>
+      </SettingField>
+
+      <SettingField
+        label="Compact conversations above"
+        help="When a conversation gets longer than this, older steps are folded into notes before the next request. Your own messages and the request being worked on are always kept as they are. Leave empty for automatic: 100 thousand tokens with prompt caching, 30 thousand without."
+      >
+        <label style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+          <input
+            type="number"
+            min={20}
+            max={500}
+            step={10}
+            placeholder={context.promptCache ? "Auto (100)" : "Auto (30)"}
+            value={compactText}
+            disabled={!loaded}
+            aria-label="Compact conversations above, in thousands of tokens"
+            onChange={(e) => setCompactText(e.target.value)}
+            onBlur={(e) => {
+              const text = e.target.value.trim();
+              saveContext({ compactAtK: text === "" ? null : Number(text) });
+            }}
+          />
+          thousand tokens
+        </label>
       </SettingField>
 
       <SettingField

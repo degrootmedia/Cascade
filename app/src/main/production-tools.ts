@@ -885,3 +885,20 @@ export function makeProductionAgentTools(host: ProductionToolHost): Record<strin
 
   return tools;
 }
+
+/** What a production tool that makes changes answers while the film pipeline is off for the chat. */
+export const PIPELINE_OFF =
+  "the Cascade film pipeline is not on for this chat, so this tool makes no changes; do not work around it. " +
+  "Ask the user whether they want a Cascade production (a film made shot by shot in the Production Assistant). " +
+  'If they do, they can say so, for example "use the Production Assistant", or type /film. ' +
+  "A short motion graphic, a title card or a logo animation belongs in the Mograph Assistant instead.";
+
+/**
+ * The production tools as one chat gets them: each tool that makes changes refuses while `pipelineOn()` is false,
+ * before the user is asked and in autonomous mode too. The read-only listings always run.
+ */
+export function gateProductionTools(tools: Record<string, AgentTool>, pipelineOn: () => boolean): Record<string, AgentTool> {
+  return Object.fromEntries(
+    Object.entries(tools).map(([name, tool]) => [name, tool.requiresApproval ? { ...tool, refuse: () => (pipelineOn() ? null : PIPELINE_OFF) } : tool])
+  );
+}

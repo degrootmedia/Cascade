@@ -9,7 +9,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { prettierFormat, Agent, ChatClient, LlmError, suggestChatTitle, friendlyApiError, listAnthropicModels, overrideAnthropicEndpoint, recommendedAnthropicModel, loadWorkspaceInstructions, workspaceInstructionsFile, planContinuation, continuationPrompt, type ChatMessage, type AgentTool, type GoalRecord } from "@core";
+import { prettierFormat, Agent, ChatClient, LlmError, suggestChatTitle, friendlyApiError, restoreUserMessages, stopMessages, listAnthropicModels, overrideAnthropicEndpoint, protocolForBaseUrl, recommendedAnthropicModel, loadWorkspaceInstructions, workspaceInstructionsFile, planContinuation, continuationPrompt, type AgentEvent, type ChatMessage, type AgentTool, type GoalRecord } from "@core";
+import { ReplyCalls, addToChat, estimateCalls } from "./chat-usage.js";
+import type { CallUsage } from "../shared/usage.js";
 import * as settings from "./settings.js";
 import * as sessions from "./sessions.js";
 import { searchSessions } from "./session-search.js";
@@ -25,6 +27,7 @@ import { create720pReference, undoTrashDir } from "./pipeline.js";
 import { styleFramePrompt, withLookClause, styleFrameForShot } from "../shared/look.js";
 import { resolvePromptTemplate, renderPromptTemplate, cameraGridPromptVars } from "../shared/prompt-templates.js";
 import { McpManager } from "./mcp.js";
+import { lazyGroupNotes, splitMcpTools } from "./mcp-tools.js";
 import { assetPathInFolder } from "./pipeline.js";
 import { resolveProductionFile, classifyCopyImageSource, type CopyImageTarget } from "./media-menu.js";import { recordBoardEdit, selectBoardFrame, rebaseGenIndex, mergeJobShotNodes, buildEditGenPrompt, getEditNode, newEditNode, chainSourceForEdit, editNodeSelection, recordGraphUpscaleGen, shotVideoDir, shotVideoRelPath, writeShotVideo, resolveOutputRef, applyRefToOutput, refreshRefCopyFromFile, setShotSelectedOutput, syncShotGraphOutput, getVideoNode, mediaFiles } from "./pipeline.js";
 import { findGeneration } from "../shared/generations.js";
@@ -53,14 +56,14 @@ import { canUpdate, startUpdater, trackRequests } from "./updater.js";
 import { makeVisionTools, type VisionHost } from "./vision-tools.js";
 import { makeVerificationResolver, type VerificationConsentStore } from "./verify-consent.js";
 import { capturePrimaryDisplay } from "./screen-capture.js";
-import { loadSkills, makeReadSkillTool, ensureSkillsDir, seedSkills, parseFrontmatter, MAX_SKILL_CHARS } from "./skills.js";
+import { loadSkills, makeReadSkillTool, ensureSkillsDir, seedSkills, parseFrontmatter, MAX_SKILL_CHARS, FILM_SKILL, chatRoutableSkills, skillInstructions } from "./skills.js";
 import { registerMograph } from "./mograph/register.js";
-import { STAGE_PARTITION } from "./mograph/stage-window.js";
+import { RECORDER_SWITCHES, STAGE_PARTITION } from "./mograph/stage-window.js";
 import { overrideTtsEndpoint } from "./mograph/voiceover.js";
 import { loadSessionTasks, makeSessionTodoTools } from "./session-tasks.js";
 import { loadSessionGoal, makeSessionGoalTools, patchSessionGoal } from "./session-goals.js";
 import { makeOpenArtUploadTool } from "./openart-upload.js";
-import { makeProductionAgentTools, type ProductionOp } from "./production-tools.js";
+import { PIPELINE_OFF, gateProductionTools, makeProductionAgentTools, type ProductionOp } from "./production-tools.js";
 import { ipcContract, TWEEN_KEY_IMGGEN, isVideoGenRef, parseEditNodeKeyframe, sanitizeGenParams, sortByModelOrder, 
 styleFrameOverride, normalizeCanvasBusy, nextPageZoomLevel, normalizeCameraGridData, recordSequenceVideoGen, sequenceSelectedTake, CAMERA_GRID_CATEGORY_ID, CAMERA_GRID_CATEGORY_NAME, 
 CAMERA_GRID_COLS, CAMERA_GRID_ROWS, type DisplayItem, type GraphSource, type ChatAttachment } from "../shared/ipc.js";
@@ -167,6 +170,10 @@ if (process.env.CASCADE_DEBUG_PORT) {
   app.commandLine.appendSwitch("remote-debugging-port", process.env.CASCADE_DEBUG_PORT);
   app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
 }
+
+// The Mograph recorder's frames must not depend on what was drawn before them (see RECORDER_SWITCHES).
+// Before the app is ready, so every renderer starts with them.
+for (const name of RECORDER_SWITCHES) app.commandLine.appendSwitch(name);
 // Same kind of hook for the Anthropic provider (scripts/anthropic-verify.mjs):
 // send its requests to a local stand-in for the API. Unpackaged builds only,
 // and the core accepts nothing but a loopback address, so an installed app can
@@ -734,6 +741,8 @@ interface LiveChat {
   running: boolean;
   /** Bumped on stop/new-send so a superseded in-flight send can't clobber state. */
   sendToken: number;
+  /** The agent running the current request (`agent` may be replaced while it runs), for Stop to save its history. */
+  turnAgent?: Agent | null;
 }
 const chats = new Map<string, LiveChat>();
 /** Follower chats whose agent rebuild was deferred because a turn was running
@@ -748,6 +757,30 @@ const modelVisionCache = new Map<string, boolean>();
 const modelRatesCache = new Map<string, { input: number | null; output: number }>();
 /** The currently-focused chat id (what the transcript sidebar shows). */
 let curId: string | null = null;
+/** Chat's cost readout: each chat's model calls for the reply in progress. */
+const replyCalls = new ReplyCalls();
+
+/**
+ * A chat agent's event, on its way to the window. Every model call is counted for the readout; when the reply
+ * ends (its last event is agent-done, or an error such as Stop), its usage line goes out first, so the window
+ * shows it under the reply and saves it with the transcript.
+ */
+function forwardChatEvent(entry: LiveChat, e: AgentEvent): void {
+  const id = entry.session.id;
+  if (e.type === "turn-done") replyCalls.add(id, "agent", e.model ?? settings.getModel(), e.usage);
+  else if (e.type === "usage") replyCalls.add(id, e.purpose, e.model, e.usage);
+  else if (e.type === "agent-done" || e.type === "error") closeReplyUsage(entry);
+  sendAgentEvent(id, e as AgentEventIpc);
+}
+
+/** The reply ended (or was stopped): add its calls to the chat's total and send its usage line, if it made any. */
+function closeReplyUsage(entry: LiveChat): void {
+  const calls = replyCalls.take(entry.session.id);
+  if (!calls.length) return;
+  const estimate = estimateCalls(calls, (model) => modelRatesCache.get(model));
+  entry.session.usage = addToChat(entry.session.usage, calls, estimate);
+  sendAgentEvent(entry.session.id, { type: "turn-usage", calls, estimateUsd: estimate, chat: entry.session.usage });
+}
 
 /** Ensure a session id has a live entry (loading it from disk if needed). */
 function live(id: string): LiveChat {
@@ -785,6 +818,19 @@ function activeProduction(): ActiveProductionInfo | null {
 
 function activeProductionFolder(): string | null {
   return activeProduction()?.folder ?? null;
+}
+
+/** Whether a chat's production tools may make changes: it follows a production, its folder is (inside) a
+ *  production's, or the film skill was loaded for one of its requests. */
+function filmPipelineOn(e: LiveChat): boolean {
+  if (e.session.followProduction || e.session.filmPipeline) return true;
+  const ws = workspaceFor(e);
+  if (!ws) return false;
+  return productions.listProductions().some((p) => {
+    if (!p.folder) return false;
+    const rel = path.relative(path.resolve(p.folder), path.resolve(ws));
+    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  });
 }
 
 /** Rebuild the agents of chats whose folder mirrors the active production.
@@ -925,8 +971,21 @@ function makeVisionHost(): VisionHost {
   };
 }
 
-/** Create (lazily) the Agent that streams a specific chat, bound to its entry. */
-function ensureAgent(entry: LiveChat): Agent {
+/**
+ * The chat's saved history, for a new agent. A history compacted before 2026-12-04 lost the user's earlier
+ * messages: the chat still shows them, so they go back in. `sending` is the message about to be sent (not an
+ * earlier one, should the chat already show it).
+ */
+function historyFor(entry: LiveChat, sending?: string): ChatMessage[] {
+  const said = entry.session.display.flatMap((d) => (d.kind === "user" ? [d.text] : []));
+  if (sending !== undefined && said[said.length - 1] === sending) said.pop();
+  const history = restoreUserMessages(entry.session.history, said);
+  if (history !== entry.session.history) mainLog(`[chat ${entry.session.id}] gave the history back the user's messages an earlier compaction removed`);
+  return history;
+}
+
+/** Create (lazily) the Agent that streams a specific chat, bound to its entry. `sending`: see historyFor. */
+function ensureAgent(entry: LiveChat, sending?: string): Agent {
   const apiKey = settings.getApiKey();
   if (!apiKey) throw new Error("NO_API_KEY");
   const workspace = workspaceFor(entry);
@@ -938,13 +997,15 @@ function ensureAgent(entry: LiveChat): Agent {
         model: settings.getModel(),
         baseUrl: settings.getBaseUrl(),
         helperModel: settings.getHelperModel(),
+        ...agentContext(),
         pureChat: true,
         requestApproval: (req) => requestApprovalFromUser(req),
         onEvent: (e) => {
-          if (entry.agent === pureAgent) sendAgentEvent(entry.session.id, e as AgentEventIpc);
+          if (entry.agent === pureAgent) forwardChatEvent(entry, e);
         },
+        log: (line) => mainLog(`[chat ${entry.session.id}] ${line}`),
       });
-      if (entry.session.history.length) pureAgent.loadHistory(entry.session.history);
+      pureAgent.loadHistory(historyFor(entry, sending));
       entry.agent = pureAgent;
       return pureAgent;
     }
@@ -965,20 +1026,22 @@ function ensureAgent(entry: LiveChat): Agent {
       entry.session.mentionImages = [...(entry.session.mentionImages ?? []), dataUrl];
       win?.webContents.send("mention:added", { sessionId: entry.session.id, dataUrl, filename });
     });
-    const onDemandServers = new Set(settings.getMcpOnDemand());
-    let extraTools: Record<string, AgentTool> = {};
-    let lazyTools: Record<string, AgentTool> = {};
     const mcpTools = mcp.getTools();
-    for (const [name, tool] of Object.entries(mcpTools)) {
-      const server = name.includes("__") ? name.split("__")[0] : null;
-      if (server && onDemandServers.has(server)) lazyTools[name] = tool;
-      else extraTools[name] = tool;
-    }
+    // Every connected server; those marked "On demand" wait until the user names them (as in the Mograph Assistant).
+    const mcpSet = splitMcpTools(mcpTools, settings.getMcpOnDemand());
+    let extraTools: Record<string, AgentTool> = { ...mcpSet.tools };
+    let lazyTools: Record<string, AgentTool> = { ...mcpSet.lazy };
     lazyTools["openart_upload_reference"] = openArtUpload;
-    if (skillsList.length) extraTools["read_skill"] = makeReadSkillTool(skillsDir);
-    // Production Assistant tools (built in registerIpc): let the chat agent
-    // create and drive a Cascade production so assets land in its folder.
-    for (const [name, tool] of Object.entries(agentProductionTools)) extraTools[name] = tool;
+    if (skillsList.length) {
+      // The model says why it reads a skill (shown on the tool's card); the film pipeline's skill only while it is on.
+      extraTools["read_skill"] = makeReadSkillTool(skillsDir, {
+        requireReason: true,
+        refuse: (label) => (label === FILM_SKILL && !filmPipelineOn(entry) ? `${FILM_SKILL} is not given out now: ${PIPELINE_OFF}` : null),
+      });
+    }
+    // Production Assistant tools (built in registerIpc): let the chat agent create and drive a Cascade production
+    // so assets land in its folder. Those that make changes run only while the film pipeline is on for this chat.
+    for (const [name, tool] of Object.entries(gateProductionTools(agentProductionTools, () => filmPipelineOn(entry)))) extraTools[name] = tool;
     // Session todo list (step 02): same tool names as core's workspace-backed
     // defaults, so these session-scoped versions shadow them for app chats.
     // Reads the entry's session id live; emits todos:changed after persisting.
@@ -1029,13 +1092,7 @@ function ensureAgent(entry: LiveChat): Agent {
     extraTools = filterTools(extraTools, allowedTools);
     lazyTools = filterTools(lazyTools, allowedTools);
 
-    const lazyGroupNotes = [
-      ...new Set(
-        Object.keys(lazyTools)
-          .filter((n) => n.includes("__"))
-          .map((n) => n.split("__")[0])
-      ),
-    ].map((name) => ({ name, hint: "Activated only on request — ask by name to use this toolset." }));
+    const lazyNotes = lazyGroupNotes(lazyTools);
 
     // Filter built-in tools if agent restricts them
     const builtinAllowed = (name: string) => isToolAllowed(name, allowedTools);
@@ -1053,6 +1110,18 @@ function ensureAgent(entry: LiveChat): Agent {
       autonomousMode: !!entry.session.autonomousMode,
       visionEnabled: visionOn,
       maxIterations: settings.getMaxIterations(),
+      ...agentContext(),
+      // A request that names a skill, or says a film skill's trigger phrase, loads it; the chat says which and why.
+      // The film skill where its tools are offered, any other where read_skill is (the agent's allowlist decides).
+      skillRouting: {
+        skills: chatRoutableSkills(skillsDir, (tool) => !!extraTools[tool]),
+        load: (label) => skillInstructions(skillsDir, label),
+        onRoute: (route) => {
+          if (route.skill !== FILM_SKILL || entry.session.filmPipeline) return;
+          entry.session.filmPipeline = true;
+          sessions.saveSession(entry.session);
+        },
+      },
       sandbox: settings.getSandboxMode(),
       // Session grants persisted on the chat file survive this rebuild, so an
       // "always allow" decision doesn't get asked for again after a production
@@ -1090,11 +1159,12 @@ function ensureAgent(entry: LiveChat): Agent {
       formatFile: prettierFormat,
       extraTools,
       lazyTools,
-      lazyGroupNotes,
+      lazyGroupNotes: lazyNotes,
       requestApproval: (req) => requestApprovalFromUser(req),
       onEvent: (e) => {
-        if (entry.agent === thisAgent) sendAgentEvent(entry.session.id, e as AgentEventIpc);
+        if (entry.agent === thisAgent) forwardChatEvent(entry, e);
       },
+      log: (line) => mainLog(`[chat ${entry.session.id}] ${line}`),
     });
     // Prune built-in tool definitions if agent has a restricted allowlist
     if (allowedTools !== "all") {
@@ -1108,12 +1178,20 @@ function ensureAgent(entry: LiveChat): Agent {
           }
         }
       }
-      t.toolDefinitions = Object.values(t.tools).map((tool: AgentTool) => tool.definition);
+      // Filtered, not rebuilt: the agent keeps its definitions in name order, so the cached part of each
+      // request (which they open) stays the same between two builds of the agent.
+      t.toolDefinitions = t.toolDefinitions.filter((d) => t.tools[d.function.name]);
     }
     entry.agent = thisAgent;
-    if (entry.session.history.length) entry.agent.loadHistory(entry.session.history);
+    entry.agent.loadHistory(historyFor(entry, sending));
   }
   return entry.agent;
+}
+
+/** Prompt caching (only where the endpoint speaks the Anthropic API) and the compaction threshold, for an agent
+ *  built now (Settings → Advanced → Agent). */
+function agentContext(): { promptCache: { ttl: "1h" | "5m" } | false; compactAtTokens: number } {
+  return settings.contextFor(protocolForBaseUrl(settings.getBaseUrl()) === "anthropic");
 }
 
 /** Drop every live agent (settings/workspace/model changed); histories live in session files. */
@@ -1151,11 +1229,18 @@ async function applyChatTitle(history: ChatMessage[], targetId: string, force: b
   const apiKey = settings.getApiKey();
   if (!apiKey) return null;
   const client = new ChatClient(apiKey, settings.getBaseUrl());
-  const title = await suggestChatTitle(history, client, settings.getHelperModel());
-  if (title === "New chat") return null;
+  let paid: CallUsage | null = null;
+  const title = await suggestChatTitle(history, client, settings.getHelperModel(), (usage, model) => (paid = { purpose: "title", model, usage }));
   const entry = chats.get(targetId) ?? null;
   const loaded = entry ? entry.session : sessions.loadSession(targetId);
   if (!loaded) return null;
+  // The call is paid for even when its answer is not used: it counts toward the chat's total.
+  if (paid) {
+    loaded.usage = addToChat(loaded.usage, [paid], estimateCalls([paid], (model) => modelRatesCache.get(model)));
+    sendAgentEvent(targetId, { type: "chat-usage", chat: loaded.usage });
+    if (title === "New chat") sessions.saveSession(loaded);
+  }
+  if (title === "New chat") return null;
   if (!force && loaded.title !== "New chat") return loaded.title; // auto-name: don't clobber a real name
   loaded.title = title;
   if (entry) sessions.saveSession(entry.session);
@@ -1261,7 +1346,12 @@ function registerIpc() {
       })();
     }
   };
-  mcp.onReloaded = rediscoverMediaModels;
+  mcp.onReloaded = () => {
+    rediscoverMediaModels();
+    // Servers connect in the background (at startup a command server can take seconds): a Mograph agent built
+    // meanwhile has none of their tools. A running request finishes on the agent it started with.
+    mograph?.resetAgents();
+  };
   /** MCP statuses for the renderer, with media-backed servers carrying
    *  their model-discovery truth alongside the transport state. */
   const mcpStatusesIpc = (): McpStatusIpc[] =>
@@ -1448,8 +1538,16 @@ function registerIpc() {
       // the response finishes) so it shows up in the sidebar immediately.
       sessions.saveSession(entry.session);
       broadcastSessions();
-      const a = ensureAgent(entry);
-      await a.send(text, attachments);
+      const a = ensureAgent(entry, text);
+      entry.turnAgent = a;
+      const turn = a.send(text, attachments);
+      // The message is in the history now: save it, so it is not lost if the app closes during the request. Saved
+      // as unfinished (replaced when the request ends), so that is how it reads if the app does close. The window
+      // saved the message to the chat before sending it, so the chat shows what the history holds.
+      const started = a.getHistory();
+      entry.session.history = [...started, ...stopMessages(started)];
+      sessions.saveSession(entry.session);
+      await turn;
       if (token !== entry.sendToken) return; // superseded by Stop — don't clobber newer state
       entry.session.history = a.getHistory();
       if (entry.session.title === "New chat") {
@@ -1462,6 +1560,7 @@ function registerIpc() {
     } finally {
       if (token === entry.sendToken) {
         entry.running = false;
+        entry.turnAgent = null;
         // A production switch during this turn deferred the follower rebuild so
         // it couldn't abort the running agent; do it now that the turn is over.
         if (deferredProductionRebind.delete(entry.session.id)) {
@@ -1517,6 +1616,17 @@ function registerIpc() {
     const entry = chats.get(sessionId);
     if (!entry) return;
     entry.agent?.stop(); // abort the in-flight request for THIS chat
+    // The calls it finished are paid for: count them now, as its events are no longer forwarded.
+    closeReplyUsage(entry);
+    // Keep what the stopped request got to (the user's message first of all), marked as stopped: the next
+    // message starts a new agent from the saved history, and the stopped one is no longer saved when it ends.
+    const stopped = entry.running ? entry.turnAgent : null;
+    if (stopped) {
+      const history = stopped.getHistory();
+      entry.session.history = [...history, ...stopMessages(history)];
+      sessions.saveSession(entry.session);
+    }
+    entry.turnAgent = null;
     entry.agent = null; // next prompt in this chat starts a clean loop
     rejectPendingApprovals(); // don't let an abandoned agent act on a pending modal
     entry.sendToken++; // invalidate the in-flight handler so it can't overwrite newer state
@@ -1833,6 +1943,14 @@ function registerIpc() {
   handle("settings:setMaxIterations", (_e, v: number) => {
     const next = settings.setMaxIterations(v);
     resetAllAgents(); // rebuilt agents pick up the new cap next message
+    return next;
+  });
+
+  handle("settings:getContextSettings", () => settings.getContextSettings());
+
+  handle("settings:setContextSettings", (_e, v: Partial<settings.ContextSettings>) => {
+    const next = settings.setContextSettings(v);
+    resetAllAgents(); // rebuilt agents (Chat's and Mograph's) pick it up next message
     return next;
   });
 
@@ -2198,6 +2316,8 @@ function registerIpc() {
   // in-memory cache only; no storage change.
   handle("sessions:search", (_e, query: string, limit?: number) => searchSessions(typeof query === "string" ? query : "", { limit }));
 
+  handle("sessions:usage", (_e, id: string) => (chats.get(id)?.session ?? sessions.loadSession(id))?.usage ?? null);
+
   handle("sessions:load", (_e, id: string) => {
     const entry = live(id);
     curId = id;
@@ -2355,6 +2475,14 @@ function registerIpc() {
   handle("mcp:setOnDemand", (_e, names: string[]) => {
     settings.setMcpOnDemand(Array.isArray(names) ? names : []);
     resetAllAgents();
+  });
+
+  // The servers the Mograph Assistant may use too: only its agents change.
+  handle("mcp:mograph", () => settings.getMcpMograph());
+
+  handle("mcp:setMograph", (_e, names: unknown) => {
+    settings.setMcpMograph(Array.isArray(names) ? [...new Set(names.filter((n): n is string => typeof n === "string"))] : []);
+    mograph?.resetAgents();
   });
 
   handle("media:listProviders", () =>
@@ -6920,10 +7048,13 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       baseUrl: settings.getBaseUrl(),
       helperModel: settings.getHelperModel(),
       maxIterations: settings.getMaxIterations(),
+      ...agentContext(),
     }),
     modelHasVision: (model) => modelVisionCache.get(model) === true,
     modelRates: (model) => modelRatesCache.get(model) ?? null,
     requestApproval: (req) => requestApprovalFromUser(req),
+    // The servers switched on for it in Settings > MCP servers, split by "On demand" as Chat's are.
+    mcpTools: () => splitMcpTools(mcp.getTools(), settings.getMcpOnDemand(), settings.getMcpMograph()),
     missingKeyMessage: apiKeyRequired,
     skillDir: () => surfaceSkills,
     loadSkillBody: (dir) => {
@@ -6933,6 +7064,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
         return null;
       }
     },
+    loadSkills,
     makeReadSkillTool,
     stagePage: () => (process.env.ELECTRON_RENDERER_URL ? { url: `${process.env.ELECTRON_RENDERER_URL}/mograph-stage.html` } : { file: path.join(__dirname, "../renderer/mograph-stage.html") }),
     resolveFfmpeg,

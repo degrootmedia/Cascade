@@ -1286,6 +1286,11 @@ export class HiggsfieldCliProvider implements MediaProvider {
     return parseCliCredits(stdout);
   }
 
+  /** References do not change the price (see `GenerationCostRequest`). */
+  imagePrice(req: GenerationCostRequest): Promise<number | null> {
+    return this.getGenerationCost(req);
+  }
+
   /** Live per-config credit quote via `generate cost` (no job submitted).
    *  Never throws — any failure (unknown model, unreadable reply, invalid
    *  flag combo such as a media-requiring `mode` with no media attached)

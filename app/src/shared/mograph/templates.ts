@@ -7,7 +7,9 @@
  *
  * Each scene is a `group` named s1, s2, ... that fades in at its start and out
  * at its end; its children are named after it (s2-step1-label), so a patch can
- * address them.
+ * address them. Each scene is one folder of the timeline: "Scene 2: steps", or
+ * the scene's `folder` (a storyboard shot's id), which is then only on screen
+ * from the scene's start to its end.
  */
 import { ICON_NAMES } from "./icons.js";
 import { MOGRAPH_SPEC_VERSION, validateSpec, type MographElement, type MographSpec, type MographTrack } from "./spec.js";
@@ -27,6 +29,8 @@ export interface ExplainerScene {
   /** Narration spoken over this scene. */
   say?: string;
   durationMs?: number;
+  /** The timeline folder for the scene, with the scene's in and out. Absent: "Scene N: template", for the whole video. */
+  folder?: string;
 }
 
 export interface ExplainerInput {
@@ -38,6 +42,12 @@ export interface ExplainerInput {
   height?: number;
   fps?: number;
   scenes: ExplainerScene[];
+  /**
+   * A storyboard's final hold, in ms: the last scene keeps moving gently (a
+   * slow push) until this long before the end, and nothing moves after. An
+   * entrance that would run into the hold plays faster to end where it begins.
+   */
+  holdMs?: number;
 }
 
 export const EXPLAINER_LIMITS = { maxScenes: 8, minSceneMs: 1500, maxSceneMs: 20_000, heading: 60, sub: 110, stepLabel: 22, stepText: 70, bullet: 90, value: 12, label: 60, statement: 130, say: 400 };
@@ -69,12 +79,19 @@ function inputErrors(raw: unknown): string[] {
   if (raw.reason !== undefined && (typeof raw.reason !== "string" || raw.reason.trim().length < 8)) errors.push("reason must say in a sentence why an explainer fits the request.");
   if (raw.theme !== undefined && raw.theme !== "dark" && raw.theme !== "light") errors.push('theme must be "dark" or "light".');
   if (raw.accent !== undefined && (typeof raw.accent !== "string" || !COLOR_RE.test(raw.accent))) errors.push('accent must be a color like "#a371f7".');
+  if (raw.holdMs !== undefined && (typeof raw.holdMs !== "number" || !Number.isFinite(raw.holdMs) || raw.holdMs < 0)) errors.push("holdMs must be the final hold in ms.");
   const scenes = raw.scenes;
   if (!Array.isArray(scenes) || scenes.length === 0) return [...errors, "scenes must be a list of 1 or more scenes."];
   if (scenes.length > EXPLAINER_LIMITS.maxScenes) errors.push(`scenes has ${scenes.length} entries; the limit is ${EXPLAINER_LIMITS.maxScenes}.`);
+  const folders = new Map<string, number>();
   scenes.slice(0, EXPLAINER_LIMITS.maxScenes).forEach((s, i) => {
     const at = `scenes[${i}]`;
     if (!isObj(s)) return void errors.push(`${at} must be an object.`);
+    if (s.folder !== undefined) {
+      if (typeof s.folder !== "string" || !s.folder.trim()) errors.push(`${at}.folder must be a folder name.`);
+      else if (folders.has(s.folder)) errors.push(`${at}.folder "${s.folder}" is also the folder of scenes[${folders.get(s.folder)}]: one folder per scene.`);
+      else folders.set(s.folder, i);
+    }
     if (!EXPLAINER_TEMPLATES.includes(s.template as ExplainerTemplate)) return void errors.push(`${at}.template must be one of: ${EXPLAINER_TEMPLATES.join(", ")}.`);
     if (s.durationMs !== undefined && (typeof s.durationMs !== "number" || s.durationMs < EXPLAINER_LIMITS.minSceneMs || s.durationMs > EXPLAINER_LIMITS.maxSceneMs)) errors.push(`${at}.durationMs must be from ${EXPLAINER_LIMITS.minSceneMs} to ${EXPLAINER_LIMITS.maxSceneMs}.`);
     text(s.say, `${at}.say`, EXPLAINER_LIMITS.say, false);
@@ -129,6 +146,7 @@ export function buildExplainer(raw: unknown): ExplainerResult {
   const elements: MographElement[] = [];
   const tracks: MographTrack[] = [];
   const narration: Array<{ t: number; text: string }> = [];
+  const folders: NonNullable<MographSpec["folders"]> = {};
 
   /** An element that rises 24 px and fades in at `at`. */
   const enter = (el: MographElement, at: number, rise = u(24)): void => {
@@ -139,12 +157,15 @@ export function buildExplainer(raw: unknown): ExplainerResult {
   };
 
   let t0 = 0;
+  /** Where the last scene starts. */
+  let lastStart = 0;
   input.scenes.forEach((scene, index) => {
+    lastStart = t0;
     const id = `s${index + 1}`;
     const dur = Math.round(scene.durationMs ?? DEFAULT_MS[scene.template]);
     const t1 = t0 + dur;
     const last = index === input.scenes.length - 1;
-    const name = `Scene ${index + 1}: ${scene.template}`;
+    const name = scene.folder ?? `Scene ${index + 1}: ${scene.template}`;
     const firstPart = elements.length;
     elements.push({ id, type: "group", name, props: { x: 0, y: 0, width: W, height: H, opacity: 0 } });
     tracks.push({
@@ -211,10 +232,36 @@ export function buildExplainer(raw: unknown): ExplainerResult {
         break;
       }
     }
-    // One folder of the timeline per scene.
+    // One folder of the timeline per scene. A named one is only there for the scene's time (the first from the start, the last to the end).
     for (const el of elements.slice(firstPart)) el.folder = name;
+    if (scene.folder !== undefined) folders[name] = { ...(index > 0 ? { in: t0 } : {}), ...(last ? {} : { out: t1 }) };
     t0 = t1;
   });
+
+  // A final hold: the last scene's entrance ends by the time the hold begins (faster, if it must), a slow push of the
+  // scene carries on until then, and nothing moves after.
+  if (input.holdMs) {
+    const index = input.scenes.length - 1;
+    const id = `s${index + 1}`;
+    const stop = t0 - Math.round(input.holdMs);
+    const mine = tracks.filter((t) => t.target === id || t.target.startsWith(`${id}-`));
+    const end = Math.max(lastStart, ...mine.flatMap((t) => t.keyframes.map((k) => k.t)));
+    if (end > stop) {
+      const f = (stop - lastStart) / (end - lastStart);
+      if (!(f >= 0.5)) {
+        // Its entrance at half speed, then the hold. A scene that is a storyboard's shot takes the shot's length.
+        const secs = (ms: number): string => `${Math.round(ms / 100) / 10} s`;
+        const need = Math.ceil((input.holdMs + (end - lastStart) / 2) / 100) * 100;
+        const shot = input.scenes[index].folder;
+        const ways = shot === undefined ? "Make it longer, shorten the hold, or put less in it." : "Propose the storyboard again with that shot longer or the hold shorter, put less in the scene, or write the video with mograph_set_spec.";
+        return { ok: false, errors: [`scenes[${index}]${shot === undefined ? "" : ` (shot "${shot}")`} lasts ${secs(t0 - lastStart)}: too short for its entrance and the final hold of ${secs(input.holdMs)}; as it is, it needs at least ${secs(need)}. ${ways}`] };
+      }
+      for (const t of mine) t.keyframes = t.keyframes.map((k) => ({ ...k, t: lastStart + Math.round((k.t - lastStart) * f) }));
+    }
+    // Played faster, the entrance itself ends where the hold begins. Otherwise a slow push of the whole scene runs
+    // from the end of its fade-in to the hold, so the video never stands still for longer than the hold.
+    if (end < stop) tracks.push({ target: id, property: "scale", keyframes: [{ t: lastStart + 350, value: 1 }, { t: stop, value: 1.03, ease: "inOutSine" }] });
+  }
 
   const spec: MographSpec = {
     version: MOGRAPH_SPEC_VERSION,
@@ -223,6 +270,7 @@ export function buildExplainer(raw: unknown): ExplainerResult {
     meta: { title: input.title.trim(), width: W, height: H, fps: input.fps ?? 30, durationMs: t0, background: theme.background },
     elements,
     tracks,
+    ...(Object.keys(folders).length ? { folders } : {}),
     ...(narration.length ? { narration } : {}),
   };
   const checked = validateSpec(spec);

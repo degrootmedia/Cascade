@@ -153,6 +153,26 @@ describe("agent approval gate", () => {
     expect(onApprovalGrant).toHaveBeenCalledWith({ kind: "tool", value: "danger" });
   });
 
+  it("a tool's own refusal comes before the user is asked, holds in autonomous mode and past a grant, and the tool does not run", async () => {
+    for (const opts of [{}, { autonomousMode: true }, { initialAllowedTools: ["danger"] }]) {
+      state.script = [{ tool_calls: [toolCall("danger")] }, { content: "done" }];
+      const run = vi.fn(async () => "ran");
+      let on = false;
+      const tool: AgentTool = { ...dangerTool("danger"), run, refuse: () => (on ? null : "not now") };
+      const requestApproval = vi.fn(async (): Promise<ApprovalDecision> => "allow");
+      const agent = makeAgent({ requestApproval, extraTools: { danger: tool }, ...opts });
+      await agent.send("go");
+      expect(requestApproval).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+      expect(agent.getHistory().find((m) => m.role === "tool")?.content).toBe("ERROR: not now");
+      // Once it may run, the usual path applies.
+      on = true;
+      state.script = [{ tool_calls: [toolCall("danger", "2")] }, { content: "done" }];
+      await agent.send("again");
+      expect(run).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it("reports an allow-group-session grant with the server prefix", async () => {
     state.script = [{ tool_calls: [toolCall("openart__generate")] }, { content: "done" }];
     const onApprovalGrant = vi.fn();

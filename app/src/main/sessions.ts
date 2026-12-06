@@ -7,6 +7,7 @@
  */
 import type { ChatMessage } from "@core";
 import type { DisplayItem, SessionMeta, VerifyCommandIpc } from "../shared/ipc.js";
+import { emptyTally, type ChatUsageTotal } from "../shared/usage.js";
 import { createStore } from "./store.js";
 
 export interface SessionFile {
@@ -21,12 +22,17 @@ export interface SessionFile {
   /** Follow the active Production Assistant project: the chat's folder mirrors
    *  whatever production is currently open, overriding `workspace`. */
   followProduction: boolean;
+  /** The film skill (production:film) was loaded for one of this chat's requests, so its production tools may
+   *  make changes (see gateProductionTools). Absent: not yet. */
+  filmPipeline?: boolean;
   /** Agent bound to this chat; null = Default (no agent). */
   agentId: string | null;
   /** The model-facing conversation history (for resuming the agent). */
   history: ChatMessage[];
   /** The renderer transcript (for restoring the UI faithfully). */
   display: DisplayItem[];
+  /** What the chat's model calls have used (absent until the first is counted). */
+  usage?: ChatUsageTotal;
   /** Reference images the user picked for OpenArt (uploaded) — persisted with the chat. */
   mentionImages: string[];
   /** Plan mode: research + written plan first, mutations gated until approval. */
@@ -175,6 +181,8 @@ export function newSessionFile(
     allowedToolGroups: [],
     verifyCommands: [],
     verifyDeclined: false,
+    // Counted from the start (a chat without this field is older than the readout).
+    usage: { total: emptyTally(), estimateUsd: 0, since: null },
   };
 }
 

@@ -79,6 +79,8 @@ export interface Scene3d {
   setModel(id: string, file: { scene: THREE.Object3D; animations: THREE.AnimationClip[] }): string | null;
   /** Where each mesh and model lands on screen, in stage pixels (zero size when it is behind the camera). */
   measure(state: TimelineState): Array<{ id: string; x: number; y: number; w: number; h: number; opacity: number }>;
+  /** The space of an element's children in the scene (null: the scene's own), as of the last apply: a column-major 4x4. */
+  frame(id: string | null): number[] | null;
   dispose(): void;
 }
 
@@ -151,16 +153,18 @@ export function buildScene3d(spec: MographSpec): Scene3d {
       const obj = objects.get(el.id);
       if (!bag || !obj) continue;
       obj.position.set(num(bag.x), num(bag.y), num(bag.z));
-      obj.visible = !bag.off;
+      const there = !bag.off && bag.shown !== 0;
+      obj.visible = there;
       if (el.type === "mesh" || el.type === "model") {
         obj.rotation.set(num(bag.rotX) * DEG, num(bag.rotY) * DEG, num(bag.rotZ) * DEG);
         const s = num(bag.scale, 1);
         obj.scale.set(s * num(bag.scaleX, 1), s * num(bag.scaleY, 1), s * num(bag.scaleZ, 1));
       }
+      // A mesh or a model faded out is not drawn, and neither is what is inside it (as when it is hidden or out of its time).
       if (el.type === "model") {
         const model = models.get(el.id);
         const opacity = clamp01(num(bag.opacity, 1));
-        obj.visible = opacity > 0 && !bag.off;
+        obj.visible = there && opacity > 0;
         for (const m of model?.materials ?? []) setOpacity(m.material, m.opacity * opacity, m.transparent, m.depthWrite);
         model?.mixer?.setTime((num(bag.time) / 1000) * num(bag.speed, 1));
       } else if (el.type === "mesh") {
@@ -169,7 +173,7 @@ export function buildScene3d(spec: MographSpec): Scene3d {
         mesh.material.color.setRGB(c.r, c.g, c.b, THREE.SRGBColorSpace);
         const opacity = clamp01(num(bag.opacity, 1) * c.a);
         setOpacity(mesh.material, opacity);
-        mesh.visible = opacity > 0 && !bag.off;
+        mesh.visible = there && opacity > 0;
         mesh.material.metalness = clamp01(num(bag.metalness));
         mesh.material.roughness = clamp01(num(bag.roughness, 0.6));
         // A mesh that gives off light of its own color (a bulb, a screen, fire): what bloom has to work with. 0 is none, as before.
@@ -268,7 +272,10 @@ export function buildScene3d(spec: MographSpec): Scene3d {
         add(pIn ? p : edgePoint.lerpVectors(q, p, (front - q.z) / (p.z - q.z)));
         add(qIn ? q : edgePoint.lerpVectors(p, q, (front - p.z) / (q.z - p.z)));
       }
-      const opacity = clamp01(num(state[el.id]?.opacity, 1) * (el.type === "mesh" ? parseColor(state[el.id]?.color).a : 1));
+      // Not drawn, it or anything it is inside being off, out of its time or faded out (apply has just said): 0, as in 2D.
+      let drawn = true;
+      for (let o: THREE.Object3D | null = obj; o; o = o.parent) if (!o.visible) drawn = false;
+      const opacity = drawn ? clamp01(num(state[el.id]?.opacity, 1) * (el.type === "mesh" ? parseColor(state[el.id]?.color).a : 1)) : 0;
       out.push(inFront ? { id: el.id, x: l, y: t, w: r - l, h: b - t, opacity } : { id: el.id, x: 0, y: 0, w: 0, h: 0, opacity });
     }
     return out;
@@ -282,6 +289,11 @@ export function buildScene3d(spec: MographSpec): Scene3d {
     apply,
     setModel,
     measure,
+    frame(id) {
+      if (id === null) return [...new THREE.Matrix4().elements];
+      const obj = objects.get(id);
+      return obj ? [...obj.matrixWorld.elements] : null;
+    },
     dispose() {
       scene.traverse((o) => {
         const { geometry, material } = o as THREE.Mesh;

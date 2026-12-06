@@ -9,6 +9,12 @@
  * The fix-pass loop is enforced here, not asked for in the prompt: after the
  * first saved spec of a request the agent gets at most MAX_FIX_PASSES more
  * writes, then the spec tools refuse and tell it to report to the user.
+ *
+ * Storyboard first (when the host has a storyboard): a new video starts with a
+ * shot list the user approves. Until they do, the tools that write the spec or
+ * make pictures refuse, and the render check compares the video with the
+ * approved board. The board itself is refused until the two motion skills it is
+ * planned from have been read in the project's conversation (BOARD_SKILLS).
  */
 import type { AgentTool, ToolRunResult } from "@core";
 import type { ImageGenAspectRatio } from "../../shared/ipc.js";
@@ -17,8 +23,28 @@ import { keepFiling } from "../../shared/mograph/elements.js";
 import { LIBRARY, LOTTIE_PREFIX } from "../../shared/mograph/library.js";
 import { keepResolution } from "../../shared/mograph/output.js";
 import { applyPatch } from "../../shared/mograph/patch.js";
+import { formatTime } from "../../shared/mograph/playback.js";
 import { describeSpec, validateSpec, type MographSpec } from "../../shared/mograph/spec.js";
-import { EXPLAINER_TEMPLATES, buildExplainer } from "../../shared/mograph/templates.js";
+import {
+  STORYBOARD_LIMITS,
+  approvedDraft,
+  boardSkillsGate,
+  boardToBuild,
+  builtToApproved,
+  currentRevision,
+  sameDraft,
+  shotPrints,
+  storyboardChangeLines,
+  storyboardGate,
+  storyboardSummary,
+  validateStoryboard,
+  type MographStoryboard,
+  type StoryboardRevision,
+  type StoryboardScope,
+  type StoryboardToolHost,
+} from "../../shared/mograph/storyboard.js";
+import { boardIssues } from "../../shared/mograph/storyboard-check.js";
+import { EXPLAINER_LIMITS, EXPLAINER_TEMPLATES, buildExplainer } from "../../shared/mograph/templates.js";
 import { MAX_FIX_PASSES, type MographAsset } from "../../shared/mograph/types.js";
 
 /** Progress of one request to the agent (reset on every user message). */
@@ -31,9 +57,23 @@ export interface GenerationState {
   /** Images ordered from the art generator in this request, and how many of those were made. */
   imagesOrdered: number;
   imagesMade: number;
+  /** Of those made: how many have a known price, and what they cost in the generator's credits. */
+  imagesPriced: number;
+  imageCredits: number;
+  /** Storyboards proposed (and saved) in this request. */
+  proposals: number;
+  /** After an approved change: the shots it leaves alone, which a write must not alter. */
+  scope?: StoryboardScope;
+  /**
+   * The approved board this request builds the video to, taken at its first
+   * check or write: null when there is none, or the video is already built to
+   * it (then the board is a record and the artist's own timing stands).
+   * Undefined until then.
+   */
+  board?: StoryboardRevision | null;
 }
 
-export const newGenerationState = (): GenerationState => ({ writes: 0, rejected: 0, lastIssues: [], imagesOrdered: 0, imagesMade: 0 });
+export const newGenerationState = (): GenerationState => ({ writes: 0, rejected: 0, lastIssues: [], imagesOrdered: 0, imagesMade: 0, imagesPriced: 0, imageCredits: 0, proposals: 0 });
 export const fixPassesUsed = (g: GenerationState): number => Math.max(0, g.writes - 1);
 
 /** How many invalid specs in a row are tolerated before the tools stop the loop. */
@@ -45,6 +85,7 @@ export const MAX_IMAGES = 8;
 export const IMAGE_SHAPES = ["16:9", "4:3", "1:1", "3:4", "9:16"] as const satisfies readonly ImageGenAspectRatio[];
 
 export interface ImageRequest {
+  /** What to show, with the style it should have. */
   prompt: string;
   /** File name for the asset, without an extension. */
   name: string;
@@ -55,8 +96,8 @@ export interface ImageRequest {
   references: string[];
 }
 
-/** What became of one request: a new asset, an image that arrives later, or the reason there is none. */
-export type MadeImage = { rel: string } | { later: true } | { error: string };
+/** What became of one request: a new asset, an image that arrives later, or the reason there is none. `credits` is its price, when that is known. */
+export type MadeImage = { rel: string; credits?: number } | { later: true; credits?: number } | { error: string };
 
 export interface MographToolHost {
   getSpec(): MographSpec;
@@ -71,12 +112,18 @@ export interface MographToolHost {
   viewAsset?(rel: string, atMs: number, longEdge?: number): Promise<{ dataUrl: string; scale: number } | null>;
   /** Make images with the user's art generator, one outcome each. Throws when none could be ordered. */
   generateImages?(requests: ImageRequest[], model?: string): Promise<MadeImage[]>;
+  /** Where the chat can show an asset from. */
+  assetUrl?(rel: string): string;
   /** Ask the user whether these files of theirs may be sent to the art generator. */
   mayShare?(files: string[]): Promise<boolean>;
   /** Screenshot a web page into the assets. Returns the asset. */
   captureUrl?(args: { url: string; width: number; height: number; name: string; waitMs: number; fullPage: boolean }): Promise<MographAsset>;
   /** Screenshot the primary display into the assets. */
   captureScreen?(name: string): Promise<MographAsset>;
+  /** Add a file another program saved in the project's working folder to the assets, as a drag-in does. The assets it added; throws with the reason when it added none. Present only when the agent has tools of MCP servers. */
+  importFile?(file: string): Promise<MographAsset[]>;
+  /** The project's storyboard. Absent: no storyboard step, no gate (tests and older hosts). */
+  storyboard?: StoryboardToolHost;
 }
 
 const def = (name: string, description: string, properties: Record<string, unknown>, required: string[] = []): AgentTool["definition"] => ({
@@ -112,6 +159,45 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
     return g.rejected >= MAX_REJECTED ? `${message}\nThat makes ${MAX_REJECTED} refused calls for this request. Stop calling the spec tools and tell the user what could not be done.` : message;
   };
 
+  /**
+   * Why the spec tools and pictures are refused now: no storyboard yet on a new
+   * video, or one that waits for the user's approval. Counted like any refused
+   * call, so a model that keeps trying is told to stop. Null when they are not.
+   */
+  const gated = (prefix: string): string | null => {
+    const sb = host.storyboard;
+    const why = sb ? storyboardGate(sb.get(), sb.needs()) : null;
+    return why ? refuse(`${prefix} ${why}`) : null;
+  };
+
+  /** The approved board this request builds the video to (see GenerationState.board), taken at its first check or write. */
+  const boardOf = (g: GenerationState): StoryboardRevision | null => (g.board === undefined ? (g.board = boardToBuild(host.storyboard?.get())) : g.board);
+
+  /**
+   * The render check, plus what does not follow the approved storyboard the
+   * request builds to (the shots an approved change leaves alone are not
+   * checked against it) and what that change should have left alone.
+   * `follows`: the request builds to a board, and the spec has none of these.
+   */
+  async function checkSpec(spec: MographSpec): Promise<{ report: RenderReport; images: string[]; follows: boolean }> {
+    const { report, images } = await host.renderCheck(spec, opts.vision);
+    const g = gen();
+    const board = boardOf(g);
+    const extra: string[] = [];
+    const scope = g.scope;
+    if (board) {
+      const assets = host.listAssets();
+      const file = (src: string): MographAsset | undefined => assets.find((a) => a.rel === src);
+      extra.push(...boardIssues(spec, board, (src) => file(src)?.durationMs, { animations: (src) => file(src)?.animations, skip: scope?.shots }));
+    }
+    if (scope?.shots.length) {
+      const now = shotPrints(spec, scope.shots);
+      for (const id of scope.shots) if (now.get(id) !== scope.prints.get(id)) extra.push(`This change also altered shot ${id}, which the approved change does not touch. Put it back as it was.`);
+    }
+    const follows = !!board && !extra.length;
+    return extra.length ? { report: { ...report, issues: [...report.issues, ...extra] }, images, follows } : { report, images, follows };
+  }
+
   /** The one path every spec write takes. */
   async function write(candidate: unknown): Promise<string | ToolRunResult> {
     const g = gen();
@@ -138,11 +224,16 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
       return `Not saved: the spec is invalid. Fix every item and call the tool again (an invalid spec does not use a fix pass).\n${errors.map((m, i) => `${i + 1}. ${m}`).join("\n")}`;
     }
     const spec = checked.spec;
+    // The video is built to a board only by a write that passes its checks: one building to a board leaves the
+    // board it was built to before it is saved, so a write that fails (or a request that ends) leaves it built to none.
+    const board = boardOf(g);
+    if (board) host.storyboard?.building?.();
     // Named for the versions list: the first write of a request, then each fix pass.
     host.commitSpec(spec, g.writes === 0 ? "Agent version" : `Agent fix pass ${g.writes}`);
     g.writes += 1;
     const pass = fixPassesUsed(g);
-    const { report, images } = await host.renderCheck(spec, opts.vision);
+    const { report, images, follows } = await checkSpec(spec);
+    if (board && follows) host.storyboard?.built?.(board);
     g.lastIssues = report.issues;
     host.onCheck(pass, report.issues);
     const left = MAX_FIX_PASSES - pass;
@@ -156,6 +247,45 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
           : `${seen} No fix passes are left. Do not call the spec tools again; tell the user what the video shows and which problems remain.`;
     const text = `${header}\n${describeSpec(spec)}\n\n${formatReport(report)}\n\n${next.trim()}`;
     return images.length ? { text, modelImages: images } : text;
+  }
+
+  /**
+   * Explainer scenes that name a storyboard shot: each takes the shot's length
+   * and is filed in a folder named by the shot's id. With one shot named, every
+   * scene names one, in the board's order, so the scenes' times are the shots'.
+   * The board's final hold comes with them: the last scene holds still for it.
+   */
+  function shotScenes(raw: unknown): { scenes: unknown; holdMs?: number } | { errors: string[] } {
+    if (!Array.isArray(raw) || !raw.some((s) => s && typeof s === "object" && "shot" in s)) return { scenes: raw };
+    const scenes = raw as Array<Record<string, unknown>>;
+    const board = approvedDraft(host.storyboard?.get());
+    const at = scenes.findIndex((s) => s && typeof s === "object" && "shot" in s);
+    if (!board) return { errors: [`scenes[${at}].shot "${String(scenes[at].shot)}": there is no approved storyboard to take it from. Leave "shot" out.`] };
+    const ids = board.shots.map((s) => s.id);
+    const errors: string[] = [];
+    const used = new Map<string, number>();
+    const out = scenes.map((scene, i) => {
+      if (!scene || typeof scene !== "object" || scene.shot === undefined) return scene;
+      const id = scene.shot;
+      const shot = board.shots.find((s) => s.id === id);
+      if (typeof id !== "string" || !shot) {
+        errors.push(`scenes[${i}].shot "${String(id)}" is not a shot of the approved storyboard (${ids.join(", ")}).`);
+        return scene;
+      }
+      if (used.has(id)) {
+        errors.push(`scenes[${i}].shot "${id}" is also the shot of scenes[${used.get(id)}]: one scene per shot.`);
+        return scene;
+      }
+      used.set(id, i);
+      const ms = shot.endMs - shot.startMs;
+      if (ms < EXPLAINER_LIMITS.minSceneMs) errors.push(`scenes[${i}].shot "${id}" lasts ${formatTime(ms)}; explainer scenes are at least ${EXPLAINER_LIMITS.minSceneMs / 1000} s. Merge it, or write the video with mograph_set_spec.`);
+      else if (ms > EXPLAINER_LIMITS.maxSceneMs) errors.push(`scenes[${i}].shot "${id}" lasts ${formatTime(ms)}; explainer scenes are at most ${EXPLAINER_LIMITS.maxSceneMs / 1000} s. Write the video with mograph_set_spec.`);
+      const { shot: _shot, ...rest } = scene;
+      return { ...rest, durationMs: ms, folder: id };
+    });
+    const shown = scenes.map((s) => (s && typeof s === "object" && typeof s.shot === "string" ? s.shot : "no shot"));
+    if (!errors.length && shown.join("\n") !== ids.join("\n")) errors.push(`The scenes must show the approved storyboard's shots in its order, one scene each: ${ids.join(", ")} (they show ${shown.join(", ")}).`);
+    return errors.length ? { errors } : { scenes: out, holdMs: board.holdMs };
   }
 
   const tools: Record<string, AgentTool> = {
@@ -177,12 +307,12 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
         ["spec"]
       ),
       requiresApproval: false,
-      run: (args) => write(keepFiling(host.getSpec(), keepResolution(host.getSpec(), asObject(args.spec)))),
+      run: async (args) => gated("Not saved:") ?? write(keepFiling(host.getSpec(), keepResolution(host.getSpec(), asObject(args.spec)))),
     },
     mograph_patch_spec: {
       definition: def(
         "mograph_patch_spec",
-        'Change parts of the current spec with JSON Patch operations instead of resending all of it. Paths are JSON Pointers into the spec, for example "/tracks/2/keyframes/1/t" or "/elements/0/props/x"; "/elements/-" appends. The patched spec is validated, saved, rendered and checked like mograph_set_spec.',
+        'Change parts of the current spec with JSON Patch operations instead of resending all of it. Paths are JSON Pointers into the spec, for example "/tracks/2/keyframes/1/t" or "/elements/0/props/x"; "/elements/-" appends. An element can also be named by its id instead of its place: "/elements/title/text" is the words of the text with id "title". The patched spec is validated, saved, rendered and checked like mograph_set_spec.',
         {
           ops: {
             type: "array",
@@ -198,6 +328,8 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
       ),
       requiresApproval: false,
       run: async (args) => {
+        const refused = gated("Not saved:");
+        if (refused) return refused;
         const patched = applyPatch(host.getSpec(), asObject(args.ops));
         if (!patched.ok) return refuse(`Not saved: ${patched.error}`);
         return write(patched.doc);
@@ -228,6 +360,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
                 text: { type: "string" },
                 say: { type: "string", description: "Narration spoken over this scene." },
                 durationMs: { type: "number" },
+                shot: { type: "string", description: "With an approved storyboard: the id of the shot this scene shows. Give every scene its shot, in the storyboard's order; the scene takes the shot's length, and its folder is the shot's id with the shot's in/out." },
               },
               required: ["template"],
             },
@@ -237,7 +370,11 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
       ),
       requiresApproval: false,
       run: async (args) => {
-        const built = buildExplainer({ fps: host.getSpec().meta.fps, ...args, scenes: asObject(args.scenes) });
+        const refused = gated("Not saved:");
+        if (refused) return refused;
+        const shots = shotScenes(asObject(args.scenes));
+        if ("errors" in shots) return refuse(`Not built: fix these and call the tool again (nothing was saved, no fix pass used).\n${shots.errors.map((m, i) => `${i + 1}. ${m}`).join("\n")}`);
+        const built = buildExplainer({ fps: host.getSpec().meta.fps, ...args, scenes: shots.scenes, holdMs: shots.holdMs });
         if (!built.ok) return refuse(`Not built: fix these and call the tool again (nothing was saved, no fix pass used).\n${built.errors.map((m, i) => `${i + 1}. ${m}`).join("\n")}`);
         return write(keepResolution(host.getSpec(), built.spec));
       },
@@ -246,12 +383,89 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
       definition: def("mograph_render_check", "Render the current spec again and report problems, without changing anything. Does not use a fix pass.", {}),
       requiresApproval: false,
       run: async () => {
-        const { report, images } = await host.renderCheck(host.getSpec(), opts.vision);
+        const { report, images } = await checkSpec(host.getSpec());
         const text = formatReport(report);
         return images.length ? { text: `${text}\n${images.length} screenshots are attached.`, modelImages: images } : text;
       },
     },
   };
+
+  if (host.storyboard) {
+    const sb = host.storyboard;
+    const L = STORYBOARD_LIMITS;
+    tools.mograph_propose_storyboard = {
+      definition: def(
+        "mograph_propose_storyboard",
+        "Propose the storyboard (the shot list) for the user's approval. Required before the first spec or picture of a video, and before any change to the order, timing or reads of an approved one. Keep the ids of shots that stay. The user approves it in the Storyboard tab; until then the spec tools and mograph_generate_images are refused. Read `motion:motion-graphics` and `motion:motion-design` with read_skill first: it is refused until both are read.",
+        {
+          shots: {
+            type: "array",
+            description: `The shots in order (1 to ${L.maxShots}), one after another from 0 with no gap.`,
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string", description: 'Lower-case id such as "intro" (a-z, 0-9 and -, up to 24 characters). It becomes the shot\'s folder in the timeline.' },
+                startMs: { type: "integer", description: "Where the shot starts, in ms: 0 for the first, then where the shot before ends." },
+                endMs: { type: "integer", description: `Where it ends, in ms. A shot lasts at least ${L.minShotMs} ms.` },
+                read: { type: "string", description: `The one thing the viewer takes from the shot, on one line (at most ${L.maxRead} characters).` },
+                visual: { type: "string", description: `What is on screen (at most ${L.maxVisual} characters).` },
+                say: { type: "string", description: `What the voice says over it (at most ${L.maxSay} characters).` },
+              },
+              required: ["id", "startMs", "endMs", "read"],
+            },
+          },
+          hookMs: { type: "integer", description: `By when the hook is on screen, in ms: 0 to ${L.maxHookMs}, inside the first shot.` },
+          holdMs: { type: "integer", description: `How long the final frame is held still, in ms: ${L.minHoldMs} to ${L.maxHoldMs}, inside the last shot.` },
+          style: { type: "string", description: `The look in numbers, one paragraph of at most ${L.maxStyle} characters: hex colours, type sizes, durations in ms, ease names.` },
+          note: { type: "string", description: `Anything else the user should know about it (at most ${L.maxNote} characters).` },
+        },
+        ["shots", "hookMs", "holdMs"]
+      ),
+      requiresApproval: false,
+      run: async (args) => {
+        // The board is planned from the motion skills: until both are read in this project's conversation, nothing is
+        // saved. Counted as a refused call, not as one of the request's proposals.
+        const unread = boardSkillsGate(sb.skillsRead());
+        if (unread) return refuse(`Not saved: ${unread}`);
+        const g = gen();
+        if (g.proposals >= L.maxProposalsPerRequest) return refuse(`Not saved: you proposed ${L.maxProposalsPerRequest} storyboards in this request. Stop and tell the user.`);
+        const { draft, errors, warnings } = validateStoryboard({ ...args, shots: asObject(args.shots) });
+        if (!draft) return refuse(`Not saved: the storyboard is invalid. Fix every item and propose it again.\n${errors.map((m, i) => `${i + 1}. ${m}`).join("\n")}`);
+        const before = sb.get();
+        if (before && sameDraft(currentRevision(before), draft)) {
+          const n = currentRevision(before).rev;
+          return refuse(
+            before.status === "approved"
+              ? `Not saved: this is the storyboard the user approved (revision ${n}). Build to it, or change what the user asked for.`
+              : `Not saved: this is the same as revision ${n}, which already waits for the user's approval in the Storyboard tab. Stop and tell the user.`
+          );
+        }
+        let board: MographStoryboard;
+        try {
+          board = sb.propose(draft);
+        } catch (e) {
+          return `Not saved: ${e instanceof Error ? e.message : String(e)}`;
+        }
+        g.proposals += 1;
+        const cur = currentRevision(board);
+        // The same video as the approved board (a new note only, or back to it): approved as it is, nothing waits.
+        if (board.status === "approved") {
+          return [
+            `Storyboard revision ${cur.rev} saved: ${storyboardSummary(cur)}. It asks the same of the video as approved revision ${before?.approved?.rev ?? cur.rev}, so it counts as approved: nothing waits for the user's approval.`,
+            builtToApproved(board) ? "The video is already built to it: do not change the video for it. Tell the user so in one line." : "Build the video to it.",
+            ...(warnings.length ? [`Check these (it was saved as it is):\n${warnings.map((w) => `- ${w}`).join("\n")}`] : []),
+          ].join("\n\n");
+        }
+        const changes = board.approved ? storyboardChangeLines(board.approved, cur) : [];
+        return [
+          `Storyboard revision ${cur.rev} saved: ${storyboardSummary(cur)}. It is shown to the user in the Storyboard tab.`,
+          ...(board.approved && changes.length ? [`Changes against approved revision ${board.approved.rev}:\n${changes.map((l) => `- ${l}`).join("\n")}`] : []),
+          ...(warnings.length ? [`Check these (it was saved as it is):\n${warnings.map((w) => `- ${w}`).join("\n")}`] : []),
+          "Stop here: do not write the spec, patch it, build an explainer or make images. The app refuses those until the user presses Approve in the Storyboard tab. Reply in one or two lines: what the storyboard does, and that it waits for their approval there.",
+        ].join("\n\n");
+      },
+    };
+  }
 
   if (host.viewAsset) {
     const viewAsset = host.viewAsset;
@@ -286,21 +500,22 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
     tools.mograph_generate_images = {
       definition: def(
         "mograph_generate_images",
-        `Make pictures with the art generator the user has set up in Cascade, and add them to the project's assets: backgrounds, illustrations, textures, characters, objects. Up to ${IMAGES_AT_ONCE} per call, made side by side in up to a few minutes, and ${MAX_IMAGES} per request. Every image costs the user credits. Still images only: it cannot make video.`,
+        `Make pictures with the art generator the user has set up in Cascade, and add them to the project's assets: photos, backgrounds, illustrations, textures, characters, objects. For scenes only: never software, an interface, a screenshot or a logo. Up to ${IMAGES_AT_ONCE} per call, made side by side in up to a few minutes, and ${MAX_IMAGES} per request. Every image costs the user credits. Still images only: it cannot make video.`,
         {
           images: {
             type: "array",
             items: {
               type: "object",
               properties: {
-                prompt: { type: "string", description: "The picture in full: subject, composition, style, colors, light, and where to leave empty room for text. The generator knows nothing about the video." },
+                prompt: { type: "string", description: "What the picture shows, in full: subject, composition, colors, light, and where to leave empty room for text. The generator knows nothing about the video." },
+                style: { type: "string", description: 'How it looks, e.g. "documentary photo, 35mm, soft morning light". Give pictures that belong together the same style.' },
                 name: { type: "string", description: 'Short file name, e.g. "city-at-night".' },
-                shape: { type: "string", enum: [...IMAGE_SHAPES], description: "Width to height (default 16:9)." },
+                shape: { type: "string", enum: [...IMAGE_SHAPES], description: "Aspect ratio, width to height (default 16:9)." },
                 resolution: { type: "string", enum: ["1k", "2k"], description: "1k (default), or 2k for a picture that fills the frame or is zoomed into; 2k can cost more." },
                 transparent: { type: "boolean", description: "Cut out on a transparent background, for an object that moves over the scene." },
                 references: { type: "array", items: { type: "string" }, description: "Image assets the generator should look at, to keep a style or a subject the same. A file of the user's own is sent only if they agree." },
               },
-              required: ["prompt", "name"],
+              required: ["prompt", "style", "name"],
             },
           },
           model: { type: "string", description: "Only when the user names an image model. Otherwise leave it out: the app uses the one they chose." },
@@ -309,13 +524,17 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
       ),
       requiresApproval: false,
       run: async (args) => {
+        const refused = gated("Nothing was made:");
+        if (refused) return refused;
         const g = gen();
         const asked = asObject(args.images);
         const requests = (Array.isArray(asked) ? asked : []).map((raw, i): ImageRequest => {
           const r = (raw ?? {}) as Record<string, unknown>;
           const name = String(r.name ?? "").replace(/\.(png|jpe?g|webp)$/i, "").replace(/[^A-Za-z0-9 _()-]+/g, " ").trim();
+          const prompt = String(r.prompt ?? "").trim();
+          const style = String(r.style ?? "").trim();
           return {
-            prompt: String(r.prompt ?? "").trim(),
+            prompt: prompt && style ? `Style: ${style}\n\n${prompt}` : prompt,
             name: name.slice(0, 60) || `image ${i + 1}`,
             shape: IMAGE_SHAPES.find((s) => s === r.shape) ?? "16:9",
             resolution: r.resolution === "2k" ? "2k" : "1k",
@@ -342,19 +561,27 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
           g.imagesOrdered -= requests.length; // nothing was ordered
           return `Nothing was made: ${e instanceof Error ? e.message : String(e)}`;
         }
-        g.imagesMade += made.filter((m) => !("error" in m)).length;
+        for (const m of made) {
+          if ("error" in m) continue;
+          g.imagesMade += 1;
+          if (m.credits === undefined) continue;
+          g.imagesPriced += 1;
+          g.imageCredits += m.credits;
+        }
         const now = host.listAssets();
         const lines = made.map((m, i) =>
           "rel" in m
             ? assetList(now.filter((a) => a.rel === m.rel))
             : "later" in m
-              ? `"${requests[i].name}" is still being made and will appear in the assets by itself. Do not ask for it again: finish the video without it and tell the user.`
+              ? `"${requests[i].name}" is still being made and will appear in the assets by itself. Do not order it again. Finish what does not need it, and tell the user it is on its way; if the video needs it, ask them to tell you to continue once it is there.`
               : `"${requests[i].name}" was not made: ${m.error} Order it again only if you can change what was wrong; it may have cost credits.`
         );
         const views = opts.vision && host.viewAsset ? await Promise.all(made.map((m) => ("rel" in m ? host.viewAsset!(m.rel, 0, 768).catch(() => null) : null))) : [];
         const modelImages = views.flatMap((v) => (v ? [v.dataUrl] : []));
         const look = modelImages.length ? `\n${modelImages.length === 1 ? "The picture is" : `${modelImages.length} pictures are`} attached, reduced in size. Check them before you use them; make one again only if it is unusable.` : "";
-        return { text: lines.join("\n") + look, ...(modelImages.length ? { modelImages } : {}) };
+        // For the user to see in the chat, and drag from there into the video.
+        const images = made.flatMap((m) => ("rel" in m && host.assetUrl ? [host.assetUrl(m.rel)] : []));
+        return { text: lines.join("\n") + look, ...(images.length ? { images } : {}), ...(modelImages.length ? { modelImages } : {}) };
       },
     };
   }
@@ -403,6 +630,30 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
         const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : "screen.png";
         const asset = await capture(/\.png$/i.test(name) ? name : `${name}.png`);
         return `Captured ${assetLine(asset)}. Use it as an image element's src at its natural size.`;
+      },
+    };
+  }
+  if (host.importFile) {
+    const importFile = host.importFile;
+    tools.mograph_import_file = {
+      definition: def(
+        "mograph_import_file",
+        "Add a file that another program (one of the user's MCP servers, such as Blender) saved in the project's working folder to the project's assets, so the video can use it: a picture, a video, a 3D model (.glb, or .gltf with its files) or a Lottie animation (.json). It is checked and converted as a file the user drags in. Only files in the working folder can be added.",
+        { path: { type: "string", description: 'The file\'s path in the working folder, e.g. "logo.glb" or "renders/title.png". An absolute path inside the folder works too.' } },
+        ["path"]
+      ),
+      requiresApproval: false,
+      run: async (args) => {
+        const file = String(args.path ?? "").trim();
+        if (!file) return "Nothing was added: give the path of a file in the working folder.";
+        let added: MographAsset[];
+        try {
+          added = await importFile(file);
+        } catch (e) {
+          return `Nothing was added: ${e instanceof Error ? e.message : String(e)}`;
+        }
+        if (!added.length) return `Nothing was added from "${file}".`;
+        return `Added to the assets:\n${assetList(added)}\nUse the asset path as an element's src.`;
       },
     };
   }

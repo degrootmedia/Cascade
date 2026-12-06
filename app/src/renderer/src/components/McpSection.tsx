@@ -140,6 +140,7 @@ export function McpSection() {
   const [file, setFile] = useState<McpConfigFile>(emptyMcpConfig);
   const [statuses, setStatuses] = useState<McpStatusIpc[]>([]);
   const [onDemand, setOnDemand] = useState<string[]>([]);
+  const [forMograph, setForMograph] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -179,6 +180,9 @@ export function McpSection() {
       : undefined;
     void window.cascade.getMcpOnDemand().then((next) => {
       if (alive) setOnDemand(next);
+    });
+    void window.cascade.getMcpMograph().then((next) => {
+      if (alive) setForMograph(next);
     });
     return () => {
       alive = false;
@@ -277,6 +281,16 @@ export function McpSection() {
     }
   }
 
+  async function toggleMograph(name: string, clicked: boolean) {
+    const next = clicked ? [...new Set([...forMograph, name])] : forMograph.filter((n) => n !== name);
+    setForMograph(next);
+    try {
+      await window.cascade.setMcpMograph(next);
+    } catch (e) {
+      setError(cleanIpcError(e));
+    }
+  }
+
   function startAdd() {
     setFormError(null);
     setDraft(newDraft());
@@ -317,7 +331,7 @@ export function McpSection() {
         <>
           Connect Model Context Protocol tool servers to give the agent extra capabilities. Each connected tool still
           asks for your approval before it runs — unless a server is marked “on demand”, which attaches its tools only
-          when you name them.
+          when you name them. Tick “Mograph” to let the Mograph Assistant use a server too.
         </>
       }
     >
@@ -391,6 +405,18 @@ export function McpSection() {
                       onChange={(e) => void toggleOnDemand(name, e.target.checked)}
                     />
                     On demand
+                  </label>
+                  <label
+                    className="mcp-mograph"
+                    title="Let the Mograph Assistant use this server's tools too (each call still asks you first)"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={forMograph.includes(name)}
+                      disabled={busy}
+                      onChange={(e) => void toggleMograph(name, e.target.checked)}
+                    />
+                    Mograph
                   </label>
                 </div>
               )}

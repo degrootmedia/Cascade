@@ -131,7 +131,7 @@ export function buildSettingsRegistry(): SettingsCategory[] {
           title: "MCP Servers",
           category: "tools",
           description: "Connect Model Context Protocol tool servers.",
-          keywords: ["mcp", "server", "servers", "tools", "model context protocol", "connect", "on demand"],
+          keywords: ["mcp", "server", "servers", "tools", "model context protocol", "connect", "on demand", "mograph", "blender"],
           owns: [],
           render: () => <McpServersSection />,
         },

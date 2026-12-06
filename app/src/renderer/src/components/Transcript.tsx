@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import type { DisplayItem } from "../types.js";
+import { callDetail, replyLine, tallyOf } from "../../../shared/usage.js";
 import { AgentHoverCard } from "./AgentIdCard.js";
 import cascadeLogoLight from "../assets/brand/cascade-logo-light.svg";
 
@@ -30,11 +31,13 @@ function renderMarkdown(text: string): string {
   return DOMPurify.sanitize(html, { FORBID_TAGS: ["style", "form", "input"], FORBID_ATTR: ["style"] });
 }
 
-export function Transcript({ items, pureChat = false }: { items: DisplayItem[]; pureChat?: boolean }) {
+/** `pictures`: show the pictures tools made without having to open the tool calls. */
+export function Transcript({ items, pureChat = false, pictures = false }: { items: DisplayItem[]; pureChat?: boolean; pictures?: boolean }) {
   const endRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [items]);
+  const seenKeys = new Map<string, number>();
 
   return (
     <div className="transcript">
@@ -49,15 +52,20 @@ export function Transcript({ items, pureChat = false }: { items: DisplayItem[]; 
         </div>
       )}
       {groupToolRuns(items).map((entry) => {
-        if (entry.kind === "toolRun") return <ToolGroup key={toolRunKey(entry.items)} items={entry.items} />;
+        if (entry.kind === "toolRun") return <ToolGroup key={toolRunKey(entry.items)} items={entry.items} pictures={pictures} />;
         const item = entry.item;
+        // Identical items (two "continue" messages, two compaction notices) each get a key of their own.
+        const base = itemKey(item);
+        const repeat = seenKeys.get(base) ?? 0;
+        seenKeys.set(base, repeat + 1);
+        const key = repeat ? `${base}#${repeat}` : base;
         switch (item.kind) {
           case "user": {
             const atts =
               item.attachments ??
               (item.images?.map((src) => ({ dataUrl: src, name: "image", mime: "image/*" })) ?? []);
             return (
-              <div key={itemKey(item)} className="msg user">
+              <div key={key} className="msg user">
                 {atts.length > 0 && (
                   <div className="msg-attachments">
                     {atts.map((a, j) =>
@@ -74,10 +82,10 @@ export function Transcript({ items, pureChat = false }: { items: DisplayItem[]; 
             );
           }
           case "assistant":
-            return <AssistantMessage key={itemKey(item)} text={item.text} streaming={item.streaming} />;
+            return <AssistantMessage key={key} text={item.text} streaming={item.streaming} />;
           case "mention":
             return (
-              <div key={itemKey(item)} className="msg mention">
+              <div key={key} className="msg mention">
                 <img src={item.image} alt={item.filename} />
                 <span className="mention-label">OpenArt reference: {item.filename}</span>
               </div>
@@ -86,7 +94,7 @@ export function Transcript({ items, pureChat = false }: { items: DisplayItem[]; 
             const switchMeta = item.agentId ? { id: item.agentId, name: item.name, description: (item as { description?: string }).description ?? "", avatar: item.avatar, model: (item as { model?: string }).model ?? "", allowedTools: "all" as const, createdAt: "", updatedAt: "", hasPrompt: false } : null;
             const avatarNode = !item.avatar ? <span className="avatar default">○</span> : item.avatar.kind === "emoji" ? <span className="avatar emoji">{item.avatar.value}</span> : item.avatarDataUrl ? <img className="avatar img" src={item.avatarDataUrl} alt="" style={{ width: 24, height: 24, borderRadius: "50%" }} /> : <span className="avatar default">◐</span>;
             return (
-              <div key={itemKey(item)} className="agent-switch-frame">
+              <div key={key} className="agent-switch-frame">
                 <div className="agent-switch-avatar">
                   {switchMeta ? <AgentHoverCard meta={switchMeta} avatarDataUrl={item.avatarDataUrl ?? null}>{avatarNode}</AgentHoverCard> : avatarNode}
                 </div>
@@ -98,16 +106,60 @@ export function Transcript({ items, pureChat = false }: { items: DisplayItem[]; 
             );
           }
           case "notice":
-            return (
-              <div key={itemKey(item)} className={"msg notice" + (item.tone === "caution" ? " notice-caution" : "")}>
+            return item.detail ? (
+              <DetailedNotice key={key} item={item} />
+            ) : (
+              <div key={key} className={noticeClass(item)}>
                 {item.text}
               </div>
             );
           case "checks":
-            return <ChecksBlock key={itemKey(item)} item={item} />;
+            return <ChecksBlock key={key} item={item} />;
+          case "usage":
+            return <UsageLine key={key} item={item} />;
         }
       })}
       <div ref={endRef} />
+    </div>
+  );
+}
+
+type NoticeItem = Extract<DisplayItem, { kind: "notice" }>;
+
+/** A notice is an error unless its tone says otherwise: "caution" is a warning, "info" is neither. */
+const noticeClass = (item: NoticeItem): string =>
+  "msg notice" + (item.tone === "caution" ? " notice-caution" : "") + (item.tone === "info" ? " notice-info" : "");
+
+/** A notice with more behind it, such as the notes a compaction left in place of earlier steps. */
+function DetailedNotice({ item }: { item: NoticeItem }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={noticeClass(item) + " notice-detailed"}>
+      <span>{item.text}</span>
+      <button type="button" className="notice-toggle" onClick={() => setOpen(!open)} aria-expanded={open}>
+        {open ? "Hide details" : "Show details"}
+      </button>
+      {open && <div className="notice-detail">{item.detail}</div>}
+    </div>
+  );
+}
+
+/** Under a reply: what its model calls used, and each call's own figures behind "Show details". */
+function UsageLine({ item }: { item: Extract<DisplayItem, { kind: "usage" }> }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="msg usage-line">
+      <span>{replyLine(tallyOf(item.calls), item.estimateUsd)}</span>
+      <button type="button" className="notice-toggle" onClick={() => setOpen(!open)} aria-expanded={open}>
+        {open ? "Hide details" : "Show details"}
+      </button>
+      {open && (
+        <div className="usage-detail">
+          {item.calls.map((c, i) => (
+            <div key={i}>{callDetail(c, i)}</div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -144,6 +196,8 @@ function itemKey(item: DisplayItem): string {
       return `notice:${item.text}`;
     case "checks":
       return `checks:${item.commands.join(",")}:${item.results ? item.results.map((r) => `${r.name}:${r.exitCode}`).join(",") : "pending"}`;
+    case "usage":
+      return `usage:${item.calls.length}:${item.calls.map((c) => c.usage.prompt_tokens ?? 0).join(",")}`;
   }
 }
 
@@ -242,7 +296,7 @@ function groupToolRuns(items: DisplayItem[]): RenderEntry[] {
  * One collapsed-by-default panel covering every tool call made between two
  * messages. Expand it to see each call; each call expands further on its own.
  */
-function ToolGroup({ items }: { items: ToolItem[] }) {
+function ToolGroup({ items, pictures }: { items: ToolItem[]; pictures: boolean }) {
   const [open, setOpen] = useState(false);
   const pending = items.filter((i) => i.result === undefined).length;
   const failed = items.filter((i) => i.isError).length;
@@ -267,6 +321,14 @@ function ToolGroup({ items }: { items: ToolItem[] }) {
           )}
         </span>
       </button>
+      {!open && pictures && items.some((i) => i.images?.length) && (
+        <div className="tool-images">
+          {items.flatMap((i) => i.images ?? []).map((src) => (
+            // (A picture whose file was deleted since is left out.)
+            <img key={src} src={src} alt="Generated picture" onError={(e) => (e.currentTarget.hidden = true)} />
+          ))}
+        </div>
+      )}
       {open && (
         <div className="tool-group-body">
           {items.map((item, i) => {
@@ -283,14 +345,30 @@ function ToolGroup({ items }: { items: ToolItem[] }) {
   );
 }
 
+/** read_skill's card says which skill and why (its `reason`) without being opened. */
+export function skillNote(item: Pick<ToolItem, "name" | "args">): string | null {
+  if (item.name !== "read_skill") return null;
+  try {
+    const a = JSON.parse(item.args) as { name?: unknown; file?: unknown; reason?: unknown };
+    if (typeof a.name !== "string" || !a.name.trim()) return null;
+    const which = a.name.trim() + (typeof a.file === "string" && a.file.trim() ? ` (${a.file.trim()})` : "");
+    const why = typeof a.reason === "string" ? a.reason.trim() : "";
+    return why ? `${which}: ${why}` : which;
+  } catch {
+    return null;
+  }
+}
+
 function ToolCard({ item }: { item: ToolItem }) {
   const [open, setOpen] = useState(false);
   const pending = item.result === undefined;
+  const note = skillNote(item);
   return (
     <div className={`tool-card${item.isError ? " error" : ""}${pending ? " pending" : ""}`}>
       <button className="tool-header" onClick={() => setOpen(!open)}>
         <span className="tool-chevron">{open ? "▾" : "▸"}</span>
         <span className="tool-name">{item.name}</span>
+        {note && <span className="tool-note" title={note}>{note}</span>}
         <span className="tool-status">{pending ? "running…" : item.isError ? "failed" : "done"}</span>
       </button>
       {item.images && item.images.length > 0 && (

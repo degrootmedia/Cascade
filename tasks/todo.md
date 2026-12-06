@@ -1,5 +1,669 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Mograph Assistant: MCP servers (Blender) as in Chat (2026-12-06) - done, live Blender run pending go-ahead
+
+Asked for: let the Mograph Assistant use the Blender MCP server, as Chat can.
+
+Findings (read-only):
+- Chat (`ensureAgent`, `src/main/index.ts:1028-1036`) gives its agent every connected MCP server's tools. Servers
+  marked "On demand" (here `openart` and `Blender`) stay out until the user names them ("use Blender"). Every MCP
+  call asks for approval (`requiresApproval: true`, `src/main/mcp.ts:271`).
+- The Mograph agent (`src/main/mograph/session.ts:190`) gets only `mograph_*` and `read_skill`. Its prompt says "You
+  work only through the mograph_* tools. You cannot write files or run code."
+- The Mograph agent has no `workspaceRoot`. Core passes `""` to MCP tools (`core/src/agent.ts:506`), so an image that
+  Blender returns (`look`, the viewport capture) would be written to `cascade-images/` under the app's current folder.
+- Surface agents leave out core's "Optional tools ... available on request" note (`core/src/agent.ts:113-114`), so the
+  agent would not know an on-demand server exists.
+- Core switches an on-demand group on by matching the whole sent text (`agent.ts:277`), and the Mograph agent's sent
+  text includes the app's project-state block. An asset named `blender.png` would switch Blender on. (Lesson
+  2026-12-05: match only the user's own words.)
+- Nothing brings a Blender export into the project. Assets are files in `<project>/assets/`, but a model has to go
+  through `addFiles`/`addModel` (`register.ts:144-194`). That step packs it to .glb, refuses Draco/Meshopt, writes its
+  info and draws its thumbnail.
+- MCP connects in the background at startup (Blender through uvx takes seconds). An agent built before it finishes
+  never gets the tools until a settings change.
+
+Decision (user, 2026-12-06): option A, a per-server "Mograph" switch in Settings > MCP servers, next to "On demand",
+off by default.
+
+Plan:
+- [x] 1. One shared split of MCP tools. Move Chat's "always / on demand" split (`index.ts:1028-1036`) into a pure helper
+      (`src/main/mcp-tools.ts`). Chat calls it with no change in behaviour. The Mograph host gets
+      `mcpTools()` built from the same helper.
+- [x] 2. Choose servers (per the decision). Recommended: `settings.mcpMograph: string[]` (default empty), IPC
+      `mcp:mograph` / `mcp:setMograph` (contract + schema), a "Mograph" checkbox beside "On demand" in `McpSection.tsx`.
+      Changing it resets agents, as the on-demand switch does. On-demand still applies inside Mograph.
+- [x] 3. Mograph agent (`session.ts` `ensureAgent`): always-on tools go in `extraTools`, on-demand ones in `lazyTools` +
+      `lazyGroupNotes`. Approvals stay as they are. MCP calls ask, and "Always allow" lasts while the agent is alive.
+      Only the two capture tools keep ask-every-time.
+- [x] 4. Working folder: `workspaceRoot` = `<userData>/mographs/<id>/work/`, so MCP images are saved inside the
+      project. Deleting the project deletes it. Images from an MCP tool also go to the model when it has vision, as
+      render-check screenshots do. They are stripped from the saved history, as today.
+- [x] 5. New tool `mograph_import_file({ path })`, offered only when MCP tools are attached. It takes a file inside the
+      working folder (relative or absolute; outside is refused) and sends it through `addFiles`, the same path a
+      drag-in takes. The Assets panel then updates. No approval: it reads only the project's own folder.
+- [x] 6. Prompt. With MCP tools attached, the intro names them (`server__tool`, each call asks the user) and the
+      working folder: "save a model or picture there (3D as .glb, no Draco/Meshopt), then mograph_import_file".
+      Without MCP tools the system prompt stays byte-identical. Core: add the lazy-tools note to surface prompts.
+      Core: on-demand activation matches only the text before `[Project state, added by the app]`.
+- [x] 7. Late connect: `mcp.onReloaded` also calls `mograph?.resetAgents()`. A running request finishes first
+      (existing `stale` flag). Chat's same gap is left as it is, because its reset stops a running request.
+- [x] 8. Tests:
+      - mograph-session: an always-on tool is in the first request. An on-demand tool appears only after the user
+        names the server.
+      - mograph-session: a server name in project state does nothing. Deny sends nothing.
+      - mograph-session: an MCP image lands in `work/` and reaches a vision model, not the saved history.
+      - mograph-session: with no MCP, the prompt and tool list are unchanged.
+      - import tool: refuses an outside path or `..`. Imports a .glb with its thumbnail and an Assets event. Refuses a
+        Draco .glb with the existing message.
+      - core: surface lazy note, and activation ignores app context.
+      - Settings: the switch saves and resets agents.
+      - Typecheck plus the full app and core suites.
+- [x] 9. Built-app check (`_verify-build` if the dev app is running): a stand-in stdio MCP server (`look` returns a PNG,
+      `export` writes a .glb into a given folder) with the stand-in model. Check that the approval modal shows in the
+      Mograph tab, the tool card shows the picture, and the import puts the model in Assets with its thumbnail.
+- [ ] 10. One live run with real Blender, only with the user's go-ahead (it spends model credits).
+
+## Review
+
+What changed:
+- `app/src/main/mcp-tools.ts` (new): `splitMcpTools(all, onDemand, only?)`, `lazyGroupNotes`, `mcpGroups`,
+  `mcpToolPrefix`. Chat's `ensureAgent` uses it, and `mcp.ts` names tools with `mcpToolPrefix`. One change for Chat:
+  a server whose name has a space or other character the API forbids ("My Server", whose tools are `My_Server__*`)
+  now honours "On demand". Before, the raw name was compared with the cleaned prefix and never matched.
+- Settings: `mcpMograph: string[]` (default `[]`), IPC `mcp:mograph` / `mcp:setMograph`. The handler cleans its input,
+  as `mcp:setOnDemand` does; no schema entry. Changing it resets only the Mograph agents. A "Mograph" checkbox
+  (`.mcp-mograph`, its own class) sits beside "On demand", the help text mentions it, and the section's search
+  keywords include "mograph" and "blender".
+- `session.ts`: the agent gets the switched-on servers' tools, always-on or lazy as in Chat, with
+  `workspaceRoot` = `store.workDir(id)` (`<project>/work/`, created on demand). `surfaceIntro(servers, onRequest)` is
+  byte-identical to the old intro without servers. MCP pictures go to the model as `modelImages`, and core sends them
+  only to a vision model. Project state adds a "Working folder ..." line when servers are attached.
+- `mograph_import_file` (`tools.ts`). `store.workFile` resolves through realpath and refuses a path outside, `..`, a
+  link out, a folder or a missing file. `register.ts` `importWorkFile` then runs the drag-in `addFiles`.
+- Core: surface prompts get the lazy-tools note. On-demand activation reads `withoutAppContext(userText)`, a new
+  export of `compact.ts`, which `userText()` also uses.
+- `index.ts`: `mcp.onReloaded` also calls `mograph?.resetAgents()`.
+
+Verification:
+- New `app/test/mograph-mcp.test.ts` (11 tests): the real McpManager, connected over stdio to
+  `test/fixtures/mcp-standin.mjs`, with the real Agent and store. A/B: with the core activation fix undone, the
+  "asset named blender.png" test fails (the Blender tools attach). With the surface lazy note undone, the note
+  assertion fails.
+- `core/test/surface.test.ts`: two new tests. `test/settings-panel.test.ts`: the Mograph switch saves; its mock
+  gained the two new methods.
+- `tsc` clean for app and core. Full suites: app 3593 passed / 15 skipped, core 327 passed.
+- Built app: `node scripts/mograph-verify-mcp.mjs` (new), 5/5 checks, no errors logged. Screenshots are in
+  `tasks/screenshots/2026-12-06T15-23-08-347Z-mograph-mcp/`.
+- Not covered by a test:
+  - The `onReloaded` -> `resetAgents` wiring in `index.ts`. The session-level reset is tested.
+  - The agent reset on toggling the switch. In the built-app run the agent did not exist yet.
+  - A Draco .glb through `mograph_import_file`. It reuses `addFiles` unchanged, whose model checks have their own tests.
+- Correction to the plan: a deleted Mograph project is archived (`store.archive`), not removed, so `work/` moves with
+  it.
+
+# Mograph: storyboard first (#53), then motion skills from LottieFiles, awesomeclaude and GSAP (2026-12-05)
+
+Asked for, in this order: Feature #53 (storyboard before any spec, approval pause, a Storyboard panel, the spec built
+shot by shot from the approved storyboard, affected shots only after a change); then three skill adoptions (LottieFiles
+motion-design, awesomeclaude motion-graphics paraphrased, GSAP core/timeline/utils/plugins) in the flat skill format
+under the 20,000-character cap; CustomEase/CustomWiggle support so the GSAP skill is true; verification with the real
+Metro 2033 2D brief (the first message of the user's project `mx9pl6lj-g45iyv`, never modified).
+
+Design notes (read-only investigation, 4 agents): scratchpad `design/d53.md`, `impact.md`, `ease.md`, `sources.md`.
+
+Decisions:
+- The storyboard is a project artifact (`MographProject.storyboard`), not part of the spec: a storyboard inside the
+  spec would be a spec written before approval (versions, rev, undo, fix passes, render check). The spec stays the only
+  thing the editor and renderer read; shots reach it as one timeline folder per shot (named by the shot id, with the
+  shot's in/out).
+- Approval pause: the proposing request ends (not busy); the Storyboard tab's Approve button starts the build request
+  with an app-written message. Not `requestApproval` (that would hold the project busy and the modal blocks every tab).
+- Gate: on a project that needs a storyboard (none, no agent/revert version, spec still the starter) or whose storyboard
+  waits for approval, `mograph_set_spec`, `mograph_patch_spec`, `mograph_build_explainer` and
+  `mograph_generate_images` are refused (counted). Existing videos without a storyboard keep working.
+- "Shot by shot" = the spec is organised by shot (one folder each) and built in one write: per-shot writes would use
+  up the 3 fix passes. After an approved change, the message lists only the changed shots and the render check flags
+  edits to the others (scope issues). No automatic re-timing (gsap positions are relative).
+- The render check compares the video with the approved storyboard: folders, timing, length, hook, final hold.
+- Custom eases: `gsap.eases` map of names to `{ custom }` (CustomEase, M/C data or 4 numbers) or `{ wiggle }`
+  (CustomWiggle, no `random`); nothing registered by name (GSAP's registry is page-wide); CustomBounce left out.
+- Motion skills live in `app/surface-skills/motion/` (the Mograph Assistant's skills), listed to its agent; Chat is
+  unchanged (they are re-framed for video). MIT notices in `_NOTICES.md` (ignored by the loader, shipped with it).
+
+- [x] 1. Shared contract: `shared/mograph/storyboard.ts` (types, limits, validate, reorder, diff, messages, needs),
+  view + event types, IPC channels/schemas/api; unit tests.
+- [x] 2. Main: store lifecycle, session (project-state lines, approve/reorder/discard, scope), register handlers;
+  tools (propose tool, gate, board issues, scope issues, explainer `shot`); tests.
+- [x] 3. Renderer: Storyboard tab and panel, auto-open, chat status line; UI test.
+- [x] 4. Skill text: SKILL.md storyboard step under the cap (html/video notes moved to references),
+  `references/storyboard.md`, explainer `shot`; skill tests.
+- [x] 5. CustomEase/CustomWiggle in the gsap block (validator, stage, describe, reference text); tests.
+- [x] 6. Skills: `motion/motion-design.md`, `motion/motion-graphics.md` (paraphrased), `motion/gsap-core.md`,
+  `gsap-timeline.md`, `gsap-utils.md`, `gsap-plugins.md` (trimmed); `_NOTICES.md`; listed to the Mograph agent;
+  tests (each loads through read_skill, under 20,000, frontmatter); verbatim-overlap check against the
+  licence-unstated source.
+- [x] 7. Review (independent, each finding verified), fixes. Round 1: 38 findings, 34 confirmed (3 skeptics each), all
+  fixed red-first; gates 3521 passed / 0 failed. Round 2 on the fixes: 14 confirmed (3 important: `built`
+  survived a failed change build; a read-only render check marked built; skill text taught still endings),
+  all fixed red-first; gates 3567 passed / 0 failed, core 325.
+- [x] 8. Verify scripts: stand-in storyboard step for the existing flows, a storyboard section in
+  `mograph-verify.mjs`; typecheck, app + core tests, build, verify at scale 1 and 1.5, ui-verify.
+  Adapter `scripts/mograph-verify-storyboard.mjs`; group 22 "storyboard first" (18 checks). Final: mograph-verify
+  261/261 at `--scale 1` and 261/261 at 1.5, brief-verify 22/22, ui:verify no problems, no console/page/main
+  errors; gates 3570 / 15 skipped / 0 failed. The scale-1 run found an intermittent row-drop flicker at the
+  timeline's bottom edge (fixed in `Timeline.tsx`, pinned by `mograph-row-drag-scroll.test.ts`).
+- [x] 9. Live: `scripts/mograph-live-metro.mjs` on the real profile (spends credits): brief → storyboard → no spec →
+  request a change → approve → spec + render → judge (hook, hold, folders, eases, read_skill of the motion skills,
+  no console errors). Full run `tasks/screenshots/2026-12-06T06-00-31-793Z-mograph-live-metro/`: 22 PASS, 1 WARN,
+  2 FAIL ($0.90, 6 images, 84 credits). Both FAILs fixed (below), then `--until board`
+  `2026-12-06T07-03-54-777Z-mograph-live-metro/`: 8/8 PASS ($0.33, no images).
+- [x] 10. Review section, lessons, progress, report.
+
+## Review
+- **Where the storyboard lives:** a separate project artifact, `MographProject.storyboard` (revisions, status
+  proposed → approved → changed, `approved`, `built`); the spec stays the single source of truth for the editor and
+  the renderer. Each shot becomes a spec folder named by its id with the shot's in/out; the render check compares the
+  spec with the board while it is being built (`storyboard-check.ts`). After a change, the approval message names only
+  the changed shots and a scope check refuses edits to the others (shot prints).
+- **The approval pause:** the proposing request ends; nothing blocks (editing, other projects, Chat, Production all
+  work). The Storyboard tab opens by itself; Approve / Request changes / reorder (arrows, Keep this order: an artist
+  revision with no model call). Approve starts a new request with an app-written message ("Storyboard approved. …").
+  Spec writes are refused until approval ("Not saved: No storyboard yet…"). If a build stops, the tab offers Build it.
+- **Motion skills:** six in `app/surface-skills/motion/` (all under 20,000; notices in `_NOTICES.md`), listed to the
+  Mograph agent as `motion:*`; `mograph_propose_storyboard` refuses until `motion:motion-graphics` and
+  `motion:motion-design` were read (added after the full live run, where the agent skipped them).
+- **CustomEase / CustomWiggle:** `gsap.eases` map (custom curves; wiggles except the random type), validated, with
+  a frames-per-swing rule that knows anticipate and timingEase.
+- **Reviews:** round 1 38 findings / 34 confirmed; round 2 14 confirmed; all fixed red-first.
+- **Live findings fixed:** (1) the agent skipped the motion skills → the gate above; (2) the 9.25 s still differed
+  when exported after a later frame → Chromium partial raster, `disable-partial-raster` app-wide (also explains the
+  2026-12-04 "2D exported twice" seams); (3) the scale-1 run found a row-drop flicker at the timeline's bottom edge.
+- **Gates at the end:** app typecheck clean, vitest 3581 passed / 15 skipped / 0 failed; core 325 passed;
+  mograph-verify 263/263 at scale 1 and 1.5 (determinism side build) and 262/262 + brief-verify 22/22 (skills gate);
+  ui:verify clean; no console, page or main errors in any run.
+- **Not done:** a second full live run with both fixes (would cost about $1 and about 84 OpenArt credits); the board-
+  only live run and the offline runs cover the two changes. The judge WARNs "fireglow" by name (the brief asks for a
+  fire glow on the platform; a heuristic, not a fault). Live check projects stay in the profile ("Live check: Metro
+  2033 storyboard …", two of them).
+
+# Mograph: object parenting (2026-12-05) — queued after text editing
+
+Asked for: (1) any object can name a parent; the child's transform is relative to it (world = parent world x
+local); (2) the 2D renderer (and three.js where it applies) applies it in the preview and the exported video;
+(3) timeline: drag a layer onto another to parent it, hierarchy indented, or a parent picker; unparent by dragging
+out or parent = none; keep the child where it is on screen; (4) skill documents parenting: how, when, no cycles,
+a parented subtree moves together; (5) guardrails: cycles refused with a clear message, deleting a parent
+re-parents its children (grandparent or root, say which), unparented objects unchanged.
+Acceptance: label parented to a moving shape follows it (preview + export); timeline-drag parenting shows the
+hierarchy; the agent uses parenting for a scene that needs it; unparenting keeps the child in place; a cycle is
+refused clearly; no console errors. Report: spec field, UI gesture, skill wording, delete-parent and cycle decisions.
+
+Plan approved: `~/.claude/plans/cosmic-honking-wall-of-276d4a96-bfd9-4d6c-89c4-8c2407722c7b.md` (research: 6
+readers + critic; design: 3 critiques + synthesis with an Electron probe of the holder at zoom 1 and 0.667).
+Decisions: `parent` widened (any 2D but particles; 3D unchanged); a child moves/turns/scales/hides/is trimmed with
+its parent, only a group also passes opacity/blur/clip; children drawn just in front of the parent; deleting any
+parent moves its children up (nearest surviving ancestor or top level) in place; cycles refused (shared
+`parentError`); drag into the middle of a header / out to an ancestor's gap, plus a Parent picker; keep in place
+at the playhead via stage frames.
+
+- [x] 1. Pure: `parenting.ts` (`parentProblem`, keep-in-place 2D + 3D), `spec.ts` (`parentKindError`,
+  `parentLoops`, validator), `elements.ts` (`setParent`, `orphanMoves`, `removeElements` re-parents),
+  `describeSpec`, `keepFiling`, `check.ts`, `rows.ts` `dropTarget`; `test/mograph-parenting.test.ts` (3D against
+  three.js, 2D against the CSS transform maths); old group-only tests rewritten.
+- [x] 2. Stage: render2d holder (3-pass apply), `shownOpacity` via groups, `parentFrames`, `localDelta` guard,
+  scene3d `frame` + material at opacity 0, `dom.size` zoom fix (Electron probe: offsetWidth 300 at zoom 1 and
+  0.667), client; `test/mograph-parenting-stage.test.ts`.
+- [x] 3. Editor: StageView `onDrawn`, workspace `reparent` (pure `reparent.ts`), Timeline drag (pill, into outline,
+  indented landing, × keeps children), `ParentPicker`, CSS; `test/mograph-parenting-ui.test.ts`.
+- [x] 4. Agent: SKILL.md bullet + cuts (19,993 / 20,000), animation-tools.md rider rule, spec-3d.md; skill test
+  with the loop and removed-parent refusals through a patch.
+- [x] 5. `scripts/mograph-verify-parent.mjs` (check "21", 18 checks) + stand-in route, wired in: preview and recorded
+  frames against a group twin (pixel for pixel), the export's frame, drag into / out / edge / while playing, undo,
+  one picker, None, scale 0, undo clears the notice, loops, removal, the stand-in assistant, no errors. Found on the
+  way: the picker borrowed `mg-inspector` (selector clash, hid the panel hint) and shared its key with the text
+  inspector (stale pickers); Undo/Redo left the notice of the undone change up. Fixed; lessons added.
+- [x] 6. typecheck, app tests, core checks, build, verify at 1 and 1.5, ui:verify; review workflow; fixes; review
+  section, lessons, progress, report.
+
+## Review (2026-12-05)
+
+Independent review (5 areas, each finding checked by an adversarial verifier): 18 confirmed, 8 rejected. Fixed in
+four groups, each checked by a fresh checker; its leftovers fixed here, with tests that fail without the fix:
+- [x] 3D keep-in-place under a turned parent wiped keyframed spins (one rotation per keyframe time): now exact
+  offsets for single-axis turns, else sampled at whole frames within 0.25°, Euler branch and unwrap kept; a parent
+  stretched unevenly takes the nearest turn (polar decomposition), so the samples stay few (a test: 91 → under 45).
+- [x] 2D keep used the child's origin at the playhead for every keyframe: a box that grows now uses its origin at
+  each time (`originTimes`), with keyframes added where needed. Every mixed path is exact at the playhead too.
+- [x] A turned-off non-group ancestor two levels up resolved its holder's pivot to 0,0: frames are worked out
+  recursively over the spec's ancestry, laying out what is off only while measuring.
+- [x] Deleting a parent with one of its children could reverse the stacking of the rest: moves go in drawing order.
+  Its notes (could not be kept exactly, keyframes added, GSAP left) were dropped: now said by name.
+- [x] The validator said "remove a parent" when the parent existed but its own entry was invalid.
+- [x] A concurrent reparent could be lost (commit counter); a project switch mid-reparent showed a false notice; ×
+  stopped playback with no children to keep; the pill sat in scrolled coordinates; "Out of B" now says "to the top
+  level" when leaving two or more levels; tie bands sliced by depth so every list's last gap can be reached.
+- [x] 3D: a parent faded to 0 hides its parts again, as saved projects expect; the render check measures what is
+  not drawn (a hidden, trimmed or faded-out parent) at opacity 0, as in 2D.
+- [x] Docs: the skill names the 2D/3D rule; particles have no parent and are none (SKILL.md, animation-tools.md);
+  spec-3d.md says a fully see-through parent (opacity 0 or a `transparent` color) hides its parts.
+- [x] Found by the e2e: Undo/Redo now clear the notice; one Parent picker (sibling key clash); its own class.
+- Refuted by the verifiers: the 3D opacity item (a duplicate of the confirmed one), "Into G" placement for a
+  grandparent's header, stage reads during a rebuild, a drag that cannot be cancelled, and four coverage-only items
+  (no hidden case in the stage test, 3D parenting through the stage, grandparent removal, a non-center origin). The
+  e2e now has a turned-off, turned grandparent and a growing box in a turned, scaled parent inside a turned group.
+
+Evidence: app `npm test` 303 files, 3323 passed, 15 skipped (typecheck clean); parenting tests 101 in 7 files.
+`core/`: `check:fast` 0 errors (8 old warnings in files this work did not touch), `npm test` 325 passed.
+`npm run build` exit 0. After the last harness fixes, `node scripts/mograph-verify.mjs --scale 1.5` 241/241
+(`tasks/screenshots/2026-12-05T23-08-38-748Z-mograph`) and `--scale 1` 241/241
+(`2026-12-05T23-25-22-923Z-mograph`, screenshots 95-100a); both "No renderer/main errors logged". `npm run ui:verify`: exit 0, no errors.
+The recorded frames at 100% are the group twin's pixel for pixel; at 150% 82 pixels differ by at most 2/255, all
+inside the turned text's dot (a twin artifact, see lessons); the export frame differs by 2.15/255 on average.
+The assistant check uses the local Anthropic stand-in (no live key in this environment): it proves the rule is in
+the system prompt and that a spec with `parent` is saved, checked and rendered, not that a real model chooses it.
+
+# Mograph: edit a text's words in place, in the panel, and by the assistant (2026-12-05)
+
+Asked for: (1) double-click a text on the canvas to type over it (Enter or click away commits, Escape cancels) and a
+text field in the properties panel; (2) the spec's `text` and the preview update live, styling untouched; (3) the
+skill says how to change a text's words; (4) text reflows inside its box, overflow decided and reported.
+Acceptance: double-click edit, panel edit, agent edit, undo restores, no console errors.
+
+Plan approved: `~/.claude/plans/cosmic-honking-wall-of-276d4a96-bfd9-4d6c-89c4-8c2407722c7b.md`.
+Design (a real textarea laid exactly over the text, the stage's own copy hidden while typing). Revised after a
+three-lens design critique (interaction, stage, state/agent); its findings are folded in below.
+- Stage (`render2d.ts`, `stage.ts`, `stage-client.ts`):
+  - `textBox(id)`: the text's group space as a matrix (three probes in its parent node, read back in stage px),
+    its own transform (the same CSS the stage writes) and origin, its width (or none) and its look from the
+    timeline values (font, weight, italic, align, unitless line height, size, letter spacing, color, split mode).
+    Not computed-style strings (Chromium gives px line heights, "normal" letter spacing).
+  - `setEditing(id|null)`: hides that text node; applied right after a rebuild, before the first draw.
+  - Words-only change: `retext` keeps each text's outer node (same identity, place, `nodes` entry), refills its
+    children through one `fillText` helper shared with the build, resets its value cache (`Hello`->`Jello` must
+    redraw). Order: dispose gsap (SplitText puts its old HTML back) -> retext -> compile -> gsap -> show. Gated on
+    a words-masked structure recorded whatever the warnings; asset warnings from the build are returned again.
+    A keyframe edit on a stage with warnings still rebuilds, as now.
+  - `overflow-wrap: break-word` on plain (unsplit) texts. Split texts render as now.
+- Overflow (for the report, the panel line and the skill): a plain text with `width` wraps inside it, breaks a
+  word longer than the width, and its box grows downward; never wider. Split texts (field or gsap split) wrap
+  between units; a word longer than the width sticks out; split "lines" never wrap. No `width`: the box grows
+  sideways to its longest line; lines break only at line breaks (Shift+Enter).
+- Pure ops: `setText(spec, id, words)` changes `text` only, except that a `chars` typewriter value that showed the
+  whole old text (>= its length) becomes the new length, so the new words finish typing. `dropEdit(h, key)`.
+- One session hook (`useTextSession`) for both fields: `{ id, key, original, ended }`; keystroke = validate with
+  `tryEdit` first, apply with `edit(setText, key)` only if valid (error shown inline, never via the notice row,
+  which resizes the preview); nothing applied during IME composition (applied on compositionend); Enter/Escape
+  ignored while composing. Enter: commit (re-apply the DOM value; equal to the original = no step left; invalid
+  = stay open with the reason). Escape: `cancelEdit(key, setText(original))` = drop the open step, and if the words
+  are still not the original (an adopt in between) put them back as a sealed step, through `commit()` so it saves.
+  Blur (not a window switch), unmount and read-only: commit, or cancel + notice if the words are invalid. Trailing
+  line breaks trimmed. `maxLength` 4,000. One undo step per session; Escape leaves none.
+- Canvas: double-click a text -> edit it. The 2nd click of a double-click (mousedown `detail` >= 2) does not go
+  down the pile when the selected element is a text under the pointer; a click generation drops late async
+  selections. Opening stops playback, clears keyframe selection, selects the text. Synchronous open when the
+  double-click is inside the selected text's box. `TextEditor` is a sibling of the gizmo (never a child), in a
+  stage-size wrapper scaled like the preview; textarea gets the text's transform and origin (pivots like the
+  node), explicit width or `max-content`, `field-sizing: content` for height, every UA textarea style reset,
+  `spellCheck` off, `focus({ preventScroll })`; `.mg-stage-fit`/`.mg-stage-wrap` become `overflow: clip`. The
+  gizmo box is hidden for the text being typed. Selected-all on open.
+- Panel: `TextInspector` (keyed by id) with a "Words" textarea, same hook; shows the spec's words unless the field
+  has focus (activeElement, not a flag); Enter commits and blurs so Ctrl+Z reaches the editor's undo.
+- Agent: element ids in patch paths (`/elements/title/text`; ids start with a letter, so they never clash with an
+  index). A SKILL.md paragraph: on-screen words not `meta.title`; replace `text` only by id; `\n`; width/wrap;
+  `chars` track to the new length; stagger fit. Section 7 "Reference files" (each pointer already where it is used)
+  is cut to stay under the 20,000-character cap.
+- Undo after the assistant (acceptance "undo restores the previous text"): today every agent spec resets the
+  editor's undo. Proposed: an agent spec is pushed as one undo step per request (fix passes collapse), so Ctrl+Z
+  puts the words back; opening a project and refused saves still reset. Versions keep working as before.
+
+- [x] 1. Pure: `setText` (+chars), `dropEdit`, patch by id; tests. (`test/mograph-text-edit.test.ts`, 8 tests.)
+- [x] 2. Stage: `fillText`/`retext`, `setEditing`, `textBox`, break-word, client; jsdom tests (retext = fresh load). (`test/mograph-text-stage.test.ts`, 9 tests; mutations "no `b.last` reset" and "gsap disposed after retext" both caught. Hiding is a `data-editing` attribute + `!important` rule, so a gsap autoAlpha cannot show the text again.)
+- [x] 3. Project hook: `cancelEdit` (pure part in `history.ts`), agent spec as an undo step.
+- [x] 4. Editor: `useTextSession`, `TextEditor`, `TextInspector`, Gizmo double-click, workspace, CSS; jsdom tests. (`test/mograph-text-fields.test.ts`, 20 tests; mutations "no second-click guard" and "panel overwrites while focused" both caught.)
+- [x] 5. Skill paragraph, tool description, cut, skill tests. (SKILL.md 19,896 of 20,000 characters; the new skill test applies the paragraph's own op to the example spec.)
+- [x] 6. `scripts/mograph-verify-text.mjs` (check "20") + stand-in answer, wired into mograph-verify.mjs.
+- [x] 7. typecheck, app tests, `check:fast`, build, mograph-verify `--scale 1` and `1.5`, ui:verify.
+- [x] 8. Independent review workflow; fix; review section, lessons, progress.
+
+## Review (2026-12-05)
+
+Independent review (4 areas, each finding checked by an adversarial verifier): 12 confirmed, 3 refuted. All fixed,
+each with a test that fails when the fix is reverted (8 mutations, all caught):
+- [x] A stage that warned (an image that did not load) took the new words-only path on its next load, so the
+  recorder (one stage for every render, never asked to rebuild) kept the failed node and refused to export a file
+  that was back. Now a build that warned is rebuilt on the next load, words included (`stage.ts`).
+- [x] Typing re-applied the typewriter rescale on every keystroke, so short words on the way ("L") pulled a
+  part-way `chars` keyframe down for good. `setText(spec, id, words, base)` now measures from the spec before the
+  editing began.
+- [x] Escape (or typing back to the old words) wiped the redo stack. The open step now remembers what it cleared
+  (`openFuture`), and `dropEdit` gives it back.
+- [x] Leaving the field on refused words (empty) dropped the step, so an Undo click (which closes the field first)
+  also took back the edit before it. Now the field keeps the last words that worked, as one undo step, and says so.
+- [x] Enter and Escape in the two fields also reached other views' window listeners: `stopPropagation`.
+- [x] A quick click then a drag opened the editor at the drop; a double-click whose first click went down the pile
+  opened the text below. The gizmo now opens only after two real clicks, on the text selected when they began.
+- [x] Split texts: a line break in a text split into letters was not drawn (inside an inline-block), and an empty
+  line split into lines had no height. Both fixed in `fillText`; the field wraps as the stage does (a text split by
+  a GSAP tween wraps as words); the panel's wrap note and the skill say what really happens per split.
+- [x] The skill promised the patch rescales a `chars` keyframe; it does not. It now tells the agent to do it.
+- [x] The field could scroll sideways on a line that sticks out of a split text's width: it is held at 0.
+
+Evidence: app `npm test` 296 files, 3217 tests passed (typecheck clean). `core/`: `check:fast` 0 errors (8 old
+warnings), `npm test` 325 passed. `node scripts/mograph-verify.mjs --scale 1` and `--scale 1.5`: 221/221 each, "No
+renderer/main errors logged" (screenshots `tasks/screenshots/2026-12-05T18-16-18-896Z-mograph/90-94`).
+`npm run ui:verify`: exit 0, no errors. SKILL.md 19,966 of 20,000 characters.
+
+# Prompt caching, skill routing, compaction threshold, cost readout (2026-12-05)
+
+Asked for: four items (cache stable prompt parts, load skills only when routed, compact at a threshold keeping
+decisions/paths/pending, show tokens and cost in Chat), without undoing the brief fix below. Plan approved:
+`~/.claude/plans/gleaming-whistling-marshmallow-of-81355de8-6ce2-471b-8ce7-9630af0009bf.md`.
+Order on the wire is fixed by the API (tools, system, messages). Chat sends a skill list, not skill files; what
+every folder-Chat request carries uninvited is the 17 Production tools.
+
+- [x] 0. Count every call: shared usage tally (`shared/usage.ts`), Mograph on it with identical strings; compaction
+      and title calls counted; `turn-done` carries the model.
+- [x] 1. Caching (Anthropic, `complete()` only): last tool 1h, system 1h, previous tail (when unchanged), tail;
+      conversation TTL 1h (setting: 5m); markers on copies; tools sorted; misses logged; app setting on.
+- [x] 2. Cost readout in Chat: per-reply line with Show details, per-chat total under the composer, saved in the chat.
+- [x] 3. Compaction: threshold setting (auto 100k tokens cached / 30k not), only at a turn's start, safety valve at
+      2x, fixed note headings plus an app-written section (paths, unfinished todos, goal, skills).
+- [x] 4. Skill routing: named or `route: auto` trigger (only production:film), skill message after the user's,
+      notice + log; `read_skill` gives a reason; Production tools that change things refuse unless the pipeline is
+      on; film skill's triggers narrowed (`not-for`), upgrade of an unedited copy, `/film`.
+- [ ] 5. Live proof on the direct key: `core/scripts/cache-live.ts` is written and dry-run against the stand-in;
+      the live run (about $0.50 on Sonnet 5.5, stops itself past $2) is the user's to start.
+- [x] Tests after every phase (brief fix suites unchanged), built-app checks, review section, lessons.
+
+## Review (2026-12-05)
+
+- Breakpoints (`core/src/anthropic-cache.ts`, applied only in `AnthropicClient.complete()`, on copies): the last
+  tool (1h), the last system block (1h), the previous request's last block when nothing before it changed, and the
+  request's last block (conversation TTL, 1h by default, 5m in Settings). Never on one-off calls (titles, notes,
+  connection test), never on the OpenAI-compatible path, never on thinking or empty text, never more than 4. Tools
+  are sorted by name so their order cannot change; a changed conversation (compaction, Stop, rebuilt reply) is
+  logged as `cache: the conversation before this request changed ...`.
+- Compaction: Settings → Agent "Compact conversations above N thousand tokens"; Auto is 100k with caching, 30k
+  without (characters ÷ 4; the log line also gives the API's last prompt count). Checked at a request's start,
+  folding only settled turns; mid-request only past 2x (the valve), and the notice then says so. Notes use fixed
+  headings (Done / Decisions / Files and ids / Problems and fixes / Unfinished) and are followed by a section the
+  app writes from the folded steps themselves: paths and ids with the tools that used them, skills read, the goal,
+  unfinished to-do items, carried forward. The user's messages are still never folded.
+- Skills: a request loads a skill only when it names one ("use the spec:research skill", any slash command, new
+  `/film`) or says a trigger phrase of a skill marked `route: auto`, which today is production:film alone (triggers
+  narrowed, "produce an animation" dropped, `not-for: motion graphic, title card, logo animation, explainer, lower
+  third, mograph`). The skill goes in as an app-written message after the user's (the tools and instructions, the
+  cached part, stay as they are), the chat shows "Skill: <name> — your message says ...", the log has a line, and
+  the next compaction removes it (listed under "Skills read"). read_skill in Chat needs a `reason`, shown on its
+  card. The Production tools that make changes refuse, before anyone is asked and in autonomous mode too, unless
+  the chat follows a production, its folder is a production's, or production:film was loaded in it (saved on the
+  chat); read_skill refuses production:film then too. An unedited installed film skill is upgraded by digest; an
+  edited one keeps its text and gets the app's own route list.
+- Cost readout: a line under each reply ("This reply: N in (X from cache, Y written to cache) · N out · $ · N
+  calls", Show details gives each call's API figures) and the chat's total under the composer, saved in the chat
+  file; an older chat says "since <date>". Compaction and title calls are counted. Mograph's line uses the same
+  tally and now says what was written to the cache.
+- Evidence:
+  - core 306 tests, app 3,166 (new: prompt-cache 7, compaction-record 5, skill-router 8, refusal 1; usage-tally,
+    chat-usage 6, context-settings 5, skill-routing 10). brief-survives, compaction-review and hardening unchanged
+    and passing.
+  - `app/scripts/anthropic-verify.mjs` 35/35 on the built app with the stand-in's cache emulation on (it refuses a
+    request that breaks the caching rules): markers as above; the turn's second request read all 6,038 tokens the
+    first sent; the reply's line equals the stand-in's own figures; a motion graphic loads no skill and
+    `cascade_create_production` is refused with no prompt; a film request loads production:film alone, with the
+    notice. `brief-verify` 21/21 (caching on, threshold 30k), `ui-verify` (Chat, Production Assistant, Mograph
+    Assistant) no errors, `mograph-verify` 204/204 (its cost line unchanged).
+  - `core/scripts/cache-live.ts --dry-run` (stand-in, 4 characters a token): run A uncached $0.0475, run B cached
+    $0.0124 (26%), from request 2 every request read from the cache (97% of input); readout equal to the wire in all
+    runs; run C compacted 3 times, each followed by one logged miss, tools and system still read after it.
+- Deferred: OpenRouter caching (needs content parts on the OpenAI path and a live check); splitting the system
+  prompt into stable and mode parts; keeping replayed thinking across agent rebuilds; usage of streams stopped
+  mid-way (they report none, so the readout undercounts those).
+
+### Fresh-eyes review: findings and fixes (2026-12-05)
+
+Each one reproduced by a failing test first; each test then passed with the fix.
+
+- [x] A routed skill could be lost. The dedupe ran before the request's own compaction, so "Use the production:film
+  skill" sent no skill when that compaction folded the earlier copy; and the valve (past 2x) folded the request's
+  own copy mid-request. Now routing runs after the start-of-turn compaction, and the request in progress keeps its
+  skill (not folded, not counted). `core/test/skill-router.test.ts` (2 tests; the valve test confirmed to fail
+  with the fix turned off).
+- [x] A failed reply that was billed went uncounted: cut off at the output limit, refused, empty, a refused notes or
+  title call, and the OpenAI path's retried empty tries. `LlmError` (and the OpenAI path's errors) now carry the
+  usage; the agent sends a `usage` event (purpose `agent` or `compaction`) before the error, and retries add up.
+  `core/test/usage-on-error.test.ts` (7).
+- [x] Compaction's record missed nested arguments (Mograph's `spec.elements[].id`, `ops[].path`/`value`) and the
+  goal's `productionId`. The record now walks arguments a few levels deep, takes file-like values under any key,
+  and reads goal calls (the to-do list alone is skipped). `core/test/compaction-record.test.ts`.
+- [x] A rebuilt connection (Chat's Stop, a settings change, a restart) wrote part of the conversation again with no
+  log line. It now says so: `cache: the first request of a new connection to Anthropic ...`, counted by earlier
+  replies (a first draft counted messages and fired on a new chat's first request with a routed skill; caught on
+  re-reading, reproduced in the same test). `core/test/prompt-cache.test.ts`.
+- [x] Router false positives: "How do I open the Production Assistant?", "make a film poster", "make a film grain
+  overlay", "create a film festival flyer", "I don't want to make a film". Triggers narrowed again (`make a film`
+  and the bare `production assistant` dropped; `use the production assistant`, `in the production assistant`
+  added; `not-for` adds film grain / poster / look / style / effect). The router also skips a phrase said no to
+  ("don't", "do not", "never" shortly before) or followed by a word that makes it part of a longer name. The film
+  skill's shipped digest is unchanged: only the 2026-12-04 text was ever shipped. Core 3 tests, app 1.
+- [x] The routing list depended on `read_skill` alone: an allowlist without it lost the film route even with the
+  pipeline's tools. `chatRoutableSkills` now offers the film skill with `cascade_create_production` and the others
+  with `read_skill`. `app/test/skill-routing.test.ts`.
+- [x] A chat's cost update for a chat the window had not opened (a sidebar rename pays for a title) stored an empty
+  transcript for it, so opening that chat showed it blank. `updateTranscript` no longer creates a transcript from an
+  update that adds nothing. `app/test/chat-usage-unopened.test.ts` (mounts the real App).
+### Second review of those fixes (2026-12-05)
+
+An independent reviewer read only the fixes above and proved each finding with a test or a probe. All taken,
+reproduction first:
+
+- [x] A skill asked for again by a later request reused the earlier copy, which the valve then folded mid-request.
+  The agent now remembers the skill the request follows (`requestSkill`, reset at each request), and compaction
+  keeps its newest copy. `core/test/skill-router.test.ts`.
+- [x] Questions still routed: "How do I use the production assistant?", "Can you see my clips in the production
+  assistant?", "how do I make a short film?", "I can't use the production assistant". A route turns the film
+  pipeline on for the chat, so this mattered. Now a sentence that asks how/why/what/is there/can I (or "tell me
+  how") is not a request; `can't`, `cannot` and `won't` are a no; the `in the production assistant` trigger is gone.
+  Requests phrased as questions ("Can you make a short film about bees?") still route.
+- [x] Real requests were read as a no ("No rush but make a short film", "…so make a short film"): a no now stops at
+  its clause. "(about bees)", "around 30 seconds" and the like may follow a trigger.
+- [x] File paths in lists under other keys (`references: ["assets/cat.jpg"]`) were missed by the record: list items
+  are now visited under the list's key.
+- [x] A notes call that failed as the user pressed Stop was counted twice. Errors' usage is now taken once
+  (`takeUsages`).
+- [x] A retried empty try was folded into the answering call: right tokens and cost, but one call fewer, and the
+  "last request" size in the log was the sum. The client now returns failed tries beside the result, and the agent
+  counts each as its own call.
+- [x] A reply's usage line for a chat the window had not loaded (after a reload mid-reply) replaced its saved
+  transcript. The line is saved only to a transcript the window had loaded.
+- Not changed, said in the report: the same exposure through `agent-done` predates this work (a reply that ends
+  normally after a reload mid-reply saves what the window saw of it).
+- Also: `app/test/context-settings.test.ts` (new in this work) timed out once under the full suite (the first load
+  of the settings module); it now loads it once in `beforeAll` with its own limit.
+- Evidence: core 325 tests, check:fast 0 errors (8 old warnings); app 3,170 and typecheck clean; built app:
+  anthropic-verify 35/35, brief-verify 21/21, ui-verify (Chat, Production Assistant, Mograph Assistant) no errors,
+  mograph-verify 204/204; cache-live dry run unchanged (B 26% of A, readout equal to the wire).
+
+# The assistant loses the brief after :06 (2026-12-04)
+
+Asked for: find where a Mograph session loses the original brief, fix it for the whole session, and make
+compaction visible and diagnosable (6 items). Evidence: the real session `mx9pl6lj-g45iyv`.
+
+Cause: `core/src/compact.ts` (shared by Chat and Mograph). Old messages are cut to 1,000 characters, summarized, and
+removed. The brief has 1,547; character 1,000 is inside Shot 3 (0:04-0:06). A screenshot counts at its base64
+length, so this already happens at the 5th model call of the first request. The chat still shows the full brief.
+
+Rule for the fix: compaction never touches what the user wrote; it folds everything else.
+
+- [x] 1. Reproduce: tests that fail on the code as it was (brief in, request body out), and the built app.
+- [x] 2. Core: the user's messages are kept word for word; pictures are counted by what they cost, not by their bytes.
+- [x] 3. Mograph: the spec outline is attached again after a compaction. Summaries are not cut again.
+- [x] 4. Sessions compacted before the fix, and turns that were stopped, get the user's messages back.
+- [x] 5. Compaction shows in the chat, in `main.log`, and the agent is told what it still has.
+- [x] 6. Chat and Production Assistant: same tests on the shared layer.
+- [x] Full test suites, built-app runs, independent review, review section.
+
+Found by the independent review (9 agents; each finding checked by a second one):
+- [x] 7. Earlier notes reach the summarizer whole; the user's kept messages are left out of its input (they stay
+      anyway, and the earlier notes cover them), so later compactions stop wiping what earlier ones recorded.
+      `shorten` never exceeds its limit or splits an emoji.
+- [x] 8. The current request does not count toward the trigger (it can't be folded), so a long one compacts once,
+      not every 4 steps. A goal's "Continue the active goal" message counts as the current request.
+- [x] 9. More than 20 pictures triggers compaction (above 20 in a request, the API refuses any picture over
+      2000 px), checked before every request, not every 4th.
+- [x] 10. A history saved at the start of a request reads as unfinished if the app closes; Chat saves the user's
+      message to the chat first, so the two never disagree. Stop also stops a compaction in progress.
+- [x] 11. Smaller: old notes with a "Notes:" line, messages given back by the repair are held to the same limits,
+      identical notices (or messages) no longer share a React key.
+
+## Review (2026-12-04)
+
+- Where the brief was dropped: `planCompaction` / `summaryPrompt` / `maybeCompact` in `core/src/compact.ts` and
+  `core/src/agent.ts`. Every message older than the last 8 was cut to 1,000 characters, summarized in under 300
+  words and deleted, from the history and from the saved project. The chat (`display`) kept the whole text. With
+  screenshots counted at their base64 length (about 250,000 characters each), this already ran at the 5th model
+  call of the first request, and again every 4 calls.
+- Fix (core, shared by Chat and Mograph): compaction folds only what the agent did. The user's messages stay word
+  for word, in order, above an app-written note that says what was replaced and what the model still has. The
+  current request is never touched. Only a giant paste is shortened, with a mark: the first message keeps up to
+  100,000 characters, all earlier messages together 160,000. A picture weighs what it costs (at least 1,800
+  characters), and more than 50 pictures also triggers compaction. Notes come from the helper model, then the main
+  model if that fails; a failure is shown and logged.
+- Visible: an "info" notice in the chat ("To save space, N earlier steps were replaced by notes. All M of your
+  messages are kept word for word."), with the notes behind Show details. `main.log` gets one line per request
+  (messages, sizes, how many are the user's and whether whole) and one per compaction. Counts only, no text.
+- Durable: both hosts save the history as soon as the user's message is in it. Chat's Stop keeps the stopped turn,
+  marked as stopped. A history compacted by the old code gets its user messages back from the chat when the next
+  agent is built: the real metro project goes from 0 of its 3 messages to 3 of 3, brief whole (checked read-only).
+- Production Assistant: its pipeline makes one-off calls with no history, so nothing is compacted; multi-turn
+  production work runs in Chat, which this fixes. Other places that cut text (pipeline prompts, attachments, a
+  Chat send with only an attachment) are listed in the report, not changed.
+- Evidence: `core/test/brief-survives.test.ts` 7 of 8 fail on the old code (calls 5-8 of the first request lack
+  the brief), 12 of 12 pass now. `app/scripts/brief-verify.mjs` (new): old build 4 of 18 (Mograph requests lack the
+  brief from request 9, Chat from request 39; the stand-in model, answering from what it is sent, says "Your brief
+  stops after 0:06"), fixed build 20 of 20 (with the two Chat checks added for item 10).
+- Independent review (3 lenses, each finding checked by a second agent): 6 confirmed, 5 distinct, items 7-10; plus
+  the unconfirmed ones that were cheap and clearly right (item 11). `core/test/compaction-review.test.ts`: 9 of 9
+  fail on the fix as first written, 9 of 9 pass now. Left for the cost work: compaction calls are not in the cost
+  line yet (Mograph) or in Chat's spend.
+- Suites: core 285 passed, app 3139 passed; `mograph-verify` 204/204 and `ui-verify` clean on the fixed build.
+- Not done: the project's reviewer (`npm run review`) needs `GAB_API_KEY`, which this environment does not have.
+  Not committed.
+
+
+# Mograph: graph editor, proportional values, docked keyframe panel, layer blocks (2026-12-04)
+
+Asked for: four editor features, in this order, each verified before the next.
+Decisions (approved with the plan): an object's block spans the whole video until it is
+trimmed (not first to last keyframe: an object that fades in and stays would vanish); a trim
+is `in` / `out` on the element and on `folders.<name>`; "same property" is the same property
+of the same object; every inspector moves to the right panel, not only the keyframe one.
+
+- [x] 1. Graph editor: value and speed curves, keyframes and handles that edit the spec.
+- [x] 2. Proportional value edit of several selected keyframes.
+- [x] 3. Keyframe panel docked right of the timeline, always there, layout never shifts.
+- [x] 4. Layer blocks with trim handles on objects and folders.
+- [x] Full test suite, full `mograph-verify.mjs`, `ui-verify`, review section.
+
+## Review (2026-12-04)
+
+- Graph editor: `shared/mograph/graph.ts` + `GraphEditor.tsx`. No state of its own: every drag edits the
+  keyframes of the spec. No handles for elastic, bounce, spring, steps, irregular and hold; no curve for colors.
+- Proportional values: `changeValues` / `changeSelected` in `ops.ts`, always worked out from where the drag
+  began. At 0 the same amount is added instead. Used by the graph, the number in the panel and the preview.
+- Panel: `.mg-props` beside the tracks takes nothing from its content. Measured at five window sizes, graph
+  open and closed: no keyframe moves by a tenth of a pixel when the selection changes.
+- Blocks: `span.ts` says when an object is on screen (own time, what it is in, its folder), and the preview,
+  the recorder and the sound mix all use it. Trims are `in` / `out`; keyframes are never touched.
+- When the assistant rewrites a whole video, trims are up to the rewrite (like all timing); folder colors stay.
+- Found by running the earlier checks again after the last feature: in a narrow window the row's new menus
+  squeezed its name away on hover. Fixed, and now checked.
+- `npm test` 3136 passed; `mograph-verify.mjs` 204 of 204; `ui-verify` clean. Not committed.
+
+# Mograph: the assistant makes its own scene images (2026-12-04)
+
+Asked for: the assistant generates images for its scenes with the OpenArt and Higgsfield
+setup Cascade already has (prompt, aspect ratio, style), the cost is in the readout, and
+the skill's decision tree says when to generate, when to use a screenshot and when to
+build an interface in HTML. The tool itself existed (below); this fills the gaps and runs
+it for real for the first time.
+
+- [x] A `style` for each image.
+- [x] Credits in the cost readout (OpenArt's price lookup, Higgsfield's quote).
+- [x] Skill: the `pictures` approach and a table for where each picture comes from.
+- [x] Tool and project state: make photos instead of asking; a slow image is not left out.
+- [x] Unit tests, full suite, `mograph-verify.mjs` with the stand-in generator.
+- [x] Live run: a 5 second script with photos, and a software demo without screenshots.
+
+## Review (2026-12-04)
+
+- Live run on the real accounts (`scripts/mograph-live-images.mjs`, output in
+  `tasks/screenshots/2026-12-05T00-39-14-736Z-mograph-live/`): a 5 second script with two
+  photo shots became a finished video in 60 s. The assistant made both photos with OpenArt
+  (Seedream 5.5, 2k) without a question. Readout: "$0.22 · 2 images, 48 credits billed by OpenArt".
+- The demo of software without screenshots generated nothing; it asked for a screenshot or an address.
+- 286 unit test files passed, 2 skipped; typecheck clean; `mograph-verify.mjs` 160/160.
+- OpenArt's price comes from `openart_model_cost`, as a quote for the order's own settings.
+  It is not compared with what the account was charged.
+- Limits: the generator selected in Settings is the one that is used (no mixing). No price for
+  OpenArt images made from references, the OpenArt CLI, or a request that was stopped. The
+  expenses ledger has both images at $0, because Seedream 5.5 has no price rule.
+  Higgsfield was only tested with the stand-in.
+
+# Mograph: timeline colors, find, click-through, deselect, reorder (2026-12-04)
+
+Asked for: five editor features, in this order, each verified before the next.
+Decisions (approved with the plan): the list runs front to back (top row in front); a
+folder is shown once per run of neighbouring layers; no dragging between folders; 3D rows
+are last and stay put; `.` works as well as numpad `.`; nothing moves the playhead.
+
+- [x] 1. Colors on tracks and folders (right-click), stored in the spec, never in the picture.
+- [x] 2. Numpad `.` finds the selected object in the timeline.
+- [x] 3. Clicking the same spot again selects the next object down.
+- [x] 4. Clicking blank canvas deselects everything.
+- [x] 5. Drag a track header to reorder; the top row is in front.
+- [x] Full test suite, full `mograph-verify.mjs`, `ui-verify`, review section.
+
+## Review (2026-12-04)
+
+- Colors: `colorTag` on an element, `folders.<name>.colorTag` for a folder. A recorded frame
+  is identical before and after coloring (0 of 921,600 pixels differ).
+- Find: opens the folder, scrolls to the row and its keyframes, points them out for 2 s.
+  The keyframes are not selected, so Delete cannot remove them.
+- Click-through: 3 screen px. The pile is remembered from the first click, because selecting
+  can open an inspector that resizes the preview under a still mouse.
+- Deselect: also beside the frame and under the last track. A track's own lane clears only
+  the selected keyframes.
+- Reorder: only `spec.elements` changes order (`moveLayers`). Tracks, timing and parents stay.
+- Not supported: dragging between folders (the row's folder menu does that), dragging 3D rows.
+- Checks: 3101 unit tests; `mograph-verify.mjs` 159/159, of which 21 new
+  (`mograph-verify-layers.mjs`); `ui-verify`; no renderer or main errors.
+
+# Mograph: drag and drop in the Assets panel (2026-12-04)
+
+Asked for: find the broken drag paths of the asset panel, fix them, show drop feedback,
+and make what was dropped usable in the timeline.
+
+- [x] Reproduce every path in the unchanged build with the browser's own drag input.
+- [x] Files from a folder: the whole side panel takes them, opens Assets and lights up.
+- [x] Generated pictures show in the chat and can be dragged from there.
+- [x] Assets can be dragged onto the timeline (at that moment) and the preview.
+- [x] Unit tests, end-to-end checks, full runs.
+
+## Review (2026-12-04)
+
+- Before: a file was taken only on top of the panel's own content (not the empty space
+  under it, and not at all while another tab was open), with no highlight; the chat never
+  showed the pictures the assistant made; the timeline and the preview took no drops.
+- `mograph-verify.mjs`: 138/138, no console errors (`tasks/screenshots/2026-12-04T22-14-26-664Z-mograph/`).
+  The new checks (`mograph-verify-drop.mjs`) fail on the build from before. App: 3,089 tests
+  passed, 15 skipped; typecheck clean.
+- Not tested by hand with a real mouse from Explorer: the drags are sent through DevTools.
+- Limits: an image dropped on the timeline is there from the start of the video, as with
+  "Add to video" (only videos and Lottie animations start where they are let go).
+  Pictures made before this change are in Assets but not in older chats.
+
 # Mograph: animation libraries - GSAP, Lottie, tsParticles, 3D post-processing (2026-12-04)
 
 Asked for: the "Mograph Assistant - animation libraries" spec (11 items). Four
@@ -59,7 +723,9 @@ Where the spec and the repo differ, and what was decided:
   same whatever was shown before (checked in the recorder window), so the difference
   is in how Chromium draws the edge, and switching GPU rasterization off does not
   remove it. Cause inside Chromium not found. Not fixed. The check asks for the same
-  frames or at least 60 dB, and says which it was.
+  frames or at least 60 dB, and says which it was. (2026-12-06: found and fixed: Chromium's
+  partial raster; `disable-partial-raster` in `RECORDER_SWITCHES`, stage-window.ts. "2D exported
+  twice" now differs in 0 frames at both scales; see the 2026-12-05 storyboard entry.)
 - Not run with a real model or the two Metro 2033 scripts (they are not on this
   machine; no model key was used). Item 6 was shown with a fresh agent that had only
   the skill files (`tasks/screenshots/2026-12-04-skill-only-agent/`: its two specs load
@@ -1763,7 +2429,7 @@ from the start this time.
 ## Plan
 - [ ] 1. Per-model image routing (`app/src/main/index.ts`): all 6 `media().imageGenFn(...)` sites → `mediaFor(model)` (stored pick or explicit override), matching the video-node path. Also `recheckBoard` (route via `pending.model`) and `production:videoModelOptions` (route via queried id).
 - [ ] 2. Submit logging: Higgsfield `imageGenFn` emits `model=… resolution=… aspect_ratio=… quality=… medias[…] prompt=…` via `onNotice` (mirrors the video `paramDump`); OpenArt `imageGenFn` emits `model=… mode=…` the same way.
-- [ ] 3. Dropdown truthfulness (`ProductionWorkspace.tsx` storyboard Model select): when the stored pick isn't in the current list, show it as an `(unavailable — re-pick)` option instead of silently displaying `imageModels[0]`.
+- [x] 3. Dropdown truthfulness (`ProductionWorkspace.tsx` storyboard Model select): when the stored pick isn't in the current list, show it as an `(unavailable — re-pick)` option instead of silently displaying `imageModels[0]`.
 - [ ] 4. Quality passthrough: `ImageModelOptions` (qualities + default) from Higgsfield catalog `quality` param → `MediaProvider.imageModelOptions` (OpenArt: null) → `production:imageModelOptions` IPC → storyboard Quality dropdown persisted on `OpenArtBoardConfig.quality` (survives `productions.ts` normalize) → forwarded as `params.quality` on submit.
 - [ ] 5. Tests: Higgsfield `imageModelOptions` + quality submit + submit notice; OpenArt submit notice + `imageModelOptions` null. Then `npm run typecheck`, `npm test` in `app/`.
 
@@ -1908,7 +2574,7 @@ without hurting performance.
       routing so non-Higgsfield ids return `null` with zero spawns. Lesson:
       main-process handlers need a full dev restart (`out/main/index.js`
       check) or the renderer sees "No handler registered".
-- [ ] 3. Renderer hook + VideoGenModal first: `useGenerationCost(req,
+- [x] 3. Renderer hook + VideoGenModal first: `useGenerationCost(req,
       { enabled, debounceMs: 400 })` — enabled only for
       `higgsfield-cli:*` ids (prefix check, no IPC otherwise); request-id
       stale guard (same `live` pattern as `boards.tsx:603`); states
@@ -2106,7 +2772,7 @@ target's existing recorder.
       `PendingImageGen` deprecated. Key round-trip unit tests.
 - [ ] 2. `providers/types.ts`: `MediaJobError` + `SubmittedJob`; rename
       `recheckPendingImage`→`fetchJob({buf,ext})`.
-- [ ] 3. Higgsfield CLI: carry the handle on wait-failure, download-failure, and
+- [x] 3. Higgsfield CLI: carry the handle on wait-failure, download-failure, and
       timeout (image + video + edit-video); throw `MediaJobError`; implement
       `fetchJob` for image/video; drop `shot.pendingImageGen` writes; image cap →
       20 min. Update `higgsfield-cli.test.ts`.

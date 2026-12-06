@@ -12,6 +12,7 @@ import { isProductionRelative, type SuiteSession } from "./ipc/suite.js";
 import { normalizeCanvasBusy } from "./ipc/window.js";
 import { normalizeGraphSource } from "./ipc/camera-grid.js";
 import { isGraphShotPatchField } from "./graph/shot-patch.js";
+import { SHOT_ID_RE, STORYBOARD_LIMITS } from "./mograph/storyboard.js";
 
 function isString(v: unknown): v is string {
   return typeof v === "string";
@@ -92,6 +93,14 @@ function checkText(v: unknown, what: string, max: number, min = 0): void {
   if (!isString(v) || v.length < min || v.length > max) throw new Error(`IPC validation: ${what} must be a string of ${min}..${max} chars`);
 }
 const mographIdOnly = (args: unknown[]): void => checkMographId(args[0]);
+/** A storyboard revision number. */
+function checkStoryboardRev(v: unknown): void {
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 1) throw new Error("IPC validation: storyboard revision must be a whole number from 1");
+}
+/** The storyboard actions take exactly their arguments, nothing optional. */
+function checkArgCount(args: unknown[], n: number, what: string): void {
+  if (args.length !== n) throw new Error(`IPC validation: ${what} takes ${n} argument${n === 1 ? "" : "s"}`);
+}
 
 const validators: Record<string, (args: unknown[]) => void> = {
   "mograph:create": (args) => {
@@ -132,6 +141,25 @@ const validators: Record<string, (args: unknown[]) => void> = {
   "mograph:revert": (args) => {
     checkMographId(args[0]);
     checkMographId(args[1], "version id");
+  },
+  "mograph:approveStoryboard": (args) => {
+    checkArgCount(args, 2, "approving a storyboard");
+    checkMographId(args[0]);
+    checkStoryboardRev(args[1]);
+  },
+  "mograph:reorderStoryboard": (args) => {
+    checkArgCount(args, 3, "reordering a storyboard");
+    checkMographId(args[0]);
+    checkStoryboardRev(args[1]);
+    const order = args[2];
+    // Main also checks that the order names every shot of that revision once.
+    if (!Array.isArray(order) || order.length < 1 || order.length > STORYBOARD_LIMITS.maxShots || order.some((id) => !isString(id) || !SHOT_ID_RE.test(id)) || new Set(order).size !== order.length) {
+      throw new Error(`IPC validation: storyboard order must be 1..${STORYBOARD_LIMITS.maxShots} different shot ids`);
+    }
+  },
+  "mograph:discardStoryboardChange": (args) => {
+    checkArgCount(args, 1, "discarding a storyboard change");
+    checkMographId(args[0]);
   },
   "mograph:addAssetData": (args) => {
     checkMographId(args[0]);
@@ -215,6 +243,18 @@ const validators: Record<string, (args: unknown[]) => void> = {
   "settings:setMaxIterations": (args) => {
     if (typeof args[0] !== "number" || !Number.isFinite(args[0])) {
       throw new Error("IPC validation: maxIterations must be a finite number");
+    }
+  },
+  "settings:setContextSettings": (args) => {
+    const v = args[0] as Record<string, unknown> | null;
+    if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("IPC validation: context settings must be an object");
+    for (const key of Object.keys(v)) {
+      if (!["promptCache", "cacheTtl", "compactAtK"].includes(key)) throw new Error(`IPC validation: unknown context setting ${key}`);
+    }
+    if ("promptCache" in v && typeof v.promptCache !== "boolean") throw new Error("IPC validation: promptCache must be a boolean");
+    if ("cacheTtl" in v && v.cacheTtl !== "1h" && v.cacheTtl !== "5m") throw new Error("IPC validation: cacheTtl must be 1h or 5m");
+    if ("compactAtK" in v && v.compactAtK !== null && (typeof v.compactAtK !== "number" || !Number.isFinite(v.compactAtK))) {
+      throw new Error("IPC validation: compactAtK must be a number or null");
     }
   },
   "production:create": (args) => {

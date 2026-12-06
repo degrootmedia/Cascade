@@ -1,6 +1,8 @@
 /** Shared types for the Cascade agent core. */
 import type { VerificationConfig, VerifyResult, VerifyRunner } from "./verify.js";
 import type { SandboxMode } from "./sandbox.js";
+import type { PromptCacheOptions } from "./anthropic-cache.js";
+import type { RoutableSkill, SkillRoute } from "./skill-router.js";
 
 export interface ToolCall {
   id: string;
@@ -115,15 +117,16 @@ export function attachmentParts(text: string, attachments?: Attachment[]): ChatM
   return parts;
 }
 
+/** How the app's own user turn with tool images begins (compaction tells it from the user's words by this). */
+export const TOOL_IMAGES_TEXT = "Here is the visual output you requested. Review it and continue.";
+
 /**
  * Content parts for a synthetic user turn carrying tool-produced images (the
  * model's on-demand view of a screenshot, a generated frame, or a reference).
  * The text part tells the model these are what it asked to see.
  */
 export function toolImageContent(images: string[]): ChatMessage["content"] {
-  const parts: ContentPart[] = [
-    { type: "text", text: "Here is the visual output you requested. Review it and continue." },
-  ];
+  const parts: ContentPart[] = [{ type: "text", text: TOOL_IMAGES_TEXT }];
   for (const url of images) parts.push({ type: "image_url", image_url: { url } });
   return parts;
 }
@@ -174,10 +177,16 @@ export type AgentEvent =
   | { type: "text-done"; text: string }
   | { type: "tool-start"; call: { name: string; args: Record<string, unknown> } }
   | { type: "tool-result"; name: string; result: string; isError: boolean; images?: string[] }
-  | { type: "turn-done"; usage: Usage }
+  /** One model call of the agent loop finished; `model` is the one that answered it. */
+  | { type: "turn-done"; usage: Usage; model?: string }
+  /** A model call whose cost is counted with no turn-done: compaction's notes, or an agent step that failed after
+   *  the provider billed it (cut off, refused, empty). */
+  | { type: "usage"; purpose: "compaction" | "agent"; model: string; usage: Usage }
   | { type: "agent-done"; finalText: string; totalCredits: number }
   | { type: "group-enabled"; group: string }
-  | { type: "notice"; text: string }
+  /** `tone`: "caution" is a warning, "info" is neither a warning nor an error (a compaction). `detail`: more,
+   *  shown when the notice is opened (a compaction's notes). Without a tone a notice reads as an error. */
+  | { type: "notice"; text: string; tone?: "caution" | "info"; detail?: string }
   | { type: "error"; message: string }
   | { type: "verification-start"; commands: string[] }
   | { type: "verification-result"; results: VerifyResult[] }
@@ -205,6 +214,9 @@ export interface AgentTool {
   requiresApproval: boolean;
   /** Build the approval request shown to the user (approval-gated tools). */
   describe?: (args: Record<string, unknown>, workspaceRoot: string) => ApprovalRequest;
+  /** A reason this call may not run now, checked before the user is asked and in autonomous mode too; the call
+   *  then fails with it. Null or absent: it may run. */
+  refuse?: (args: Record<string, unknown>, workspaceRoot: string) => string | null;
   run: (args: Record<string, unknown>, workspaceRoot: string) => Promise<string | ToolRunResult>;
 }
 
@@ -241,6 +253,22 @@ export interface AgentConfig {
   /** Folder the agent may touch; omitted in pure-chat mode. */
   workspaceRoot?: string;
   maxIterations?: number;
+  /**
+   * Prompt caching of the agent's requests, on endpoints that speak the Anthropic API (others ignore it):
+   * `ttl` is how long the conversation stays cached between requests (default 1 hour). Off when unset.
+   */
+  promptCache?: PromptCacheOptions | false;
+  /**
+   * Compact the conversation above this many tokens (estimated at 4 characters a token). Checked when a request
+   * starts, on the turns before it; the request's own steps are folded only past twice this. Default 30,000.
+   */
+  compactAtTokens?: number;
+  /**
+   * Explicit skill routing (skill-router.ts): the skills a request can load by naming them, or by a trigger
+   * phrase of one marked for that; `load` reads a skill's instructions; `onRoute` hears of each one loaded.
+   * Without it, skills are only ever loaded by the model through read_skill.
+   */
+  skillRouting?: { skills: RoutableSkill[]; load(label: string): string | null; onRoute?(route: SkillRoute): void };
   /** Pure chat: no tools, no workspace, minimal prompt — web-chat-like. */
   pureChat?: boolean;
   /**
@@ -343,6 +371,13 @@ export interface AgentConfig {
    * `name` matches the tool prefix (the server prefix, e.g. "openart").
    */
   lazyGroupNotes?: Array<{ name: string; hint: string }>;
+  /**
+   * The host's log, for diagnosis: before each model request one line on what
+   * is sent (message counts and sizes, how many are the user's own and whether
+   * they are whole), and one line each time compaction runs or fails. Counts
+   * only, never the conversation's text. Omitted ⇒ nothing is logged.
+   */
+  log?: (line: string) => void;
   /** Called before any mutating action. Return a decision. */
   requestApproval: (req: ApprovalRequest) => Promise<ApprovalDecision>;
   onEvent: (event: AgentEvent) => void;

@@ -6,6 +6,8 @@ export const mcpChannels = {
   "mcp:reload": { method: "reloadMcp", kind: "invoke" },
   "mcp:onDemand": { method: "getMcpOnDemand", kind: "invoke" },
   "mcp:setOnDemand": { method: "setMcpOnDemand", kind: "invoke" },
+  "mcp:mograph": { method: "getMcpMograph", kind: "invoke" },
+  "mcp:setMograph": { method: "setMcpMograph", kind: "invoke" },
   "media:listProviders": { method: "listMediaProviders", kind: "invoke" },
   "media:getProvider": { method: "getMediaProvider", kind: "invoke" },
   "media:setProvider": { method: "setMediaProvider", kind: "invoke" },

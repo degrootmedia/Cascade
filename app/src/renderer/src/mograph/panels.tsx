@@ -1,5 +1,5 @@
 /** The Mograph side panels: the assistant chat, the project's images and videos, and export with voiceover. */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import { AutoTextarea } from "../components/AutoTextarea.js";
 import { Transcript } from "../components/Transcript.js";
 import { confirmDestructive } from "../components/ConfirmDialog.js";
@@ -7,7 +7,10 @@ import { LIBRARY } from "../../../shared/mograph/library.js";
 import { outputSize } from "../../../shared/mograph/output.js";
 import type { RenderQuality } from "../../../shared/mograph/post.js";
 import type { MographSpec } from "../../../shared/mograph/spec.js";
-import type { GenerationCost, MographAsset, TtsStatus, TtsVoice } from "../../../shared/mograph/types.js";
+import { currentRevision } from "../../../shared/mograph/storyboard.js";
+import { imageCost, type GenerationCost, type MographAsset, type TtsStatus, type TtsVoice } from "../../../shared/mograph/types.js";
+import { dragAsset } from "./asset-drag.js";
+import type { AssetImport } from "./useAssetImport.js";
 import type { MographController } from "./useMographProject.js";
 
 const EXAMPLES = [
@@ -23,14 +26,15 @@ export const renderTime = (ms: number): string => (ms < 60_000 ? `${(ms / 1000).
 export function costLine(c: GenerationCost): string {
   const usd = c.costUsd !== undefined ? `$${c.costUsd < 0.01 ? c.costUsd.toFixed(4) : c.costUsd.toFixed(2)}` : null;
   const money = usd ? (c.estimated ? `about ${usd} (estimate)` : usd) : c.credits ? `${n(c.credits)} credits` : "price not reported";
-  const images = c.images ? ` · ${c.images.count} image${c.images.count === 1 ? "" : "s"} billed by ${c.images.by}` : "";
-  return `${money}${images} · ${n(c.inputTokens)} tokens in, ${n(c.outputTokens)} out · ${c.fixPasses} fix pass${c.fixPasses === 1 ? "" : "es"}`;
+  return `${money}${imageCost(c)} · ${n(c.inputTokens)} tokens in, ${n(c.outputTokens)} out · ${c.fixPasses} fix pass${c.fixPasses === 1 ? "" : "es"}`;
 }
 
-export function ChatPanel({ ctl, model }: { ctl: MographController; model: string }) {
+export function ChatPanel({ ctl, model, onReviewStoryboard }: { ctl: MographController; model: string; onReviewStoryboard(): void }) {
   const [text, setText] = useState("");
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const last = ctl.costs[ctl.costs.length - 1];
+  /** The storyboard revision waiting for the user's approval, if one is. */
+  const waiting = ctl.storyboard && ctl.storyboard.status !== "approved" ? currentRevision(ctl.storyboard).rev : null;
   const send = (): void => {
     const t = text.trim();
     if (!t || ctl.busy) return;
@@ -38,11 +42,19 @@ export function ChatPanel({ ctl, model }: { ctl: MographController; model: strin
     void ctl.send(t);
   };
   return (
-    <div className="mg-chat">
+    <div
+      className="mg-chat"
+      onDragStart={(e) => {
+        // A generated picture is an asset of the project already.
+        const src = (e.target as Element).getAttribute?.("src") ?? "";
+        const base = ctl.meta?.assetBase;
+        if (base && src.startsWith(base)) dragAsset(e.dataTransfer, decodeURIComponent(src.slice(base.length)), "chat");
+      }}
+    >
       {ctl.display.length === 0 ? (
         <div className="mg-chat-empty">
           <h3>Describe the video</h3>
-          <p>The assistant writes a timeline you can then fine-tune by hand: drag keyframes, change easing, loop a section, and export an MP4.</p>
+          <p>The assistant first answers with a storyboard: the shots, their timing and what each one shows and says. Approve it in the Storyboard tab and the assistant writes the timeline, which you can then fine-tune by hand: drag keyframes, change easing, loop a section, and export an MP4.</p>
           <p className="mg-dim">For a demo of real software, add screenshots or recordings in the Assets tab first. The assistant animates those real pixels; it does not draw the software.</p>
           <div className="mg-examples">
             {EXAMPLES.map((ex) => (
@@ -60,10 +72,18 @@ export function ChatPanel({ ctl, model }: { ctl: MographController; model: strin
           </div>
         </div>
       ) : (
-        <Transcript items={ctl.display} />
+        <Transcript items={ctl.display} pictures />
       )}
-      {(ctl.check || last) && (
+      {(ctl.check || last || waiting !== null) && (
         <div className="mg-status" data-testid="mograph-status">
+          {waiting !== null && (
+            <div className="mg-board-waiting" data-testid="mograph-storyboard-waiting">
+              {`Storyboard revision ${waiting} waits for your approval · `}
+              <button className="mg-link" onClick={onReviewStoryboard}>
+                Review
+              </button>
+            </div>
+          )}
           {ctl.check && (
             <div className={"mg-check" + (ctl.check.issues.length ? " warn" : " ok")} title={ctl.check.issues.join("\n")}>
               {ctl.check.issues.length === 0 ? "Render check passed" : `Render check: ${ctl.check.issues.length} problem${ctl.check.issues.length === 1 ? "" : "s"}`}
@@ -108,30 +128,26 @@ export function ChatPanel({ ctl, model }: { ctl: MographController; model: strin
   );
 }
 
-/** Files that go to the app by their place on disk: too big to send through the page, or with other files beside them. */
-const BY_PATH = /\.(mp4|mov|m4v|webm|mkv|avi|wmv|mpe?g|svg|glb|gltf|json)$/i;
 /** Assets that are drawn, not decoded: the app keeps a picture of each beside the project's files. */
 const hasThumb = (a: MographAsset): boolean => a.kind === "model" || a.kind === "lottie";
 
-export function AssetsPanel({ ctl, onInsert, onInsertBuiltIn }: { ctl: MographController; onInsert(asset: MographAsset): void; onInsertBuiltIn(kind: "lottie" | "particles", name: string): void }) {
-  const [error, setError] = useState<string | null>(null);
+/** An asset's picture is its handle. (Not the whole tile: its file name can be selected.) */
+const dragOf = (a: MographAsset) => ({ draggable: true, title: "Drag onto the timeline or the preview to put it in the video", onDragStart: (e: DragEvent) => dragAsset(e.dataTransfer, a.rel, "assets") });
+
+export function AssetsPanel({ ctl, files, onInsert, onInsertBuiltIn }: { ctl: MographController; files: AssetImport; onInsert(asset: MographAsset): void; onInsertBuiltIn(kind: "lottie" | "particles", name: string): void }) {
+  const gridRef = useRef<HTMLDivElement>(null);
+  const { error, run, show, addFiles, found, setFound } = files;
   const id = ctl.meta?.id;
   const base = ctl.meta?.assetBase ?? "";
+  // Bring what was just dropped or added into view, and mark it for a moment.
+  useEffect(() => {
+    const tile = found ? Array.from(gridRef.current?.children ?? []).find((t) => (t as HTMLElement).dataset.asset === found) : undefined;
+    if (!tile) return;
+    tile.scrollIntoView({ block: "nearest" });
+    tile.animate?.([{ boxShadow: "0 0 0 2px var(--accent)" }, { boxShadow: "0 0 0 2px transparent" }], { duration: 1800, easing: "ease-in" });
+    setFound(null);
+  }, [found, setFound, ctl.assets]);
   if (!id) return null;
-  const run = (p: Promise<unknown>): void => {
-    setError(null);
-    p.catch((e: unknown) => setError(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(e)));
-  };
-  const addFiles = (files: FileList | File[]): void => {
-    const byPath = Array.from(files).filter((f) => BY_PATH.test(f.name));
-    if (byPath.length) run(window.cascade.addMographAssetFiles(id, byPath));
-    for (const file of Array.from(files)) {
-      if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) continue;
-      const reader = new FileReader();
-      reader.onload = () => run(window.cascade.addMographAssetData(id, file.name || "pasted.png", String(reader.result)));
-      reader.readAsDataURL(file);
-    }
-  };
   const shown = ctl.assets.filter((a) => a.kind !== "audio");
   return (
     <div
@@ -143,14 +159,9 @@ export function AssetsPanel({ ctl, onInsert, onInsertBuiltIn }: { ctl: MographCo
           addFiles(e.clipboardData.files);
         }
       }}
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => {
-        e.preventDefault();
-        addFiles(e.dataTransfer.files);
-      }}
     >
       <div className="mg-panel-head">
-        <button className="mg-btn primary" onClick={() => run(window.cascade.addMographAssets(id))}>
+        <button className="mg-btn primary" onClick={() => run(show(window.cascade.addMographAssets(id)))}>
           Add files
         </button>
         <span className="mg-dim">or paste / drop them here</span>
@@ -177,14 +188,14 @@ export function AssetsPanel({ ctl, onInsert, onInsertBuiltIn }: { ctl: MographCo
         ))}
       </div>
       {shown.length === 0 && !ctl.importing && <p className="mg-dim">No files yet.</p>}
-      <div className="mg-asset-grid">
+      <div className="mg-asset-grid" ref={gridRef}>
         {shown.map((a) => (
-          <figure key={a.rel} className="mg-asset">
+          <figure key={a.rel} className="mg-asset" data-asset={a.rel}>
             {a.kind === "video" ? (
               // Half a second in: many videos start on black.
-              <video src={`${base}${encodeURIComponent(a.rel)}#t=0.5`} aria-label={a.name} preload="metadata" muted />
+              <video src={`${base}${encodeURIComponent(a.rel)}#t=0.5`} aria-label={a.name} preload="metadata" muted {...dragOf(a)} />
             ) : (
-              <img src={`${base}${encodeURIComponent(hasThumb(a) ? `thumbs/${a.name}.png` : a.rel)}`} alt={a.name} loading="lazy" />
+              <img src={`${base}${encodeURIComponent(hasThumb(a) ? `thumbs/${a.name}.png` : a.rel)}`} alt={a.name} loading="lazy" {...dragOf(a)} />
             )}
             <button className="mg-btn mg-asset-add" disabled={ctl.busy} title={a.kind === "video" ? "Put this video in at the playhead" : "Put this in the video, in the middle of the frame"} onClick={() => onInsert(a)}>
               Add to video

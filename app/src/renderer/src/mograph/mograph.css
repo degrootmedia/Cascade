@@ -1,5 +1,6 @@
 /* Mograph Assistant. Colors are the app's theme tokens (styles.css); nothing here defines a color of its own
-   except black/white washes over the video well, which read the same in every theme. */
+   except black/white washes over the video well, which read the same in every theme. (What a track is marked
+   with is in the video's spec: COLOR_TAGS, as --tag.) */
 
 .mg-root { display: flex; flex: 1; min-height: 0; min-width: 0; background: var(--bg); color: var(--text); }
 .mg-loading { align-items: center; justify-content: center; color: var(--text-dim); }
@@ -8,6 +9,10 @@
 .mg-ok { color: var(--ok); font-size: 0.85rem; }
 .mg-error { color: var(--danger); font-size: 0.85rem; }
 .mg-spacer { flex: 1; }
+/* What is being dragged can be let go here. */
+.mg-drop { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* Half outside: the labels and the ruler stay in place over the rest. */
+.mg-timeline.mg-drop { outline-offset: -1px; }
 .mg-hint { color: var(--text-dim); font-size: 0.85rem; margin: 6px 0 0; }
 
 .mg-btn { background: var(--bg-raised); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 12px; font: inherit; font-size: 0.85rem; cursor: pointer; white-space: nowrap; }
@@ -15,6 +20,7 @@
 .mg-btn:disabled { opacity: 0.45; cursor: default; }
 .mg-btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .mg-btn.primary:hover:not(:disabled) { background: var(--accent); opacity: 0.9; }
+.mg-btn.on { background: var(--surface-hover); border-color: var(--accent); }
 .mg-btn.mg-danger { color: var(--danger); }
 .mg-link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; }
 
@@ -49,8 +55,15 @@
 /* No room above the box (it touches the top of the frame): the handle goes inside. */
 .mg-gizmo-box.top .mg-gizmo-handle.rot { top: 20px; }
 .mg-gizmo-box.top .mg-gizmo-stem { top: 0; }
-.mg-stage-wrap { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: var(--media-bg); overflow: hidden; padding: 10px; box-sizing: border-box; }
-.mg-stage-fit { position: relative; flex-shrink: 0; overflow: hidden; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12); }
+/* `clip`, not `hidden`: nothing can scroll the preview (a caret in the text field near the edge would). */
+.mg-stage-wrap { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: var(--media-bg); overflow: clip; padding: 10px; box-sizing: border-box; }
+.mg-stage-fit { position: relative; flex-shrink: 0; overflow: clip; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12); }
+/* Typing a text's words over it: a stage-size layer scaled like the preview, the text's group space, then the text itself. */
+.mg-text-edit { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; }
+.mg-text-space { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+/* Laid out as the stage lays out the text (see render2d): nothing of a textarea's own may add to its box. */
+.mg-text-field { position: absolute; left: 0; top: 0; display: block; box-sizing: border-box; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; appearance: none; resize: none; overflow: hidden; field-sizing: content; min-width: 0; min-height: 0; text-indent: 0; text-transform: none; word-spacing: normal; font-variant: normal; pointer-events: auto; caret-color: currentColor; outline: calc(var(--mg-px, 1px) * 1.5) dashed var(--accent); outline-offset: calc(var(--mg-px, 1px) * 4); }
+.mg-text-error { position: absolute; left: 8px; right: 8px; bottom: 8px; padding: 5px 9px; border-radius: 5px; background: var(--bg-panel); color: var(--amber); font-size: 0.78rem; line-height: 1.35; box-shadow: 0 0 0 1px var(--border); pointer-events: none; }
 .mg-stage-frame { position: absolute; left: 0; top: 0; border: 0; transform-origin: top left; pointer-events: none; background: transparent; }
 .mg-notices { display: flex; flex-direction: column; gap: 2px; padding: 6px 14px; border-top: 1px solid var(--border); background: var(--bg-panel); }
 
@@ -64,27 +77,47 @@
 .mg-field input[type="range"] { width: 110px; padding: 0; }
 .mg-field input:focus, .mg-field select:focus, .mg-key input:focus { outline: none; border-color: var(--accent); }
 
+.mg-drag-number { cursor: ew-resize; touch-action: none; user-select: none; align-self: flex-start; border-bottom: 1px dotted var(--text-dim); }
+
 /* ---- timeline ---- */
-/* The gutter is reserved so a scrollbar appearing (the inspector opening under the timeline makes it
-   shorter) never changes the lane width, which would move every keyframe under the pointer. */
-.mg-timeline { flex: 1 1 35%; min-height: 120px; overflow: auto; scrollbar-gutter: stable; background: var(--bg-inset); position: relative; }
+/* The tracks, and beside them the properties of what is selected. Nothing here takes its size from what is in it:
+   selecting something never moves a keyframe. */
+.mg-lower { flex: 1 1 35%; min-height: 150px; display: flex; }
+.mg-lower.graph { flex-basis: 65%; min-height: 260px; }
+.mg-tracks { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.mg-props { width: clamp(160px, 17vw, 260px); flex-shrink: 0; box-sizing: border-box; overflow: hidden auto; scrollbar-gutter: stable; border-left: 1px solid var(--border); background: var(--bg-panel); }
+.mg-props-empty { margin: 0; padding: 12px; color: var(--text-dim); font-size: 0.82rem; line-height: 1.45; }
+.mg-inspector ~ .mg-props-empty { display: none; }
+/* The selected object's parent, above whatever else the panel shows (not an inspector: the hint under it stays). */
+.mg-parent { padding: 10px 12px 0; }
+.mg-parent .mg-field { display: flex; }
+.mg-parent .mg-field span { flex-shrink: 0; }
+.mg-parent .mg-field select { flex: 1; min-width: 0; }
+/* The gutter is reserved so a scrollbar appearing never changes the lane width, which would move every keyframe under the pointer. */
+.mg-timeline { flex: 1 1 0; min-height: 60px; overflow: auto; scrollbar-gutter: stable; background: var(--bg-inset); position: relative; }
 /* Not selectable: dragging selected text is the browser's own drag, which would end ours. */
 .mg-tl-inner { position: relative; min-height: 100%; user-select: none; }
 .mg-tl-ruler-row, .mg-tl-row { display: flex; height: 26px; }
 .mg-tl-ruler-row { position: sticky; top: 0; z-index: 3; background: var(--bg-panel); border-bottom: 1px solid var(--border); }
-.mg-tl-label { width: 210px; flex-shrink: 0; box-sizing: border-box; padding: 0 8px; display: flex; align-items: center; justify-content: space-between; gap: 6px; position: sticky; left: 0; z-index: 2; background: var(--bg-panel); border-right: 1px solid var(--border); font-size: 0.8rem; overflow: hidden; white-space: nowrap; }
+.mg-tl-label { width: var(--label-w); flex-shrink: 0; box-sizing: border-box; padding: 0 8px; display: flex; align-items: center; justify-content: space-between; gap: 6px; position: sticky; left: 0; z-index: 2; background: var(--bg-panel); border-right: 1px solid var(--border); font-size: 0.8rem; overflow: hidden; white-space: nowrap; }
 .mg-tl-corner { color: var(--text-dim); z-index: 4; }
+.mg-tl-corner span { overflow: hidden; text-overflow: ellipsis; }
 .mg-tl-ruler { position: relative; height: 100%; cursor: ew-resize; touch-action: none; }
 .mg-tl-tick { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--border); }
 .mg-tl-tick span { position: absolute; left: 4px; top: 5px; font-size: 0.7rem; color: var(--text-dim); font-variant-numeric: tabular-nums; pointer-events: none; }
 .mg-tl-loop { position: absolute; top: 0; bottom: 0; background: var(--accent); opacity: 0.3; pointer-events: none; }
 .mg-tl-group { border-bottom: 1px solid var(--border); scroll-margin-top: 28px; }
-.mg-tl-group.selected .mg-tl-el-row .mg-tl-label { box-shadow: inset 2px 0 0 var(--accent); }
+/* (A closed folder has it when the selected object is in it.) */
+.mg-tl-group.selected .mg-tl-el-row .mg-tl-label { box-shadow: inset 0 0 0 1px var(--accent); }
+/* Just found with the "." key. Its keyframes are pointed out, not selected. */
+.mg-tl-group.found .mg-tl-el-row .mg-tl-label { box-shadow: inset 0 0 0 2px var(--accent); }
+.mg-tl-group.found .mg-kf, .mg-tl-group.found .mg-clip { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 70%, transparent); }
 .mg-tl-el-row { background: var(--bg-panel); }
-.mg-tl-el { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 100%; padding: 0; background: none; border: none; color: var(--text); font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; text-align: left; }
+.mg-tl-el { flex: 1; min-width: 24px; display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 100%; padding: 0; background: none; border: none; color: var(--text); font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; text-align: left; }
 .mg-tl-el-name { overflow: hidden; text-overflow: ellipsis; }
-.mg-tl-el-type { color: var(--text-dim); font-weight: 400; font-size: 0.72rem; padding-right: 6px; }
-.mg-tl-el-row .mg-tl-label { padding: 0 2px 0 4px; gap: 1px; }
+/* (Short of room, the type gives way to the name.) */
+.mg-tl-el-type { flex-shrink: 1000; min-width: 0; overflow: hidden; color: var(--text-dim); font-weight: 400; font-size: 0.72rem; padding-right: 6px; }
+.mg-tl-el-row .mg-tl-label { padding: 0 2px 0 calc(8px + var(--depth, 0) * 12px); gap: 1px; }
 /* The type gives way to the remove button while the row is pointed at. */
 .mg-tl-el-row .mg-tl-x { display: none; }
 .mg-tl-el-row:hover .mg-tl-x, .mg-tl-el-row:focus-within .mg-tl-x { display: block; }
@@ -96,31 +129,64 @@
 .mg-tl-fold.open svg { transform: rotate(90deg); }
 .mg-tl-group.off .mg-tl-el-name, .mg-tl-group.off .mg-tl-lane { opacity: 0.45; }
 .mg-tl-folder .mg-tl-el-row, .mg-tl-folder .mg-tl-label { background: var(--bg-raised); }
-.mg-tl-group.in-folder .mg-tl-label { padding-left: 18px; }
-.mg-tl-all { background: none; border: 1px solid var(--border); border-radius: 4px; color: var(--text-dim); font: inherit; font-size: 0.7rem; padding: 2px 6px; cursor: pointer; }
+/* Dragged to another place among the layers, and where it lands. */
+.mg-tl-group.lifted { opacity: 0.45; }
+.mg-tl-landing { position: absolute; right: 0; z-index: 4; height: 3px; border-radius: 2px; background: var(--accent); pointer-events: none; }
+/* Dragged over another object's name: it would go inside it (or cannot), and a pill beside the pointer says so. */
+.mg-tl-group.drop-into > .mg-tl-el-row .mg-tl-label { outline: 2px dashed var(--accent); outline-offset: -2px; }
+.mg-tl-group.drop-refused > .mg-tl-el-row .mg-tl-label { outline: 2px dashed var(--danger); outline-offset: -2px; }
+.mg-drop-hint { position: absolute; z-index: 5; max-width: 320px; padding: 3px 9px; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: 0.78rem; line-height: 1.35; white-space: normal; pointer-events: none; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35); }
+.mg-drop-hint.refused { background: var(--danger); color: #fff; }
+/* A track or folder marked with a color: its header, its clip and its keyframes. */
+.mg-tl-group[data-tag] .mg-tl-el-row .mg-tl-label { background: linear-gradient(90deg, var(--tag) 4px, color-mix(in srgb, var(--tag) 24%, var(--bg-panel)) 4px); }
+.mg-tl-folder[data-tag] .mg-tl-el-row .mg-tl-label { background: linear-gradient(90deg, var(--tag) 4px, color-mix(in srgb, var(--tag) 42%, var(--bg-raised)) 4px); }
+.mg-tl-group[data-tag] .mg-tl-el-type { color: inherit; opacity: 0.75; }
+.mg-tl-group[data-tag] .mg-clip { background: color-mix(in srgb, var(--tag) 40%, var(--bg-raised)); border-color: var(--tag); }
+.mg-tl-group[data-tag] .mg-clip.fixed { background: color-mix(in srgb, var(--tag) 24%, var(--bg-panel)); }
+.mg-tl-group[data-tag] .mg-clip-end, .mg-tl-group[data-tag] .mg-tl-span, .mg-tl-group[data-tag] .mg-kf:not(.selected, :hover) { background: var(--tag); }
+.mg-tag-menu { padding: 6px; }
+.mg-tag-title { padding: 2px 4px 6px; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.78rem; color: var(--text-dim); }
+.mg-tags { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 0 4px 6px; }
+.mg-tag { height: 24px; padding: 0; border: 1px solid rgba(0, 0, 0, 0.35); border-radius: 6px; cursor: pointer; }
+.mg-tag:hover, .mg-tag:focus-visible, .mg-tag[aria-checked="true"] { outline: 2px solid var(--text); outline-offset: 1px; }
+.mg-tl-all { flex-shrink: 0; background: none; border: 1px solid var(--border); border-radius: 4px; color: var(--text-dim); font: inherit; font-size: 0.7rem; padding: 2px 6px; cursor: pointer; }
 .mg-tl-all:hover { color: var(--text); background: var(--bg-hover); }
 .mg-tl-box { position: absolute; z-index: 1; box-sizing: border-box; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); pointer-events: none; }
-.mg-tl-prop { color: var(--text-dim); padding-left: 28px; }
-.mg-tl-group.in-folder .mg-tl-prop { padding-left: 42px; }
-.mg-tl-prop span { overflow: hidden; text-overflow: ellipsis; }
+.mg-tl-prop { color: var(--text-dim); padding-left: calc(28px + var(--depth, 0) * 12px); }
+.mg-tl-prop span, .mg-tl-prop-name { overflow: hidden; text-overflow: ellipsis; }
+.mg-tl-prop-name { padding: 0; background: none; border: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.mg-tl-prop-name:hover { color: var(--text); }
 .mg-tl-x { background: none; border: none; color: var(--text-dim); cursor: pointer; font-size: 1rem; line-height: 1; padding: 2px 5px; border-radius: 4px; }
 .mg-tl-x:hover { color: var(--danger); background: var(--bg-hover); }
 .mg-tl-lane { position: relative; height: 100%; flex-shrink: 0; }
 .mg-tl-row:not(.mg-tl-el-row):hover .mg-tl-lane { background: var(--bg-hover); }
-.mg-tl-tools { position: sticky; left: 218px; display: inline-flex; gap: 6px; padding-top: 3px; }
-/* Filing is for tidying up: shown on the row being worked on. */
-.mg-tl-group:not(.selected) .mg-tl-el-row:not(:hover):not(:focus-within) .mg-tl-file { opacity: 0; }
-.mg-tl-add { height: 20px; max-width: 130px; background: transparent; color: var(--text-dim); border: 1px dashed var(--border); border-radius: 4px; font: inherit; font-size: 0.72rem; cursor: pointer; }
+/* A list of choices behind an icon. Filing is for tidying up: only on the row being pointed at. */
+.mg-tl-choices { position: relative; width: 17px; padding: 2px; }
+.mg-tl-choices:hover { color: var(--text); background: var(--bg-hover); }
+.mg-tl-choices:focus-within { outline: 2px solid var(--accent); }
+.mg-tl-choices select { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: none; opacity: 0; font: inherit; font-size: 0.8rem; background: var(--bg-panel); color: var(--text); cursor: pointer; }
+.mg-tl-el-row:not(:hover, :focus-within) .mg-tl-file { display: none; }
 .mg-tl-span { position: absolute; top: 12px; height: 2px; background: var(--text-dim); opacity: 0.5; pointer-events: none; }
 .mg-kf { position: absolute; top: 6px; width: 12px; height: 12px; margin-left: -6px; padding: 0; transform: rotate(45deg); background: var(--text); border: 1px solid var(--bg); border-radius: 2px; cursor: ew-resize; touch-action: none; }
-.mg-kf-all { background: var(--text-dim); }
+/* Low in the row, clear of the ends of its block. */
+.mg-kf-all { top: 13px; width: 9px; height: 9px; margin-left: -5px; background: var(--text-dim); }
+/* Its object is not on screen then. */
+.mg-kf.idle:not(.selected, :hover) { opacity: 0.35; }
 .mg-kf:hover { background: var(--accent); }
 .mg-kf.selected { background: var(--accent); box-shadow: 0 0 0 2px var(--text); }
-.mg-clip { position: absolute; top: 4px; height: 18px; box-sizing: border-box; background: var(--bg-raised); border: 1px solid var(--accent); border-radius: 4px; cursor: grab; touch-action: none; }
+.mg-clip { position: absolute; top: 3px; height: 20px; box-sizing: border-box; background: var(--bg-raised); border: 1px solid var(--accent); border-radius: 4px; cursor: grab; touch-action: none; }
 .mg-clip:hover, .mg-tl-group.selected .mg-clip { background: var(--bg-hover); }
+/* Only its ends can be taken hold of: a box to select keyframes is drawn through it. */
+.mg-clip.fixed { background: color-mix(in srgb, var(--accent) 14%, var(--bg-panel)); border-color: color-mix(in srgb, var(--accent) 45%, var(--bg-panel)); pointer-events: none; }
+.mg-tl-group.selected .mg-clip.fixed { background: color-mix(in srgb, var(--accent) 26%, var(--bg-panel)); }
 .mg-clip.locked { cursor: default; }
-.mg-clip-end { position: absolute; top: 0; bottom: 0; width: 7px; background: var(--accent); opacity: 0.6; cursor: ew-resize; touch-action: none; }
+.mg-clip-end { position: absolute; top: -1px; bottom: -1px; width: 7px; background: var(--accent); opacity: 0.6; border-radius: 4px 0 0 4px; cursor: ew-resize; touch-action: none; pointer-events: auto; }
+.mg-clip-end:last-child { border-radius: 0 4px 4px 0; }
+.mg-clip-end:hover { opacity: 1; }
 .mg-clip.locked .mg-clip-end { cursor: default; }
+.mg-clip-idle { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, var(--bg-inset) 0 4px, transparent 4px 8px); pointer-events: none; }
+.mg-clip-time { position: absolute; top: 4px; z-index: 2; margin-left: 10px; padding: 1px 6px; border-radius: 4px; background: var(--accent); color: var(--on-accent); font-size: 0.72rem; line-height: 16px; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+.mg-clip-time.before { margin-left: -10px; transform: translateX(-100%); }
 /* A step of the gsap sequence: shown, not edited here. */
 .mg-gsap-bar { position: absolute; top: 8px; height: 10px; box-sizing: border-box; background: var(--text-dim); opacity: 0.55; border-radius: 5px; }
 .mg-tl-gsap .mg-tl-label .mg-dim { margin-left: 6px; font-size: 0.72rem; white-space: nowrap; }
@@ -129,22 +195,65 @@
 .mg-tl-playhead { position: absolute; top: 0; bottom: 0; left: 0; width: 1px; background: var(--danger); pointer-events: none; z-index: 1; }
 .mg-tl-playhead::before { content: ""; position: sticky; top: 0; display: block; width: 9px; height: 9px; margin-left: -4px; background: var(--danger); border-radius: 0 0 5px 5px; }
 
-/* ---- keyframe inspector ---- */
-.mg-inspector { border-top: 1px solid var(--border); background: var(--bg-panel); padding: 8px 14px 10px; }
-.mg-inspector-title { display: flex; gap: 10px; align-items: baseline; font-size: 0.85rem; margin-bottom: 6px; }
+/* ---- graph editor: under the tracks, on the same time axis ---- */
+.mg-graph { flex: 0 0 clamp(130px, 24vh, 280px); display: flex; min-height: 0; border-top: 1px solid var(--border); background: var(--bg-inset); user-select: none; }
+.mg-graph-side { position: relative; width: var(--label-w); flex-shrink: 0; box-sizing: border-box; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 8px 44px 8px 8px; overflow: hidden; background: var(--bg-panel); border-right: 1px solid var(--border); font-size: 0.8rem; }
+.mg-graph-side strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-graph-side i { position: absolute; right: 5px; transform: translateY(-50%); font-style: normal; font-size: 0.68rem; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.mg-graph-kinds { display: flex; }
+.mg-graph-kinds .mg-btn { padding: 2px 8px; font-size: 0.75rem; border-radius: 0; }
+.mg-graph-note { color: var(--text-dim); font-size: 0.7rem; line-height: 1.35; }
+.mg-graph-view { flex: 1; min-width: 0; overflow: hidden; }
+.mg-graph-inner { position: relative; height: 100%; }
+.mg-graph-inner svg { position: absolute; left: 0; top: 0; overflow: visible; touch-action: none; }
+.mg-graph-grid { stroke: var(--border); stroke-width: 1; }
+.mg-graph-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
+.mg-graph-stem { stroke: var(--text-dim); stroke-width: 1; }
+.mg-graph-kf { fill: var(--text); stroke: var(--bg); cursor: move; }
+.mg-graph-kf:hover, .mg-graph-kf.selected { fill: var(--accent); }
+.mg-graph-kf.selected { stroke: var(--text); stroke-width: 1.5; }
+.mg-graph-handle { fill: var(--bg-panel); stroke: var(--accent); stroke-width: 2; cursor: grab; }
+.mg-graph-handle:hover { fill: var(--accent); }
+.mg-graph-empty { margin: 0; padding: 14px; color: var(--text-dim); font-size: 0.82rem; }
+
+/* ---- properties: of a keyframe, a clip, an animation, a 3D object ---- */
+.mg-inspector { padding: 10px 12px; }
+.mg-inspector-title { display: flex; flex-direction: column; gap: 2px; font-size: 0.85rem; margin-bottom: 10px; overflow-wrap: anywhere; }
 .mg-inspector-title span { color: var(--text-dim); font-size: 0.78rem; }
-.mg-inspector-row { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
-.mg-3d-row input[type="number"] { width: 58px; }
-.mg-ease { display: flex; gap: 14px; align-items: flex-end; margin-top: 8px; }
-.mg-ease-controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; flex: 1; }
-.mg-curve { width: 150px; height: 84px; flex-shrink: 0; background: var(--bg-inset); border: 1px solid var(--border); border-radius: 6px; }
+/* Two fields to a line where they fit; the numbers behind an ease all on one where the panel is wide. */
+.mg-inspector-row, .mg-ease-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(58px, 1fr)); gap: 10px; align-items: end; }
+.mg-inspector-row:not(.mg-3d-row), .mg-ease-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (min-width: 1500px) {
+  .mg-ease-controls { display: flex; flex-wrap: wrap; gap: 10px 7px; }
+  .mg-ease-controls .mg-field { flex: 1 1 46px; min-width: 0; }
+  .mg-ease-controls .mg-field:has(select) { flex-basis: 100%; }
+  .mg-inspector .mg-ease-controls input[type="number"] { padding: 4px; }
+}
+.mg-inspector .mg-field input[type="number"], .mg-inspector .mg-field input[type="text"], .mg-inspector .mg-field select { width: 100%; min-width: 0; box-sizing: border-box; }
+/* A text's words: as wide as the panel, taller by dragging its corner. */
+.mg-inspector .mg-text-words { display: flex; width: 100%; }
+.mg-text-words textarea { width: 100%; min-width: 0; box-sizing: border-box; resize: vertical; background: var(--bg-inset); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 5px 7px; font: inherit; font-size: 0.85rem; line-height: 1.4; }
+.mg-text-words textarea:focus { outline: none; border-color: var(--accent); }
+.mg-inspector .mg-text-error-line { margin: 6px 0 0; color: var(--amber); font-size: 0.78rem; line-height: 1.4; }
+.mg-inspector .mg-text-wrap { margin: 6px 0 0; }
+.mg-inspector .mg-btn, .mg-inspector .mg-inline, .mg-inspector .mg-check-inline, .mg-ease-controls .mg-field:has(select), .mg-inspector-row > .mg-dim { grid-column: 1 / -1; }
+.mg-inspector .mg-inline span { flex-shrink: 0; }
+.mg-inspector .mg-field input[type="range"] { flex: 1; width: auto; min-width: 0; }
+.mg-inspector .mg-dim { font-size: 0.78rem; line-height: 1.4; }
+.mg-ease { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.mg-inspector > .mg-danger { width: 100%; margin-top: 10px; }
+.mg-curve { width: 100%; height: 72px; flex-shrink: 0; box-sizing: border-box; background: var(--bg-inset); border: 1px solid var(--border); border-radius: 6px; }
 .mg-curve-axis { stroke: var(--border); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .mg-curve-line { fill: none; stroke: var(--accent); stroke-width: 2; }
 
 /* ---- side panel ---- */
 .mg-side { width: clamp(300px, 30vw, 400px); flex-shrink: 0; border-left: 1px solid var(--border); background: var(--bg-panel); display: flex; flex-direction: column; min-height: 0; }
 .mg-side-tabs { display: flex; border-bottom: 1px solid var(--border); }
-.mg-side-tab { flex: 1; background: none; border: none; border-bottom: 2px solid transparent; color: var(--text-dim); padding: 9px 6px; font: inherit; font-size: 0.85rem; cursor: pointer; }
+/* Five tabs share the panel: in a narrow window a long label is cut short (its title has it whole). */
+.mg-side-tab { flex: 1 1 auto; min-width: 0; display: flex; justify-content: center; white-space: nowrap; background: none; border: none; border-bottom: 2px solid transparent; color: var(--text-dim); padding: 9px 6px; font: inherit; font-size: 0.85rem; cursor: pointer; }
+/* The name gives way in a narrow panel; the dot and the count beside it are never cut. */
+.mg-side-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mg-side-tab-badge { flex-shrink: 0; white-space: pre; }
 .mg-side-tab.active { color: var(--text); border-bottom-color: var(--accent); }
 .mg-side-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
 .mg-side-body[hidden] { display: none; }
@@ -169,7 +278,7 @@
 .mg-panel-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .mg-asset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .mg-asset { margin: 0; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-.mg-asset img, .mg-asset video { display: block; width: 100%; height: 96px; object-fit: contain; background: var(--media-bg); }
+.mg-asset img, .mg-asset video { cursor: grab; display: block; width: 100%; height: 96px; object-fit: contain; background: var(--media-bg); }
 .mg-asset-add { margin: 6px 7px 0; width: calc(100% - 14px); }
 .mg-asset figcaption { display: grid; grid-template-columns: 1fr auto; gap: 0 4px; padding: 5px 7px; font-size: 0.75rem; align-items: center; }
 .mg-asset-name { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
@@ -192,3 +301,69 @@
 .mg-version-actions { display: flex; gap: 6px; margin-top: 3px; }
 .mg-narration { margin: 0; padding: 8px 10px; background: var(--bg-inset); border: 1px solid var(--border); border-radius: 6px; font: inherit; font-size: 0.82rem; white-space: pre-wrap; max-height: 140px; overflow-y: auto; }
 .mg-key input { flex: 1; min-width: 0; }
+
+/* ---- storyboard: the shot list approved before the video is written. Its own classes, with the look of the
+   export panel and the version cards copied: the verify scripts select .mg-export and .mg-version-list. A shot's
+   color is a folder tag's (COLOR_TAGS, as --tag), as its folder in the timeline is marked. ---- */
+.mg-board { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.mg-board p { margin: 0; }
+.mg-board section { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.mg-board section:last-child { padding-bottom: 0; border-bottom: none; }
+.mg-board h4 { margin: 0; font-size: 0.9rem; }
+/* The shots to scale, read like the ruler: the hook a line, the final hold hatched like a clip's idle part. */
+.mg-board-bar { position: relative; display: flex; height: 16px; border-radius: 4px; overflow: hidden; background: var(--bg-inset); box-shadow: inset 0 0 0 1px var(--border); }
+.mg-board-seg { min-width: 2px; background: color-mix(in srgb, var(--tag) 42%, var(--bg-raised)); box-shadow: inset 3px 0 0 var(--tag); }
+.mg-board-seg + .mg-board-seg { border-left: 1px solid var(--bg-panel); }
+.mg-board-hold { position: absolute; top: 0; bottom: 0; right: 0; background: repeating-linear-gradient(135deg, rgba(0, 0, 0, 0.4) 0 3px, transparent 3px 6px); }
+.mg-board-hook { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); }
+.mg-board-scale { display: flex; justify-content: space-between; gap: 8px; font-size: 0.72rem; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.mg-board-style { font-size: 0.82rem; line-height: 1.4; overflow-wrap: anywhere; }
+.mg-board-shots { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 0.82rem; }
+.mg-board-shot { display: flex; gap: 6px; padding: 8px 6px 8px 10px; background: var(--bg-raised); border: 1px solid var(--border); border-left: 4px solid var(--tag); border-radius: 8px; }
+.mg-board-shot.seekable { cursor: pointer; }
+.mg-board-shot.seekable:hover { border-color: var(--accent); border-left-color: var(--tag); }
+.mg-board-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.mg-board-head { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-variant-numeric: tabular-nums; }
+.mg-board-time { flex-shrink: 0; padding: 0; background: none; border: none; color: var(--text); font: inherit; font-size: 0.78rem; white-space: nowrap; }
+button.mg-board-time { cursor: pointer; text-decoration: underline dotted var(--text-dim); text-underline-offset: 2px; }
+.mg-board-len { flex-shrink: 0; color: var(--text-dim); font-size: 0.75rem; white-space: nowrap; }
+/* The shot's id, marked as its folder will be. */
+.mg-board-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; border-radius: 4px; font-size: 0.72rem; line-height: 1.5; background: color-mix(in srgb, var(--tag) 42%, var(--bg-raised)); }
+.mg-board-read { font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.mg-board-body .mg-dim { font-size: 0.78rem; line-height: 1.4; overflow-wrap: anywhere; }
+.mg-board-moves { flex-shrink: 0; display: flex; flex-direction: column; gap: 2px; }
+.mg-board-move { width: 22px; height: 20px; padding: 0; background: none; border: 1px solid transparent; border-radius: 4px; color: var(--text-dim); font: inherit; font-size: 0.62rem; line-height: 1; cursor: pointer; }
+.mg-board-move:hover:not(:disabled) { color: var(--text); background: var(--bg-hover); border-color: var(--border); }
+.mg-board-move:disabled { opacity: 0.35; cursor: default; }
+.mg-board-move:focus-visible, button.mg-board-time:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.mg-board-notes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 0.82rem; line-height: 1.4; }
+.mg-board-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mg-board-ask { display: flex; flex-direction: column; gap: 6px; }
+.mg-board-ask textarea { width: 100%; min-width: 0; box-sizing: border-box; resize: none; background: var(--bg-inset); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 5px 7px; font: inherit; font-size: 0.85rem; line-height: 1.4; }
+.mg-board-ask textarea:focus { outline: none; border-color: var(--accent); }
+.mg-board-ask .mg-btn { align-self: flex-start; }
+/* The chat's line under the transcript while a revision waits. */
+.mg-board-waiting { color: var(--amber); }
+
+/* ---- small windows: the timeline keeps room to work in ---- */
+@media (max-width: 1500px) {
+  .mg-loop-hint { display: none; } /* The ruler's tooltip says it too. */
+}
+@media (max-width: 900px) {
+  .mg-projects { width: 104px; padding: 8px 6px; }
+  .mg-side { width: 232px; }
+  .mg-side-tab { padding: 9px 2px; font-size: 0.72rem; }
+  .mg-props { width: 148px; }
+  .mg-inspector { padding: 8px; }
+  .mg-inspector .mg-field input[type="number"] { padding: 4px; }
+  .mg-transport { gap: 6px; padding: 6px 8px; }
+  .mg-time { min-width: 0; }
+  .mg-tl-el-row .mg-tl-icon, .mg-tl-el-row .mg-tl-x { width: 16px; padding: 2px 1px; }
+  .mg-graph-kinds { flex-direction: column; }
+  .mg-graph-kinds .mg-btn { padding: 2px 4px; font-size: 0.7rem; }
+}
+@media (max-height: 640px) {
+  .mg-stages { min-height: 100px; }
+  .mg-lower.graph { min-height: 220px; }
+  .mg-graph { flex-basis: 120px; }
+}

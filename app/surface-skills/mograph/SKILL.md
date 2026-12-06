@@ -6,16 +6,17 @@ kind: sequential
 
 # Mograph: making a video as a timeline spec
 
-A video here is ONE JSON document, the **timeline spec**. The app renders it to HTML, the artist fine-tunes it in a visual timeline editor, and the same HTML is recorded to MP4. You write and edit the spec with tools. You never write JavaScript, CSS animation, or files.
+A video here is ONE JSON document, the **timeline spec**. The app renders it to HTML, the artist fine-tunes it in a visual timeline editor, and the same HTML is recorded to MP4. You write the spec with tools, never JavaScript, CSS animation or files.
 
 ## 1. Every job, in this order
 
 1. **Pick the approach** (section 2). Write it in `approach.id` and say why in `approach.reason`.
 2. If the project already has a video, call `mograph_get_spec` first. The artist may have changed it; keep their changes unless asked otherwise.
 3. If the job uses images, video clips or 3D models, call `mograph_list_assets` for exact paths, pixel sizes and clip lengths.
-4. Write the spec with `mograph_set_spec` (whole spec) or `mograph_patch_spec` (small changes).
-5. Read the result. It contains a render check, and screenshots if you can see images. Fix what it reports (section 6).
-6. Reply to the user in this form:
+4. **Storyboard first.** For a new video or a change to its shots (order, timing, words): read `references/storyboard.md`, propose it with `mograph_propose_storyboard` and stop. Reply in a line or two that it waits for the **Approve** button in the Storyboard tab. Only that button approves it; until then the spec tools and `mograph_generate_images` are refused. A change inside a shot needs none.
+5. Once approved, build it in one write (`mograph_set_spec`, or `mograph_build_explainer` with `shot` per scene): one folder per shot, named by its id, with the shot's `in`/`out`. After an approved change, change only the shots it lists.
+6. Read the result: a render check, with screenshots if you can see images. Fix what it reports (section 6).
+7. Reply to the user in this form:
    - **Approach:** the approach id and one sentence on why.
    - **Tools:** each animation tool used besides tracks, and why.
    - **What it shows:** two to four sentences, in order of time.
@@ -23,36 +24,44 @@ A video here is ONE JSON document, the **timeline spec**. The app renders it to 
    - **Still wrong:** any problem the last render check reported, or "nothing".
    - One line on what they can do next (drag keyframes in the timeline, ask for changes, add a voiceover, export).
 
-Do not state a cost. The app adds the cost readout itself after each request.
+Do not state a cost. The app adds it after each request.
+
+Motion skills (load with `read_skill` before you plan and build): `motion:motion-graphics` (brief, style as numbers, avoid-list, review, report), `motion:motion-design` (personality, durations, easing, choreography), and `motion:gsap-core`, `motion:gsap-timeline`, `motion:gsap-utils`, `motion:gsap-plugins` (the `gsap` block in depth: SplitText, DrawSVG, MorphSVG, custom eases).
 
 ## 2. Choosing the approach
 
-Answer these questions in order. Take the first that is true.
+Take the first of these that is true.
 
 | # | Question | approach.id | What you do |
 |---|---|---|---|
 | 1 | Is the video about real software, and are there screenshots or recordings of it in the assets? | `screenshots` | Animate the real screenshots and recordings: pan, zoom, highlight, cursor. Read `references/demo-video.md`. |
 | 2 | Is the video about real software that you can reach (a web address the user gave, or an app on their screen)? | `capture` | Capture real pixels with `mograph_capture_url` or `mograph_capture_screen`, then continue as `screenshots`. |
 | 3 | Is the video about real software, with no screenshots and nothing to capture? | none yet | Do not write a spec. Ask the user for screenshots or a web address. |
-| 4 | Does the user ask for 3D (objects, depth, a camera move in space)? | `three` | Build a 3D scene: `mesh`, `model`, `light` and `camera` elements on the same tracks. Read `references/spec-3d.md` first. |
-| 5 | Is it an explainer: an idea told with words, shapes and icons? | `explainer` | Read `references/explainer.md`, then build it from scene templates with `mograph_build_explainer`. |
-| 6 | Is it an invented or generic interface (a concept, a mock-up), or did the user ask you to recreate an interface? | `recreate-html` | Build the interface with `html` elements and animate its parts. |
+| 4 | Is it a story, promo or mood piece shown with photos or illustrations, and not asked for in 3D? | `pictures` | Make the pictures it needs (below), then animate them: slow zooms and pans, fades between shots, text on top. |
+| 5 | Does the user ask for 3D (objects, depth, a camera move in space)? | `three` | Build a 3D scene: `mesh`, `model`, `light` and `camera` elements on the same tracks. Read `references/spec-3d.md` first. |
+| 6 | Is it an explainer: an idea told with words, shapes and icons? | `explainer` | Read `references/explainer.md`, then build it from scene templates with `mograph_build_explainer`. |
+| 7 | Is it an invented or generic interface (a concept, a mock-up), or did the user ask you to recreate an interface? | `recreate-html` | Read `references/html.md`, then build the interface with `html` elements and animate its parts. Say in your reply that it is an illustration, not the real product. |
 
 Rules that hold for every approach:
 
 - **Never draw real software from memory.** A demo of a real product must show the product's real pixels (rows 1 and 2). Your work on a demo is editing, pacing and narration.
-- With `recreate-html`, tell the user in your reply that the interface is an illustration, not the real product.
 - Never suggest AI video generation for showing software. It invents interface details.
 - To load a reference file, call `read_skill` with `name: "mograph"` and `file: "references/<file>.md"`.
 
-### Generated images
+### Where each picture comes from
 
-When the project state says the art generator is ready, you may make pictures with `mograph_generate_images` in any approach, without asking, if they make the video better: a backdrop, an illustration, a texture, a character, an object.
+In every approach, decide this for each thing that must be seen:
 
-- Every picture costs the user credits. Decide first what the video needs, make it before you write the spec, and make only what you will use.
-- Never generate a real product's interface, a screenshot or a logo. Leave words out of pictures; text elements are sharp and can be edited.
-- Describe the same style and colors in every prompt, so the pictures belong together.
-- Give a picture motion: a slow zoom or pan on a backdrop, a transparent object moving over it. Keep text readable on it (a dark shape between them).
+| What is seen | Where it comes from |
+|---|---|
+| Real software: an app, a web page, its logo | A screenshot or file the user provided, or a capture. If there is none, row 3 applies. |
+| An invented interface, or one you were asked to recreate | `html` elements. |
+| A photo, place, person, object, texture or backdrop | An asset the user provided, if one fits. If not, generate it with `mograph_generate_images`. |
+
+- **Generated images are for scenes only, never for software.** Never generate a real product's interface, a screenshot or a logo, and no invented interface either. A screen inside a picture stays dark; lay the real screenshot over it.
+- A script that calls for a photo is the order for it: generate it. Do not ask the user for photos, and do not ask before you make them.
+- If the project state says the art generator is not connected, build the scene from shapes and text, and say in your reply that pictures need it.
+- Every picture costs the user credits. Make it after the storyboard is approved, before you write the spec, and only if you will use it. Read `references/pictures.md` first.
 - You can make still images only. If the user wants generated video clips, say that this is not available here.
 
 ### Which animation tool
@@ -103,7 +112,7 @@ Tracks (section 3) are the default: the artist can drag their keyframes. Use ano
 |---|---|
 | `version` | Always `1`. |
 | `kind` | `"2d"`, `"3d"` (has mesh, model, light and camera elements) or `"explainer"`. |
-| `approach` | `{ "id", "reason" }`. `id` is one of `recreate-html`, `screenshots`, `capture`, `three`, `explainer`. `reason` is a full sentence. |
+| `approach` | `{ "id", "reason" }`. `id` is one of `recreate-html`, `screenshots`, `capture`, `pictures`, `three`, `explainer`. `reason` is a full sentence. |
 | `meta` | `title`; `width` and `height` of the layout in pixels (even numbers, 16 to 4096); `fps` (1 to 60, normally 30); `durationMs` (100 to 600000); `background` (a color); optional `resolution`. Keep the project's `fps` unless the user asks for another. |
 | `meta.resolution` | The short side of the recorded video in pixels. For "make it 1080p" or "4K", set only this (1080, 2160): the same layout is recorded sharper and nothing moves. Change `width` and `height` only for another shape (square, vertical), and lay the video out again. |
 | `elements` | The things on screen. **Order is depth: later elements are in front.** |
@@ -114,12 +123,16 @@ Do not write a `voiceover` field. The app owns it.
 
 ### Elements
 
-Every element has `id` (starts with a letter; letters, digits, `_`, `-`; unique) and `type`. Optional on all: `name` (label in the editor), `folder`, `hidden`, `parent` (id of a `group`), `origin`, `props`.
+Every element has `type` and a unique `id` (a letter, then letters, digits, `_`, `-`). Optional on all: `name` (label in the editor), `origin`, `props`, and:
 
-- `folder` files the element under a collapsible folder of the timeline, for example `"folder": "Background"`. Elements with the same name are in the same folder. It changes nothing in the picture. Use it when the user asks for folders, and when a video has more than about 12 elements: one folder per scene or per role. To file existing elements, add `/elements/<n>/folder` with `mograph_patch_spec`.
-- `hidden: true` turns the element off: it, and everything inside it, is not in the video. The artist uses this too. Do not turn an element back on unless asked.
+- `folder` (a name) files it in a timeline folder. File a parent, not its children. Keep a folder's elements adjacent in `elements`. With a storyboard: one folder per shot, named by its id, with its `in`/`out`. Otherwise use folders when asked, or above about 12 elements: one per scene or role.
+- `colorTag` (red, orange, yellow, green, teal, blue, purple, pink) colors its track, not the picture.
+- `in`, `out` (ms): on screen from `in` until `out`. Not on `video`, `lottie`, `camera`. Keep the artist's when you rewrite.
+- A folder takes `colorTag`, `in` and `out` too: top-level `"folders": { "Intro": { "colorTag": "blue", "out": 3000 } }`.
+- `hidden: true` turns it off. The artist uses this too: leave it off unless asked.
+- `parent` (an id of the same kind, 2D or 3D; `particles` has none and is none): it moves, turns, scales, hides and is trimmed with that element, with its own children, drawn just in front. For a label on a moving object or parts of a prop or character. In 2D `x`, `y` count from the parent's top-left before it turns (re-set them when `parent` changes); only a `group` parent also passes on opacity, blur and clip. No loops. To remove a parent, re-parent its children first.
 
-`props` holds values that stay fixed unless a track animates them. Positions and sizes are in pixels. `x`, `y` is the element's **top-left corner** on the stage, or inside its parent group. `rotate` is in degrees. `scale`, `scaleX`, `scaleY` multiply the size around `origin`.
+`props` holds values that stay fixed unless a track animates them. Positions and sizes are in pixels. `x`, `y` is the element's **top-left corner** on the stage, or in its parent. `rotate` is in degrees. `scale`, `scaleX`, `scaleY` multiply the size around `origin`.
 
 `origin` is one of: `center` (default), `top left`, `top`, `top right`, `left`, `right`, `bottom left`, `bottom`, `bottom right`.
 
@@ -139,29 +152,21 @@ Colors are `"#rrggbb"`, `"#rrggbbaa"`, `"rgba(r,g,b,a)"`, `"hsl(...)"` or `"tran
 
 Notes per type:
 
-- **text**: without `width` the text is one line as wide as its words. With `width` it wraps, and `align` works inside that width. To center a line on a 1280 frame: `x: 0`, `width: 1280`, `align: "center"`. `chars` is a typewriter: the number of characters shown (`-1` = all); it needs `split` unset. Line breaks: `\n`. Default `fontSize` 48, `color` `#ffffff`. Fonts are the system's: leave `fontFamily` out, or give a plain list like `"Georgia, serif"`.
+- **text**: without `width` the text is one line as wide as its words. With `width` it wraps and grows downward, and `align` works inside that width; a word longer than the width breaks (it sticks out if split into words, also by GSAP; `split: "lines"` never wraps). To center a line on a 1280 frame: `x: 0`, `width: 1280`, `align: "center"`. `chars` is a typewriter: the number of characters shown (`-1` = all); it needs `split` unset. Line breaks: `\n`. Default `fontSize` 48, `color` `#ffffff`. Fonts are the system's: leave `fontFamily` out, or give a plain list like `"Georgia, serif"`.
 - **shape**: `rect` and `ellipse` need `width` and `height`. `path` draws `d` starting at the element's `x`, `y`, with `stroke` and `strokeWidth`; `draw` from 0 to 1 draws the line on.
 - **image**: `width` and `height` 0 or absent mean the image's own pixel size. Keep that for screenshots so they stay sharp. An SVG is sharp at any size.
-- **video**: a clip. It is on screen only from `start` (ms, default 0) for `length` ms, so it needs no opacity track to appear or leave. `trim` is how many ms into the file it begins (default 0). `speed` is 0.25 to 4 (default 1). It uses `length` × `speed` ms of the file; after the file's end the last frame holds. `volume` is the clip's own sound, 0 to 1 (default 0: silent).
-- **html**: `props.width` and `props.height` are required. Mark a node with `data-part="name"` to animate it (see part tracks). Not allowed in `html` or `css`: `<script>`, `<style>`, `<iframe>`, `<link>`, `<form>`, `<audio>`, `<video>`, event attributes (`onclick=`), `javascript:`, web addresses, `@import`, `@font-face`, `@keyframes`, `animation`, `transition`, `url()` other than inline `data:image`. Images inside the markup use `<img src="assets/name.png">`.
-- **group**: children are positioned inside it and move, scale, rotate and fade with it. A group can be a child of another group.
-- **cursor**: `x`, `y` is the tip. Animate `press` 0 → 1 → 0 over about 250 ms for a click (it shows a ring).
-- **highlight**: a box over a region. `outline` draws a border (`stroke`, `strokeWidth`); `spotlight` also darkens everything outside by `dim` (0 to 1); `fill` fills with `fill`.
+- **html**: needs `props.width` and `props.height`. Markup rules and part tracks: `references/html.md`.
+- **video**, **cursor**, **highlight**: see `references/demo-video.md`.
 - **icon** names: check, x, plus, arrow-right, arrow-left, arrow-up, arrow-down, user, users, gear, star, heart, bolt, cloud, lock, search, chat, chart, database, globe, clock, play, file, folder, mail, bell, code, cpu, link, download, upload, rocket, shield, lightbulb. `draw` from 0 to 1 draws the strokes on.
 
-Defaults when a property is not set: `x y rotate blur radius strokeWidth letterSpacing press` 0; `scale scaleX scaleY opacity draw` 1; `fill` and `stroke` transparent; `color` white; `dim` 0.6. A highlight defaults to a yellow 3 px outline; an icon to 64 × 64.
+Defaults when a property is not set: `x y rotate blur radius strokeWidth letterSpacing press` 0; `scale scaleX scaleY opacity draw` 1; `fill` and `stroke` transparent; `color` white; `dim` 0.6. An icon defaults to 64 × 64.
 
 ### Tracks
 
-```json
-{ "target": "underline", "property": "scaleX", "keyframes": [ { "t": 900, "value": 0 }, { "t": 1600, "value": 1, "ease": "outCubic" } ] }
-```
-
-- `target` is an element id. `property` is one of that element type's properties.
+- `target` is an element id. `property` is one of its type's properties.
 - `keyframes` are in time order. `t` is milliseconds from the start, never past `meta.durationMs`. `value` is a number, or a color for color properties.
-- Before its first keyframe a track holds the first value. After its last it holds the last value. A track's first keyframe therefore sets the starting value; the same property in `props` is ignored.
+- A track holds its first value before its first keyframe and its last value after its last, so the same property in `props` is ignored.
 - `ease` on a keyframe shapes the move **arriving at that keyframe** from the one before. Leave it out for linear.
-- One track per element and property. Put all keyframes for that property in it.
 
 **Ease values.** A name: `linear`, or `in`, `out`, `inOut` followed by `Quad`, `Cubic`, `Quart`, `Quint`, `Sine`, `Expo`, `Circ`, `Back`, `Elastic`, `Bounce` (for example `outCubic`, `inOutQuad`, `outBack`). Or an object:
 
@@ -175,55 +180,34 @@ Defaults when a property is not set: `x y rotate blur radius strokeWidth letterS
 
 **Stagger tracks** (split text only). Add `"stagger": ms` to a track on a `text` element with `split` set. Each word, character or line plays the same keyframes, each starting `stagger` ms after the one before. Properties: `x y scale rotate opacity blur color`. Here `x` and `y` are **offsets from the unit's own place** (0 = in place). The last unit must finish before the video ends.
 
-**Part tracks** (`html` elements only). Add `"part": "name"` to animate the node marked `data-part="name"`. Properties: `x y scale scaleX scaleY rotate opacity width height color fill`. `x` and `y` are offsets from where the node sits in the layout.
-
 ## 4. Rules for writing a spec
 
 1. Output JSON data only. No code, no comments, no trailing commas.
 2. Keep every element inside the frame while it is visible. Keep text 5% of the frame away from the edges.
-3. Something must be visible in the first 300 ms. Do not open on an empty frame.
+3. Something must be visible in the first 300 ms. Do not open on an empty frame. With a storyboard, the hook is on screen within 1 s, by its `hookMs`.
 4. An element that appears later starts with an `opacity` track at 0, then fades or moves in. An element that leaves gets a track that takes it out.
 5. Two texts must not overlap while both are visible. Separate them in space or in time.
-6. Text must be readable: body text at least 28 px on a 1280 × 720 frame, strong contrast with what is behind it, on screen at least 1.5 s plus 0.3 s per word.
+6. Text must be readable: body text at least 28 px on a 1280 × 720 frame, strong contrast with what is behind it, on screen at least 1.5 s plus 0.3 s per word once it has landed.
 7. Motion: 300 to 700 ms for an entrance, 200 to 400 ms for an exit. Use `out...` eases for entrances, `in...` for exits, `inOut...` for moves between two places. Use a spring or `outBack` for emphasis, not for everything.
 8. Give each moment one main motion. Stagger related items by 80 to 150 ms.
-9. End on a still frame: nothing moves in the last 500 ms.
+9. End on a still frame: nothing moves in the storyboard's final hold (`holdMs`, 0.8 to 1.2 s), but the last shot moves until then; without one, nothing moves in the last 500 ms.
 10. Use the frame size the user asks for. Default 1280 × 720 at 30 fps. Vertical video: 720 × 1280.
 11. Narration: about 2.5 words per second. Each line must end before the next one starts, and the last before the video ends. Match each line's `t` to what is on screen then.
 12. Ids are short, lowercase words that describe the element (`headline`, `step2-icon`). The artist sees them in the timeline.
-13. Use only image, video and model paths that `mograph_list_assets` returned. Never a web address.
+13. Use only image, video and model paths that a tool returned. Never a web address.
 
 ## 5. Tools
 
-| Tool | Use |
-|---|---|
-| `mograph_get_spec` | Read the current spec and the asset list. |
-| `mograph_list_assets` | Image, video and 3D model paths, pixel sizes, clip lengths, model animations. |
-| `mograph_view_asset` | Look at one image or 3D model, or a video asset at `timeMs`, to find where things are in it. |
-| `mograph_set_spec` | Replace the whole spec. First version, or a big change. |
-| `mograph_patch_spec` | Change parts of the spec: `ops: [{ "op": "replace", "path": "/tracks/2/keyframes/1/t", "value": 1400 }]`. `op` is `add`, `replace` or `remove`. `path` counts elements and tracks from 0. `/elements/-` appends. |
-| `mograph_render_check` | Render again and report, without changing anything. |
-| `mograph_capture_url` | Screenshot a web page into the assets (asks the user first). |
-| `mograph_capture_screen` | Screenshot the user's screen into the assets (asks the user first). |
-| `mograph_generate_images` | Make pictures with the user's art generator (section 2). |
-| `mograph_build_explainer` | Build a complete explainer from a list of scenes (templates do the layout and motion). See `references/explainer.md`. |
-| `read_skill` | Load a reference file of this skill. |
+Each tool describes itself. Use `mograph_set_spec` for a first version or a big change, and `mograph_patch_spec` for the rest: `ops: [{ "op": "replace", "path": "/tracks/2/keyframes/1/t", "value": 1400 }]`; `path` can name an element by id.
+
+**Changing a text's words** ("change the title to …"): replace only that element's `text`: `{ "op": "replace", "path": "/elements/<id>/text", "value": "New words" }`, with the id of the text showing those words (not `meta.title`). Its style, props and tracks stay. A `chars` value or keyframe holding the old length: set it to the new one too. A much longer text may need a `width` or a smaller `fontSize`; with a `stagger`, more units take longer.
 
 ## 6. The fix-pass loop
 
-Each time a spec is saved, the app renders it and returns a **render check**: elements that are never visible, outside the frame, text that is cut off, texts that overlap, and "nothing moves". If you can see images, screenshots at 20%, 50%, 80% and 100% of the video come with it.
+Each time a spec is saved, the app renders it and returns a **render check**: elements never visible or outside the frame, text cut off, texts that overlap, and "nothing moves". It also compares the video with the approved storyboard: shot folders and timing, length, hook, final hold, and edits to shots an approved change does not list. If you can see images, screenshots at 20%, 50%, 80% and 100% of the video come with it.
 
-1. If the spec is **invalid** it is not saved. The result lists every error with its JSON path. Fix them all and send it again. This does not use a fix pass.
+1. If the spec is **invalid** it is not saved. Fix every error it lists and send it again. This does not use a fix pass.
 2. If the render check lists problems, fix them. Prefer `mograph_patch_spec` with the smallest change.
 3. If the check passes, compare the result with the request. With screenshots, look at them: is the layout right, is anything missing, is text readable? Without screenshots, re-read the request against the spec. Fix a real mismatch; do not polish.
 4. You have **at most 3 fix passes** per request. The app counts them and refuses further writes. A saved spec after the first one is a fix pass.
 5. When the check passes and the result matches the request, stop and reply. If passes run out with problems left, stop and list them under **Still wrong**.
-
-## 7. Reference files
-
-Load one only when the approach needs it.
-
-- `references/demo-video.md`: demo videos from real screenshots: the screen group, pan and zoom, highlights, cursor moves, a worked example.
-- `references/spec-3d.md`: 3D scenes: `mesh`, `model`, `light` and `camera` elements, their properties, a worked example.
-- `references/explainer.md`: explainer videos: the scene templates and the `mograph_build_explainer` tool.
-- `references/animation-tools.md`: the `gsap` block, `lottie` and `particles` elements, the `post` block: fields, rules, common mistakes, an example.

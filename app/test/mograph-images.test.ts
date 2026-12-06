@@ -21,6 +21,7 @@ import { OpenArtClient } from "../src/main/providers/openart.js";
 import type { MediaProvider } from "../src/main/providers/types.js";
 import { createImageMaker } from "../src/main/mograph/image-maker.js";
 import { costOf, formatCost } from "../src/main/mograph/session.js";
+import { emptyTally } from "../src/shared/usage.js";
 import * as store from "../src/main/mograph/store.js";
 import { MAX_IMAGES, makeMographTools, newGenerationState, type ImageRequest, type MadeImage, type MographToolHost } from "../src/main/mograph/tools.js";
 import type { MographAsset } from "../src/shared/mograph/types.js";
@@ -37,7 +38,7 @@ const model = (id: string, over: Partial<OpenArtModelChoice> = {}): OpenArtModel
 type Submitted = { prompt: string; refs: string[]; params?: unknown; model?: string; resolution?: string; shape?: string };
 
 /** A generator that answers each submission with `answer`, and each later question with `recheck`. */
-function fakeArt(answer: (onPending: (r: PendingImageGen | null) => void) => Promise<Buffer>, over: { available?: boolean; models?: OpenArtModelChoice[]; lastUsed?: string[]; transparent?: string[]; recheck?: () => Promise<Buffer | null> } = {}) {
+function fakeArt(answer: (onPending: (r: PendingImageGen | null) => void) => Promise<Buffer>, over: { price?: MediaProvider["imagePrice"]; available?: boolean; models?: OpenArtModelChoice[]; lastUsed?: string[]; transparent?: string[]; recheck?: () => Promise<Buffer | null> } = {}) {
   const submitted: Submitted[] = [];
   const billed: LedgerGenMeta[] = [];
   const landed: string[] = [];
@@ -52,6 +53,7 @@ function fakeArt(answer: (onPending: (r: PendingImageGen | null) => void) => Pro
     modelOptions: async (id: string) => ({ fields: over.transparent?.includes(id) ? [{ name: "background", values: ["auto", "transparent", "opaque"] }] : [] }),
     recheckPendingImage: over.recheck ?? (async () => null),
     getGenerationCost: async () => 12,
+    imagePrice: over.price,
   } as unknown as MediaProvider;
   const maker = createImageMaker(
     { active: () => provider, byId: () => provider, models: async () => over.models ?? [model("seedream"), model("nano")], lastUsed: () => over.lastUsed ?? [], bill: (m) => billed.push(m) },
@@ -203,6 +205,46 @@ describe("the image maker: every paid image ends up in the project", () => {
   });
 });
 
+describe("the image maker: what an image costs", () => {
+  it("asks for the price with the settings it orders, and a missing or slow answer holds nothing up", async () => {
+    const p = store.createProject("Beach");
+    const asked: unknown[] = [];
+    const priced = fakeArt(async () => PNG, { price: async (req, refs) => (asked.push([req, refs]), 12.5) });
+    expect(await priced.maker.make(p.id, [want({ shape: "9:16", resolution: "2k" })])).toEqual([{ rel: "assets/kite.png", credits: 12.5 }]);
+    expect(asked).toEqual([[{ model: "seedream", kind: "image", resolution: "2k", aspectRatio: "9:16", params: undefined }, false]]);
+    expect(await fakeArt(async () => PNG, { price: async () => null }).maker.make(p.id, [want()])).toEqual([{ rel: "assets/kite (2).png" }]);
+    vi.useFakeTimers();
+    try {
+      const { maker, submitted } = fakeArt(async () => PNG, { price: () => new Promise(() => undefined) });
+      const made = maker.make(p.id, [want()]);
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(await made).toEqual([{ rel: "assets/kite (3).png" }]);
+      expect(submitted).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("OpenArt: its own price lookup, with exactly the fields of the order", async () => {
+    const asked: Record<string, unknown>[] = [];
+    let form = JSON.stringify({ jsonSchema: { properties: { aspectRatio: { type: "string", enum: ["16:9", "9:16"] }, resolution: { type: "string", enum: ["1K", "2K"] } } } });
+    const replies: Record<string, (args: Record<string, unknown>) => string> = {
+      openart_model_list: () => JSON.stringify([{ model: "seedream", displayName: "Seedream", media: ["image"], modes: [] }]),
+      openart_model_form_get: () => form,
+      // (The reply's shape is from a captured live one.)
+      openart_model_cost: (args) => (asked.push(args), JSON.stringify({ currency: "credits", balance: 99030, items: [{ model: "seedream", mode: "text2image", config: {}, unitCredits: 24, quantity: 1, totalCredits: 24, affordable: true }] })),
+    };
+    const mcp = { getTools: () => Object.fromEntries(Object.keys(replies).map((t) => [`openart__${t}`, {}])), callRaw: async (_s: string, t: string, a: Record<string, unknown>) => replies[t](a) } as unknown as McpManager;
+    const req = { model: "seedream", kind: "image" as const, resolution: "2k", aspectRatio: "9:16" };
+    expect(await new OpenArtClient(mcp).imagePrice(req, false)).toBe(24);
+    expect(asked).toEqual([{ mode: "text2image", model: "seedream", params: { aspectRatio: "9:16", resolution: "2K" } }]);
+    expect(await new OpenArtClient(mcp).imagePrice(req, true)).toBeNull(); // references change the price
+    form = "no form today"; // the price would be that of the default settings
+    expect(await new OpenArtClient(mcp).imagePrice(req, false)).toBeNull();
+    expect(asked).toHaveLength(1);
+  });
+});
+
 describe("the image maker: which model makes the image", () => {
   const p = (): string => store.createProject("Beach").id;
   it("uses the user's own choice, the one that is asked for by name, or one that can do what is asked", async () => {
@@ -291,6 +333,13 @@ describe("mograph_generate_images", () => {
     return { gen, tool: makeMographTools(host, () => gen, { vision }).mograph_generate_images };
   };
 
+  it("shows the pictures it made in the chat, by address, so they do not swell the saved history", async () => {
+    const { tool } = toolFor({ assetUrl: (rel) => `cascade-media://mograph-1/${encodeURIComponent(rel)}` });
+    const out = (await tool.run({ images: [{ prompt: "a red kite", name: "kite" }] }, "")) as { images?: string[]; modelImages?: string[] };
+    expect(out.images).toEqual(["cascade-media://mograph-1/assets%2Fkite.png"]);
+    expect(out.modelImages).toBeUndefined();
+  });
+
   it("makes images without asking, and shows them to a model that can see", async () => {
     const { tool, gen } = toolFor({}, true);
     expect(tool.requiresApproval).toBe(false);
@@ -300,6 +349,21 @@ describe("mograph_generate_images", () => {
     expect((out as { modelImages: string[] }).modelImages).toEqual(["data:image/png;base64,assets/kite.png@768"]);
     expect(gen).toMatchObject({ imagesOrdered: 1, imagesMade: 1 });
     expect((await toolFor().tool.run({ images: [{ prompt: "x", name: "x" }] }, "")) as object).not.toHaveProperty("modelImages");
+  });
+
+  it("puts the style in front of the prompt, whatever the prompt starts with; a style alone is not an order", async () => {
+    const { tool } = toolFor();
+    await tool.run({ images: [{ prompt: "Style: is in the prompt already", style: " 35mm photo ", name: "a" }] }, "");
+    expect(ordered[0][0].prompt).toBe("Style: 35mm photo\n\nStyle: is in the prompt already");
+    expect(text(await tool.run({ images: [{ prompt: " ", style: "35mm photo", name: "a" }] }, ""))).toContain("each with a prompt");
+    expect(ordered).toHaveLength(1);
+  });
+
+  it("adds up what the pictures cost; a failed one costs nothing, a late one does", async () => {
+    const made: MadeImage[] = [{ rel: "assets/kite.png", credits: 12.5 }, { later: true, credits: 4 }, { error: "refused" }];
+    const { tool, gen } = toolFor({ generateImages: async () => made });
+    await tool.run({ images: [1, 2, 3].map((n) => ({ prompt: "x", name: `x${n}` })) }, "");
+    expect(gen).toMatchObject({ imagesMade: 2, imagesPriced: 2, imageCredits: 16.5 });
   });
 
   it("a name from the model is only ever a name", async () => {
@@ -342,8 +406,12 @@ describe("mograph_generate_images", () => {
 });
 
 it("the cost line says how many images were made, and who bills for them", () => {
-  const usage = { calls: 1, input: 1000, output: 100, cached: 0, costUsd: 0.02, hasCost: true, credits: 0 };
+  const usage = { ...emptyTally(), calls: 1, input: 1000, output: 100, costUsd: 0.02, hasCost: true };
   const cost = costOf(usage, { ...newGenerationState(), imagesMade: 2 }, "anthropic", "claude", null, "OpenArt");
   expect(formatCost(cost)).toContain("$0.02 · 2 images billed by OpenArt · 1,000 tokens in");
   expect(formatCost(costOf(usage, newGenerationState(), "anthropic", "claude"))).not.toContain("image");
+  // With the price, but only when it is known for all of them.
+  const line = (imagesPriced: number): string => formatCost(costOf(usage, { ...newGenerationState(), imagesMade: 2, imagesPriced, imageCredits: 24 }, "anthropic", "claude", null, "OpenArt"));
+  expect(line(2)).toContain("$0.02 · 2 images, 24 credits billed by OpenArt · 1,000 tokens in");
+  expect(line(1)).toContain("$0.02 · 2 images billed by OpenArt · 1,000 tokens in");
 });

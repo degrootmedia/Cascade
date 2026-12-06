@@ -47,6 +47,19 @@ export interface StageWindowDeps {
  */
 export const STAGE_PARTITION = "mograph-stage";
 
+/**
+ * Chromium switches the recorder needs. They cannot be set for one window, so the app sets them
+ * for all of its renderers before it is ready (index.ts).
+ *
+ * disable-partial-raster: Chromium redraws only the part of a tile that changed since the last
+ * frame and keeps the rest of the tile from earlier frames. A part redrawn on its own can come out
+ * one level off along its edges where a scaled picture lies under it, so one instant of a video
+ * came out as different pictures depending on what the stage showed before it (the Metro 2033 live
+ * check, 2026-12-06: the title card at 9.25 s, taken again after 9.95 s). With the switch a changed
+ * tile is drawn whole, the same way every time, and a frame depends only on the instant it shows.
+ */
+export const RECORDER_SWITCHES = ["disable-partial-raster"] as const;
+
 const CALL_TIMEOUT_MS = 20_000;
 /**
  * Extra waiting time for a seek, per millisecond of video before it, when the

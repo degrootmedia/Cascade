@@ -7,20 +7,27 @@
  * After every request it reports what the request cost (tokens, and dollars
  * when the provider prices them) together with the fix passes used.
  */
-import { Agent, type AgentEvent, type AgentTool, type ApprovalDecision, type ApprovalRequest, type ChatMessage, type SkillMeta, type Usage } from "@core";
+import { APP_CONTEXT_MARK, Agent, restoreUserMessages, stopMessages, type AgentEvent, type AgentTool, type ApprovalDecision, type ApprovalRequest, type ChatMessage, type SkillMeta, type Usage } from "@core";
 import type { AgentEventIpc, DisplayItem } from "../../shared/ipc.js";
 import { applyEvent, clearStreaming } from "../../shared/chat-events.js";
 import type { RenderReport } from "../../shared/mograph/check.js";
 import { describeSpec, type MographSpec } from "../../shared/mograph/spec.js";
-import { MAX_FIX_PASSES, type GenerationCost, type MographAsset, type MographEvent } from "../../shared/mograph/types.js";
+import { approvalMessage, approvalScope, boardToBuild, describeStoryboard, needsStoryboard, shotPrints, skillsReadIn, type MographStoryboard, type StoryboardApproval } from "../../shared/mograph/storyboard.js";
+import { MAX_FIX_PASSES, imageCost, type GenerationCost, type MographAsset, type MographEvent } from "../../shared/mograph/types.js";
+import { addUsage as addToTally, emptyTally, estimateUsd, promptTokens, type UsageTally } from "../../shared/usage.js";
+import { lazyGroupNotes, mcpGroups, type McpToolSet } from "../mcp-tools.js";
 import * as store from "./store.js";
 import { fixPassesUsed, makeMographTools, newGenerationState, type GenerationState, type ImageRequest, type MadeImage, type MographToolHost } from "./tools.js";
 
 export interface MographSessionDeps {
-  provider(): { id: string; apiKey: string | null; model: string; baseUrl: string; helperModel: string; maxIterations: number };
+  provider(): { id: string; apiKey: string | null; model: string; baseUrl: string; helperModel: string; maxIterations: number; promptCache?: { ttl: "1h" | "5m" } | false; compactAtTokens?: number };
   modelHasVision(model: string): boolean;
   modelRates?(model: string): { input: number | null; output: number } | null;
   requestApproval(req: ApprovalRequest): Promise<ApprovalDecision>;
+  /** The tools of the MCP servers the user lets this assistant use, split by "On demand" as Chat's are. */
+  mcpTools?(): McpToolSet;
+  /** Add a file from the project's working folder to its assets, as a drag-in does; the assets it added. */
+  importFile?(projectId: string, file: string): Promise<MographAsset[]>;
   emit(projectId: string, event: MographEvent): void;
   /** The mograph skill: its instructions, how it is listed, and the tool that loads its reference files. */
   skill(): { instructions: string; metas: SkillMeta[]; readTool: AgentTool | null };
@@ -34,9 +41,30 @@ export interface MographSessionDeps {
   missingKeyMessage(): string;
   /** Called with a failure to make a friendly sentence of it. */
   friendlyError(e: unknown): string;
+  /** The app log: what each request sends the model, and what compaction did (counts, never text). */
+  log?(line: string): void;
+}
+
+/**
+ * The surface skills folder as the Mograph agent gets it: the mograph skill's body is its instructions, and every
+ * other skill there (the motion skills) is listed in its system prompt. Its read_skill reads the whole folder.
+ */
+export function surfaceSkill(
+  dir: string,
+  io: { loadSkillBody(dir: string): string | null; loadSkills(dir: string): SkillMeta[]; makeReadSkillTool(dir: string): AgentTool },
+): ReturnType<MographSessionDeps["skill"]> {
+  const body = io.loadSkillBody(dir);
+  if (!body) throw new Error("The Mograph skill file is missing from this installation.");
+  return { instructions: body, metas: io.loadSkills(dir).filter((s) => s.namespace !== undefined || s.name !== "mograph"), readTool: io.makeReadSkillTool(dir) };
 }
 
 const ASK_EVERY_TIME = new Set(["mograph_capture_url", "mograph_capture_screen"]);
+
+/** Approve, reorder and discard wait for the request to end: the agent may be proposing a new revision. */
+export const BOARD_BUSY = "The assistant is working on this video. Try again when it has finished.";
+
+/** What the page is told after the storyboard changed, or whether the project needs one. */
+export const storyboardEvent = (p: store.MographProject): MographEvent => ({ type: "storyboard", storyboard: p.storyboard ?? null, storyboardNeeded: needsStoryboard(p) });
 
 interface Live {
   agent: Agent | null;
@@ -46,14 +74,51 @@ interface Live {
   stale?: boolean;
   /** The Stop button, for the request that is running: the core agent does not interrupt a tool. */
   stop: AbortController;
-  usage: { calls: number; input: number; output: number; cached: number; costUsd: number; hasCost: boolean; credits: number };
+  usage: UsageTally;
+  /** The project's working folder, when the agent has tools of MCP servers (they save files there). */
+  work?: string;
 }
 
-const SURFACE_INTRO = `You are the Mograph Assistant inside Cascade, a desktop app. You make motion-graphics and software demo videos by writing a timeline spec: a JSON document that the app renders to HTML, lets an artist fine-tune in a visual timeline editor, and records to video.
+const SURFACE_ROLE = `You are the Mograph Assistant inside Cascade, a desktop app. You make motion-graphics and software demo videos by writing a timeline spec: a JSON document that the app renders to HTML, lets an artist fine-tune in a visual timeline editor, and records to video.`;
+
+const SURFACE_INTRO = `${SURFACE_ROLE}
 
 You work only through the mograph_* tools. You cannot write files or run code, and you never output JavaScript: all motion is keyframes in the spec. Always call a tool to change the video; do not paste a spec into the chat instead.`;
 
-const zeroUsage = (): Live["usage"] => ({ calls: 0, input: 0, output: 0, cached: 0, costUsd: 0, hasCost: false, credits: 0 });
+/**
+ * The opening of the agent's instructions. With no MCP server it is the same as it always was (it opens the cached
+ * part of every request); with some, it says what their tools are for and how what they make reaches the video.
+ * `servers`: by their tools' prefix; `onRequest`: those the user must name first ("On demand").
+ */
+export function surfaceIntro(servers: readonly string[], onRequest: readonly string[] = []): string {
+  if (!servers.length) return SURFACE_INTRO;
+  const named = servers.map((s) => (onRequest.includes(s) ? `${s} (only once the user asks for it by name)` : s)).join(", ");
+  return `${SURFACE_ROLE}
+
+You change the video only through the mograph_* tools. You have no tool of your own that writes files or runs code, and you never output JavaScript: all motion is keyframes in the spec. Always call a tool to change the video; do not paste a spec into the chat instead.
+
+The user has also given you the tools of these MCP servers: ${named}. A tool's name starts with its server's name and two underscores (${servers[0]}__...), and each call asks the user first. They work in other programs, not on the video. A file one of them makes reaches the video only through the project's working folder (its path comes with each message): have the program save the file there, then add it to the project's assets with mograph_import_file. A 3D model goes in as glTF binary (.glb) without Draco or Meshopt compression; a picture as .png or .jpg. Pictures a tool returns are saved in the working folder too.`;
+}
+
+/** An MCP tool whose pictures (a view of the scene built in Blender) reach the model as well as the chat. Core sends them only to a model that can see. */
+function seeing(tools: Record<string, AgentTool>): Record<string, AgentTool> {
+  return Object.fromEntries(
+    Object.entries(tools).map(([name, tool]) => [
+      name,
+      {
+        ...tool,
+        run: async (args, ws) => {
+          const out = await tool.run(args, ws);
+          if (typeof out === "string") return out;
+          // Saved pictures come as data URLs; addresses found in the text are only for the chat.
+          const pictures = (out.images ?? []).filter((src) => src.startsWith("data:image/"));
+          return pictures.length ? { ...out, modelImages: [...(out.modelImages ?? []), ...pictures] } : out;
+        },
+      } satisfies AgentTool,
+    ])
+  );
+}
+
 
 /** Images must not pile up in the saved history: keep the words, drop the pixels. */
 export function stripImages(history: ChatMessage[]): ChatMessage[] {
@@ -65,38 +130,26 @@ export function stripImages(history: ChatMessage[]): ChatMessage[] {
   }) as ChatMessage[];
 }
 
-/** Add one model call's usage to the running total for a request. */
-export function addUsage(total: Live["usage"], usage: Usage): void {
-  const u = usage as Usage & { cost?: unknown; prompt_tokens_details?: { cached_tokens?: unknown } };
-  total.calls += 1;
-  total.input += u.prompt_tokens ?? 0;
-  total.output += u.completion_tokens ?? 0;
-  const cachedOpenAi = typeof u.prompt_tokens_details?.cached_tokens === "number" ? u.prompt_tokens_details.cached_tokens : 0;
-  total.cached += u.cache_read_input_tokens ?? cachedOpenAi;
-  total.credits += u.credits_used ?? 0;
-  // Anthropic is priced from Cascade's rate table (cost_usd); OpenRouter reports
-  // the charge itself as `usage.cost`, in US dollars.
-  const cost = typeof u.cost_usd === "number" ? u.cost_usd : typeof u.cost === "number" ? u.cost : null;
-  if (cost !== null) {
-    total.costUsd += cost;
-    total.hasCost = true;
-  }
+/** Add one model call's usage to the running total for a request (the shared tally, as Chat's readout). */
+export function addUsage(total: UsageTally, usage: Usage): void {
+  addToTally(total, usage);
 }
 
-export function costOf(total: Live["usage"], gen: GenerationState, provider: string, model: string, rates?: { input: number | null; output: number } | null, artGenerator = "the art generator"): GenerationCost {
+export function costOf(total: UsageTally, gen: GenerationState, provider: string, model: string, rates?: { input: number | null; output: number } | null, artGenerator = "the art generator"): GenerationCost {
   // No charge reported: price the tokens from the model's listed rates and say it is an estimate.
-  const estimate = !total.hasCost && rates && rates.input !== null ? (total.input * rates.input + total.output * rates.output) / 1e6 : null;
+  const estimate = estimateUsd(total, rates);
   return {
     at: new Date().toISOString(),
     provider,
     model,
     modelCalls: total.calls,
-    inputTokens: total.input,
+    inputTokens: promptTokens(total),
     outputTokens: total.output,
-    cachedTokens: total.cached,
+    cachedTokens: total.cacheRead,
+    ...(total.cacheWrite ? { cacheWriteTokens: total.cacheWrite } : {}),
     ...(total.hasCost ? { costUsd: Math.round(total.costUsd * 1e6) / 1e6 } : estimate !== null ? { costUsd: Math.round(estimate * 1e6) / 1e6, estimated: true } : {}),
     ...(total.credits > 0 ? { credits: total.credits } : {}),
-    ...(gen.imagesMade > 0 ? { images: { count: gen.imagesMade, by: artGenerator } } : {}),
+    ...(gen.imagesMade > 0 ? { images: { count: gen.imagesMade, by: artGenerator, ...(gen.imagesPriced === gen.imagesMade ? { credits: gen.imageCredits } : {}) } } : {}),
     fixPasses: fixPassesUsed(gen),
     issuesLeft: gen.lastIssues.length,
   };
@@ -107,17 +160,19 @@ export function formatCost(c: GenerationCost): string {
   const n = (v: number) => v.toLocaleString("en-US");
   const usd = c.costUsd !== undefined ? `$${c.costUsd < 0.01 ? c.costUsd.toFixed(4) : c.costUsd.toFixed(2)}` : null;
   const money = usd ? (c.estimated ? `about ${usd} (estimated from list prices)` : usd) : c.credits ? `${n(c.credits)} credits` : "price not reported by this provider";
-  const cached = c.cachedTokens ? ` (${n(c.cachedTokens)} from cache)` : "";
-  const images = c.images ? ` · ${c.images.count} image${c.images.count === 1 ? "" : "s"} billed by ${c.images.by}` : "";
-  return `${money}${images} · ${n(c.inputTokens)} tokens in${cached}, ${n(c.outputTokens)} out · ${c.modelCalls} model call${c.modelCalls === 1 ? "" : "s"} · ${c.fixPasses} of ${MAX_FIX_PASSES} fix passes · ${c.model}`;
+  const fromCache = [c.cachedTokens ? `${n(c.cachedTokens)} from cache` : "", c.cacheWriteTokens ? `${n(c.cacheWriteTokens)} written to cache` : ""].filter(Boolean);
+  const cached = fromCache.length ? ` (${fromCache.join(", ")})` : "";
+  return `${money}${imageCost(c)} · ${n(c.inputTokens)} tokens in${cached}, ${n(c.outputTokens)} out · ${c.modelCalls} model call${c.modelCalls === 1 ? "" : "s"} · ${c.fixPasses} of ${MAX_FIX_PASSES} fix passes · ${c.model}`;
 }
 
 export function createMographSessions(deps: MographSessionDeps) {
   const live = new Map<string, Live>();
-  const entry = (id: string): Live => live.get(id) ?? live.set(id, { agent: null, gen: newGenerationState(), busy: false, stop: new AbortController(), usage: zeroUsage() }).get(id)!;
+  const entry = (id: string): Live => live.get(id) ?? live.set(id, { agent: null, gen: newGenerationState(), busy: false, stop: new AbortController(), usage: emptyTally() }).get(id)!;
 
-  function toolHost(projectId: string): MographToolHost {
+  /** `work`: the project's working folder, when the agent has tools of MCP servers (then it can import from it). */
+  function toolHost(projectId: string, work?: string): MographToolHost {
     return {
+      ...(work && deps.importFile ? { importFile: (file: string) => deps.importFile!(projectId, file) } : {}),
       getSpec: () => store.loadProject(projectId).spec,
       commitSpec: (spec, label) => {
         const p = store.commitSpec(store.loadProject(projectId), spec, "agent", label);
@@ -130,6 +185,7 @@ export function createMographSessions(deps: MographSessionDeps) {
       ...(deps.art
         ? {
             generateImages: (requests: ImageRequest[], model?: string) => deps.art!.generate(projectId, requests, model, entry(projectId).stop.signal),
+            assetUrl: (rel: string) => `${store.assetBaseFor(projectId)}${encodeURIComponent(rel)}`,
             mayShare: async (files: string[]) => {
               const { name } = deps.art!.status();
               const what = files.length === 1 ? "this file" : `these ${files.length} files`;
@@ -139,6 +195,34 @@ export function createMographSessions(deps: MographSessionDeps) {
         : {}),
       ...(deps.captureUrl ? { captureUrl: (args) => deps.captureUrl!(projectId, args).then((a) => (deps.emit(projectId, { type: "assets", assets: deps.listAssets(projectId) }), a)) } : {}),
       ...(deps.captureScreen ? { captureScreen: (name) => deps.captureScreen!(projectId, name).then((a) => (deps.emit(projectId, { type: "assets", assets: deps.listAssets(projectId) }), a)) } : {}),
+      storyboard: {
+        get: () => store.loadProject(projectId).storyboard ?? null,
+        needs: () => needsStoryboard(store.loadProject(projectId)),
+        // From the saved chat: every request's read_skill cards, kept across restarts (each card is saved as its result arrives).
+        skillsRead: () => skillsReadIn(store.loadProject(projectId).display),
+        // Saved and shown at once; the request then ends and the user approves it in the Storyboard tab.
+        propose: (draft) => {
+          const p = store.loadProject(projectId);
+          const board = store.proposeStoryboard(p, draft, "agent");
+          deps.emit(projectId, storyboardEvent(p));
+          return board;
+        },
+        // A write that builds to the approved board is being saved: the video is built to no board until one passes.
+        building: () => {
+          const p = store.loadProject(projectId);
+          if (!p.storyboard?.built) return;
+          store.clearBuilt(p);
+          deps.emit(projectId, storyboardEvent(p));
+        },
+        // A write passed the board checks: from now on a change is measured against the board.
+        built: (board) => {
+          const p = store.loadProject(projectId);
+          if (!p.storyboard) return;
+          const was = p.storyboard.built;
+          store.markBuilt(p, board);
+          if (p.storyboard.built !== was) deps.emit(projectId, storyboardEvent(p));
+        },
+      },
     };
   }
 
@@ -148,18 +232,31 @@ export function createMographSessions(deps: MographSessionDeps) {
     if (!prov.apiKey) throw new Error("NO_API_KEY");
     const skill = deps.skill();
     const vision = deps.modelHasVision(prov.model);
-    const extraTools: Record<string, AgentTool> = makeMographTools(toolHost(projectId), () => e.gen, { vision });
+    // The user's MCP servers switched on for this assistant (Settings > MCP servers): their tools save files in the
+    // project's working folder, and only mograph_import_file brings one into the video.
+    const mcp = deps.mcpTools?.() ?? { tools: {}, lazy: {} };
+    const servers = mcpGroups(mcp);
+    e.work = servers.length ? store.workDir(projectId) : undefined;
+    const extraTools: Record<string, AgentTool> = makeMographTools(toolHost(projectId, e.work), () => e.gen, { vision });
     if (skill.readTool) extraTools.read_skill = skill.readTool;
+    Object.assign(extraTools, seeing(mcp.tools));
+    const lazyTools = seeing(mcp.lazy);
     const agent: Agent = new Agent({
       apiKey: prov.apiKey,
       model: prov.model,
       baseUrl: prov.baseUrl,
       helperModel: prov.helperModel,
       maxIterations: Math.min(prov.maxIterations, 60),
+      // The skill's instructions open every request: cached for an hour, they cost a tenth on each later one.
+      promptCache: prov.promptCache ?? false,
+      compactAtTokens: prov.compactAtTokens,
       visionEnabled: vision,
-      surface: { systemPrompt: `${SURFACE_INTRO}\n\n${skill.instructions}` },
+      surface: { systemPrompt: `${surfaceIntro(servers, mcpGroups({ tools: {}, lazy: mcp.lazy }))}\n\n${skill.instructions}` },
       skills: skill.metas,
+      // Where an MCP tool saves what it returns (pictures): the working folder. No other tool reads it.
+      ...(e.work ? { workspaceRoot: e.work } : {}),
       extraTools,
+      ...(Object.keys(lazyTools).length ? { lazyTools, lazyGroupNotes: lazyGroupNotes(lazyTools) } : {}),
       // A capture is approved one at a time. A grant "for the session" is by tool
       // name, so it would let the model open any further address (or take any
       // further screenshot) without the user seeing which.
@@ -169,7 +266,8 @@ export function createMographSessions(deps: MographSessionDeps) {
       },
       onEvent: (ev: AgentEvent) => {
         if (e.agent !== agent) return;
-        if (ev.type === "turn-done") addUsage(e.usage, ev.usage);
+        // Every call counts: the agent's own and the one that writes compaction notes.
+        if (ev.type === "turn-done" || ev.type === "usage") addUsage(e.usage, ev.usage);
         const project = store.loadProject(projectId);
         project.display = applyEvent(project.display, ev as AgentEventIpc);
         // Streaming text arrives in many small pieces: keep those in memory
@@ -177,9 +275,15 @@ export function createMographSessions(deps: MographSessionDeps) {
         if (ev.type !== "text-delta") store.saveProject(project);
         deps.emit(projectId, { type: "agent", event: ev as AgentEventIpc });
       },
+      log: (line) => deps.log?.(`[mograph ${projectId}] ${line}`),
     });
-    const history = store.loadProject(projectId).history as ChatMessage[];
-    if (history.length) agent.loadHistory(history);
+    const project = store.loadProject(projectId);
+    // A history compacted before 2026-12-04 lost the user's earlier messages (the brief among them): the chat
+    // still has them. (The last message in the chat is the one being sent.)
+    const said = project.display.flatMap((d) => (d.kind === "user" ? [d.text] : [])).slice(0, -1);
+    const history = restoreUserMessages(project.history as ChatMessage[], said);
+    if (history !== project.history) deps.log?.(`[mograph ${projectId}] gave the history back the user's messages an earlier compaction removed`);
+    agent.loadHistory(history);
     e.agent = agent;
     return agent;
   }
@@ -196,71 +300,130 @@ export function createMographSessions(deps: MographSessionDeps) {
     const lotties = all.filter((a) => a.kind === "lottie");
     const art = deps.art?.status();
     return [
-      "[Project state, added by the app]",
+      // Core knows this line: compaction keeps it with the newest message only, where it is current.
+      APP_CONTEXT_MARK,
       `Current spec: ${describeSpec(p.spec).replace(/\n/g, "; ")}`,
       p.versions.length === 0 ? "No video has been generated in this project yet (the spec is a starter title card)." : edited ? "The artist has edited the spec since your last version: call mograph_get_spec before changing it, and keep their edits." : "The spec is your last version, unchanged.",
+      ...describeStoryboard(p.storyboard ?? null, needsStoryboard(p)),
       assets.length ? `Image assets: ${assets.map((a) => `${a.rel}${a.width ? ` ${a.width}x${a.height}` : ""}`).join(", ")}` : "Image assets: none.",
       ...(clips.length ? [`Video assets: ${clips.map((a) => `${a.rel}${a.width ? ` ${a.width}x${a.height}` : ""}${a.durationMs ? ` ${a.durationMs} ms` : ""}`).join(", ")}`] : []),
       ...(models.length ? [`3D model assets: ${models.map((a) => a.rel).join(", ")}`] : []),
       ...(lotties.length ? [`Lottie animation assets: ${lotties.map((a) => `${a.rel}${a.width ? ` ${a.width}x${a.height}` : ""}${a.durationMs ? ` ${a.durationMs} ms` : ""}`).join(", ")}`] : []),
-      ...(art ? [art.ready ? `Art generator: ${art.name}, ready to make images.` : `Art generator: ${art.name} is not connected, so no images can be generated.`] : []),
+      ...(live.get(projectId)?.work ? [`Working folder (for files from other programs, added with mograph_import_file): ${live.get(projectId)!.work}`] : []),
+      ...(art ? [art.ready ? `Art generator: ${art.name}, ready to make images. Photos and other scene pictures that are missing: make them yourself, do not ask the user for them.` : `Art generator: ${art.name} is not connected, so no images can be generated.`] : []),
       ...(p.imageJobs.length ? [`Images still being made (they will appear in the assets by themselves): ${p.imageJobs.map((j) => j.name).join(", ")}`] : []),
     ].join("\n");
+  }
+
+  /**
+   * One request to the agent. A request that has an approved change still to
+   * build (from Approve, Build it or the chat alike) keeps the shots the change
+   * leaves alone as they are at its start, so a write that alters them is
+   * reported. With the video built to no board, everything is built and
+   * nothing is held.
+   */
+  async function send(projectId: string, text: string): Promise<void> {
+    const e = entry(projectId);
+    if (e.busy) throw new Error("The Mograph Assistant is still working on the last request.");
+    const project = store.loadProject(projectId);
+    const userItem: DisplayItem = { kind: "user", text };
+    project.display = [...clearStreaming(project.display), userItem];
+    store.saveProject(project);
+    e.busy = true;
+    e.gen = newGenerationState();
+    const scope = boardToBuild(project.storyboard) ? approvalScope(project.storyboard) : undefined;
+    if (scope) e.gen.scope = { shots: scope, prints: shotPrints(project.spec, scope) };
+    e.stop = new AbortController();
+    e.usage = emptyTally();
+    deps.emit(projectId, { type: "busy", busy: true });
+    const prov = deps.provider();
+    let agent: Agent | null = null;
+    try {
+      agent = ensureAgent(projectId, e);
+      const request = agent.send(`${text}\n\n${projectState(projectId)}`);
+      // The message is in the history now: save it, so it is not lost if the app closes during the request. Saved
+      // as unfinished (replaced when the request ends), so that is how it reads if the app does close.
+      const p = store.loadProject(projectId);
+      const started = agent.getHistory();
+      p.history = stripImages([...started, ...stopMessages(started)]);
+      store.saveProject(p);
+      await request;
+    } catch (err) {
+      const message = err instanceof Error && err.message === "NO_API_KEY" ? deps.missingKeyMessage() : deps.friendlyError(err);
+      const p = store.loadProject(projectId);
+      p.display = [...clearStreaming(p.display), { kind: "notice", text: message }];
+      store.saveProject(p);
+      deps.emit(projectId, { type: "agent", event: { type: "error", message } });
+    } finally {
+      try {
+        const p = store.loadProject(projectId);
+        if (agent) p.history = stripImages(agent.getHistory());
+        p.display = clearStreaming(p.display);
+        if (e.usage.calls > 0) {
+          const cost = costOf(e.usage, e.gen, prov.id, prov.model, deps.modelRates?.(prov.model), deps.art?.status().name);
+          store.addCost(p, cost);
+          // An ordinary message, not a notice: notices are styled as errors.
+          p.display = [...p.display, { kind: "assistant", text: `Generation cost: ${formatCost(cost)}` }];
+          store.saveProject(p);
+          deps.emit(projectId, { type: "cost", cost });
+        } else {
+          store.saveProject(p);
+        }
+      } finally {
+        // Whatever happened above (a file that could not be written), the
+        // project must not stay locked as "busy" until the app restarts.
+        if (e.stale) {
+          e.agent = null;
+          e.stale = false;
+        }
+        e.busy = false;
+        deps.emit(projectId, { type: "busy", busy: false });
+      }
+    }
+  }
+
+  /** The project, when no request is running on it. */
+  function idle(projectId: string): store.MographProject {
+    if (live.get(projectId)?.busy) throw new Error(BOARD_BUSY);
+    return store.loadProject(projectId);
   }
 
   return {
     isBusy: (projectId: string): boolean => live.get(projectId)?.busy === true,
     anyBusy: (): boolean => [...live.values()].some((e) => e.busy),
+    send,
 
-    async send(projectId: string, text: string): Promise<void> {
-      const e = entry(projectId);
-      if (e.busy) throw new Error("The Mograph Assistant is still working on the last request.");
-      const project = store.loadProject(projectId);
-      const userItem: DisplayItem = { kind: "user", text };
-      project.display = [...clearStreaming(project.display), userItem];
-      store.saveProject(project);
-      e.busy = true;
-      e.gen = newGenerationState();
-      e.stop = new AbortController();
-      e.usage = zeroUsage();
-      deps.emit(projectId, { type: "busy", busy: true });
-      const prov = deps.provider();
-      let agent: Agent | null = null;
-      try {
-        agent = ensureAgent(projectId, e);
-        await agent.send(`${text}\n\n${projectState(projectId)}`);
-      } catch (err) {
-        const message = err instanceof Error && err.message === "NO_API_KEY" ? deps.missingKeyMessage() : deps.friendlyError(err);
-        const p = store.loadProject(projectId);
-        p.display = [...clearStreaming(p.display), { kind: "notice", text: message }];
-        store.saveProject(p);
-        deps.emit(projectId, { type: "agent", event: { type: "error", message } });
-      } finally {
-        try {
-          const p = store.loadProject(projectId);
-          if (agent) p.history = stripImages(agent.getHistory());
-          p.display = clearStreaming(p.display);
-          if (e.usage.calls > 0) {
-            const cost = costOf(e.usage, e.gen, prov.id, prov.model, deps.modelRates?.(prov.model), deps.art?.status().name);
-            store.addCost(p, cost);
-            // An ordinary message, not a notice: notices are styled as errors.
-            p.display = [...p.display, { kind: "assistant", text: `Generation cost: ${formatCost(cost)}` }];
-            store.saveProject(p);
-            deps.emit(projectId, { type: "cost", cost });
-          } else {
-            store.saveProject(p);
-          }
-        } finally {
-          // Whatever happened above (a file that could not be written), the
-          // project must not stay locked as "busy" until the app restarts.
-          if (e.stale) {
-            e.agent = null;
-            e.stale = false;
-          }
-          e.busy = false;
-          deps.emit(projectId, { type: "busy", busy: false });
-        }
-      }
+    /**
+     * The user pressed Approve on revision `rev`. The app writes the message
+     * (from the board as it was before this approval) and sends it as the
+     * user's, which starts the build request. Never a tool approval: the
+     * proposing request has ended, so nothing waits in between.
+     */
+    approveStoryboard(projectId: string, rev: number): StoryboardApproval {
+      const p = idle(projectId);
+      const was = p.storyboard;
+      const sent = was ? approvalMessage(was) : "";
+      const storyboard = store.approveStoryboard(p, rev);
+      deps.emit(projectId, storyboardEvent(p));
+      // (The request keeps the shots a change does not touch as they are: see send.)
+      void send(projectId, sent).catch((err) => deps.log?.(`[mograph ${projectId}] approval send failed: ${err instanceof Error ? err.message : String(err)}`));
+      return { storyboard, sent };
+    },
+
+    /** The artist's new order for the shots of revision `rev`: one new revision, no model call. */
+    reorderStoryboard(projectId: string, rev: number, order: readonly string[]): MographStoryboard {
+      const p = idle(projectId);
+      const storyboard = store.reorderStoryboard(p, rev, order);
+      deps.emit(projectId, storyboardEvent(p));
+      return storyboard;
+    },
+
+    /** Back to the approved storyboard: the change that waits for approval is dropped. */
+    discardStoryboardChange(projectId: string): MographStoryboard {
+      const p = idle(projectId);
+      const storyboard = store.discardStoryboardChange(p);
+      deps.emit(projectId, storyboardEvent(p));
+      return storyboard;
     },
 
     stop(projectId: string): void {

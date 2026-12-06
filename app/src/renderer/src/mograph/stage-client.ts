@@ -5,8 +5,9 @@
  */
 import type { MeasureSample } from "../../../shared/mograph/check.js";
 import type { RenderQuality } from "../../../shared/mograph/post.js";
+import type { Keep } from "../../../shared/mograph/parenting.js";
 import type { MographSpec } from "../../../shared/mograph/spec.js";
-import type { StageLoadResult, StageRect, StageReply, StageRequest } from "../mograph-stage/stage.js";
+import type { ParentMove, StageLoadResult, StageRect, StageReply, StageRequest, TextBox } from "../mograph-stage/stage.js";
 
 export interface StageClient {
   /** Resolves once the page in the iframe has started. */
@@ -18,8 +19,14 @@ export interface StageClient {
   /** "draft": no bloom and half the particles, from the next load on. */
   setQuality(quality: RenderQuality): Promise<void>;
   rects(): Promise<Record<string, StageRect>>;
-  hit(x: number, y: number): Promise<string | null>;
+  hits(x: number, y: number): Promise<string[]>;
   localDelta(id: string, dx: number, dy: number): Promise<{ dx: number; dy: number }>;
+  /** What keeps objects in place on screen as they change parent, at instant `ms` (see StageApi.parentFrames). */
+  parentFrames(moves: ParentMove[], ms: number): Promise<Record<string, Keep | null>>;
+  /** Hide a text while the editor types over it (null: show it again). */
+  setEditing(id: string | null): Promise<void>;
+  /** Where a text is and how it looks, for typing over it. */
+  textBox(id: string): Promise<TextBox | null>;
   measure(times: number[]): Promise<MeasureSample[]>;
   dispose(): void;
 }
@@ -68,8 +75,11 @@ export function createStageClient(iframe: HTMLIFrameElement): StageClient {
     setPlaying: (on) => call("setPlaying", on),
     setQuality: (quality) => call("setQuality", quality),
     rects: () => call("rects"),
-    hit: (x, y) => call("hit", x, y),
+    hits: (x, y) => call("hits", x, y),
     localDelta: (id, dx, dy) => call("localDelta", id, dx, dy),
+    parentFrames: (moves, ms) => call("parentFrames", moves, ms),
+    setEditing: (id) => call("setEditing", id),
+    textBox: (id) => call("textBox", id),
     measure: (times) => call("measure", times),
     dispose() {
       window.removeEventListener("message", onMessage);

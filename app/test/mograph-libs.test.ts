@@ -10,10 +10,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { gsap } from "gsap";
+import { CustomEase } from "gsap/CustomEase";
+import { CustomWiggle } from "gsap/CustomWiggle";
 import { describe, expect, it } from "vitest";
 import { sampleTimes } from "../src/shared/mograph/check.js";
 import { addBuiltIn, newElementId, removeElements, setLayerFields } from "../src/shared/mograph/elements.js";
-import { GSAP_DEFAULTS, gsapSteps, isGsapEase, planGsap, resolveGsap, type GsapBlock } from "../src/shared/mograph/gsap-block.js";
+import { GSAP_DEFAULTS, GSAP_LIMITS, WIGGLE_TYPES, customEaseData, gsapSteps, isGsapEase, parseCustomEase, planGsap, resolveGsap, type GsapBlock } from "../src/shared/mograph/gsap-block.js";
+import { gsapEase, swingTime, wiggleSwings } from "../src/shared/mograph/wiggle-timing.js";
 import { LIBRARY, LOTTIE_STARTERS, PARTICLE_PRESETS } from "../src/shared/mograph/library.js";
 import { inspectLottie, tintLottie } from "../src/shared/mograph/lottie-file.js";
 import { PARTICLE_DIRECTIONS, PARTICLE_LIMITS, particleCount, particleOptions, particleRegion, particleSteps, type PresetFile } from "../src/shared/mograph/particles.js";
@@ -260,6 +263,260 @@ describe("gsap block: when each tween runs", () => {
   });
 });
 
+describe("gsap block: eases of its own", () => {
+  const settle = "M0,0 C0.3,0 0.4,1.12 0.6,1.04 0.75,0.98 0.85,1 1,1";
+  /** A block with these eases and one tween that uses "snap" (or the tweens given). */
+  const eased = (eases: unknown, tweens: unknown[] = [{ target: "train", to: { x: 600 }, duration: 1, ease: "snap" }], more: Record<string, unknown> = {}): string[] => withGsap({ eases, tweens, ...more });
+  const custom = (data: unknown): string => eased({ snap: { custom: data } }).join("\n");
+  const shake = (wiggle: unknown, tween: Record<string, unknown> = {}, more: Record<string, unknown> = {}): string =>
+    eased({ shake: { wiggle } }, [{ target: "train", to: { rotate: 12 }, duration: 2, ease: "shake", ...tween }], more).join("\n");
+  const samples = (fn: (p: number) => number): number[] => Array.from({ length: 201 }, (_, i) => fn(i / 200));
+
+  it("accepts a Bezier as four numbers or as CSS writes it, path data in M and C, and uses the names in tweens and defaults", () => {
+    for (const data of ["0.7,0,0.2,1", "0.7 0 0.2 1", "0.7, 0, 0.2, 1", "cubic-bezier(0.7, 0, 0.2, 1)", settle, "M0,0,C0.3,0,0.4,1.12,0.6,1.04,0.75,0.98,0.85,1,1,1", "M0,0 C0.3,0 0.4,1.12 0.6,1.04 C0.75,0.98 0.85,1 1,1", "M0 0C0.3 0 0.4 1.12 0.6 1.04 0.75 0.98 0.85 1 1 1"]) {
+      expect([data, custom(data)]).toEqual([data, ""]);
+    }
+    expect(shake({ wiggles: 5, type: "easeOut" })).toBe("");
+    expect(shake({ wiggles: 4, type: "uniform", amplitudeEase: "power2.in", timingEase: "sine.inOut" })).toBe("");
+    // ("anticipate" bunches its swings after the wind-up: six of them in 2 s would flicker. See the test below.)
+    for (const type of WIGGLE_TYPES) expect([type, shake({ wiggles: type === "anticipate" ? 4 : 6, type })]).toEqual([type, ""]);
+    expect(eased({ snap: { custom: "0.7,0,0.2,1" } }, [{ target: "train", to: { x: 600 }, duration: 1 }], { defaults: { ease: "snap" } })).toEqual([]);
+  });
+
+  it("refuses a name that is not a name, or that GSAP or the tracks already use, and a curve written into the tween", () => {
+    for (const name of ["power2", "Bounce", "wiggle", "outCubic", "linear"]) {
+      const errors = eased({ [name]: { custom: "0.7,0,0.2,1" } }, [{ target: "train", to: { x: 600 }, duration: 1, ease: name }]);
+      // One error: the name is still known to the tweens that use it.
+      expect([name, errors.length, errors.join()]).toEqual([name, 1, expect.stringMatching(/is a (GSAP|track) ease name; give your curve a name of its own/)]);
+    }
+    for (const name of ["my.ease", "snap(2)", "_CE", "9lives", "a".repeat(41)]) expect([name, eased({ [name]: { custom: "0.7,0,0.2,1" } }, [{ target: "train", to: { x: 600 }, duration: 1 }]).join()]).toEqual([name, expect.stringMatching(/is not an ease name/)]);
+    expect(eased({ snap: { custom: "0.7,0,0.2,1" } }, [{ target: "train", to: { x: 600 }, duration: 1, ease: "snapp" }]).join()).toMatch(/ease "snapp" is not a GSAP ease or a name in gsap\.eases \(snap\)/);
+    expect(eased({ snap: { custom: "0.7,0,0.2,1" } }, [{ target: "train", to: { x: 600 }, duration: 1 }], { defaults: { ease: "snapp" } }).join()).toMatch(/gsap\.defaults\.ease "snapp" is not a GSAP ease or a name in gsap\.eases \(snap\)/);
+    for (const inline of ["M0,0 C0.7,0 0.2,1 1,1", "0.7,0,0.2,1", "cubic-bezier(0.7,0,0.2,1)", "CustomEase.create('x', 'M0,0 C0.7,0 0.2,1 1,1')"]) {
+      expect([inline, withGsap({ tweens: [{ target: "train", to: { x: 600 }, duration: 1, ease: inline }] }).join()]).toEqual([inline, expect.stringMatching(/a curve is defined once in gsap\.eases and used by name: "eases": \{ "myCurve": \{ "custom"/)]);
+    }
+    for (const inline of ["wiggle(6)", "CustomWiggle"]) expect(withGsap({ tweens: [{ target: "train", to: { x: 600 }, duration: 1, ease: inline }] }).join()).toMatch(/defined once in gsap\.eases .*"wiggle": \{ "wiggles": 6 \}/);
+    expect(withGsap({ eases: [], tweens: [{ target: "train", to: { x: 600 } }] }).join()).toMatch(/gsap\.eases must be an object of names and curves/);
+    const many = Object.fromEntries(Array.from({ length: GSAP_LIMITS.maxEases + 1 }, (_, i) => [`curve${i}`, { custom: "0.7,0,0.2,1" }]));
+    expect(withGsap({ eases: many, tweens: [{ target: "train", to: { x: 600 } }] }).join()).toMatch(/gsap\.eases has 21 curves; the limit is 20/);
+    expect(withGsap({ eases: { snap: { custom: "0.7,0,0.2,1" } }, tweens: [{ target: "train", to: { x: 600 } }] })).toEqual([]);
+  });
+
+  it("refuses curve data GSAP would read differently, or not at all", () => {
+    expect(custom("M0,0 L1,1")).toMatch(/only M and C \(absolute, upper case\) are read, as GSAP's ease editor writes a curve; "L" is not/);
+    expect(custom("m0,0 c0.5,0 0.5,1 1,1")).toMatch(/only M and C/);
+    expect(custom("M0,0 C0.5,0 0.5,1")).toMatch(/each segment is three points \(six numbers: two handles, then where it ends\); got 4 numbers/);
+    expect(custom("M0,0 C0.5,0 0.5 C1 1,1")).toMatch(/six numbers/);
+    expect(custom("0,0 M0.5,0 C0.5,1 1,1")).toMatch(/M0,0/);
+    expect(custom("M0.1,0 C0.5,0 0.5,1 1,1")).toMatch(/must start at M0,0 \(no time passed, nothing moved yet\)/);
+    expect(custom("M0,0 C0.5,0 0.5,1 0.9,1")).toMatch(/must end at 1,1, so the tween lands on its "to" values/);
+    expect(custom("M0,0 C0.25,1 0.75,1 1,0")).toMatch(/must end at 1,1/);
+    expect(custom("M0,0 C0.1,0 0.2,0.5 0.6,0.5 0.6,0.6 0.6,0.8 0.5,0.8 0.7,0.9 0.9,1 1,1")).toMatch(/\(x 0\.5\) must lie later in time than the one before \(x 0\.6\), by at least 0\.001/);
+    expect(custom("M0,0 C0,0 0.0005,0.5 0.0005,0.5 0.5,0.5 0.5,1 1,1")).toMatch(/later in time/);
+    expect(custom("M0,0 C0.7,0 0.2,1 0.5,0.5 0.6,0.5 0.8,1 1,1")).toMatch(/the handles of segment 1 \(x 0\.7, 0\.2\) must lie between its ends in time \(0 to 0\.5\)/);
+    expect(custom("M0,0 C0.3,5 0.6,1 1,1")).toMatch(/y must be from -3 to 4 \(overshoot\)/);
+    expect(custom("1.2,0,0.2,1")).toMatch(/x1 and x2 are times, from 0 to 1; y1 and y2 from -3 to 4/);
+    expect(custom("0.3,5,0.6,1")).toMatch(/x1 and x2 are times/);
+    expect(custom("M0,0 C0.5,0 0.5,1 1-1")).toMatch(/a comma or a space between/);
+    for (const bad of ["", "   ", "0.5,0,0.5", 5, ["0.5", "0", "0.5", "1"], "hello"]) expect([bad, custom(bad).length > 0]).toEqual([bad, true]);
+    const x = (i: number, n: number): number => Number((i / n).toFixed(4));
+    const segments = (n: number): string => `M0,0 C${Array.from({ length: n }, (_, i) => `${x(i, n)},0 ${x(i + 1, n)},1 ${x(i + 1, n)},${i + 1 === n ? 1 : 0.5}`).join(" ")}`;
+    expect(custom(segments(GSAP_LIMITS.maxEaseSegments))).toBe("");
+    expect(custom(segments(GSAP_LIMITS.maxEaseSegments + 1))).toMatch(/at most 64 segments/);
+    expect(custom(`${segments(2)}${" ".repeat(4000)}`)).toMatch(/at most 4000 characters/);
+    expect(eased({ snap: { custom: "0.7,0,0.2,1", wiggle: {} } }).join()).toMatch(/gsap\.eases\.snap must be \{ "custom": "x1,y1,x2,y2" or path data "M0,0 C\.\.\." \} or \{ "wiggle": \{ "wiggles": 6, "type": "easeOut" \} \}/);
+    expect(eased({ snap: "0.7,0,0.2,1" }).join()).toMatch(/gsap\.eases\.snap must be \{ "custom"/);
+    expect(eased({ snap: { bounce: { strength: 0.6 } } }).join()).toMatch(/gsap\.eases\.snap\.bounce: CustomBounce is not available\. Use "bounce\.out", or draw the bounce as a "custom" curve/);
+  });
+
+  it("refuses a wiggle that would not render the same every time, or that a video cannot show", () => {
+    expect(shake({ wiggles: 6, type: "random" })).toMatch(/gsap\.eases\.shake\.wiggle\.type must be easeOut, easeInOut, anticipate or uniform \(random is not allowed: every render must be the same\)/);
+    for (const wiggles of [0, 2.5, 31, -3, "6"]) expect([wiggles, shake({ wiggles })]).toEqual([wiggles, expect.stringMatching(/wiggle\.wiggles must be a whole number from 1 to 30/)]);
+    expect(shake({ wiggles: 6, amplitude: 2 })).toMatch(/gsap\.eases\.shake\.wiggle takes wiggles, type, amplitudeEase and timingEase/);
+    expect(shake(6)).toMatch(/gsap\.eases\.shake must be \{ "custom"/);
+    expect(eased({ settle: { custom: settle }, shake: { wiggle: { wiggles: 6, amplitudeEase: "settle" } } }, [{ target: "train", to: { rotate: 12 }, duration: 2, ease: "shake" }]).join()).toMatch(/wiggle\.amplitudeEase must be a GSAP ease name like "power2\.in"; your own eases cannot be used here/);
+    expect(shake({ wiggles: 6, timingEase: "M0,0 C0.5,0 0.5,1 1,1" })).toMatch(/wiggle\.timingEase must be a GSAP ease name/);
+    expect(shake({ wiggles: 6 }, {}, { defaults: { ease: "shake" } })).toMatch(/gsap\.defaults\.ease "shake" is a wiggle, which comes back to where it started; name it on the tweens that shake, not in defaults/);
+    expect(shake({ wiggles: 6 }, { from: { rotate: -12 } })).toMatch(/gsap\.tweens\[0\]\.ease "shake" is a wiggle: it swings to the "to" values and back to where it started, so it takes "to" only, not "from"/);
+    expect(eased({ shake: { wiggle: { wiggles: 4 } } }, [{ target: "board", flip: { parts: ["a", "b"], className: "open" }, duration: 1, ease: "shake" }]).join()).toMatch(/gsap\.tweens\[0\]: a flip cannot use the wiggle "shake": the parts would end where they started, not in the new layout/);
+    // Ten swings (the default) in half a second at 30 fps: 15 frames for 10 swings.
+    expect(shake({}, { duration: 0.5 })).toMatch(/gsap\.tweens\[0\]: the wiggle "shake" makes 10 swings in 0\.5 s, fewer than 4 frames each at 30 fps, which shows as flicker\. Use at most 3 wiggles, or a longer duration/);
+    expect(shake({ wiggles: 10 }, { duration: undefined }, { defaults: { duration: 0.5 } })).toMatch(/fewer than 4 frames each/);
+    expect(shake({ wiggles: 10 }, { duration: 0.1 })).toMatch(/fewer than 4 frames each at 30 fps, which shows as flicker\. Use a longer duration/);
+    expect(shake({ wiggles: 3 }, { duration: 0.5 })).toBe("");
+    expect(shake({ wiggles: 5 }, { duration: 0.8 })).toBe("");
+    // At 60 fps there are twice the frames: 42 for 10 swings.
+    const atFps = (fps: number): string[] => withGsap({ eases: { shake: { wiggle: { wiggles: 10 } } }, tweens: [{ target: "train", to: { rotate: 12 }, duration: 0.7, ease: "shake" }] }, (s) => (s.meta.fps = fps));
+    expect(atFps(60)).toEqual([]);
+    expect(atFps(30).join()).toMatch(/fewer than 4 frames each at 30 fps/);
+  });
+
+  it("holds swings bunched by anticipate or a timingEase to the same 4 frames apart (review 2026-12-05)", () => {
+    // The wind-up of gsap-plugins.md: six swings in 1 s is 5 frames each if they were even; anticipate puts them
+    // after a wind-up of about 40% of the run, under 2 frames apart.
+    expect(shake({ wiggles: 6, type: "anticipate" }, { duration: 1 })).toBe(
+      'gsap.tweens[0]: the wiggle "shake" makes 6 swings in 1 s, fewer than 4 frames each at 30 fps ("anticipate" bunches them: the closest two are 1.8 frames apart), which shows as flicker. Use at most 2 wiggles, or a longer duration.'
+    );
+    expect(shake({ wiggles: 6, type: "anticipate" }, { duration: 2 })).toContain("the closest two are 3.7 frames apart");
+    expect(shake({ wiggles: 6, type: "anticipate" }, { duration: 2.3 })).toBe("");
+    expect(shake({ wiggles: 2, type: "anticipate" }, { duration: 1 })).toBe("");
+    expect(shake({ wiggles: 1, type: "anticipate" }, { duration: 0.15 })).toMatch(/makes 1 swing in 0\.15 s.*Use a longer duration\.$/);
+    // A timingEase bunches them where it is steep: expo.out at the start.
+    // Here even one swing is too bunched, so the timingEase is what to change (review 2, 2026-12-05).
+    expect(shake({ wiggles: 7, timingEase: "expo.out" }, { duration: 1 })).toMatch(/makes 7 swings in 1 s, fewer than 4 frames each at 30 fps \(its timingEase "expo\.out" bunches them: the closest two are 0\.\d frames apart\), which shows as flicker\. Use "timingEase": "none" instead \(evenly spaced swings\)\.$/);
+    // Where fewer swings fit with the timingEase, that is said.
+    expect(shake({ wiggles: 7, timingEase: "sine.inOut" }, { duration: 2 })).toMatch(/Use at most [1-6] wiggles?, or a longer duration\.$/);
+    expect(shake({ wiggles: 7, timingEase: "power4.in" }, { duration: 1 })).toContain('its timingEase "power4.in" bunches them');
+    // Steps put two swings at one instant; back, elastic and bounce go back in time.
+    for (const te of ["steps(3)", "back.out", "elastic.out", "bounce.out"]) {
+      expect([te, shake({ wiggles: 4, timingEase: te }, { duration: 4 })]).toEqual([te, expect.stringMatching(/\(its timingEase "[^"]+" puts two swings at the same instant, or one before the one before it\), which shows as flicker\. Use "timingEase": "none" instead \(evenly spaced swings\)\.$/)]);
+    }
+    // What a refusal advises passes (review 2, 2026-12-05): "none" first, with what it allows.
+    expect(shake({ wiggles: 6, timingEase: "back.out(1.7)" }, { duration: 2 })).toMatch(/Use "timingEase": "none" instead \(evenly spaced swings\)\.$/);
+    expect(shake({ wiggles: 6, timingEase: "none" }, { duration: 2 })).toBe("");
+    expect(shake({ wiggles: 6, timingEase: "sine.inOut" }, { duration: 2 })).not.toBe("");
+    expect(shake({ wiggles: 9, timingEase: "back.out(1.7)" }, { duration: 1 })).toMatch(/Use "timingEase": "none" instead \(evenly spaced swings\) with at most 7 wiggles, or a longer duration\.$/);
+    expect(shake({ wiggles: 7, timingEase: "none" }, { duration: 1 })).toBe("");
+    // Even one swing is too close to the end of the run: the timingEase is what to change, not the count.
+    expect(shake({ wiggles: 1, timingEase: "expo.out" }, { duration: 2 })).toBe(
+      'gsap.tweens[0]: the wiggle "shake" makes 1 swing in 2 s, fewer than 4 frames each at 30 fps (its timingEase "expo.out" bunches them: the closest two are 2.8 frames apart), which shows as flicker. Use "timingEase": "none" instead (evenly spaced swings).'
+    );
+    expect(shake({ wiggles: 1, timingEase: "none" }, { duration: 2 })).toBe("");
+    // Whatever a refusal advises (a count, or "none" with or without one), that wiggle passes as it is.
+    const wrong: string[] = [];
+    for (const timingEase of [undefined, "none", "sine.inOut", "power2.out", "expo.out", "power4.in", "back.out(1.7)", "steps(3)", "elastic.out", "bounce.out"])
+      for (const type of [undefined, "anticipate", "easeOut"])
+        for (const duration of [0.3, 0.6, 1, 1.5, 2, 3])
+          for (let wiggles = 1; wiggles <= 30; wiggles++) {
+            const said = shake({ wiggles, type, timingEase }, { duration });
+            if (!said) continue;
+            const even = /Use "timingEase": "none" instead \(evenly spaced swings\)(?: with at most (\d+) wiggles?)?/.exec(said);
+            const fewer = /Use at most (\d+) wiggles?/.exec(said);
+            const tried = even ? { wiggles: Number(even[1] ?? wiggles), type, timingEase: "none" } : fewer ? { wiggles: Number(fewer[1]), type, timingEase } : undefined;
+            if (tried && shake(tried, { duration })) wrong.push(`${JSON.stringify({ wiggles, type, timingEase, duration })} -> ${JSON.stringify(tried)}`);
+            if (!tried && !/Use a longer duration\.$|and a longer duration\.$/.test(said)) wrong.push(`no advice: ${said}`);
+          }
+    expect(wrong).toEqual([]);
+    // Even swings keep their rule: wiggles x 4 frames.
+    for (const type of ["easeOut", "easeInOut", "uniform"]) {
+      expect([type, shake({ wiggles: 7, type }, { duration: 28 / 30 })]).toEqual([type, ""]);
+      expect([type, shake({ wiggles: 8, type }, { duration: 28 / 30 })]).toEqual([type, expect.stringMatching(/fewer than 4 frames each at 30 fps, which shows as flicker\. Use at most 7 wiggles, or a longer duration/)]);
+    }
+  });
+
+  it("finds a wiggle's swings where GSAP's CustomWiggle puts them", () => {
+    gsap.registerPlugin(CustomEase);
+    CustomWiggle.register(gsap);
+    // Every ease a timingEase may name is GSAP's own, to the last digit.
+    const names = ["none", "power1", "power2.in", "power3.inOut", "power4.out", "sine.inOut", "expo.in", "expo.inOut", "circ.out", "bounce", "bounce.inOut", "back.in", "back.out(3)", "back.inOut(2.5)", "elastic", "elastic.in", "elastic.inOut", "elastic.out(1.2, 0.4)", "elastic(0.5)", "steps(3)", "steps(12)"];
+    for (const name of names) {
+      expect([name, isGsapEase(name)]).toEqual([name, true]);
+      const ours = gsapEase(name)!;
+      const theirs = gsap.parseEase(name);
+      const worst = Math.max(...Array.from({ length: 1001 }, (_, i) => Math.abs(ours(i / 1000) - theirs(i / 1000))));
+      expect([name, worst]).toEqual([name, expect.closeTo(0, 12)]);
+    }
+    // The anticipate curve, read as CustomEase reads it.
+    const anticipate = CustomEase.create("", "M0,0,C0,0.222,0.024,0.386,0,0.4,0.18,0.455,0.65,0.646,0.7,0.67,0.9,0.76,1,0.846,1,1");
+    const time = swingTime({ type: "anticipate" });
+    for (let x = 0.04; x <= 1; x += 0.01) expect([x, time(x)]).toEqual([x, expect.closeTo(anticipate(x), 3)]);
+    // Before that, GSAP's lookup still climbs from the wind-up's jump; ours is already there. The first swing (never
+    // closer than 0.7 of the run to the start, counted twice) comes a little later, the second one no sooner: the
+    // gap between them is taken a little smaller than it is, never larger.
+    for (let x = 1 / 60; x < 0.03; x += 0.002) expect([x, time(x) >= anticipate(x)]).toEqual([x, true]);
+    // And the swings themselves: where the wiggle turns.
+    const turns = (vars: object): number[] => {
+      const w = CustomWiggle.create("", vars);
+      const out: number[] = [];
+      let [prev, dir] = [w(0), 0];
+      for (let i = 1; i <= 100000; i++) {
+        const v = w(i / 100000);
+        const d = Math.sign(v - prev);
+        if (d && dir && d !== dir) out.push((i - 1) / 100000);
+        if (d) dir = d;
+        prev = v;
+      }
+      return out;
+    };
+    for (const vars of [{ wiggles: 6, type: "anticipate" }, { wiggles: 4, type: "anticipate" }, { wiggles: 5, timingEase: "sine.inOut" }, { wiggles: 7, timingEase: "expo.out" }, { wiggles: 6 }]) {
+      const real = turns(vars);
+      const ours = wiggleSwings(vars);
+      expect([vars, real.length]).toEqual([vars, ours.length]);
+      // (The first swing's top is flat for a long while after a wind-up: GSAP's lookup turns a little early there.)
+      for (let k = 1; k < ours.length; k++) expect([vars, k, ours[k]]).toEqual([vars, k, expect.closeTo(real[k], 2)]);
+    }
+  });
+
+  it("a curve no tween uses is still valid, and deleting an object keeps the block's eases", () => {
+    const spec: MographSpec = {
+      ...base(),
+      gsap: {
+        eases: { settle: { custom: settle }, shake: { wiggle: { wiggles: 5 } } },
+        tweens: [
+          { target: "train", to: { rotate: 12 }, duration: 1, ease: "shake", position: 0 },
+          { target: "route", from: { drawSVG: "0%" }, duration: 1, ease: "settle", position: 1 },
+        ],
+      },
+    };
+    expect(errorsOf(spec)).toEqual([]);
+    const noTrain = removeElements(spec, ["train"]);
+    expect(noTrain.gsap?.eases).toEqual(spec.gsap?.eases);
+    expect(errorsOf(noTrain)).toEqual([]);
+  });
+
+  it("the editor's rows and the description name the eases of the spec's own", () => {
+    const block: GsapBlock = {
+      eases: { settle: { custom: settle }, shake: { wiggle: { wiggles: 5 } } },
+      defaults: { ease: "settle" },
+      tweens: [
+        { target: "train", from: { y: 80 }, duration: 0.8, position: 0 },
+        { target: "train", to: { rotate: 12 }, duration: 1, ease: "shake" },
+        { target: "route", to: { x: 5 }, duration: 1, ease: "power2.out" },
+      ],
+    };
+    const rows = gsapSteps(block, base().elements);
+    expect(rows[0].what).toContain("ease settle (own curve)");
+    expect(rows[1].what).toContain("ease shake (a wiggle, 5 swings, back to the start)");
+    expect(rows[2].what).toContain("ease power2.out");
+    // The times are those of the plan, as for any other ease.
+    expect(rows.map((r) => [r.startMs, r.endMs])).toEqual([[0, 800], [800, 1800], [1800, 2800]]);
+    expect(describeSpec({ ...base(), gsap: block })).toContain("own eases: settle (curve), shake (wiggle)");
+    expect(describeSpec({ ...base(), gsap: { tweens: block.tweens.slice(2) } })).not.toContain("own eases");
+  });
+
+  it("every name GSAP knows, with CustomEase and CustomWiggle registered, is refused as a name of the spec's own", () => {
+    gsap.registerPlugin(CustomEase);
+    // CustomWiggle registers only where there is a window: in Node it has to be given GSAP directly.
+    CustomWiggle.register(gsap);
+    const bases = [...new Set(Object.keys(gsap.parseEase()).map((k) => k.split(/[.(]/)[0]))].filter((b) => b && !b.startsWith("_"));
+    expect(bases).toEqual(expect.arrayContaining(["none", "linear", "Power2", "power2", "SteppedEase", "wiggle"]));
+    for (const name of bases) {
+      expect([name, eased({ [name]: { custom: "0.7,0,0.2,1" } }, [{ target: "train", to: { x: 600 }, duration: 1 }]).join()]).toEqual([name, expect.stringMatching(/is a GSAP ease name|is not an ease name/)]);
+    }
+  });
+
+  it("gives GSAP only M, C and plain numbers, which it reads the same every time", () => {
+    gsap.registerPlugin(CustomEase);
+    for (const data of ["0.7,0,0.2,1", "cubic-bezier(0.17, 0.67, 0.83, 0.67)", settle, "M0,0 C0.3,0 0.4,1.12 0.6,1.04 C0.75,0.98 0.85,1 1,1", "M0,0,C0.0000001,0.5,0.3,-0.2,0.5,0.5,0.7,1,0.9,1,1,1"]) {
+      const read = parseCustomEase(data);
+      if ("error" in read) throw new Error(`${data}: ${read.error}`);
+      const out = customEaseData(read.points);
+      expect([data, /^M[-\d.e]+,[-\d.e]+ C[-\d.e, ]+$/.test(out), /[cLlsSaAhHvVtTqQ]/.test(out)]).toEqual([data, true, false]);
+      // Twice in a row: GSAP's parser keeps state between calls for some data, never for this.
+      expect(samples(CustomEase.create("", out))).toEqual(samples(CustomEase.create("", out)));
+      const fn = CustomEase.create("", out);
+      expect([data, fn(0) + 0, fn(1)]).toEqual([data, 0, 1]);
+    }
+    expect(customEaseData((parseCustomEase("M0,0,C0.0000001,0.5,0.3,-0.2,0.5,0.5,0.7,1,0.9,1,1,1") as { points: number[] }).points)).toBe("M0,0 C1e-7,0.5 0.3,-0.2 0.5,0.5 0.7,1 0.9,1 1,1");
+    // Four numbers are the one-segment path they stand for.
+    expect(parseCustomEase("0.5,0,0.5,1")).toEqual({ points: [0, 0, 0.5, 0, 0.5, 1, 1, 1] });
+    expect(parseCustomEase("cubic-bezier(0.5, 0, 0.5, 1)")).toEqual(parseCustomEase("M0,0 C0.5,0 0.5,1 1,1"));
+    expect(customEaseData([0, 0, 0.5, 0, 0.5, 1, 1, 1])).toBe("M0,0 C0.5,0 0.5,1 1,1");
+    // GSAP itself reads the four numbers as that path.
+    expect(samples(CustomEase.create("", "0.5,0,0.5,1"))).toEqual(samples(CustomEase.create("", "M0,0 C0.5,0 0.5,1 1,1")));
+  });
+});
+
 describe("what ships with the app", () => {
   it("every starter animation and particle preset is a file, named in the manifest with its source and licence", () => {
     for (const kind of ["lottie", "particles"] as const) {
@@ -319,6 +576,9 @@ describe("what ships with the app", () => {
     expect(notices).toMatch(/Copyright 2008-\d{4}, GreenSock\. All rights reserved\./);
     expect(notices).toContain("https://gsap.com/standard-license");
     for (const name of ["lottie-web", "tsParticles", "three.js", "Anime.js"]) expect(notices).toContain(name);
+    // The plugins the stage registers are named among those used.
+    const used = notices.split("\n").find((l) => l.includes("Used:")) ?? "";
+    for (const name of ["SplitText", "Flip", "CustomEase", "CustomWiggle"]) expect([name, used.includes(name)]).toEqual([name, true]);
   });
 });
 

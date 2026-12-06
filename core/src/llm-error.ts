@@ -1,3 +1,5 @@
+import type { Usage } from "./types.js";
+
 /**
  * A provider failure that has already been translated for the user.
  *
@@ -32,9 +34,34 @@ export class LlmError extends Error {
     readonly kind: LlmErrorKind,
     message: string,
     /** Sanitized diagnostics for the log. Never a secret, never a body dump. */
-    readonly detail: string = ""
+    readonly detail: string = "",
+    /** What the provider billed for the response that failed (a reply cut off, refused or empty), when it said. */
+    readonly usage?: Usage
   ) {
     super(message);
     this.name = "LlmError";
   }
+}
+
+/** What a failed call was billed, when its error says (an LlmError, or a provider error the client marked). */
+export function usageOf(e: unknown): Usage | undefined {
+  const u = e && typeof e === "object" ? (e as { usage?: unknown }).usage : undefined;
+  return u && typeof u === "object" ? (u as Usage) : undefined;
+}
+
+/** Each response a failed call was billed for: every try of a call that was retried, or the one its error carries. */
+export function usagesOf(e: unknown): Usage[] {
+  const list = e && typeof e === "object" ? (e as { usages?: unknown }).usages : undefined;
+  if (Array.isArray(list)) return list as Usage[];
+  const u = usageOf(e);
+  return u ? [u] : [];
+}
+
+const counted = new WeakSet<object>();
+/** What a failed call was billed, to count it: given once per error, so a catch that rethrows (compaction's, as the
+ *  user presses Stop) and the one that catches it next cannot both count it. */
+export function takeUsages(e: unknown): Usage[] {
+  if (!e || typeof e !== "object" || counted.has(e)) return [];
+  counted.add(e);
+  return usagesOf(e);
 }

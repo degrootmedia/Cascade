@@ -38,6 +38,7 @@ function installCascade() {
     listMediaProviders: async () => [{ id: "openart", displayName: "OpenArt", available: true }],
     setMediaProvider: async () => {},
     sendMessage: async (...args: unknown[]) => { sendMessageCalls.push(args); },
+    syncDisplay: () => {},
     onWorkspaceChanged: () => () => {},
     onOpenSettings: () => () => {},
     onAgentSwitched: () => () => {},

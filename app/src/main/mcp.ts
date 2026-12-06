@@ -26,6 +26,7 @@ import { McpOAuthProvider, waitForAuthorizationCode } from "./mcp-auth.js";
 import type { AgentTool } from "@core";
 import { IMAGE_URL_RX } from "../shared/prompt-grammar.js";
 import type { McpConfigFile, McpServerConfig } from "../shared/mcp-config.js";
+import { mcpToolPrefix } from "./mcp-tools.js";
 
 export type { McpConfigFile, McpServerConfig } from "../shared/mcp-config.js";
 
@@ -91,8 +92,7 @@ export function buildMcpEnv(
 
 /** Tool names must satisfy ^[a-zA-Z0-9_-]{1,64}$ for the chat API. */
 function sanitizeName(serverName: string, toolName: string): string {
-  const clean = (s: string) => s.replace(/[^a-zA-Z0-9_-]/g, "_");
-  return `${clean(serverName)}__${clean(toolName)}`.slice(0, 64);
+  return `${mcpToolPrefix(serverName)}__${mcpToolPrefix(toolName)}`.slice(0, 64);
 }
 
 export class McpManager {

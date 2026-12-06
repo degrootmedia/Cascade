@@ -14,6 +14,8 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import * as zlib from "node:zlib";
+import { holdStill } from "./mograph-verify-storyboard.mjs";
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LETTERS = "METRO 2033";
@@ -105,12 +107,16 @@ const kinds = {
   tracks: [],
   gsap: {
     defaults: { duration: 0.6, ease: "power2.out" },
+    // Eases of the spec's own: a curve that overshoots and settles, and a wiggle (5 swings in 0.8 s: 4.8 frames each at 30 fps).
+    eases: { settle: { custom: "M0,0 C0.3,0 0.4,1.12 0.6,1.04 0.75,0.98 0.85,1 1,1" }, shake: { wiggle: { wiggles: 5, type: "easeOut" } } },
     tweens: [
       { target: "lines", split: "lines", mask: true, from: { y: 50, opacity: 0 }, stagger: 0.15, position: 0.2 },
-      { target: "blob", to: { morphSVG: "M 80 0 C 140 0 160 60 160 80 C 160 140 100 160 80 160 C 20 160 0 100 0 80 C 0 20 60 0 80 0 Z" }, duration: 1.2, ease: "power1.inOut", position: 1 },
+      { target: "blob", to: { morphSVG: "M 80 0 C 140 0 160 60 160 80 C 160 140 100 160 80 160 C 20 160 0 100 0 80 C 0 20 60 0 80 0 Z" }, duration: 1.2, ease: "settle", position: 1 },
       { target: "board", part: "wave", from: { drawSVG: "0%" }, duration: 1, position: 1 },
       { target: "board", flip: { parts: ["a", "b", "c"], className: "open" }, duration: 1, ease: "power2.inOut", position: 3 },
       { target: ["d1", "d2", "d3"], to: { y: 520 }, duration: 0.4, ease: "sine.inOut", stagger: { each: 0.1, from: "center" }, repeat: 3, yoyo: true, position: 2 },
+      // After everything else has stopped (4.4 s): the middle dot shakes and comes back to where it was.
+      { target: "d2", to: { x: 990 }, duration: 0.8, ease: "shake", position: 4.6 },
     ],
   },
 };
@@ -157,6 +163,80 @@ const overlay = {
   tracks: [{ target: "bar", property: "x", keyframes: [{ t: 0, value: 0 }, { t: 2400, value: 1080, ease: "inOutSine" }] }],
 };
 
+/** A paper-like texture as PNG bytes: soft blotches and a fine grain, the same on every run. */
+function paperTexture(width = 640, height = 360) {
+  let seed = 12345;
+  const rnd = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+  const cell = 16;
+  const across = Math.ceil(width / cell) + 2;
+  const grid = Array.from({ length: across * (Math.ceil(height / cell) + 2) }, rnd);
+  const blotch = (x, y) => {
+    const [gx, gy] = [Math.floor(x / cell), Math.floor(y / cell)];
+    const [fx, fy] = [x / cell - gx, y / cell - gy];
+    const at = (i, j) => grid[(gy + j) * across + gx + i];
+    const top = at(0, 0) + (at(1, 0) - at(0, 0)) * fx;
+    const bottom = at(0, 1) + (at(1, 1) - at(0, 1)) * fx;
+    return top + (bottom - top) * fy;
+  };
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  const byte = (v) => Math.max(0, Math.min(255, v));
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const n = blotch(x, y) * 40 + (rnd() - 0.5) * 24;
+      const o = y * (width * 3 + 1) + 1 + x * 3;
+      [raw[o], raw[o + 1], raw[o + 2]] = [byte(190 + n), byte(160 + n * 0.9), byte(120 + n * 0.8)];
+    }
+  }
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length);
+    head.write(type, 4, "latin1");
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(zlib.crc32(Buffer.concat([head.subarray(4), data])));
+    return Buffer.concat([head, data, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bits per channel
+  ihdr[9] = 2; // RGB
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+/**
+ * A title card over a paper texture that fills the frame, scaled up a little as a backdrop often is (`paper`: its asset
+ * path; null leaves it out). The title, its rule and the subtitle arrive, then everything holds from 0.9 s.
+ */
+const paperCard = (paper) => ({
+  version: 1,
+  kind: "2d",
+  approach: { id: "pictures", reason: "A title card over a paper texture." },
+  meta: { title: "Paper title card", width: 1280, height: 720, fps: 30, durationMs: 3000, background: "#0e0b08" },
+  elements: [
+    ...(paper ? [{ id: "paper", type: "image", src: paper, props: { x: 0, y: 0, width: 1280, height: 720, scale: 1.08 } }] : []),
+    { id: "title", type: "text", text: LETTERS, fontFamily: "Impact, 'Arial Black', sans-serif", fontWeight: 900, align: "center", props: { x: 0, y: 220, width: 1280, fontSize: 132, letterSpacing: 8, color: "#1c1712" } },
+    { id: "rule", type: "shape", shape: "rect", props: { x: 430, y: 395, width: 420, height: 6, radius: 2, fill: "#8f1d14" } },
+    { id: "subtitle", type: "text", text: "Twenty years below. One way out.", fontFamily: "'Courier New', monospace", fontWeight: 700, align: "center", props: { x: 0, y: 430, width: 1280, fontSize: 34, color: "#3a2a1a" } },
+  ],
+  tracks: [
+    { target: "title", property: "opacity", keyframes: [{ t: 0, value: 0 }, { t: 150, value: 1, ease: "outCubic" }] },
+    { target: "title", property: "scale", keyframes: [{ t: 0, value: 1.3 }, { t: 350, value: 1, ease: "outBack" }] },
+    { target: "rule", property: "scaleX", keyframes: [{ t: 400, value: 0 }, { t: 800, value: 1, ease: "outCubic" }] },
+    { target: "subtitle", property: "opacity", keyframes: [{ t: 500, value: 0 }, { t: 900, value: 1, ease: "outCubic" }] },
+    { target: "subtitle", property: "y", keyframes: [{ t: 500, value: 450 }, { t: 900, value: 430, ease: "outCubic" }] },
+  ],
+});
+
+/**
+ * The 2D scene as the stand-in assistant writes it: the faulty first spec, with the route dimming slowly from 5 s to
+ * 9 s, so it moves until the storyboard's final hold (its last 1 s) instead of standing still from 5.4 s. metro2d's
+ * own output is unchanged (the A1 checks and others use it as it is).
+ */
+function metro2dAsked() {
+  const spec = metro2d({ fault: true });
+  spec.gsap.tweens.push({ target: "route", to: { opacity: 0.8 }, duration: 4, ease: "sine.inOut", position: 5 });
+  return spec;
+}
 const metroTurns = { "2d": [], "3d": [] };
 /** The stand-in model's script for the two Metro requests: read the reference, write the spec, fix what the render check finds, report. */
 export function answerMetro(turn, use, usage) {
@@ -166,12 +246,12 @@ export function answerMetro(turn, use, usage) {
     metroTurns["3d"].push(turn);
     if (turn.results.length === 0) return { blocks: [use("read_skill", { name: "mograph", file: "references/spec-3d.md" })], usage: usage(5300, 40) };
     if (turn.results.length === 1) return { blocks: [use("read_skill", { name: "mograph", file: "references/animation-tools.md" })], usage: usage(7300, 40) };
-    if (turn.results.length === 2) return { blocks: [use("mograph_set_spec", { spec: tunnel({ title: "Metro 3D" }) })], usage: usage(9000, 1400) };
+    if (turn.results.length === 2) return { blocks: [use("mograph_set_spec", { spec: holdStill(tunnel({ title: "Metro 3D" }), 1000) })], usage: usage(9000, 1400) };
     return reply("three, because the tunnel needs depth and a camera move.", "three.js for the scene; post-processing (bloom on the bulb, grain, vignette) for the filmed look; an embers particle layer for atmosphere.", "a rusted tunnel, a bare bulb that glows, embers rising while the camera drifts in.");
   }
   metroTurns["2d"].push(turn);
   if (turn.results.length === 0) return { blocks: [use("read_skill", { name: "mograph", file: "references/animation-tools.md" })], usage: usage(5300, 40) };
-  if (turn.results.length === 1) return { blocks: [use("mograph_set_spec", { spec: metro2d({ fault: true }) })], usage: usage(7600, 1200) };
+  if (turn.results.length === 1) return { blocks: [use("mograph_set_spec", { spec: metro2dAsked() })], usage: usage(7600, 1200) };
   if (turn.results.length === 2) return { blocks: [use("mograph_patch_spec", { ops: [{ op: "replace", path: "/elements/6/props/x", value: 80 }] })], usage: usage(8200, 60) };
   return reply("explainer, because this is a title and a map with no real software.", "the gsap block for the letter-by-letter title, the route drawing on and the marker riding it (one sequence); Lottie for the underline and the sparkle; a dust particle layer for atmosphere.", "the title arrives letter by letter, an underline is drawn, the route draws across the map with a marker on it, a sparkle lands.");
 }
@@ -248,6 +328,9 @@ export async function verifyLibs(h) {
    * rasterization off does not change it). So two exports must be the
    * same frame for frame, or as near as that: SAME_ENOUGH_DB is far beyond what an eye can tell
    * (a visibly different frame is under 40 dB), and the report says which of the two it was.
+   * (Found 2026-12-06: that was Chromium redrawing only the changed part of a tile over what earlier
+   * frames had left. The app turns it off, RECORDER_SWITCHES in src/main/mograph/stage-window.ts;
+   * since then both exports are the same frame for frame at scales 1 and 1.5.)
    */
   const SAME_ENOUGH_DB = 60;
   const likeness = (fileA, fileB) => {
@@ -400,12 +483,17 @@ export async function verifyLibs(h) {
   const between = bMid.cards[1][0] < b0.cards[1][0] && bMid.cards[1][0] > b1.cards[1][0] && bMid.cards[1][1] > b0.cards[1][1] && bMid.cards[1][1] < b1.cards[1][1];
   check("A1", "Flip: the cards go from a row to a column, and halfway they are in between", inRow && inColumn && between, `card B at ${b0.cards[1].slice(0, 2)} → ${bMid.cards[1].slice(0, 2)} → ${b1.cards[1].slice(0, 2)}; width ${b0.cards[0][2]} → ${bMid.cards[0][2]} → ${b1.cards[0][2]}`);
   check("A1", "SplitText by lines keeps the text's own line breaks; MorphSVG reshapes the path; several targets start from the middle one", b1.lineRows === 3 && b1.blob !== kinds.elements[1].d.length && bMid.blob > 0 && b0.dots[1] !== b0.dots[0] && b0.dots[0] === b0.dots[2], `${b1.lineRows} lines; dots at y ${b0.dots.join(", ")}`);
-  const kTimes = [500, 3500, 4200];
+  // 1.6 s: the blob in its own "settle" curve; 4.9 s: the middle dot in its "shake" wiggle.
+  const kTimes = [500, 1600, 3500, 4200, 4900];
   const kFirst = [];
   for (const t of kTimes) kFirst.push(await stillAt(kid, t));
   // Reaching back to before the layout change, after having been past it.
-  const kBack = [await stillAt(kid, 500), await stillAt(kid, 3500), await stillAt(kid, 4200)];
+  const kBack = [];
+  for (const t of kTimes) kBack.push(await stillAt(kid, t));
   check("A9", "going back to before a layout change gives the same picture as the first time (nothing is left over from later)", kTimes.every((_, i) => same(kFirst[i], kBack[i])), `${kTimes.join(", ")} ms: ${kFirst.map((b) => b.length).join(", ")} bytes both times`);
+  // A wiggle comes back to where it started: before it (4.5 s) and after it (5.6 s) are the same picture.
+  const [kBefore, kAfter, kShaking] = [await stillAt(kid, 4500), await stillAt(kid, 5600), kFirst[kTimes.indexOf(4900)]];
+  check("A9", "a wiggle ease ends where it started: 4.5 s and 5.6 s are byte-for-byte the same picture, and 4.9 s, during the wiggle, is not", same(kBefore, kAfter) && !same(kBefore, kShaking), `${kBefore.length} and ${kAfter.length} bytes`);
   // A text whose box narrows over time, revealed line by line: where its lines break is measured when the
   // timeline is built. That must be at the video's first instant, not wherever the playhead was at that moment.
   const nid = await openNew(narrowing);
@@ -418,6 +506,35 @@ export async function verifyLibs(h) {
   await titleIs("Tween kinds");
   await show(3500, 6000);
   await shot(page, "51-tween-kinds");
+
+  // Over a still picture only small boxes change from one instant to the next. Chromium used to redraw just those boxes
+  // over what earlier frames had left, and the paper along their edges came out one level off: the held frame had a
+  // version for every way of reaching it, by the reload each still starts with as much as by the instant before it
+  // (the Metro 2033 live check, 2026-12-06; RECORDER_SWITCHES in src/main/mograph/stage-window.ts). The paper is added
+  // before the spec names it, so the stage never tries to load a file that is not there.
+  const cardId = await openNew(paperCard(null));
+  const paperData = `data:image/png;base64,${paperTexture().toString("base64")}`;
+  const paperRel = (await page.evaluate(({ id, d }) => window.cascade.addMographAssetData(id, "paper.png", d), { id: cardId, d: paperData })).find((a) => /paper/.test(a.rel))?.rel;
+  const cardRefused = await page.evaluate(
+    async ({ id, spec }) => {
+      const saved = await window.cascade.saveMographSpec(id, (await window.cascade.openMograph(id)).rev, spec);
+      return saved.ok ? null : saved.error;
+    },
+    { id: cardId, spec: paperCard(paperRel ?? "assets/paper.png") }
+  );
+  const ways = [0, 300, 450, 700, 850, 1500, 0, 700];
+  const held = [];
+  const firstOf = new Map();
+  const notAgain = [];
+  for (const t of ways) {
+    const before = await stillAt(cardId, t);
+    if (!firstOf.has(t)) firstOf.set(t, before);
+    else if (!same(firstOf.get(t), before)) notAgain.push(t);
+    held.push(await stillAt(cardId, 2000));
+  }
+  fs.writeFileSync(path.join(outDir, "paper-card-2000ms.png"), held[0]);
+  const versions = new Set(held.map((b) => b.toString("base64"))).size;
+  check("A9", "over a still picture with small parts moving, the held frame (2 s) is byte-for-byte the same picture whatever still was taken before it (0, 0.3, 0.45, 0.7, 0.85, 1.5 s, then 0 and 0.7 s again), and those repeat too", !cardRefused && !!paperRel && versions === 1 && notAgain.length === 0, cardRefused ?? `${held.length} stills of 2 s: ${versions} different picture${versions === 1 ? "" : "s"}${notAgain.length ? `; taken again, ${notAgain.join(" and ")} ms differ` : ""}; paper ${paperRel ?? "not added"}`);
 
   /* ---------- A8, A2, A3: everything that ships ---------- */
   const sid = await openNew(shelf);

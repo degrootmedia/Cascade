@@ -113,7 +113,7 @@ const VIEW: SettingsView = {
   externalEditor: null, audioEditor: null,
 };
 
-function installCascade(mcpConfigText = "") {
+function installCascade(mcpConfigText = "", overrides: Record<string, unknown> = {}) {
   writes.length = 0;
   gWin.cascade = {
     getSettings: async () => VIEW,
@@ -126,6 +126,8 @@ function installCascade(mcpConfigText = "") {
     getMcpConfig: async () => mcpConfigText,
     getMcpStatus: async () => [],
     getMcpOnDemand: async () => [],
+    getMcpMograph: async () => [],
+    setMcpMograph: async (names: string[]) => { writes.push(["setMcpMograph", names]); },
     getAppendNoMusicToVideoPrompts: async () => true,
     setAppendNoMusicToVideoPrompts: async (v: boolean) => { writes.push(["setAppendNoMusicToVideoPrompts", v]); },
     getDevMode: async () => false,
@@ -138,6 +140,11 @@ function installCascade(mcpConfigText = "") {
     setScreenCaptureEnabled: async (v: boolean) => { writes.push(["setScreenCaptureEnabled", v]); },
     getSandboxMode: async () => "none",
     setSandboxMode: async (v: string) => { writes.push(["setSandboxMode", v]); },
+    getContextSettings: async () => ({ promptCache: true, cacheTtl: "1h", compactAtK: null }),
+    setContextSettings: async (v: Record<string, unknown>) => {
+      writes.push(["setContextSettings", v]);
+      return { promptCache: true, cacheTtl: "1h", compactAtK: null, ...v };
+    },
     getVoiceEnabled: async () => false,
     getWhisperModel: async () => "base.en",
     getVoiceCliBinary: async () => null,
@@ -155,11 +162,12 @@ function installCascade(mcpConfigText = "") {
     clearDefaultWorkspace: async () => { writes.push(["clearDefaultWorkspace", null]); },
     openSkillsFolder: async () => {},
     openSubmissionLog: async () => {},
+    ...overrides,
   };
 }
 
-async function mount(hash: string, mcpConfigText = "") {
-  installCascade(mcpConfigText);
+async function mount(hash: string, mcpConfigText = "", overrides: Record<string, unknown> = {}) {
+  installCascade(mcpConfigText, overrides);
   gWin.location.hash = hash;
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -346,5 +354,29 @@ describe("settings MCP section", () => {
       if (realDescriptor) Object.defineProperty(globalThis, "localStorage", realDescriptor);
       else delete (globalThis as Record<string, unknown>).localStorage;
     }
+  });
+
+  it("a connected server has a Mograph switch of its own beside On demand; ticking it saves the server for the Mograph Assistant (2026-12-06)", async () => {
+    const saved = JSON.stringify({ mcpServers: { Blender: { command: "uvx", args: ["mcp-for-blender"] }, other: { url: "https://example.invalid/mcp" } } });
+    const { container, root } = await mount("#settings/mcp", saved, {
+      getMcpStatus: async () => [
+        { name: "Blender", status: "connected", toolCount: 12 },
+        { name: "other", status: "connected", toolCount: 3 },
+      ],
+      getMcpMograph: async () => ["other"],
+    });
+    const row = (name: string) => [...container.querySelectorAll(".mcp-server")].find((r) => r.querySelector(".mcp-server-name")?.textContent === name) as HTMLElement;
+    const box = (name: string, cls: string) => row(name).querySelector(`.${cls} input`) as HTMLInputElement;
+    expect(row("Blender").querySelectorAll(".mcp-mograph")).toHaveLength(1);
+    expect(box("Blender", "mcp-mograph").checked).toBe(false);
+    expect(box("other", "mcp-mograph").checked).toBe(true);
+    await act(async () => { box("Blender", "mcp-mograph").click(); });
+    expect(writes).toContainEqual(["setMcpMograph", ["other", "Blender"]]);
+    expect(box("Blender", "mcp-mograph").checked).toBe(true);
+    expect(box("Blender", "mcp-on-demand").checked, "On demand is a switch of its own").toBe(false);
+    await act(async () => { box("other", "mcp-mograph").click(); });
+    expect(writes).toContainEqual(["setMcpMograph", ["Blender"]]);
+    await act(async () => { root.unmount(); });
+    document.body.removeChild(container);
   });
 });

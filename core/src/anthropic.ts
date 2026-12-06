@@ -8,12 +8,13 @@
  * agent loop, tools, skills and streaming are unchanged.
  *
  * Request building is pure and block-form (`system`, `tools` and every message
- * are arrays of content blocks), which is the shape prompt caching needs:
- * `cache_control` breakpoints can be attached later through `shapeRequest`
- * without touching the translation. Nothing cache-related is sent today.
+ * are arrays of content blocks), which is the shape prompt caching needs. With
+ * `cache` set, agent turns carry `cache_control` breakpoints (anthropic-cache.ts),
+ * added to copies after the translation; one-off calls never do.
  */
 import Anthropic from "@anthropic-ai/sdk";
 import { createHash } from "node:crypto";
+import { lastBlock, prefixDigest, withCacheBreakpoints, type BlockAt, type PromptCacheOptions } from "./anthropic-cache.js";
 import { costUsd, ratesFor, type ModelRates } from "./anthropic-rates.js";
 import { LlmError } from "./llm-error.js";
 import { redactSecrets } from "./redact.js";
@@ -72,12 +73,14 @@ export interface AnthropicRequest {
 
 export interface AnthropicClientOptions {
   /**
-   * Last step before a request is sent — the one place a later feature
-   * attaches `cache_control` breakpoints to the system / tools / message
-   * blocks. Must return the same content; unset means the request goes out as
-   * built (no caching).
+   * Last step before a request is sent (a test hook; caching does not use it).
+   * Must return the same content; unset means the request goes out as built.
    */
   shapeRequest?: (request: AnthropicRequest) => AnthropicRequest;
+  /** Prompt caching for agent turns (see anthropic-cache.ts). Unset: nothing is cached. */
+  cache?: PromptCacheOptions;
+  /** The host's log, for what caching could not reuse (counts and reasons, never text). */
+  log?: (line: string) => void;
 }
 
 // ---------- request translation (pure) ----------
@@ -573,6 +576,10 @@ export class AnthropicClient {
   private native = new WeakMap<ChatMessage, Block[]>();
   /** What the last request's thinking was produced against. */
   private prefix: { fingerprint: string; messages: ChatMessage[] } | null = null;
+  /** Where the last cached request ended, and a digest of everything up to there (caching only). */
+  private cacheTail: { at: BlockAt; digest: string } | null = null;
+  /** A cached request has been sent on this connection (caching only). */
+  private cacheStarted = false;
   /** Set when the key can't be sent; raised by the first request, not here,
    *  so building a client never throws. */
   private keyProblem: LlmError | null;
@@ -597,6 +604,37 @@ export class AnthropicClient {
     const prev = this.prefix;
     if (!prev) return true;
     return prev.fingerprint === fingerprint && prev.messages.length <= messages.length && prev.messages.every((m, i) => messages[i] === m);
+  }
+
+  /**
+   * An agent turn with its cache breakpoints. The previous request's end is a breakpoint too when everything up
+   * to it is unchanged; when it changed (a compaction, a reply whose stored blocks could no longer be sent), the
+   * log says so: that request writes the conversation to the cache again.
+   */
+  private withCache(request: AnthropicRequest, earlierReplies: number): AnthropicRequest {
+    const cache = this.opts.cache;
+    if (!cache) return request;
+    const prev = this.cacheTail;
+    const unchanged = !!prev && prefixDigest(request, prev.at) === prev.digest;
+    if (prev && !unchanged) this.opts.log?.("cache: the conversation before this request changed (after a compaction, a stop or a rebuilt reply), so it is written to the cache again");
+    // A new connection (Chat builds one after a Stop, a settings change or a restart) has no earlier request to go
+    // by, and no stored blocks of the replies (their thinking), so whatever of the conversation it sends differently
+    // is written again.
+    if (!prev && !this.cacheStarted && earlierReplies > 0) {
+      this.opts.log?.(
+        `cache: the first request of a new connection to Anthropic (after a Stop, a settings change or a restart), in a conversation with ${earlierReplies} earlier ${earlierReplies === 1 ? "reply" : "replies"}: the part the API still has cached is read, the rest is written to the cache again`
+      );
+    }
+    this.cacheStarted = true;
+    return withCacheBreakpoints(request, cache.ttl ?? "1h", unchanged ? prev!.at : null);
+  }
+
+  /** After a cached request: where it ended, for the next one (not a closing turn added only for it). */
+  private rememberCacheTail(request: AnthropicRequest, endsOnFiller: boolean): void {
+    if (!this.opts.cache) return;
+    const at = endsOnFiller ? null : lastBlock(request.messages);
+    const digest = at ? prefixDigest(request, at) : null;
+    this.cacheTail = at && digest ? { at, digest } : null;
   }
 
   private async send(
@@ -643,10 +681,13 @@ export class AnthropicClient {
       onTextDelta(text);
     };
     const maxTokens = streamMaxTokens(model);
+    // The model's earlier replies: a new chat's first request has none, whatever the app added to the turn.
+    const earlier = messages.filter((m) => m.role === "assistant").length;
     let final: Anthropic.Message;
+    let request: AnthropicRequest = { system, tools: wireTools, messages: convo.messages };
     try {
       try {
-        final = await this.send(model, { system, tools: wireTools, messages: convo.messages }, maxTokens, onDelta, signal);
+        final = await this.send(model, this.withCache(request, earlier), maxTokens, onDelta, signal);
       } catch (e) {
         // The documented recovery for a thinking block the API no longer
         // accepts ("Invalid signature in thinking block … bound to a different
@@ -661,25 +702,29 @@ export class AnthropicClient {
         console.warn(`[anthropic] replayed thinking was rejected (${toLlmError(e, model).detail}); retrying once without it`);
         this.native = new WeakMap();
         convo = toAnthropicMessages(messages, undefined, toolBlocks);
-        final = await this.send(model, { system, tools: wireTools, messages: convo.messages }, maxTokens, onDelta, signal);
+        request = { system, tools: wireTools, messages: convo.messages };
+        final = await this.send(model, this.withCache(request, earlier), maxTokens, onDelta, signal);
       }
     } catch (e) {
       throw toLlmError(e, model);
     }
+    this.rememberCacheTail(request, convo.endsOnFiller);
+    // Billed from here on, whatever the reply turns out to be: an error below carries it, so it is still counted.
+    const usage = toUsage(final.model || model, final.usage);
 
     if (final.stop_reason === "refusal") {
-      throw new LlmError("refusal", "Claude declined to respond to this request. Try rephrasing it, or switch to a different model.", `stop_reason=refusal category=${final.stop_details?.category ?? "none"}`);
+      throw new LlmError("refusal", "Claude declined to respond to this request. Try rephrasing it, or switch to a different model.", `stop_reason=refusal category=${final.stop_details?.category ?? "none"}`, usage);
     }
     if (final.stop_reason === "model_context_window_exceeded") {
-      throw new LlmError("context", CONTEXT_MESSAGE, "stop_reason=model_context_window_exceeded");
+      throw new LlmError("context", CONTEXT_MESSAGE, "stop_reason=model_context_window_exceeded", usage);
     }
     // Cut off mid-generation: not a finished turn, and a tool call truncated
     // part-way must never run.
-    if (final.stop_reason === "max_tokens") throw new LlmError("truncated", TRUNCATED_MESSAGE, "stop_reason=max_tokens");
+    if (final.stop_reason === "max_tokens") throw new LlmError("truncated", TRUNCATED_MESSAGE, "stop_reason=max_tokens", usage);
 
     const { message, native } = fromAnthropicMessage(final, names);
     if (message.content === null && !message.tool_calls) {
-      throw new LlmError("server", "The model returned an empty response — try again, or rephrase the request.", `stop_reason=${final.stop_reason ?? "none"}`);
+      throw new LlmError("server", "The model returned an empty response — try again, or rephrase the request.", `stop_reason=${final.stop_reason ?? "none"}`, usage);
     }
     // A closing turn added for this request is gone from the next one, so this
     // reply's thinking would no longer follow what it was produced after: it
@@ -688,7 +733,7 @@ export class AnthropicClient {
     if (convo.endsOnFiller) this.native = new WeakMap();
     else this.native.set(message, native);
     this.prefix = { fingerprint, messages: [...messages] };
-    return { message, usage: toUsage(final.model || model, final.usage) };
+    return { message, usage };
   }
 
   /**
@@ -696,22 +741,23 @@ export class AnthropicClient {
    * test). `maxTokens` is the caller's budget for visible text; thinking is
    * counted against the same limit by the API, so headroom is added on top.
    */
-  async completeOnce(model: string, messages: ChatMessage[], maxTokens = 1000): Promise<{ text: string; usage: Usage }> {
+  async completeOnce(model: string, messages: ChatMessage[], maxTokens = 1000, signal?: AbortSignal): Promise<{ text: string; usage: Usage }> {
     const ceiling = modelMaxOutput.get(model) ?? Number.MAX_SAFE_INTEGER;
     const budget = Math.min(ceiling, maxTokens + Math.max(ONE_SHOT_MIN_HEADROOM, maxTokens));
     let final: Anthropic.Message;
     try {
-      final = await this.send(model, toAnthropicRequest(messages), budget);
+      final = await this.send(model, toAnthropicRequest(messages), budget, undefined, signal);
     } catch (e) {
       throw toLlmError(e, model);
     }
+    const usage = toUsage(final.model || model, final.usage);
     if (final.stop_reason === "refusal") {
-      throw new LlmError("refusal", "Claude declined to respond to this request. Try rephrasing it, or switch to a different model.", "stop_reason=refusal");
+      throw new LlmError("refusal", "Claude declined to respond to this request. Try rephrasing it, or switch to a different model.", "stop_reason=refusal", usage);
     }
     if (final.stop_reason === "model_context_window_exceeded") {
-      throw new LlmError("context", CONTEXT_MESSAGE, "stop_reason=model_context_window_exceeded");
+      throw new LlmError("context", CONTEXT_MESSAGE, "stop_reason=model_context_window_exceeded", usage);
     }
-    return { text: plainText(fromAnthropicMessage(final).message.content), usage: toUsage(final.model || model, final.usage) };
+    return { text: plainText(fromAnthropicMessage(final).message.content), usage };
   }
 }
 

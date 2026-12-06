@@ -1,15 +1,15 @@
 # Animation tools: the gsap block, Lottie, particles, post-processing
 
-Tracks (SKILL.md section 3) stay the default. This file covers the four additions. All four are optional: a spec without them renders as before. All four are data in the spec; you still write no code.
+Tracks (SKILL.md section 3) stay the default. The four additions are optional spec data; you still write no code.
 
 ## 1. Which tool, and why
 
 | The job | Use | Reason |
 |---|---|---|
 | A simple move, fade or scale. Anything the artist will retime by hand. | tracks | Each keyframe is a diamond the artist can drag in the timeline editor. |
-| A sequence of several steps that depend on each other. Text revealed letter by letter, word by word or line by line. An SVG line that draws itself on. An element that travels along a curve. One shape turning into another. A layout that rearranges. Easing beyond the track eases. | the `gsap` block | Positions like "when the one before ends" keep a sequence together when one step changes. The artist sees the steps as bars in the timeline but cannot drag them. |
+| A sequence of steps that depend on each other. Text revealed by letter, word or line. A line drawing itself on, a ride along a curve, a shape morphing, a layout rearranging. Eases beyond the track eases. | the `gsap` block | Positions like "when the one before ends" keep a sequence together when one step changes. The artist sees the steps as bars in the timeline but cannot drag them. |
 | A small ready-made animation: a check mark, a loader, a sparkle, an arrow, a hand-drawn underline. A Lottie file the user added. | a `lottie` element | It is already animated; you place it and say when it runs. |
-| Atmosphere over the whole frame: dust, embers, snow, ash. | a `particles` element | Hundreds of small moving things, from one line of the spec. |
+| Atmosphere over the whole frame: dust, embers, snow, ash. | a `particles` element | Hundreds of small moving things from one line of spec. |
 | A 3D scene. | the `post` block, on every 3D scene | Glow on bright things, film grain and a vignette make a 3D picture look filmed instead of computed. |
 
 In your reply, the **Tools:** line names each of these you used and why, one clause each.
@@ -18,13 +18,13 @@ Do not animate one property of one element with both a track and the gsap block:
 
 How the rules of SKILL.md section 4 read with these tools:
 
-- Rule 3 (something visible at the start): a particle layer alone does not count. Have a background, a shape or a text there too.
+- Rule 3 (something visible at the start): a particle layer alone does not count. Add a background, a shape or a text.
 - Rule 4 (an element that appears later): a `from: { "opacity": 0 }` tween, or a Lottie's `start`, does this; no opacity track is needed as well.
-- Rule 9 (end on a still frame): particles and a looping Lottie may keep moving. Tweens, tracks and one-shot Lottie animations end 0.5 s before the end.
+- Rule 9 (end on a still frame): particles and a looping Lottie may keep moving. Tweens, tracks and one-shot Lottie animations end 0.5 s before the end, or as a storyboard's hold begins (the last runs until it).
 
 ## 2. The gsap block
 
-A top-level field of the spec, beside `tracks`. The app builds ONE timeline from it, keeps it paused, and sets it to the time of each frame. That is why it previews, scrubs and exports the same.
+A top-level field beside `tracks`. The app builds ONE paused timeline from it and sets it to each frame's time, so it previews, scrubs and exports the same.
 
 ```json
 {
@@ -69,7 +69,7 @@ A top-level field of the spec, beside `tracks`. The app builds ONE timeline from
 | `"+=0.5"`, `"-=0.2"` | 0.5 s after, or 0.2 s before, the end of everything so far. |
 | `"map"`, `"map+=0.3"` | at the label `map` (from `labels`), or 0.3 s after it. |
 
-**Eases.** `none` (linear), `power1` to `power4`, `sine`, `expo`, `circ`, `back`, `elastic`, `bounce`, each with `.in`, `.out` or `.inOut`: `power2.out`, `sine.inOut`. Also `back.out(1.7)`, `elastic.out(1, 0.3)`, `steps(12)`. Nothing else: the track ease names (`outCubic`) are not valid here, and GSAP ease names are not valid in tracks.
+**Eases.** `none` (linear), `power1` to `power4`, `sine`, `expo`, `circ`, `back`, `elastic`, `bounce`, each with `.in`, `.out` or `.inOut`: `power2.out`, `sine.inOut`. Also `back.out(1.7)`, `elastic.out(1, 0.3)`, `steps(12)`, or one of your own (2.8). Nothing else: the track ease names (`outCubic`) are not valid here, and GSAP ease names are not valid in tracks.
 
 ### 2.1 Elements and parts
 
@@ -95,7 +95,7 @@ A `from` value is held from the start of the video until its tween runs (for a p
 - `mask: true` clips each unit to its own box: a line that rises from `y: 50` appears out of nothing instead of sliding over what is below it.
 - The text element must not have its own `split` field or a `chars` track. One kind of `mask` per text.
 - A wrapped text (`width` set) splits into the lines it wraps to. The app can only count the line breaks you typed, so type them (`\n`) when the timing matters: if wrapping adds lines and the reveal runs past the end, the render check says so.
-- This is the tool for a title or a line that is revealed letter by letter, word by word or line by line. A stagger track (SKILL.md) is for when the user says they will retime the reveal by hand.
+- A stagger track (SKILL.md) is only for a reveal the user will retime by hand.
 
 ### 2.3 Lines: draw on, morph
 
@@ -117,7 +117,7 @@ A `from` value is held from the start of the video until its tween runs (for a p
 { "target": "train", "to": { "motionPath": { "path": "route", "autoRotate": true } }, "duration": 2, "ease": "power2.inOut", "position": "<" }
 ```
 
-- `path` is the id of a path shape (the element then rides exactly on that drawn line), or SVG path data in stage pixels.
+- `path` is the id of a path shape (the element then rides exactly on that drawn line: give the two the same `parent`, or none), or SVG path data in stage pixels.
 - The element's middle rides the path. `alignOrigin: [0, 0.5]` picks another point (fractions of its size). `autoRotate` is optional: `true` turns the element to face along the path; a number adds degrees. `start` and `end` (0 to 1) ride only a piece.
 - To keep a marker on the tip of a line while it draws: give the `drawSVG` tween and the `motionPath` tween the same `position`, `duration` and `ease`.
 - Before the tween starts the element is where its `props` put it. Put it at the start of the path, or hide it until then with a `from: { "opacity": 0 }` tween at the same position.
@@ -139,8 +139,7 @@ The target is an `html` element. Its `css` describes both layouts: the normal on
 4. Animate `x`, `y`, `scale`, `rotate` and `opacity`. Animate `width` and `height` only when the box itself must change.
 5. Animate one property of one target with one tween at a time. Two tweens on the same property must not overlap in time.
 6. With several `from` tweens on the same property, each takes over when it starts; the first one sets what is seen before.
-7. Everything, with staggers and repeats, must end inside the video; the spec is rejected otherwise, and the error names the tween and its end time.
-8. End on a still frame, as with tracks: no tween in the last 0.5 s.
+7. Everything, with staggers and repeats, ends inside the video and, as with tracks, 0.5 s before its end.
 
 ### 2.7 Common mistakes
 
@@ -149,11 +148,21 @@ The target is an `html` element. Its `css` describes both layouts: the normal on
 | Scroll-driven animation (ScrollTrigger, ScrollSmoother, pinning, scrub). | Not available, on purpose: a video does not scroll. Use positions in time. |
 | Milliseconds in the block (`"duration": 600`, `"position": 1500`). | Seconds: `0.6`, `1.5`. |
 | `"repeat": -1`. | A video ends. Give the number of repeats that fills the time. |
-| Track ease names (`outCubic`), or `linear`. | `power3.out`; `none`. |
+| Track ease names (`outCubic`), `linear`, path data in `ease`. | `power3.out`; `none`; a curve of your own in `eases` (2.8). |
 | `rotation`, `autoAlpha`, `backgroundColor`, `xPercent`. | `rotate`, `opacity`, `fill`; positions are in pixels. |
 | Callbacks, `onComplete`, `delay`, `paused`, `play()`, function values, `"random(…)"`, relative `"+=50"` values. | None exist here. The timeline is paused and set to each frame's time by the app; everything is fixed data. |
-| JavaScript (`gsap.to(...)`) in the reply or the spec. | Only the JSON block. |
-| A letter-by-letter reveal on a text that has `split` set, or a `chars` track. | Remove those; `split` in the tween does the splitting. |
+
+### 2.8 Your own eases
+
+```json
+{ "gsap": { "eases": { "settle": { "custom": "M0,0 C0.3,0 0.4,1.12 0.6,1.04 0.75,0.98 0.85,1 1,1" }, "shake": { "wiggle": { "wiggles": 5 } } },
+  "tweens": [ { "target": "badge", "from": { "y": 80 }, "duration": 0.8, "ease": "settle" }, { "target": "badge", "to": { "rotate": 12 }, "duration": 1, "ease": "shake" } ] } }
+```
+
+Name a curve in `eases`, then use the name in `ease` or `defaults.ease`: letters, digits, `_`, `-`, not a GSAP name (`power2`).
+
+- `custom` (CustomEase): `"x1,y1,x2,y2"` (a Bezier, as in CSS), or a path from `M0,0` to `1,1` in `M` and `C` only, each point later in x than the one before; y from -3 to 4.
+- `wiggle` (CustomWiggle): `wiggles` 1 to 30, at least 4 frames each (`anticipate` bunches them after its wind-up: wiggles ≤ duration × fps ÷ 12.5); `type` `easeOut` (default), `easeInOut`, `anticipate` or `uniform` (not `random`: every render must be the same). It swings to the `to` value and back to the start: `to` only, not in `defaults` or a `flip`.
 
 ## 3. Lottie elements
 
@@ -172,11 +181,10 @@ The target is an `html` element. Its `css` describes both layouts: the normal on
 
 Properties (in `props`, animatable): `x y scale scaleX scaleY rotate opacity blur width height`. Give `width` or `height` and the other follows the animation's shape; give neither and it has its own size (the built-in ones are 200 × 200; `underline` is 400 × 80).
 
-- It is on screen only from `start` for `length`, like a video clip. It needs no opacity track to appear.
 - Built in, with the length of one run: `loader` (2 s: a ring segment turning; set `loop`), `checkmark` (1.5 s: a circle draws, then a check; it stays drawn), `sparkle` (1.5 s: three stars pop and fade to nothing; loops well), `arrow` (1.3 s: an arrow to the right draws on and stays), `underline` (1.2 s: a hand-drawn stroke, left to right, stays). Rotate the arrow to point elsewhere.
 - `start` is in milliseconds, also beside a gsap block: for "when the route is complete", work the time out from the tweens (label 1.6 s + duration 2.2 s = `start: 3800`).
 - Use them as accents: a check when a step completes, an underline under the key word, a sparkle on the result. One or two per scene.
-- The user adds Lottie files (JSON, from LottieFiles or their own) in the Assets tab. You cannot download them.
+- The user adds Lottie files in the Assets tab; you cannot download them.
 
 ## 4. Particle layers
 
@@ -192,14 +200,14 @@ Properties (in `props`, animatable): `x y scale scaleX scaleY rotate opacity blu
 | `colors` | 1 to 8 colors instead of the preset's own. |
 | `direction` | `up`, `down`, `left`, `right`, `up-left`, `up-right`, `down-left`, `down-right`, `none`. |
 | `size` | The smallest and largest particle in pixels: `[1, 3]`. |
-| `seed` | A whole number. The same seed always gives the same particles in the same places. Change it for another arrangement. |
+| `seed` | A whole number: the same seed, the same particles in the same places. |
 
 Properties: `x y width height opacity`. Without `width` and `height` the layer covers the whole frame; with them it is a region. Its size is set once and cannot be animated. Animate `opacity` to fade the layer in or out.
 
 - Order is depth, as always: put the layer after the background and before the text it should pass behind, or last to pass in front of everything.
-- A layer is not put inside a group. It cannot be a gsap target for a path.
+- A layer has no parent and is never one. It cannot be a gsap target for a path.
 - Keep them subtle: atmosphere, not the subject. One layer per scene is usually enough; two (dust far, embers near) at most.
-- They work over a 3D scene too: 2D elements are drawn in front of the 3D picture. They are flat: they do not follow the camera, so keep them sparse and slow there.
+- Over a 3D scene they are flat, drawn in front and not following the camera: keep them sparse and slow there.
 
 ## 5. Post-processing (3D scenes)
 
@@ -209,7 +217,7 @@ A top-level field. The spec must have a `mesh` or `model` element.
 { "post": {} }
 ```
 
-`"post": {}` is the full default look: bloom, grain and vignette. Use it on every 3D scene unless the user wants a clean, flat picture. Adjust only what the scene needs, for example `"post": { "bloom": { "strength": 0.9 }, "grain": 0.1, "grade": { "saturation": 0.8 } }`:
+`"post": {}` is the full default look: bloom, grain and vignette. Use it on every 3D scene unless the user wants a clean, flat picture. Adjust only what the scene needs, such as `"post": { "bloom": { "strength": 0.9 }, "grain": 0.1, "grade": { "saturation": 0.8 } }`:
 
 | Field | Range | Default | Meaning |
 |---|---|---|---|
@@ -230,11 +238,11 @@ A top-level field. The spec must have a `mesh` or `model` element.
 
 ## 6. Draft and final
 
-The artist can preview and export in **draft**: no bloom, half the particles, for a faster look. A final export has everything. You do not set this in the spec. Design for final; do not lean on bloom for something that must be readable.
+**Draft** (no bloom, half the particles) is the artist's faster preview and export, not a field of the spec. Design for final; do not lean on bloom for something that must be readable.
 
 ## 7. A complete example
 
-A grunge title card: the title arrives letter by letter, an underline is drawn, a route draws across a map and a marker rides it, a sparkle lands at the end, dust drifts over everything.
+A title card: letters arrive, an underline draws, a marker rides a route as it draws, a sparkle lands, dust drifts.
 
 ```json
 {
@@ -264,6 +272,6 @@ A grunge title card: the title arrives letter by letter, an underline is drawn, 
 }
 ```
 
-Why each tool: the title and the route are a sequence with a shared label (`gsap`); the underline and the sparkle are ready-made (`lottie`); the dust is atmosphere (`particles`). Nothing here needed a track, but a track on, say, the title's `scale` would be fine beside them.
+Why each tool: a sequence with a shared label (`gsap`), ready-made accents (`lottie`), atmosphere (`particles`). A track (say, on the title's `scale`) would be fine beside them.
 
 For a 3D scene: build it as `references/spec-3d.md` says, give the lamp a `glow`, add `"post": {}`, and add an `embers` or `snow` layer as the last element.

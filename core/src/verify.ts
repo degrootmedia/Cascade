@@ -342,6 +342,9 @@ function dedupeByName(cmds: VerifyCommand[]): VerifyCommand[] {
   return out;
 }
 
+/** How the feedback message begins (compaction tells it from the user's words by this). */
+export const VERIFY_FEEDBACK_OPENING = "Automated checks ran after your changes";
+
 /**
  * Compact, deterministic feedback for the model. Passing commands collapse to a
  * single summary line; each failing command gets a block with its exact
@@ -353,7 +356,7 @@ export function formatVerificationFeedback(results: VerifyResult[]): string {
   if (!failed.length) return "";
   const passedNames = results.filter(passed).map((r) => r.name);
   const lines: string[] = [
-    "Automated checks ran after your changes and some failed. Fix the underlying problems (do NOT edit, skip, or delete tests to make a check pass), then continue.",
+    `${VERIFY_FEEDBACK_OPENING} and some failed. Fix the underlying problems (do NOT edit, skip, or delete tests to make a check pass), then continue.`,
   ];
   if (passedNames.length) lines.push(`Passed: ${passedNames.join(", ")}`);
   for (const r of failed) {

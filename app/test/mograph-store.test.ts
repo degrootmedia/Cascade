@@ -18,6 +18,7 @@ vi.mock("electron", () => ({ app: { getPath: () => dataDir } }));
 import * as store from "../src/main/mograph/store.js";
 import { moveKeyframe } from "../src/shared/mograph/ops.js";
 import { starterSpec, validateSpec } from "../src/shared/mograph/spec.js";
+import { currentRevision, sameDraft, storyboardStatusLabel, type StoryboardDraft } from "../src/shared/mograph/storyboard.js";
 import { validateIpcArgs } from "../src/shared/ipc-schemas.js";
 import { ipcContract } from "../src/shared/ipc.js";
 
@@ -194,5 +195,218 @@ describe("mograph IPC", () => {
     expect(() => validateIpcArgs("mograph:voiceover", [id, "../voices"])).toThrow();
     expect(() => validateIpcArgs("mograph:send", [id, ""])).toThrow();
     expect(() => validateIpcArgs("mograph:setTtsKey", [null])).not.toThrow();
+  });
+
+  it("declares the storyboard actions", () => {
+    expect(ipcContract["mograph:approveStoryboard"]).toEqual({ method: "approveMographStoryboard", kind: "invoke" });
+    expect(ipcContract["mograph:reorderStoryboard"]).toEqual({ method: "reorderMographStoryboard", kind: "invoke" });
+    expect(ipcContract["mograph:discardStoryboardChange"]).toEqual({ method: "discardMographStoryboardChange", kind: "invoke" });
+  });
+
+  it("checks the storyboard actions' arguments: an id, a revision from 1, an order of shot ids, and nothing more", () => {
+    const id = "mabc123-x9z";
+    const ok = (channel: string, args: unknown[]): void => expect(() => validateIpcArgs(channel, args)).not.toThrow();
+    const bad = (channel: string, args: unknown[]): void => expect(() => validateIpcArgs(channel, args), JSON.stringify(args)).toThrow(/IPC validation/);
+    ok("mograph:approveStoryboard", [id, 1]);
+    ok("mograph:approveStoryboard", [id, 12]);
+    for (const rev of [0, -1, 1.5, "1", null, undefined, Number.NaN, Number.POSITIVE_INFINITY]) bad("mograph:approveStoryboard", [id, rev]);
+    bad("mograph:approveStoryboard", ["../x", 1]);
+    bad("mograph:approveStoryboard", [id]);
+    bad("mograph:approveStoryboard", [id, 1, "more"]);
+
+    ok("mograph:reorderStoryboard", [id, 2, ["hook", "map", "route-2"]]);
+    ok("mograph:reorderStoryboard", [id, 1, Array.from({ length: 24 }, (_, i) => `s${i}`)]);
+    for (const order of [[], ["a", "a"], ["Hook"], ["a/b"], ["x".repeat(25)], [1], "hook", null, Array.from({ length: 25 }, (_, i) => `s${i}`)]) bad("mograph:reorderStoryboard", [id, 2, order]);
+    bad("mograph:reorderStoryboard", [id, 0, ["a"]]);
+    bad("mograph:reorderStoryboard", ["UPPER-case", 1, ["a"]]);
+    bad("mograph:reorderStoryboard", [id, 1]);
+    bad("mograph:reorderStoryboard", [id, 1, ["a"], "more"]);
+
+    ok("mograph:discardStoryboardChange", [id]);
+    bad("mograph:discardStoryboardChange", ["a/b"]);
+    bad("mograph:discardStoryboardChange", []);
+    bad("mograph:discardStoryboardChange", [id, 1]);
+  });
+});
+
+describe("mograph storyboard lifecycle (store)", () => {
+  const board = (): StoryboardDraft => ({
+    shots: [
+      { id: "hook", startMs: 0, endMs: 1200, read: "The tunnels are dark" },
+      { id: "route", startMs: 1200, endMs: 5000, read: "Your route, drawn line by line" },
+      { id: "logo", startMs: 5000, endMs: 7000, read: "Metro 2033" },
+    ],
+    hookMs: 600,
+    holdMs: 1000,
+  });
+  /** Read the project file again, as after a restart (a later mtime, so the store's cache is not used). */
+  const reload = (id: string): store.MographProject => {
+    const file = path.join(dataDir, "mographs", `${id}.json`);
+    fs.utimesSync(file, new Date(), new Date(Date.now() + 5000));
+    return store.loadProject(id);
+  };
+  const untouched = (p: store.MographProject) => [p.rev, p.versions.length, JSON.stringify(p.spec)];
+
+  it("proposes, approves, reorders and discards a change without touching the spec, its rev or its versions", () => {
+    const p = store.createProject("Board");
+    const before = untouched(p);
+
+    const proposed = store.proposeStoryboard(store.loadProject(p.id), board(), "agent");
+    expect(proposed.status).toBe("proposed");
+    expect(proposed.revisions.map((r) => [r.rev, r.by])).toEqual([[1, "agent"]]);
+    expect(proposed.approved).toBeUndefined();
+    const again = store.proposeStoryboard(store.loadProject(p.id), { ...board(), hookMs: 500 }, "agent");
+    expect([again.status, currentRevision(again).rev, currentRevision(again).hookMs]).toEqual(["proposed", 2, 500]);
+
+    expect(() => store.approveStoryboard(store.loadProject(p.id), 1)).toThrow("The storyboard changed. Look at the new one first.");
+    const approved = store.approveStoryboard(store.loadProject(p.id), 2);
+    expect(approved.status).toBe("approved");
+    expect(approved.approved && sameDraft(approved.approved, currentRevision(approved))).toBe(true);
+    expect(approved.approved?.rev).toBe(2);
+    // Once the video is built to it, there is nothing to approve (until then Approve builds it again).
+    store.markBuilt(store.loadProject(p.id), { ...board(), hookMs: 500 });
+    expect(() => store.approveStoryboard(store.loadProject(p.id), 2)).toThrow("Nothing to approve.");
+
+    expect(() => store.reorderStoryboard(store.loadProject(p.id), 1, ["route", "hook", "logo"])).toThrow("The storyboard changed. Look at the new one first.");
+    expect(() => store.reorderStoryboard(store.loadProject(p.id), 2, ["route", "hook"])).toThrow("The new order must name every shot once.");
+    // The same order is not a new revision.
+    expect(currentRevision(store.reorderStoryboard(store.loadProject(p.id), 2, ["hook", "route", "logo"])).rev).toBe(2);
+    const moved = store.reorderStoryboard(store.loadProject(p.id), 2, ["route", "hook", "logo"]);
+    expect(moved.status).toBe("changed");
+    expect(currentRevision(moved).by).toBe("artist");
+    expect(currentRevision(moved).shots.map((s) => [s.id, s.startMs, s.endMs])).toEqual([["route", 0, 3800], ["hook", 3800, 5000], ["logo", 5000, 7000]]);
+    expect(moved.approved?.rev).toBe(2);
+
+    const back = store.discardStoryboardChange(store.loadProject(p.id));
+    expect(back.status).toBe("approved");
+    // The approved board is the current one again, under a new number that both say.
+    expect(back.revisions.map((r) => r.rev)).toEqual([1, 2, 3, 4]);
+    expect(back.approved?.rev).toBe(4);
+    expect(sameDraft(currentRevision(back), { ...board(), hookMs: 500 })).toBe(true);
+    expect(() => store.discardStoryboardChange(store.loadProject(p.id))).toThrow("There is no change to discard.");
+
+    // An agent proposal on an approved board is a change that waits for approval.
+    const changed = store.proposeStoryboard(store.loadProject(p.id), { ...board(), holdMs: 900 }, "agent");
+    expect([changed.status, currentRevision(changed).rev, changed.approved?.rev]).toEqual(["changed", 5, 4]);
+
+    expect(untouched(store.loadProject(p.id))).toEqual(before);
+  });
+
+  it("an approved board the video was not built to can be approved again, to build it; once built there is nothing to approve (review 2026-12-05)", () => {
+    const p = store.createProject("Retry");
+    store.proposeStoryboard(store.loadProject(p.id), board(), "agent");
+    const first = store.approveStoryboard(store.loadProject(p.id), 1);
+    expect([first.status, first.approved?.rev, first.built]).toEqual(["approved", 1, undefined]);
+    // The build stopped before it wrote anything: Approve builds it again, and the board is as it was.
+    const again = store.approveStoryboard(store.loadProject(p.id), 1);
+    expect(again).toEqual(first);
+    // A write that passed the checks of another board than the approved one is no build of it.
+    expect(store.markBuilt(store.loadProject(p.id), { ...board(), holdMs: 900 }).built).toBeUndefined();
+    // One that differs only in its note is (review 2, 2026-12-05).
+    const built = store.markBuilt(store.loadProject(p.id), { ...board(), note: "Written before the note." });
+    expect(built.built?.rev).toBe(1);
+    expect(sameDraft(built.built!, board())).toBe(true);
+    expect(() => store.approveStoryboard(store.loadProject(p.id), 1)).toThrow("Nothing to approve.");
+    expect(reload(p.id).storyboard?.built?.rev).toBe(1);
+    // A change keeps what the video was built to until the change is built.
+    const changed = store.proposeStoryboard(store.loadProject(p.id), { ...board(), holdMs: 900 }, "agent");
+    expect([changed.status, changed.built?.rev]).toEqual(["changed", 1]);
+    expect(store.approveStoryboard(store.loadProject(p.id), 2).built?.rev).toBe(1);
+    // Its write is being saved: built to no board until one passes (review 2, 2026-12-05).
+    expect(store.clearBuilt(store.loadProject(p.id)).built).toBeUndefined();
+    expect(reload(p.id).storyboard?.built).toBeUndefined();
+    expect(store.markBuilt(store.loadProject(p.id), { ...board(), holdMs: 900 }).built?.rev).toBe(2);
+  });
+
+  it("a revision that asks the same of the video as the approved one is approved as it is (review 2026-12-05)", () => {
+    const p = store.createProject("Same");
+    store.proposeStoryboard(store.loadProject(p.id), board(), "agent");
+    store.approveStoryboard(store.loadProject(p.id), 1);
+    store.markBuilt(store.loadProject(p.id), board());
+    // Moved away and back: the approved board again, nothing to approve.
+    store.reorderStoryboard(store.loadProject(p.id), 1, ["route", "hook", "logo"]);
+    const back = store.reorderStoryboard(store.loadProject(p.id), 2, ["hook", "route", "logo"]);
+    expect([back.status, currentRevision(back).rev, back.approved?.rev, back.built?.rev]).toEqual(["approved", 3, 3, 1]);
+    // The agent proposes the approved board after a change of its own.
+    store.proposeStoryboard(store.loadProject(p.id), { ...board(), holdMs: 900 }, "agent");
+    const agentBack = store.proposeStoryboard(store.loadProject(p.id), board(), "agent");
+    expect([agentBack.status, agentBack.approved?.rev]).toEqual(["approved", 5]);
+    // A new note only: nothing in the video changes, so nothing waits; the approved copy carries the note.
+    const noted = store.proposeStoryboard(store.loadProject(p.id), { ...board(), note: "The voice is the user's own." }, "agent");
+    expect([noted.status, noted.approved?.rev, noted.approved?.note]).toEqual(["approved", 6, "The voice is the user's own."]);
+    expect(reload(p.id).storyboard?.status).toBe("approved");
+    expect(() => store.approveStoryboard(store.loadProject(p.id), 6)).toThrow("Nothing to approve.");
+  });
+
+  it("going back to a version from before the build leaves the video built to no board; going back to the build or after keeps it (review 2, 2026-12-05)", () => {
+    const p = store.createProject("Going back");
+    store.proposeStoryboard(store.loadProject(p.id), board(), "agent");
+    store.approveStoryboard(store.loadProject(p.id), 1);
+    const built = { ...store.loadProject(p.id).spec, meta: { ...store.loadProject(p.id).spec.meta, durationMs: 7000 } };
+    store.commitSpec(store.loadProject(p.id), built, "agent", "Agent version");
+    store.markBuilt(store.loadProject(p.id), board());
+    // The artist's own edit after the build, kept as a version.
+    store.commitSpec(store.loadProject(p.id), moveKeyframe(built, 0, 1, 900), "artist", "");
+    store.pushVersion(store.loadProject(p.id), store.loadProject(p.id).spec, "artist", "Mine");
+    store.saveProject(store.loadProject(p.id));
+    const version = (label: string): string => store.loadProject(p.id).versions.find((v) => v.label === label)!.id;
+    expect(store.loadProject(p.id).versions.map((v) => v.label)).toEqual(["Starting point", "Agent version", "Mine"]);
+
+    // To the build itself, or to the artist's version after it: still built to revision 1.
+    expect(store.revertSpec(store.loadProject(p.id), version("Agent version")).storyboard?.built?.rev).toBe(1);
+    expect(store.revertSpec(store.loadProject(p.id), version("Mine")).storyboard?.built?.rev).toBe(1);
+    expect(reload(p.id).storyboard?.built?.rev).toBe(1);
+    // To the starting point, from before the build: the video is built to no board, and Approve builds it again.
+    const back = store.revertSpec(store.loadProject(p.id), version("Starting point"));
+    expect(back.spec.meta.durationMs).not.toBe(7000);
+    expect(back.storyboard?.built).toBeUndefined();
+    expect(storyboardStatusLabel(back.storyboard!)).toBe("Approved (revision 1) · not built yet");
+    expect(store.approveStoryboard(store.loadProject(p.id), 1).status).toBe("approved");
+    expect(reload(p.id).storyboard?.built).toBeUndefined();
+    expect(() => store.revertSpec(store.loadProject(p.id), "gone")).toThrow("That version no longer exists.");
+  });
+
+  it("refuses what is not a valid board, and an order that would leave one, saving nothing", () => {
+    const p = store.createProject("Refused");
+    expect(() => store.approveStoryboard(store.loadProject(p.id), 1)).toThrow("There is no storyboard yet.");
+    expect(() => store.reorderStoryboard(store.loadProject(p.id), 1, ["a"])).toThrow("There is no storyboard yet.");
+    expect(() => store.discardStoryboardChange(store.loadProject(p.id))).toThrow("There is no storyboard yet.");
+    expect(() => store.proposeStoryboard(store.loadProject(p.id), { ...board(), hookMs: 5000 }, "agent")).toThrow(/hookMs/);
+    expect(store.loadProject(p.id).storyboard).toBeUndefined();
+
+    // The last shot would be 500 ms: too short for any final hold.
+    const short: StoryboardDraft = { shots: [{ id: "a", startMs: 0, endMs: 2000, read: "A" }, { id: "b", startMs: 2000, endMs: 2500, read: "B" }, { id: "c", startMs: 2500, endMs: 4000, read: "C" }], hookMs: 600, holdMs: 1000 };
+    store.proposeStoryboard(store.loadProject(p.id), short, "agent");
+    expect(() => store.reorderStoryboard(store.loadProject(p.id), 1, ["a", "c", "b"])).toThrow(/holdMs/);
+    expect(store.loadProject(p.id).storyboard?.revisions).toHaveLength(1);
+  });
+
+  it("keeps the board through a restart, a rename and an artist's edit, and keeps only the newest 20 revisions", () => {
+    const p = store.createProject("Kept");
+    store.proposeStoryboard(store.loadProject(p.id), board(), "agent");
+    store.approveStoryboard(store.loadProject(p.id), 1);
+    store.renameProject(p.id, "Kept, renamed");
+    store.commitSpec(store.loadProject(p.id), moveKeyframe(store.loadProject(p.id).spec, 0, 1, 900), "artist", "");
+    const opened = reload(p.id);
+    expect(opened.storyboard?.status).toBe("approved");
+    expect(opened.storyboard && sameDraft(currentRevision(opened.storyboard), board())).toBe(true);
+
+    for (let i = 0; i < 25; i++) store.proposeStoryboard(store.loadProject(p.id), { ...board(), hookMs: 100 + i }, "agent");
+    // The file itself keeps 20, not only what is read from it.
+    expect((JSON.parse(fs.readFileSync(path.join(dataDir, "mographs", `${p.id}.json`), "utf8")) as { storyboard: { revisions: unknown[] } }).storyboard.revisions).toHaveLength(20);
+    const many = reload(p.id).storyboard!;
+    expect(many.revisions).toHaveLength(20);
+    expect([many.revisions[0].rev, currentRevision(many).rev, many.status, many.approved?.rev]).toEqual([7, 26, "changed", 1]);
+  });
+
+  it("opens a project whose saved storyboard is broken, without it", () => {
+    const p = store.createProject("Broken");
+    const file = path.join(dataDir, "mographs", `${p.id}.json`);
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+    raw.storyboard = { status: "approved", revisions: [{ rev: 1, at: "x", by: "agent", shots: "none" }] };
+    fs.writeFileSync(file, JSON.stringify(raw));
+    const opened = reload(p.id);
+    expect(opened.storyboard).toBeUndefined();
+    expect(opened.spec.meta.title).toBe("Broken");
   });
 });

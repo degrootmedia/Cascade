@@ -11,7 +11,7 @@
  */
 import type { ChatMessage, ToolDefinition, ToolCall, Usage } from "./types.js";
 import { AnthropicClient, protocolForBaseUrl, type AnthropicClientOptions, type LlmProtocol } from "./anthropic.js";
-import { LlmError } from "./llm-error.js";
+import { LlmError, usageOf } from "./llm-error.js";
 import { redactSecrets } from "./redact.js";
 
 const DEFAULT_BASE = "https://gab.ai/v1";
@@ -161,7 +161,10 @@ export function friendlyApiError(e: unknown): string {
 
 export interface CompletionResult {
   message: ChatMessage;
+  /** The answering request's own usage. */
   usage: Usage;
+  /** Tries that failed before it and were billed all the same (an empty generation), one call each. */
+  failed?: Usage[];
 }
 
 /** Tracks whether a stream emitted anything (text or a tool call) so the
@@ -230,13 +233,22 @@ export class ChatClient {
       return this.anthropic.complete(model, messages, tools, onTextDelta, signal);
     }
     const state: StreamState = { received: false };
+    // What each failed try was billed (an empty generation still is), one call each: returned beside the result,
+    // or carried by the error.
+    const failed: Usage[] = [];
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.streamOnce(model, messages, tools, onTextDelta, signal, state);
+        const result = await this.streamOnce(model, messages, tools, onTextDelta, signal, state);
+        return failed.length ? { ...result, failed } : result;
       } catch (e: unknown) {
+        const billed = usageOf(e);
+        if (billed) failed.push(billed);
         const msg = String(e);
         const retryable = !state.received && isTransientFailure(msg);
-        if (!retryable || attempt >= this.maxRetries || signal?.aborted) throw e;
+        if (!retryable || attempt >= this.maxRetries || signal?.aborted) {
+          if (failed.length && e && typeof e === "object") (e as { usages?: Usage[] }).usages = failed;
+          throw e;
+        }
         await new Promise((r) => setTimeout(r, this.retryDelayMs * attempt));
       }
     }
@@ -413,8 +425,10 @@ export class ChatClient {
 
     // A 200 stream that ends with no content and no tool call is a failed
     // generation, not a real answer — let the retry loop have another go.
+    // Either failure below was billed: the error carries the usage so it is still counted.
+    const billed = (text: string) => Object.assign(new Error(text), Object.keys(usage).length ? { usage } : {});
     if (!state?.received) {
-      throw new Error("model returned an empty response: the stream ended without content or a tool call");
+      throw billed("model returned an empty response: the stream ended without content or a tool call");
     }
 
     // The model hit max_tokens mid-generation. A truncated response is not a
@@ -422,7 +436,7 @@ export class ChatClient {
     // answer. (Truncated tool-call arguments fail JSON parsing downstream and
     // the model recovers on its own, so only the content-only case throws.)
     if (finishReason === "length" && tool_calls.length === 0) {
-      throw new Error("response truncated: the model hit the token limit mid-generation");
+      throw billed("response truncated: the model hit the token limit mid-generation");
     }
 
     const message: ChatMessage = {
@@ -434,18 +448,19 @@ export class ChatClient {
   }
 
   /** Non-streaming completion without tools — used for summarization. Usage data IS present on non-streaming responses. */
-  async completeOnce(model: string, messages: ChatMessage[], maxTokens = 1000): Promise<{ text: string; usage: Usage }> {
+  async completeOnce(model: string, messages: ChatMessage[], maxTokens = 1000, signal?: AbortSignal): Promise<{ text: string; usage: Usage }> {
     if (this.anthropic) {
       logChatMetadata("chat.summarize", messages, { model });
-      return this.anthropic.completeOnce(model, messages, maxTokens);
+      return this.anthropic.completeOnce(model, messages, maxTokens, signal);
     }
     const payload = { model, messages, max_tokens: maxTokens };
     logChatMetadata("chat.summarize", messages, { model });
+    const timeout = AbortSignal.timeout(READ_TIMEOUT_MS);
     const res = await fetch(`${this.baseUrl}/chat/completions`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.apiKey}` },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     if (!res.ok) {
       const text = await res.text().catch(() => "");

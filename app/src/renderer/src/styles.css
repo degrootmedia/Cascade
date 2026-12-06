@@ -2973,6 +2973,68 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
 /* Feature #28: a caution notice (the autonomous-mode ON warning) uses the
    autonomous button's own yellow, since it is a warning, not an error. */
 .msg.notice.notice-caution { color: var(--amber); }
+/* An "info" notice is neither an error nor a warning: what compaction did to the conversation. */
+.msg.notice.notice-info { color: var(--text-dim); }
+.msg.notice.notice-detailed { display: flex; flex-direction: column; align-items: center; gap: 4px; max-width: 100%; text-align: center; }
+.notice-toggle {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 0.85rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.notice-toggle:hover { color: var(--text); }
+.notice-detail {
+  align-self: stretch;
+  white-space: pre-wrap;
+  text-align: left;
+  color: var(--text);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  max-height: 320px;
+  overflow: auto;
+}
+
+/* Under a reply: what its model calls used. Muted, like the info notices; the calls' own figures behind a toggle. */
+.msg.usage-line {
+  align-self: flex-start;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  max-width: 100%;
+  color: var(--text-dim);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+.usage-detail {
+  flex-basis: 100%;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.78rem;
+  color: var(--text);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+  max-height: 240px;
+  overflow: auto;
+}
+/* The chat's total, at the end of the composer footer. */
+.chat-usage {
+  margin-left: auto;
+  color: var(--text-dim);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
 
 /* ---------- mention (OpenArt reference image) ---------- */
 .msg.mention {
@@ -3167,6 +3229,7 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .tool-header:hover { color: var(--text); background: var(--bg-raised); }
 .tool-name { color: var(--text); }
+.tool-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); font-size: 0.82rem; }
 .tool-status { margin-left: auto; font-size: 0.8rem; }
 .tool-card.pending .tool-status { color: var(--accent); }
 .tool-card.error .tool-status { color: var(--danger); }
@@ -3703,10 +3766,13 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
   border-top: 1px solid var(--border); }
 .mcp-server-foot { align-items: center; gap: 12px; flex-wrap: wrap; }
 .mcp-discovery-error { color: var(--danger); overflow-wrap: anywhere; }
-.settings .mcp-on-demand { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-weight: 400;
+.settings .mcp-on-demand,
+.settings .mcp-mograph { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-weight: 400;
   font-size: 0.82rem; color: var(--text-dim); cursor: pointer; white-space: nowrap; }
-.settings .mcp-on-demand:hover { color: var(--text); }
+.settings .mcp-on-demand:hover,
+.settings .mcp-mograph:hover { color: var(--text); }
 .settings .mcp-on-demand input[type="checkbox"],
+.settings .mcp-mograph input[type="checkbox"],
 .settings .mcp-enabled input[type="checkbox"] { flex: none; width: auto; padding: 0; margin: 0;
   accent-color: var(--accent); cursor: pointer; }
 .mcp-form { display: flex; flex-direction: column; gap: 12px; border: 1px solid var(--border); border-radius: 10px;

@@ -15,7 +15,7 @@ export interface MeasuredElement {
   y: number;
   w: number;
   h: number;
-  /** Own opacity times every ancestor's. */
+  /** Own opacity times that of every group it is in (0 when it, or anything it is inside, is off or outside its time). */
   opacity: number;
 }
 
@@ -76,7 +76,6 @@ export function analyzeLayout(spec: MographSpec, samples: MeasureSample[], loadE
   const issues: string[] = [...loadErrors];
   const { width: W, height: H } = spec.meta;
   const types = new Map(spec.elements.map((e) => [e.id, e.type]));
-  const parents = new Map(spec.elements.map((e) => [e.id, e.parent]));
   const seen = new Map<string, MeasuredElement[]>();
   for (const s of samples) for (const e of s.elements) (seen.get(e.id) ?? seen.set(e.id, []).get(e.id)!).push(e);
 
@@ -114,7 +113,8 @@ export function analyzeLayout(spec: MographSpec, samples: MeasureSample[], loadE
         const a = texts[i];
         const b = texts[j];
         const key = `${a.id}|${b.id}`;
-        if (reported.has(key) || parents.get(a.id) === b.id || parents.get(b.id) === a.id) continue;
+        // (Also a text attached to another text: overlapping words are hard to read whoever moves them.)
+        if (reported.has(key)) continue;
         if (overlap(a, b) > 0.3 * Math.min(area(a), area(b))) {
           reported.add(key);
           issues.push(`Text "${a.id}" and text "${b.id}" overlap at ${s.t} ms. Separate them in space or in time.`);

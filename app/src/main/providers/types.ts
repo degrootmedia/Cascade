@@ -155,6 +155,12 @@ export interface MediaProvider {
    *  null so the UI hides the price instead of blocking submit. */
   getGenerationCost?(req: GenerationCostRequest): Promise<number | null>;
 
+  /** What one image costs in the vendor's own credits, to tell the user (no
+   *  job submitted). Kept apart from `getGenerationCost`, whose credits go
+   *  into the expenses ledger and are priced there at the Higgsfield rate.
+   *  Optional; never throws (null = unknown). */
+  imagePrice?(req: GenerationCostRequest, withReferences: boolean): Promise<number | null>;
+
   /** Ids of the video-capable models that accept a dedicated end frame
    *  (the in-betweener's start→end submit path). Empty when none is proven —
    *  the caller unions this with the user's manual allowlist before the

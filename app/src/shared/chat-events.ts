@@ -39,7 +39,7 @@ export function applyEvent(prev: DisplayItem[], e: AgentEventIpc): DisplayItem[]
     case "error":
       return [...clearStreaming(prev), { kind: "notice", text: e.message }];
     case "notice":
-      return [...prev, e.tone ? { kind: "notice", text: e.text, tone: e.tone } : { kind: "notice", text: e.text }];
+      return [...prev, { kind: "notice", text: e.text, ...(e.tone ? { tone: e.tone } : {}), ...(e.detail ? { detail: e.detail } : {}) }];
     case "verification-start":
       return [...prev, { kind: "checks", commands: e.commands }];
     case "verification-result": {
@@ -67,6 +67,8 @@ export function applyEvent(prev: DisplayItem[], e: AgentEventIpc): DisplayItem[]
       }
       return prev;
     }
+    case "turn-usage":
+      return [...prev, { kind: "usage", calls: e.calls, estimateUsd: e.estimateUsd }];
     case "agent-done":
       return clearStreaming(prev);
     default:

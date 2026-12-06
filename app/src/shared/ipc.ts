@@ -1,5 +1,6 @@
 /** Types shared across main, preload, and renderer. */
 
+import type { CallUsage, ChatUsageTotal } from "./usage.js";
 import { chatChannels } from "./ipc-channels/chat.js";
 import { workspaceChannels, settingsChannels } from "./ipc-channels/workspace.js";
 import { sessionChannels } from "./ipc-channels/sessions.js";
@@ -17,6 +18,7 @@ import { voiceChannels } from "./ipc-channels/voice.js";
 import { mographChannels } from "./ipc-channels/mograph.js";
 import type { MographSpec } from "./mograph/spec.js";
 import type { MographAsset, MographEventIpc, MographExport, MographMeta, MographProjectView, MographSaveResult, MographVersion, MographVersionMeta, TtsStatus, TtsVoice, VoiceoverOutcome } from "./mograph/types.js";
+import type { MographStoryboard, StoryboardApproval } from "./mograph/storyboard.js";
 import { updateChannels } from "./ipc-channels/updates.js";
 import type { VoiceStatusIpc, VoiceProgressIpc, WhisperModel } from "./voice.js";
 import type { PromptSnippet } from "./prompt-snippets.js";
@@ -160,16 +162,40 @@ export type VerificationDecisionIpc = "workspace" | "session" | "deny";
 /** Optional OS-level sandbox mode for command execution (default "none"). */
 export type SandboxModeIpc = "none" | "srt" | "docker";
 
+/** Settings → Advanced → Agent: prompt caching and compaction. */
+export interface ContextSettingsIpc {
+  /** Anthropic prompt caching of agent requests; applies with a direct Anthropic key. */
+  promptCache: boolean;
+  /** How long a conversation stays cached between requests. */
+  cacheTtl: "1h" | "5m";
+  /** Compact conversations above this many thousand tokens; null: automatic (100 with caching, 30 without). */
+  compactAtK: number | null;
+}
+
 /** Mirror of the core AgentEvent, safe to send over IPC. */
 export type AgentEventIpc =
   | { type: "text-delta"; text: string }
   | { type: "text-done"; text: string }
   | { type: "tool-start"; call: { name: string; args: Record<string, unknown> } }
   | { type: "tool-result"; name: string; result: string; isError: boolean; images?: string[] }
-  | { type: "turn-done"; usage: Record<string, number | undefined> }
+  | { type: "turn-done"; usage: Record<string, number | undefined>; model?: string }
+  /** A model call counted with no turn-done: compaction's notes, or an agent step that failed after the provider
+   *  billed it (cut off, refused, empty). */
+  | { type: "usage"; purpose: "compaction" | "agent"; model: string; usage: Record<string, number | undefined> }
+  /** Chat: what the reply's model calls used, sent as it ends (before agent-done or the closing error). */
+  | { type: "turn-usage"; calls: CallUsage[]; estimateUsd: number | null; chat: ChatUsageTotal }
+  /** Chat: the chat's total changed outside a reply (the call that names it). */
+  | { type: "chat-usage"; chat: ChatUsageTotal }
   | { type: "agent-done"; finalText: string; totalCredits: number }
   | { type: "group-enabled"; group: string }
-  | { type: "notice"; text: string; /** "caution": a warning, not an error — rendered in the autonomous button's yellow (Feature #28). */ tone?: "caution" }
+  | {
+      type: "notice";
+      text: string;
+      /** "caution": a warning, not an error — rendered in the autonomous button's yellow (Feature #28). "info": neither (a compaction). */
+      tone?: "caution" | "info";
+      /** More, behind a "Show details" button (a compaction's notes). */
+      detail?: string;
+    }
   | { type: "error"; message: string }
   | { type: "verification-start"; commands: string[] }
   | { type: "verification-result"; results: VerifyResultIpc[] }
@@ -363,8 +389,10 @@ export type DisplayItem =
   | { kind: "tool"; name: string; args: string; result?: string; isError?: boolean; images?: string[] }
   | { kind: "mention"; filename: string; image: string }
   | { kind: "agent-switch"; agentId: string | null; name: string; description?: string; model?: string; avatar: { kind: "emoji"; value: string } | { kind: "image"; path: string } | null; avatarDataUrl?: string | null; at: string }
-  | { kind: "notice"; text: string; tone?: "caution" }
-  | { kind: "checks"; commands: string[]; results?: VerifyResultIpc[]; exhausted?: number };
+  | { kind: "notice"; text: string; tone?: "caution" | "info"; detail?: string }
+  | { kind: "checks"; commands: string[]; results?: VerifyResultIpc[]; exhausted?: number }
+  /** What a reply's model calls used, each call as the provider reported it. */
+  | { kind: "usage"; calls: CallUsage[]; estimateUsd: number | null };
 
 /** API exposed to the renderer via contextBridge. */
 export interface CascadeApi {
@@ -481,6 +509,9 @@ export interface CascadeApi {
   /** Max model turns per agent send (long agentic tasks); clamped to a range. */
   getMaxIterations(): Promise<number>;
   setMaxIterations(v: number): Promise<number>;
+  /** Prompt caching (direct Anthropic key) and when old turns are folded into notes. */
+  getContextSettings(): Promise<ContextSettingsIpc>;
+  setContextSettings(v: Partial<ContextSettingsIpc>): Promise<ContextSettingsIpc>;
   /** Default for new chats: start in autonomous mode (no approval prompts). */
   getAutonomousByDefault(): Promise<boolean>;
   setAutonomousByDefault(v: boolean): Promise<void>;
@@ -527,6 +558,8 @@ export interface CascadeApi {
   /** Full-text search across every chat's transcript (read-only; no storage change). */
   searchSessions(query: string, limit?: number): Promise<SessionSearchHit[]>;
   loadSession(id: string): Promise<DisplayItem[]>;
+  /** What a chat's model calls have used so far (null: none counted yet). */
+  getChatUsage(id: string): Promise<ChatUsageTotal | null>;
   /** Tell main which chat is now focused (keeps its active-chat pointer in sync). */
   activateSession(id: string): void;
   /** Mirror the renderer's transcript into the session file so it survives a reload. */
@@ -561,6 +594,9 @@ export interface CascadeApi {
   /** Server names whose tools attach only on user request (leaner default payload). */
   getMcpOnDemand(): Promise<string[]>;
   setMcpOnDemand(names: string[]): Promise<void>;
+  /** Server names the Mograph Assistant may use too (none by default). */
+  getMcpMograph(): Promise<string[]>;
+  setMcpMograph(names: string[]): Promise<void>;
   /** Generation vendors (OpenArt/Higgsfield) with their connection state. */
   listMediaProviders(): Promise<MediaProviderInfo[]>;
   /** Which vendor serves image/video generation (global setting). */
@@ -1328,6 +1364,12 @@ export interface CascadeApi {
   saveMographVersion(id: string, label: string): Promise<MographVersionMeta[]>;
   getMographVersion(id: string, versionId: string): Promise<MographVersion | null>;
   revertMograph(id: string, versionId: string): Promise<MographProjectView>;
+  /** Approve revision `rev` of the storyboard. It starts the build request with the app's approval message (`sent`, shown as the user's). Refused while the assistant works on the project. */
+  approveMographStoryboard(id: string, rev: number): Promise<StoryboardApproval>;
+  /** Put the shots of revision `rev` in this order (every shot id once): one new revision, by the artist. */
+  reorderMographStoryboard(id: string, rev: number, order: string[]): Promise<MographStoryboard>;
+  /** Drop the change waiting for approval: the approved storyboard is the current one again. */
+  discardMographStoryboardChange(id: string): Promise<MographStoryboard>;
   /** Pick image and video files to add to the project. */
   addMographAssets(id: string): Promise<MographAsset[]>;
   /** Add a pasted or dropped image (a data URL). */

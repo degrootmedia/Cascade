@@ -10,20 +10,22 @@ import { BrowserWindow, dialog, nativeImage, session as electronSession, shell }
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentTool, ApprovalDecision, ApprovalRequest } from "@core";
+import type { AgentTool, ApprovalDecision, ApprovalRequest, SkillMeta } from "@core";
 import { staysOnApprovedSite } from "../../shared/mograph/capture-rules.js";
 import { assetPortrait } from "../../shared/mograph/elements.js";
 import { inspectLottie, MAX_LOTTIE_BYTES } from "../../shared/mograph/lottie-file.js";
 import { usesAsset } from "../../shared/mograph/ops.js";
 import type { RenderQuality } from "../../shared/mograph/post.js";
 import { validateSpec, type MographSpec } from "../../shared/mograph/spec.js";
+import { needsStoryboard, type MographStoryboard, type StoryboardApproval } from "../../shared/mograph/storyboard.js";
 import type { MographAsset, MographEvent, MographExport, MographMeta, MographProjectView, MographSaveResult, TtsStatus, VoiceoverOutcome } from "../../shared/mograph/types.js";
+import type { McpToolSet } from "../mcp-tools.js";
 import { imagePixelSize } from "../providers/image-size.js";
 import { buildStillArgs, convertClip, isVideoFile, VIDEO_EXTENSIONS } from "./clip-import.js";
 import { createImageMaker, type ArtHost } from "./image-maker.js";
 import { isModelFile, loadModelFile, MODEL_EXTENSIONS } from "./model-import.js";
 import { captureFrame, clipSound, EXPORT_DIR_PREFIX, exportVideo, renderCheck, sweepStaleExportDirs } from "./render.js";
-import { createMographSessions } from "./session.js";
+import { createMographSessions, storyboardEvent, surfaceSkill } from "./session.js";
 import { createStageWindow } from "./stage-window.js";
 import * as store from "./store.js";
 import { svgSize } from "./svg-size.js";
@@ -37,15 +39,18 @@ export interface MographHostDeps {
   /** Send to the app window (never throws). */
   send(channel: string, payload: unknown): void;
   mainWindow(): BrowserWindow | null;
-  provider(): { id: string; apiKey: string | null; model: string; baseUrl: string; helperModel: string; maxIterations: number };
+  provider(): { id: string; apiKey: string | null; model: string; baseUrl: string; helperModel: string; maxIterations: number; promptCache?: { ttl: "1h" | "5m" } | false; compactAtTokens?: number };
   modelHasVision(model: string): boolean;
   /** The model's listed prices in USD per million tokens, when the provider lists them. */
   modelRates(model: string): { input: number | null; output: number } | null;
   requestApproval(req: ApprovalRequest): Promise<ApprovalDecision>;
+  /** The tools of the MCP servers the user lets the assistant use (Settings > MCP servers > "Mograph"). */
+  mcpTools(): McpToolSet;
   missingKeyMessage(): string;
-  /** The folder holding the bundled mograph skill (a folder skill: SKILL.md + references). */
+  /** The folder holding the bundled mograph skill (a folder skill: SKILL.md + references) and the motion skills. */
   skillDir(): string;
   loadSkillBody(dir: string): string | null;
+  loadSkills(dir: string): SkillMeta[];
   makeReadSkillTool(dir: string): AgentTool;
   stagePage(): { url: string } | { file: string };
   resolveFfmpeg(): Promise<string | null>;
@@ -191,6 +196,18 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; a
     return assetsOf(id);
   }
 
+  /**
+   * A file another program saved in the project's working folder (a model Blender exported), added the way a
+   * drag-in adds it. Nothing outside that folder: the assistant reads no other file of the user's. Returns the assets
+   * it added.
+   */
+  async function importWorkFile(id: string, file: string): Promise<MographAsset[]> {
+    const abs = store.workFile(id, file);
+    const before = new Set(assetsOf(id).map((a) => a.rel));
+    await addFiles(id, [abs]);
+    return assetsOf(id).filter((a) => !before.has(a.rel));
+  }
+
   // Frame folders from an export that was cut short by a quit or a crash.
   void sweepStaleExportDirs().catch(() => undefined);
 
@@ -207,7 +224,14 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; a
     assets: assetsOf(p.id),
     assetBase: store.assetBaseFor(p.id),
     busy: sessions.isBusy(p.id),
+    storyboard: p.storyboard ?? null,
+    storyboardNeeded: needsStoryboard(p),
   });
+
+  /** An edit that makes the project a video of the artist's own (or a revert) means it no longer needs a storyboard: say so. */
+  const boardNeedChanged = (needed: boolean, p: store.MographProject): void => {
+    if (needsStoryboard(p) !== needed) emit(p.id, storyboardEvent(p));
+  };
 
   /** Shrink a stage screenshot to what a vision model needs to judge layout. */
   const forModel = (png: Buffer): string => {
@@ -302,13 +326,10 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; a
     modelHasVision: deps.modelHasVision,
     modelRates: deps.modelRates,
     requestApproval: deps.requestApproval,
+    mcpTools: deps.mcpTools,
+    importFile: importWorkFile,
     emit,
-    skill: () => {
-      const dir = deps.skillDir();
-      const body = deps.loadSkillBody(dir);
-      if (!body) throw new Error("The Mograph skill file is missing from this installation.");
-      return { instructions: body, metas: [], readTool: deps.makeReadSkillTool(dir) };
-    },
+    skill: () => surfaceSkill(deps.skillDir(), deps),
     listAssets: assetsOf,
     renderCheck: (projectId, spec, wantImages) =>
       stage.withStage(async (s) => {
@@ -348,6 +369,7 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; a
     },
     missingKeyMessage: deps.missingKeyMessage,
     friendlyError: friendly,
+    log: deps.log,
   });
 
   const metas = (): MographMeta[] => store.listProjects();
@@ -397,7 +419,9 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; a
     else delete candidate.voiceover;
     const checked = validateSpec(candidate);
     if (!checked.ok) return refuse(`That edit would make the video invalid: ${checked.errors[0]}`);
+    const needed = needsStoryboard(p);
     const saved = store.commitSpec(p, checked.spec, "artist", "");
+    boardNeedChanged(needed, saved);
     return { ok: true, rev: saved.rev };
   });
   handle("mograph:saveVersion", (_e, id: string, label: string) => {
@@ -410,16 +434,19 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; a
   handle("mograph:revert", (_e, id: string, versionId: string) => {
     if (sessions.isBusy(id)) throw new Error("The assistant is changing this video. Try again when it has finished.");
     const p = store.loadProject(id);
-    const v = p.versions.find((x) => x.id === versionId);
-    if (!v) throw new Error("That version no longer exists.");
-    const spec: MographSpec = { ...structuredClone(v.spec) };
-    // A revert brings back the picture, not a voiceover file that may be gone.
-    if (p.spec.voiceover) spec.voiceover = p.spec.voiceover;
-    else delete spec.voiceover;
-    const saved = store.commitSpec(p, spec, "revert", `Back to "${v.label}"`);
+    const needed = needsStoryboard(p);
+    const board = p.storyboard;
+    // A version from before the build is not built to the board: revertSpec drops that record, and the page is told.
+    const saved = store.revertSpec(p, versionId);
     emit(id, { type: "spec", rev: saved.rev, spec: saved.spec, source: "revert", versions: store.versionMetas(saved) });
+    if (saved.storyboard !== board) emit(id, storyboardEvent(saved));
+    else boardNeedChanged(needed, saved);
     return view(saved);
   });
+  // The storyboard: each is refused while the assistant works on the project (the session checks), and for an old revision.
+  handle("mograph:approveStoryboard", (_e, id: string, rev: number): StoryboardApproval => sessions.approveStoryboard(id, rev));
+  handle("mograph:reorderStoryboard", (_e, id: string, rev: number, order: string[]): MographStoryboard => sessions.reorderStoryboard(id, rev, order));
+  handle("mograph:discardStoryboardChange", (_e, id: string): MographStoryboard => sessions.discardStoryboardChange(id));
 
   handle("mograph:addAssets", async (_e, id: string) => {
     store.loadProject(id);

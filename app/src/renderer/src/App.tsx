@@ -997,7 +997,7 @@ export function App() {
         hidden={view !== "model3d"}
         style={view !== "model3d" ? { display: "none" } : { display: "flex", flex: 1, minHeight: 0, minWidth: 0 }}
       >
-        {model3dEverOpen && <MemoModel3dWorkspace active={view === "model3d"} model={currentModel} onOpenSettings={openSettings} />}
+        {model3dEverOpen && <MemoModel3dWorkspace active={view === "model3d"} model={currentModel} canSee={models.find((m) => m.id === currentModel)?.vision} onOpenSettings={openSettings} />}
       </div>
       <ConfirmHost />
       <NamePromptHost />

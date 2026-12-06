@@ -216,3 +216,9 @@ Append a few lines at the end of every session: completed, blocked, next.
 - Evidence: app 3620 tests, core check:fast 0 errors, model3d-verify 8/8 with the real Forma server, ui:verify four tabs clean, two live runs ($0.47 in all; 0 console or main.log errors).
 - Blocked: nothing. Not pushed or merged: merging is Chuck's decision.
 - Next: follow-ups in the report (layout-reference action, keep each model's script, own Forma process for the tab).
+
+## 2026-12-06 - 3D tab: scripts beside models + reference pictures (branch `feature/forma-eval`)
+- Completed: each model a 3D call writes gets `name.forma` (the evals that built the scene, Forma's undo/rollback/reset mirrored), `model3d_read_script` to rebuild and change a model after New chat or a restart, skill section for it; reference pictures in the 3D chat (attach/paste/drop, at most 6, shrunk to 1568 px, checked in main, kept in history). Report section "Follow-up" added.
+- Evidence: app 3,633 tests (13 new), typecheck clean, 11 mutations caught, model3d-verify 11/11 with the real Forma (CLI rebuilds both models byte for byte).
+- Blocked: nothing. Not pushed or merged: merging is Chuck's decision.
+- Next: "Use as layout reference" action; the 3D tab's own Forma process.

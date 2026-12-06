@@ -77,7 +77,29 @@ export type Model3dEvent =
   | { type: "servers"; servers: Model3dServer[] };
 
 /** The file types a 3D tool writes that the gallery shows. */
-export const MODEL3D_EXTENSIONS = ["glb", "gltf", "png", "svg", "stl", "step", "3mf", "obj", "blend"] as const;
+/** `forma`: the model's script, saved by the app beside it (main/model3d/script.ts). */
+export const MODEL3D_EXTENSIONS = ["glb", "gltf", "png", "svg", "stl", "step", "3mf", "obj", "blend", "forma"] as const;
+
+/** Pictures attached to one message, at most; the renderer shrinks each to this many pixels on its long side. */
+export const MODEL3D_MAX_PICTURES = 6;
+export const MODEL3D_PICTURE_EDGE = 1568;
+/** The picture types every vision model takes. */
+export const MODEL3D_PICTURE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
+
+/** The pictures of a message as the renderer sends them, checked: null when any is not an acceptable picture. */
+export function validPictures(value: unknown): Array<{ dataUrl: string; name: string; mime: string }> | null {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > MODEL3D_MAX_PICTURES) return null;
+  const out: Array<{ dataUrl: string; name: string; mime: string }> = [];
+  for (const v of value) {
+    const a = v as { dataUrl?: unknown; name?: unknown; mime?: unknown };
+    if (typeof a?.dataUrl !== "string" || typeof a.name !== "string" || typeof a.mime !== "string") return null;
+    if (!(MODEL3D_PICTURE_TYPES as readonly string[]).includes(a.mime)) return null;
+    if (!a.dataUrl.startsWith(`data:${a.mime};base64,`) || a.dataUrl.length > 12_000_000) return null;
+    out.push({ dataUrl: a.dataUrl, name: a.name.slice(0, 200), mime: a.mime });
+  }
+  return out;
+}
 /** The order a model's files are listed in: the model, its picture, then the rest. */
 const ORDER = new Map<string, number>(MODEL3D_EXTENSIONS.map((e, i) => [e, i]));
 

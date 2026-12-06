@@ -4,15 +4,20 @@
  * Mograph agents except the provider layer: model, key and endpoint come from the same Settings.
  *
  * Every file a tool writes goes to the working folder (`paths.ts` rewrites and confines the paths), the gallery is
- * told after each tool call, and after every request the cost line says what it cost.
+ * told after each tool call, and after every request the cost line says what it cost. A model a Forma server writes
+ * gets its script beside it (`script.ts`), which the agent can read back to change the model later. Pictures the user
+ * attaches are references for the model and stay in the conversation; the tools' previews do not.
  */
-import { APP_CONTEXT_MARK, Agent, restoreUserMessages, stopMessages, type AgentEvent, type AgentTool, type ApprovalDecision, type ApprovalRequest, type ChatMessage } from "@core";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { APP_CONTEXT_MARK, Agent, TOOL_IMAGES_TEXT, restoreUserMessages, stopMessages, type AgentEvent, type AgentTool, type ApprovalDecision, type ApprovalRequest, type Attachment, type ChatMessage } from "@core";
 import type { AgentEventIpc, DisplayItem } from "../../shared/ipc.js";
 import { applyEvent, clearStreaming } from "../../shared/chat-events.js";
 import { model3dCostLine, type Model3dCost, type Model3dEvent, type Model3dModel } from "../../shared/model3d.js";
 import { addUsage, emptyTally, estimateUsd, promptTokens, type ListRates, type UsageTally } from "../../shared/usage.js";
 import { mcpGroups, type McpToolSet } from "../mcp-tools.js";
 import { PATH_KEYS, confineArgs } from "./paths.js";
+import { createSceneScript, scriptText, type SceneScript } from "./script.js";
 import type { Model3dStore } from "./store.js";
 
 export interface Model3dSessionDeps {
@@ -99,14 +104,98 @@ export function pathsFirst(args: Record<string, unknown>): Record<string, unknow
   return { ...first, ...args };
 }
 
-/** Pictures must not pile up in the saved history: keep the words, drop the pixels. */
+/**
+ * Previews must not pile up in the saved history: keep the words, drop the pixels. The pictures the user attached are
+ * the brief (references for the model), so they stay; the tools' pictures come in core's own user turn, which opens
+ * with TOOL_IMAGES_TEXT.
+ */
 export function stripImages(history: ChatMessage[]): ChatMessage[] {
   return history.map((m) => {
     if (!Array.isArray(m.content)) return m;
+    const first = m.content.find((p) => (p as { type?: string }).type === "text") as { text?: string } | undefined;
+    if (m.role === "user" && first?.text !== TOOL_IMAGES_TEXT) return m;
     const parts = m.content.filter((p) => (p as { type?: string }).type !== "image_url");
     const dropped = m.content.length - parts.length;
     return dropped ? { ...m, content: [...parts, { type: "text" as const, text: `[${dropped} preview picture${dropped === 1 ? "" : "s"} shown earlier, not kept]` }] } : m;
   }) as ChatMessage[];
+}
+
+/** The files a model can be: writing one of these also writes its script. */
+const MODEL_EXTENSIONS = new Set(["glb", "gltf", "stl", "obj", "3mf", "step", "blend"]);
+/** A server with these tools is Forma (or speaks its language): its scene's script is kept. */
+const FORMA_TOOLS = ["eval", "inspect", "tx", "export"] as const;
+
+/** The paths a call writes (after confineArgs, absolute in the working folder). */
+function writtenPaths(args: Record<string, unknown>): string[] {
+  return PATH_KEYS.flatMap((k) => {
+    const v = args[k];
+    return typeof v === "string" ? [v] : Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  });
+}
+
+/**
+ * A Forma tool that keeps the scene's script: evals and tx calls are recorded, and each model file a call writes
+ * gets `<name>.forma` beside it with the script as it is now.
+ */
+export function scripted(tool: AgentTool, op: string, script: SceneScript, log?: (line: string) => void): AgentTool {
+  return {
+    ...tool,
+    run: async (args, ws) => {
+      const out = await tool.run(args, ws);
+      const text = typeof out === "string" ? out : out.text;
+      const ok = !text.startsWith("ERROR:");
+      if (op === "eval" && typeof args.code === "string") script.evaluated(args.code, ok, text);
+      if (op === "tx") script.transacted(String(args.action ?? ""), typeof args.tag === "string" ? args.tag : "default", ok);
+      if (ok && (op === "eval" || op === "export")) {
+        const written = writtenPaths(args);
+        const models = written.filter((p) => MODEL_EXTENSIONS.has(path.extname(p).slice(1).toLowerCase()));
+        for (const model of models) {
+          const stem = path.basename(model, path.extname(model));
+          if (!script.blocks().length) {
+            log?.(`[model3d] no script for ${path.basename(model)}: the app did not see how this scene was built`);
+            continue;
+          }
+          const files = written.filter((p) => path.dirname(p) === path.dirname(model) && path.basename(p, path.extname(p)) === stem).map((p) => path.basename(p));
+          try {
+            const text = scriptText({ stem, files, blocks: script.blocks(), unsure: script.unsure(), partial: args.scene !== true, at: new Date() });
+            fs.writeFileSync(path.join(path.dirname(model), `${stem}.forma`), text);
+          } catch (e) {
+            log?.(`[model3d] could not save ${stem}.forma: ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }
+      }
+      return out;
+    },
+  };
+}
+
+/** The app's own tool: a saved script, read back so a model can be rebuilt and changed in a later chat. */
+export function readScriptTool(store: Model3dStore): AgentTool {
+  return {
+    definition: {
+      type: "function",
+      function: {
+        name: "model3d_read_script",
+        description:
+          "Read the Forma-Pipe script the app saved beside a model in the gallery (<name>.forma): every evaluation that built it, in order. Use it to change a model that is no longer in Forma's scene (after a new chat, a restart, or work on another model): tx reset, evaluate the whole script in one eval, then make the change and export under the same name.",
+        parameters: {
+          type: "object",
+          properties: { name: { type: "string", description: 'The model\'s name in the gallery, e.g. "metro-valve" (or "metro-valve.forma").' } },
+          required: ["name"],
+          additionalProperties: false,
+        },
+      },
+    },
+    requiresApproval: false,
+    run: async (args) => {
+      const raw = String(args.name ?? "").trim();
+      const ext = path.extname(raw).slice(1).toLowerCase();
+      const stem = ext === "forma" || MODEL_EXTENSIONS.has(ext) || ext === "png" ? raw.slice(0, -(ext.length + 1)) : raw;
+      const file = store.fileInWork(`${stem}.forma`);
+      if (!file) return `ERROR: there is no saved script "${stem}.forma" in the gallery. A model made before scripts were saved, or one whose scene the app did not see being built, has none.`;
+      return fs.readFileSync(file, "utf8");
+    },
+  };
 }
 
 export function costOf(t: UsageTally, toolCalls: number, provider: string, model: string, rates?: ListRates | null): Model3dCost {
@@ -140,6 +229,9 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
   let stale = false;
   let usage: UsageTally = emptyTally();
   let toolCalls = 0;
+  /** Each Forma server's scene script. It outlives the agent (the server keeps its scene); a server restart clears it. */
+  const scripts = new Map<string, SceneScript>();
+  const scriptOf = (server: string): SceneScript => scripts.get(server) ?? scripts.set(server, createSceneScript()).get(server)!;
 
   const models = (): Model3dModel[] => store.models();
   const emitModels = (): void => deps.emit({ type: "models", models: models() });
@@ -152,7 +244,16 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     if (!skill) throw new Error("The 3D skill file is missing from this installation.");
     const work = store.workDir();
     const vision = deps.modelHasVision(prov.model);
-    const extraTools = Object.fromEntries(Object.entries(tools).map(([name, tool]) => [name, seeing(confinedTool(tool, work, emitModels))]));
+    const log = (line: string): void => deps.log?.(line);
+    const extraTools: Record<string, AgentTool> = Object.fromEntries(
+      Object.entries(tools).map(([name, tool]) => {
+        const [server, op] = [name.slice(0, name.indexOf("__")), name.slice(name.indexOf("__") + 2)];
+        const forma = FORMA_TOOLS.every((t) => `${server}__${t}` in tools);
+        // Inner to outer: the script sees the rewritten paths; the gallery is told after the script is written.
+        return [name, seeing(confinedTool(forma ? scripted(tool, op, scriptOf(server), log) : tool, work, emitModels))];
+      })
+    );
+    extraTools.model3d_read_script = readScriptTool(store);
     const next: Agent = new Agent({
       apiKey: prov.apiKey,
       model: prov.model,
@@ -193,10 +294,10 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     return next;
   }
 
-  async function send(text: string): Promise<void> {
+  async function send(text: string, attachments: Attachment[] = []): Promise<void> {
     if (busy) throw new Error(BUSY);
     const s = store.load();
-    s.display = [...clearStreaming(s.display), { kind: "user", text } satisfies DisplayItem];
+    s.display = [...clearStreaming(s.display), { kind: "user", text, ...(attachments.length ? { attachments } : {}) } satisfies DisplayItem];
     store.save(s);
     const set = deps.mcpTools();
     const tools = { ...set.tools, ...set.lazy };
@@ -216,7 +317,7 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     let used: Agent | null = null;
     try {
       used = ensureAgent(servers, tools);
-      const request = used.send(`${text}\n\n${sessionState(models())}`);
+      const request = used.send(`${text}\n\n${sessionState(models())}`, attachments.length ? attachments : undefined);
       // The message is in the history now: save it as unfinished, so it is not lost if the app closes meanwhile.
       const started = used.getHistory();
       const p = store.load();
@@ -268,6 +369,10 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       if (busy) throw new Error(BUSY);
       agent = null;
       store.save({ display: [], history: [], costs: store.load().costs });
+    },
+    /** The 3D servers restarted: their scenes are empty, so the scripts start again (the same objects: a live agent's tools hold them). */
+    forgetScenes(): void {
+      for (const script of scripts.values()) script.forget();
     },
     /** Forget the live agent (model, key, skills or the 3D servers changed). The conversation is on disk. */
     reset(): void {

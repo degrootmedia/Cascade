@@ -43,3 +43,8 @@
 .m3-files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 0.82rem; }
 .m3-files li { display: flex; gap: 8px; align-items: baseline; }
 .m3-files .m3-link { margin-left: 0; padding: 0; }
+
+/* Pictures attached for reference: Chat's attachment row, fitted to the chat column. */
+.m3-pictures {
+  padding: 8px 14px 0;
+}

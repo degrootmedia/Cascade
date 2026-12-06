@@ -1355,7 +1355,7 @@ function registerIpc() {
     // Servers connect in the background (at startup a command server can take seconds): a Mograph agent built
     // meanwhile has none of their tools. A running request finishes on the agent it started with.
     mograph?.resetAgents();
-    model3d?.serversChanged();
+    model3d?.serversChanged({ restarted: true });
   };
   /** MCP statuses for the renderer, with media-backed servers carrying
    *  their model-discovery truth alongside the transport state. */
@@ -2496,7 +2496,7 @@ function registerIpc() {
 
   handle("mcp:setModel3d", (_e, names: unknown) => {
     settings.setMcpModel3d(Array.isArray(names) ? [...new Set(names.filter((n): n is string => typeof n === "string"))] : []);
-    model3d?.serversChanged();
+    model3d?.serversChanged({ restarted: false });
   });
 
   handle("media:listProviders", () =>

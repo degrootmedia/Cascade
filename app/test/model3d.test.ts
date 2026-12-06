@@ -35,7 +35,9 @@ import { confineArgs, confinePath } from "../src/main/model3d/paths.js";
 import { NO_TOOLS, createModel3dSession, sessionState, surfaceIntro } from "../src/main/model3d/session.js";
 import { createModel3dStore } from "../src/main/model3d/store.js";
 import { registerModel3d } from "../src/main/model3d/register.js";
-import { groupModels, model3dCostLine, type Model3dEvent, type Model3dFile } from "../src/shared/model3d.js";
+import { MODEL3D_MAX_PICTURES, groupModels, model3dCostLine, validPictures, type Model3dEvent, type Model3dFile } from "../src/shared/model3d.js";
+import { createSceneScript, scriptText } from "../src/main/model3d/script.js";
+import { fitWithin } from "../src/renderer/src/model3d/pictures.js";
 import { storedView } from "../src/renderer/src/components/ViewTabs.js";
 
 type Message = { role: string; content: unknown };
@@ -112,6 +114,7 @@ function harness(opts: { only?: string[]; onDemand?: string[]; vision?: boolean;
   const store = createModel3dStore(root);
   const asked: Array<{ tool: string; detail: string }> = [];
   const events: Model3dEvent[] = [];
+  const logs: string[] = [];
   const session = createModel3dSession({
     store,
     provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model: "openai/gpt-test", baseUrl, helperModel: "openai/gpt-test", maxIterations: 20 }),
@@ -127,8 +130,9 @@ function harness(opts: { only?: string[]; onDemand?: string[]; vision?: boolean;
     emit: (e) => events.push(e),
     missingKeyMessage: () => "No key.",
     friendlyError: (e) => (e instanceof Error ? e.message : String(e)),
+    log: (line) => logs.push(line),
   });
-  return { root, store, work: path.join(root, "work"), session, asked, events };
+  return { root, store, work: path.join(root, "work"), session, asked, events, logs };
 }
 
 describe("paths a 3D tool writes: inside the working folder only", () => {
@@ -205,7 +209,8 @@ describe("which tools the 3D Assistant has", () => {
     const { session, work } = harness({ tools: () => splitMcpTools(mcp.getTools(), ["forma"], ["forma"]) });
     script = [{ text: "Hello." }];
     await session.send("Model a valve.");
-    expect(toolNames(0).sort()).toEqual(["forma__eval", "forma__export", "forma__inspect", "forma__tx"]);
+    // The app's own read-only tool for the saved scripts comes with them.
+    expect(toolNames(0).sort()).toEqual(["forma__eval", "forma__export", "forma__inspect", "forma__tx", "model3d_read_script"]);
     expect(systemOf(0)).toBe(`${surfaceIntro(["forma"], work)}\n\nSKILL BODY`);
     expect(systemOf(0)).toContain(`every file a tool writes goes in the 3D working folder, ${work}`);
     expect(lastUserText(0)).toContain("[Project state, added by the app]\nThe gallery is empty.");
@@ -232,12 +237,12 @@ describe("modeling: files, approvals, the gallery and the cost", () => {
     expect(asked[0].detail, "the approval shows where the files will go").toContain(JSON.stringify(path.join(work, "metro-valve.glb")).slice(1, -1));
     const modelsEvents = events.filter((e): e is Extract<Model3dEvent, { type: "models" }> => e.type === "models");
     expect(modelsEvents.length).toBeGreaterThan(0);
-    expect(modelsEvents.at(-1)!.models.map((m) => [m.stem, m.preview, m.files.map((f) => f.ext)])).toEqual([["metro-valve", "metro-valve.png", ["glb", "png"]]]);
+    expect(modelsEvents.at(-1)!.models.map((m) => [m.stem, m.preview, m.files.map((f) => f.ext)])).toEqual([["metro-valve", "metro-valve.png", ["glb", "png", "forma"]]]);
     // The preview reaches a model that can see, and is not kept in the saved history.
     expect(JSON.stringify(requests[1].messages)).toContain("data:image/png;base64,");
     expect(JSON.stringify(store.load().history)).not.toContain("data:image/png;base64,");
     // Core saved the chat's copy of the picture beside the working folder, not in it (not a model of the gallery).
-    expect(fs.readdirSync(work).sort()).toEqual(["metro-valve.glb", "metro-valve.png"]);
+    expect(fs.readdirSync(work).sort()).toEqual(["metro-valve.forma", "metro-valve.glb", "metro-valve.png"]);
     expect(fs.readdirSync(path.join(path.dirname(work), "cascade-images"))).toHaveLength(1);
   });
 
@@ -281,7 +286,7 @@ describe("modeling: files, approvals, the gallery and the cost", () => {
     expect(events.filter((e) => e.type === "cost")).toHaveLength(1);
     expect(events.at(-1)).toEqual({ type: "busy", busy: false });
     await session.send("How big is it?");
-    expect(lastUserText(2)).toContain("Models in the gallery, newest first: crate (glb, png).");
+    expect(lastUserText(2)).toContain("Models in the gallery, newest first: crate (glb, png, forma).");
   });
 
   it("a new chat empties the conversation and keeps the models; the next request starts without the old history", async () => {
@@ -408,5 +413,279 @@ describe("what the model is told with each message", () => {
     expect(text).toContain("m31 (glb); m30 (glb)");
     expect(text).toContain("and 2 older.");
     expect(text).not.toContain("m1 (glb)");
+  });
+});
+
+/** The evaluations a saved script holds, in order (the app's own `#:` lines left out). */
+const blocksIn = (file: string): string[] =>
+  fs
+    .readFileSync(file, "utf8")
+    .split(/^#: --- evaluation \d+ of \d+ ---\n/m)
+    .slice(1)
+    .map((b) => b.trim());
+
+describe("the scene's script: Forma's state stack, as probed on forma-3d 0.4.5", () => {
+  it("keeps each eval that changed the scene, in order; an eval Forma rolled back is left out; one whose file write failed is kept and marked unsure", () => {
+    const s = createSceneScript();
+    s.evaluated('units("mm")\na = box(1, 1, 1)', true, "OK parts=1");
+    s.evaluated("b = box(10,10,10) | cut(box(20,20,20))", false, "ERROR: ERR: line 1: invariant violation on 'b': empty result");
+    s.evaluated("c = box(0, 1, 1)", false, "ERROR: ERR: line 1: box(): box requires positive dimensions");
+    s.evaluated("", false, "ERROR: ERR: missing 'code' string");
+    expect(s.blocks()).toEqual(['units("mm")\na = box(1, 1, 1)']);
+    expect(s.unsure()).toBe(false);
+    // Forma ran the script, then could not open the file: the parts are in the scene.
+    s.evaluated("d = box(2, 2, 2)", false, "ERROR: ERR: ENOENT: no such file or directory, open 'C:\\x\\d.glb'");
+    expect(s.blocks()).toEqual(['units("mm")\na = box(1, 1, 1)', "d = box(2, 2, 2)"]);
+    expect(s.unsure()).toBe(true);
+  });
+
+  it("undo, checkpoint, rollback and reset do what they do in Forma; a tx Forma refused changes nothing", () => {
+    const s = createSceneScript();
+    s.evaluated("a = 1", true, "OK");
+    s.evaluated("b = 2", true, "OK");
+    s.transacted("checkpoint", "two", true);
+    s.evaluated("c = 3", true, "OK");
+    s.transacted("rollback", "two", true);
+    expect(s.blocks()).toEqual(["a = 1", "b = 2"]);
+    // Undo goes back through the rollback, then one eval at a time.
+    s.transacted("undo", "default", true);
+    expect(s.blocks()).toEqual(["a = 1", "b = 2", "c = 3"]);
+    s.transacted("undo", "default", true);
+    s.transacted("undo", "default", true);
+    expect(s.blocks()).toEqual(["a = 1"]);
+    s.transacted("undo", "default", false); // "ERR: nothing to undo" and the like
+    s.transacted("rollback", "nowhere", false); // "ERR: unknown checkpoint"
+    expect(s.blocks()).toEqual(["a = 1"]);
+    s.transacted("reset", "default", true);
+    expect(s.blocks()).toEqual([]);
+    // Reset also forgets the checkpoints: Forma refuses this rollback, and if it did not, the scene would be unknown.
+    s.evaluated("e = 5", true, "OK");
+    s.transacted("rollback", "two", true);
+    expect(s.blocks()).toEqual(["e = 5"]);
+    expect(s.unsure()).toBe(true);
+  });
+
+  it("the saved text: the app's notes, then each evaluation; a script read back loses the notes, so they never nest", () => {
+    const text = scriptText({ stem: "valve", files: ["valve.glb", "valve.png"], blocks: ['units("mm")\na = box(1, 1, 1)', "b = cyl(1, 2)  # the stem"], unsure: false, partial: false, at: new Date("2026-12-06T13:42:09Z") });
+    expect(text).toBe(
+      [
+        "#: valve: the Forma-Pipe script of valve.glb, valve.png, saved by Cascade's 3D Assistant (2026-12-06 13:42 UTC).",
+        "#: Rebuild: forma-3d eval --scene --out valve.glb valve.forma",
+        "#: The evaluations that built the scene, in order: a later one may change or delete a part of an earlier one.",
+        "",
+        "#: --- evaluation 1 of 2 ---",
+        'units("mm")',
+        "a = box(1, 1, 1)",
+        "",
+        "#: --- evaluation 2 of 2 ---",
+        "b = cyl(1, 2)  # the stem",
+        "",
+      ].join("\n")
+    );
+    const again = createSceneScript();
+    again.evaluated(`${text}c = box(3, 3, 3)`, true, "OK");
+    expect(again.blocks()).toEqual(['units("mm")\na = box(1, 1, 1)\n\nb = cyl(1, 2)  # the stem\nc = box(3, 3, 3)']);
+    const noted = scriptText({ stem: "v", files: ["v.glb"], blocks: ["a = 1"], unsure: true, partial: true, at: new Date(0) });
+    expect(noted).toContain("#: Note: the model was written without scene: true, so it holds one part only");
+    expect(noted).toContain("#: Note: a call failed in a way the app could not follow");
+  });
+});
+
+describe("each model's script beside it (2026-12-06)", () => {
+  it("a model written by eval or export gets <name>.forma: the evals that built the scene, in order, without the rolled-back or undone ones", async () => {
+    const { session, work, events } = harness();
+    script = [
+      { calls: [{ name: "forma__tx", args: { action: "reset" } }] },
+      { calls: [{ name: "forma__eval", args: { code: 'units("mm")\nbody = box(100, 100, 50)' } }] },
+      { calls: [{ name: "forma__eval", args: { code: "lid = EMPTY" } }] },
+      { calls: [{ name: "forma__eval", args: { code: "lid = box(100, 100, 5, z0=50)" } }] },
+      { calls: [{ name: "forma__eval", args: { code: "lid = lid | scale(2)" } }] },
+      { calls: [{ name: "forma__tx", args: { action: "undo" } }] },
+      { calls: [{ name: "forma__eval", args: { code: "knob = cyl(5, 10, z0=55)", out: ["crate.glb", "crate.png"], scene: true, view: "iso" } }] },
+      { calls: [{ name: "forma__export", args: { paths: ["crate-print.stl"], scene: true } }] },
+      { calls: [{ name: "forma__export", args: { path: "crate-side.png", scene: true, view: "right" } }] },
+      { calls: [{ name: "forma__export", args: { path: "crate-lid.glb", part: "lid" } }] },
+      { text: "A crate." },
+    ];
+    await session.send("Model a crate.");
+    const built = ['units("mm")\nbody = box(100, 100, 50)', "lid = box(100, 100, 5, z0=50)", "knob = cyl(5, 10, z0=55)"];
+    expect(blocksIn(path.join(work, "crate.forma"))).toEqual(built);
+    expect(fs.readFileSync(path.join(work, "crate.forma"), "utf8")).toMatch(/^#: crate: the Forma-Pipe script of crate\.glb, crate\.png, saved by/);
+    expect(blocksIn(path.join(work, "crate-print.forma"))).toEqual(built);
+    // A picture alone is not a model: no script beside it.
+    expect(fs.existsSync(path.join(work, "crate-side.forma"))).toBe(false);
+    // One part alone (no scene: true): the script still builds the whole scene, and says so.
+    expect(blocksIn(path.join(work, "crate-lid.forma"))).toEqual(built);
+    expect(fs.readFileSync(path.join(work, "crate-lid.forma"), "utf8")).toContain("#: Note: the model was written without scene: true, so it holds one part only");
+    expect(fs.readFileSync(path.join(work, "crate.forma"), "utf8")).not.toContain("#: Note:");
+    const gallery = events.filter((e): e is Extract<Model3dEvent, { type: "models" }> => e.type === "models").at(-1)!.models;
+    expect(gallery.find((m) => m.stem === "crate")?.files.map((f) => f.ext)).toEqual(["glb", "png", "forma"]);
+  });
+
+  it("no script for a model whose scene the app did not see being built: it would be wrong, so the log says why instead", async () => {
+    const { session, work, logs } = harness();
+    script = [{ calls: [{ name: "forma__export", args: { path: "found.glb", scene: true } }] }, { text: "Exported what was there." }];
+    await session.send("Export the scene.");
+    expect(fs.existsSync(path.join(work, "found.glb"))).toBe(true);
+    expect(fs.existsSync(path.join(work, "found.forma"))).toBe(false);
+    expect(logs.join("\n")).toContain("no script for found.glb: the app did not see how this scene was built");
+  });
+
+  it("an eval whose file could not be written is kept (the scene changed), and the next script says it may differ", async () => {
+    const { session, work } = harness();
+    script = [
+      { calls: [{ name: "forma__eval", args: { code: "a = box(1, 1, 1) # NOWRITE", out: ["first.glb"] } }] },
+      { calls: [{ name: "forma__eval", args: { code: "b = box(2, 2, 2)", out: ["second.glb"], scene: true } }] },
+      { text: "Done." },
+    ];
+    await session.send("Two boxes.");
+    expect(fs.existsSync(path.join(work, "first.forma"))).toBe(false);
+    expect(blocksIn(path.join(work, "second.forma"))).toEqual(["a = box(1, 1, 1) # NOWRITE", "b = box(2, 2, 2)"]);
+    expect(fs.readFileSync(path.join(work, "second.forma"), "utf8")).toContain("#: Note: a call failed in a way the app could not follow");
+  });
+
+  it("the script outlives New chat, as Forma's scene does; a restart of the servers starts it again", async () => {
+    const { session, work } = harness();
+    script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1, 1, 1)" } }] }, { text: "One." }];
+    await session.send("A box.");
+    session.clear();
+    script = [{ calls: [{ name: "forma__eval", args: { code: "b = box(2, 2, 2)", out: ["two.glb"], scene: true } }] }, { text: "Two." }];
+    await session.send("Another.");
+    expect(blocksIn(path.join(work, "two.forma"))).toEqual(["a = box(1, 1, 1)", "b = box(2, 2, 2)"]);
+    session.forgetScenes();
+    script = [{ calls: [{ name: "forma__eval", args: { code: "c = box(3, 3, 3)", out: ["three.glb"], scene: true } }] }, { text: "Three." }];
+    await session.send("A third.");
+    expect(blocksIn(path.join(work, "three.forma"))).toEqual(["c = box(3, 3, 3)"]);
+  });
+
+  it("model3d_read_script gives a saved script back without asking, by the model's name in any form, and nothing outside the gallery", async () => {
+    const { session, work, root, asked } = harness();
+    fs.mkdirSync(work, { recursive: true });
+    fs.writeFileSync(path.join(work, "valve.forma"), "#: valve\na = box(1, 1, 1)\n");
+    fs.writeFileSync(path.join(root, "secret.forma"), "not for the model");
+    const read = (name: string) => ({ name: "model3d_read_script", args: { name } });
+    script = [{ calls: [read("valve"), read("valve.glb"), read("valve.forma"), read("lamp"), read("../secret"), read(path.join(root, "secret"))] }, { text: "Read." }];
+    await session.send("Change the valve.");
+    expect(asked).toEqual([]);
+    const results = toolResults(1);
+    expect(results.slice(0, 3)).toEqual(Array(3).fill("#: valve\na = box(1, 1, 1)\n"));
+    expect(results[3]).toMatch(/^ERROR: there is no saved script "lamp\.forma" in the gallery/);
+    for (const r of results.slice(4)) {
+      expect(r).toMatch(/^ERROR: there is no saved script/);
+      expect(r).not.toContain("not for the model");
+    }
+  });
+
+  it("the round trip: a script read back and evaluated again, then changed, saves a new script that rebuilds both steps without the old notes", async () => {
+    const { session, work } = harness();
+    script = [
+      { calls: [{ name: "forma__eval", args: { code: 'units("mm")\nwheel = torus(110, 12)' } }] },
+      { calls: [{ name: "forma__eval", args: { code: "stem = cyl(10, 110, z0=55)", out: ["valve.glb", "valve.png"], scene: true } }] },
+      { text: "A valve." },
+    ];
+    await session.send("Model a valve.");
+    session.clear();
+    // What the skill tells the agent to do in a new chat: read, reset, evaluate the script as it is, change, export.
+    const saved = fs.readFileSync(path.join(work, "valve.forma"), "utf8");
+    script = [
+      { calls: [{ name: "model3d_read_script", args: { name: "valve" } }] },
+      { calls: [{ name: "forma__tx", args: { action: "reset" } }] },
+      { calls: [{ name: "forma__eval", args: { code: saved } }] },
+      { calls: [{ name: "forma__eval", args: { code: "stem = cyl(10, 140, z0=55)", out: ["valve-v2.glb", "valve-v2.png"], scene: true } }] },
+      { text: "A taller stem." },
+    ];
+    await session.send("Make the stem taller, as a variant.");
+    const v2 = path.join(work, "valve-v2.forma");
+    expect(blocksIn(v2)).toEqual(['units("mm")\nwheel = torus(110, 12)\n\nstem = cyl(10, 110, z0=55)', "stem = cyl(10, 140, z0=55)"]);
+    expect(fs.readFileSync(v2, "utf8").match(/^#: \S+: the Forma-Pipe script/gm), "one header, the new model's").toEqual(["#: valve-v2: the Forma-Pipe script"]);
+    // The first model's script is left as it was.
+    expect(fs.readFileSync(path.join(work, "valve.forma"), "utf8")).toBe(saved);
+  });
+});
+
+describe("pictures for reference (2026-12-06)", () => {
+  // A 1 x 1 PNG: not the stand-in's preview, so the two can be told apart.
+  const PHOTO = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const PREVIEW_BYTES = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGO4o6GBFTEMLQkAe3tLAfuiUfAAAAAASUVORK5CYII=";
+  const photo = { dataUrl: PHOTO, name: "photo.png", mime: "image/png" };
+  const userParts = (i: number): Array<{ type: string; text?: string; image_url?: { url: string } }> => {
+    const m = requests[i].messages.find((x) => x.role === "user" && Array.isArray(x.content))!;
+    return m.content as Array<{ type: string; text?: string; image_url?: { url: string } }>;
+  };
+
+  it("reach the model in the user's message and show in the chat; they stay in the saved history for later requests, the tools' previews do not", async () => {
+    const { session, store } = harness({ vision: true });
+    script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1, 1, 1)", out: ["ref.glb", "ref.png"], scene: true } }] }, { text: "Like the photo." }, { text: "Still like it." }];
+    await session.send("Model this.", [photo]);
+    const parts = userParts(0);
+    expect(parts[0].text).toMatch(/^Model this\.\n\n\[Project state, added by the app\]/);
+    expect(parts.slice(1)).toEqual([{ type: "image_url", image_url: { url: PHOTO } }]);
+    expect(store.load().display[0]).toEqual({ kind: "user", text: "Model this.", attachments: [photo] });
+    const history = JSON.stringify(store.load().history);
+    expect(history).toContain(PHOTO);
+    expect(history).not.toContain(PREVIEW_BYTES);
+    await session.send("Is it right?");
+    expect(JSON.stringify(requests[2].messages), "the next request still has the reference").toContain(PHOTO);
+  });
+
+  it("main takes only pictures: at most six PNG, JPEG, WebP or GIF data URLs whose type matches; anything else refuses the message", () => {
+    expect(validPictures(undefined)).toEqual([]);
+    expect(validPictures([photo])).toEqual([photo]);
+    expect(validPictures(Array(MODEL3D_MAX_PICTURES).fill(photo))).toHaveLength(6);
+    expect(validPictures(Array(MODEL3D_MAX_PICTURES + 1).fill(photo))).toBeNull();
+    expect(validPictures("photo.png")).toBeNull();
+    expect(validPictures([{ ...photo, mime: "image/svg+xml", dataUrl: "data:image/svg+xml;base64,PHN2Zy8+" }])).toBeNull();
+    expect(validPictures([{ ...photo, mime: "image/jpeg" }]), "the data does not say what the type says").toBeNull();
+    expect(validPictures([{ ...photo, dataUrl: "file:///C:/secret.png" }])).toBeNull();
+    expect(validPictures([{ name: "x.png", mime: "image/png" }])).toBeNull();
+  });
+
+  it("the renderer shrinks a picture to 1568 px on its long side and never enlarges one", () => {
+    expect(fitWithin(4032, 3024, 1568)).toEqual({ width: 1568, height: 1176 });
+    expect(fitWithin(1000, 3000, 1568)).toEqual({ width: 523, height: 1568 });
+    expect(fitWithin(800, 600, 1568)).toEqual({ width: 800, height: 600 });
+  });
+
+  it("the send handler: a picture with no words goes with a line saying what it is; a bad picture refuses the message; a server restart forgets the scripts, a switch change does not", async () => {
+    const handlers = new Map<string, (...a: unknown[]) => unknown>();
+    const root = path.join(dataDir, `register-${++roots}`);
+    const host = registerModel3d({
+      handle: (ch: string, fn: (...a: unknown[]) => unknown) => handlers.set(ch, fn),
+      on: (ch: string, fn: (...a: unknown[]) => unknown) => handlers.set(ch, fn),
+      send: () => {},
+      root,
+      provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model: "openai/gpt-test", baseUrl, helperModel: "openai/gpt-test", maxIterations: 20 }),
+      modelHasVision: () => true,
+      modelRates: () => null,
+      requestApproval: async () => "allow",
+      releaseApprovals: () => {},
+      mcpTools: () => splitMcpTools(mcp.getTools(), [], ["forma"]),
+      servers: () => [],
+      skill: () => "SKILL BODY",
+      missingKeyMessage: () => "No key.",
+      log: () => {},
+    } as unknown as Parameters<typeof registerModel3d>[0]);
+    const send = async (text: unknown, pictures?: unknown): Promise<unknown> => {
+      const started = await handlers.get("model3d:send")!({}, text, pictures);
+      if (started) for (let i = 0; i < 50 && !host.assistantBusy(); i++) await new Promise((r) => setTimeout(r, 10));
+      for (let i = 0; i < 300 && host.assistantBusy(); i++) await new Promise((r) => setTimeout(r, 10));
+      return started;
+    };
+    expect(await send("Like this.", [{ ...photo, mime: "image/svg+xml" }])).toBe(false);
+    expect(await send("   ", [])).toBe(false);
+    expect(requests).toHaveLength(0);
+    script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1, 1, 1)" } }] }, { text: "Noted." }];
+    expect(await send("", [photo])).toBe(true);
+    expect(userParts(0)[0].text).toMatch(/^Use the attached pictures as reference\./);
+    expect(userParts(0)[1]).toEqual({ type: "image_url", image_url: { url: PHOTO } });
+    const work = path.join(root, "work");
+    host.serversChanged({ restarted: false });
+    script = [{ calls: [{ name: "forma__eval", args: { code: "b = box(2, 2, 2)", out: ["kept.glb"], scene: true } }] }, { text: "Kept." }];
+    expect(await send("Add a box.")).toBe(true);
+    expect(blocksIn(path.join(work, "kept.forma"))).toEqual(["a = box(1, 1, 1)", "b = box(2, 2, 2)"]);
+    host.serversChanged({ restarted: true });
+    script = [{ calls: [{ name: "forma__eval", args: { code: "c = box(3, 3, 3)", out: ["fresh.glb"], scene: true } }] }, { text: "Fresh." }];
+    expect(await send("A new one.")).toBe(true);
+    expect(blocksIn(path.join(work, "fresh.forma"))).toEqual(["c = box(3, 3, 3)"]);
   });
 });

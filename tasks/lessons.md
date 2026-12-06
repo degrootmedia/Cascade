@@ -302,3 +302,13 @@ store tests. Each entry below: what happened, what to do instead, how you can te
 - Happened: (2026-12-06) `triggers:` in `app/skills/3d/forma.md` was written with semicolons; the loader read one long trigger. The skill test caught it.
 - Do: `triggers: a, b, c` (see `app/src/main/skills.ts` header); test a new skill's parsed `triggers` array, not the raw text.
 - Tell: a skill whose `triggers` array has one element with `;` in it. Guard: `app/test/model3d-skill.test.ts`.
+
+## Resetting state that live closures hold: reset the objects, not the registry
+- Happened: (2026-12-06) the 3D tab's `forgetScenes()` cleared its `Map` of per-server scripts, but the live agent's tools had each captured their script object when they were built; after an MCP reload they kept recording into the old, unreset scripts. The new session test caught it.
+- Do: when tools or callbacks capture a stateful object, reset that object in place (`script.forget()` for each), or rebuild everything that holds it in the same step. Test the reset through the live agent (a request, the reset, another request), not on the registry alone.
+- Tell: state that "comes back" after a reset, only while an agent built before the reset is still in use. Guard: `app/test/model3d.test.ts` ("the script outlives New chat ...; a restart of the servers starts it again", and the send-handler test).
+
+## Code with backslash escapes goes through Write/Edit, not a script's string literal
+- Happened: (2026-12-06) a Python heredoc that inserted TypeScript with `\n` and `\r?\n` wrote real line breaks into `script.ts`; typecheck caught it ("Unterminated string literal"). The same pattern had worked minutes earlier, so the cause was the quoting path, not the code.
+- Do: insert code that contains `\n`, `\d` or a regex through the Write or Edit tool; after any scripted edit, run typecheck (or `node --check`) and grep the escapes before going on.
+- Tell: a TS error about an unterminated string or template right after a scripted edit. Guard: typecheck in the gate.

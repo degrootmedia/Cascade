@@ -1,5 +1,49 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# 3D tab: each model's script beside it, and reference pictures (2026-12-06, branch `feature/forma-eval`)
+
+Asked for: save the script next to the model ("do that"); allow attaching images for reference.
+
+Findings (probed on the real forma-mcp 0.4.5): Forma keeps a stack of scene states. A successful eval or a rollback
+pushes; undo pops (also back through a rollback); checkpoint saves without pushing; reset empties the scene, the
+stack and the checkpoints. A failed eval changes nothing, even one of many lines. `#` comments work, `//` does not.
+Forma's own `FORMA_MCP_LOG` is a raw call log, not a script per model. An MCP reload restarts the server (empty scene).
+Core puts attached images in the user message; tool previews come in a user turn opening with `TOOL_IMAGES_TEXT`.
+
+Plan:
+- [x] 1. `app/src/main/model3d/script.ts`: the scene's script per server, mirroring Forma's stack (eval, undo,
+      checkpoint, rollback, reset; a failed script eval changes nothing; an eval that failed in another way, such as
+      its export, is kept and marks the script unsure). Text: `#` header (model, date, how to rebuild), one block per
+      evaluation.
+- [x] 2. Session: after a 3D eval/export that wrote a model file (glb, gltf, stl, obj, 3mf, step, blend), write
+      `<stem>.forma` with the script; forget the scripts when the servers restart. Gallery shows `.forma`.
+- [x] 3. Tool `model3d_read_script {name}` (no approval: the tab's own folder, read only) so a model can be changed
+      after New chat or a restart: read, reset, eval, change, export. Skill paragraph.
+- [x] 4. Reference pictures: attach button, paste and drop in the 3D chat (images only, at most 6, downscaled to
+      1568 px), thumbnails with remove, a warning for a model that cannot see; `sendModel3d(text, attachments)`
+      validated in main; the user's pictures stay in the saved history (tool previews are still dropped). Skill line.
+- [x] 5. Tests: script journal (each probed rule), session with the stand-in (`.forma` written and replayable order,
+      failed eval left out, undo/reset, read tool, pictures in the request and kept in history, previews dropped),
+      IPC validation; mutation checks. Real Forma: a saved script rebuilds the same model (CLI). Built-app check:
+      attach a picture, `.forma` in the gallery.
+- [x] 6. Report/skill/todo/progress; gates (typecheck, app suite, model3d-verify); commit on the branch.
+
+Review:
+- Built: `script.ts` (Forma's stack mirrored; `#:` notes dropped on replay so headers never nest), `scripted()` and
+  `model3d_read_script` in `session.ts`, `forgetScenes` on an MCP reload only, `.forma` in the gallery; pictures
+  through `sendModel3d(text, attachments)` checked by `validPictures` in main, shrunk by `pictures.ts`, kept in the
+  saved history (previews still dropped); the composer takes attach, paste and drop; skill sections "Changing a model
+  later" and "Reference pictures".
+- Proven: app 315 files / 3,633 tests (13 new); typecheck clean; 11 mutations each caught; model3d-verify 11/11 with
+  the real Forma (both .glb files rebuilt byte for byte from their scripts by Forma's CLI; a 3000x2000 picture sent at
+  1568x1045; drop and remove). Core untouched.
+- Found: `forgetScenes` first cleared the map while the live agent's tools held the old scripts (a test caught it; now
+  each script forgets). A file dropped on the busy chat fell through to the window (now always taken). Older and
+  app-wide: no page-level drop guard; noted in the report, not changed.
+- Limits kept: Chat's evals on the shared process are not in the scripts (the own-process follow-up fixes it);
+  pictures are stored as data URLs in the conversation file.
+
+
 # Forma evaluation: 3D Assistant (beta) tab, Forma MCP, skill, test props (2026-12-06, branch `feature/forma-eval`)
 
 Asked for (Items 1-7): install Forma (wrong-nebula/forma, GPL-3.0) for Cascade's agent on Windows, wired as a local

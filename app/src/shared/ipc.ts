@@ -1399,7 +1399,8 @@ export interface CascadeApi {
   /* 3D Assistant (beta): one conversation with its own agent, and the models its 3D tools write. */
   openModel3d(): Promise<Model3dView>;
   /** Start a request. Progress and the result arrive as 3D events; false when a request is already running. */
-  sendModel3d(text: string): Promise<boolean>;
+  /** Send a message, with pictures for reference (images only, at most MODEL3D_MAX_PICTURES). False when refused. */
+  sendModel3d(text: string, attachments?: ChatAttachment[]): Promise<boolean>;
   stopModel3d(): void;
   /** Start a new conversation; the models stay in the gallery. */
   clearModel3d(): Promise<Model3dView>;

@@ -28,6 +28,7 @@ The eval tool's description already holds the language reference: do not ask for
 - In the **3D Assistant** tab: bare file names (`metro-valve.glb`). The app puts them in its working folder and shows them in the gallery.
 - In **Chat**: always absolute paths inside the user's workspace folder. A relative path would land in Cascade's own program folder.
 - Give a model and its preview the same name: `metro-valve.glb` and `metro-valve.png`. An extra sheet of all four views goes in `metro-valve-views.png`.
+- In the 3D Assistant tab the app saves each model's script beside it, `metro-valve.forma`: every evaluation that built the scene, in order. Do not export `.forma` yourself.
 
 ## One model in a few calls
 
@@ -38,6 +39,20 @@ The eval tool's description already holds the language reference: do not ask for
 4. **Check the reply.** Each part line must say `WT=ok NM=0`. Compare `size=[x,y,z]` with the brief. Look at the returned picture: is every part where it belongs, does it read as the object?
 5. **Lint once** with `inspect {lint: true}` and fix what matters (see below).
 6. **Changes:** the session still holds the parts, so evaluate only the parts that change (assigning a name again replaces that part) and export again. Use a new name (`-v2`) for a variant the user may want to compare.
+
+## Changing a model later
+
+Within one chat the parts are still in the scene: evaluate only what changes and export again under the same name. A model that is no longer in the scene (after a new chat, a restart of the app, or work on another model) is rebuilt from its saved script, in the 3D Assistant tab:
+
+1. `model3d_read_script {name: "metro-valve"}` returns the script.
+2. `tx {action: "reset"}`, then one eval of the whole script, unchanged. Check the parts and sizes in the reply.
+3. Make the change in a further eval and export under the same name (or a new name for a variant).
+
+A model with no `.forma` beside it (made in Chat, or before scripts were saved) cannot be rebuilt this way: say so and offer to model it again.
+
+## Reference pictures
+
+The user may attach pictures to a message: photos of the real object, sketches, a frame from the film. Match what a solid model can carry: the overall proportions, the main masses, the layout and count of visible details (buttons, bolts, panels). Take the real size from the user or from something of known size in the picture (a hand, a door, a person), and say what you assumed. Surface texture, printed text, logos and wear cannot be modeled: say so instead of imitating them, and never reproduce a brand's logo or name.
 
 ## Language notes that prevent failed calls
 

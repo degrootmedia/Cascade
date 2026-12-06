@@ -1,7 +1,8 @@
 /**
  * A stand-in of Forma's MCP server (forma-3d's forma-mcp) for tests, over stdio: the same four tools (eval, inspect,
  * tx, export) and the same habits: `out` / `path` / `paths` are written exactly where they say, a `.png` also comes
- * back as a picture, a script containing "EMPTY" fails as a rolled-back strict eval does. Every call that reaches it
+ * back as a picture, a script containing "EMPTY" fails as a rolled-back strict eval does, and one containing "NOWRITE"
+ * fails as an eval whose file could not be written does (after the scene changed). Every call that reaches it
  * is appended to the file named by CALL_LOG, with its arguments, so a test can see the paths it was given. Used by
  * test/model3d.test.ts. (Forma itself is GPL-3.0 and is not a dependency of Cascade.)
  */
@@ -60,6 +61,8 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
   log({ name, args });
   if (name === "eval") {
     if (String(args.code).includes("EMPTY")) return { content: [{ type: "text", text: "ERR: line 1: invariant violation on 'a': empty result (auto-rolled back)" }], isError: true };
+    // The scene changed, then the file could not be written (as Forma answers a path it cannot open): no "line N".
+    if (String(args.code).includes("NOWRITE")) return { content: [{ type: "text", text: "ERR: ENOENT: no such file or directory, open 'nowrite.glb'" }], isError: true };
     const { lines, pictures } = write(Array.isArray(args.out) ? args.out : []);
     return { content: [{ type: "text", text: ["OK parts=1", "- part: WT=ok NM=0 size=[0.40,0.40,0.45]", ...lines].join("\n") }, ...pictures] };
   }

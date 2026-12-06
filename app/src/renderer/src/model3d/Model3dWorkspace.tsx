@@ -1,15 +1,18 @@
 /**
  * The 3D Assistant (beta): a chat with the 3D agent on the left, the models its tools wrote on the right. The models
  * are the files of the working folder, grouped by name (`valve.glb` + `valve.png` is one model, `valve`); a model's
- * picture is the preview its tool rendered.
+ * picture is the preview its tool rendered. A message can carry pictures for reference (attach, paste or drop).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AutoTextarea } from "../components/AutoTextarea.js";
 import { confirmDestructive } from "../components/ConfirmDialog.js";
 import { Transcript } from "../components/Transcript.js";
+import { AttachFileIcon, XIcon } from "../components/icons.js";
+import { hasDraggedFiles } from "../drag-files.js";
 import { applyEvent, clearStreaming } from "../../../shared/chat-events.js";
-import type { DisplayItem } from "../../../shared/ipc.js";
-import { fileSize, model3dCostLine, type Model3dCost, type Model3dModel, type Model3dServer } from "../../../shared/model3d.js";
+import type { ChatAttachment, DisplayItem } from "../../../shared/ipc.js";
+import { MODEL3D_MAX_PICTURES, fileSize, model3dCostLine, type Model3dCost, type Model3dModel, type Model3dServer } from "../../../shared/model3d.js";
+import { isPictureType, toPicture } from "./pictures.js";
 import "./model3d.css";
 
 const EXAMPLES = [
@@ -21,7 +24,8 @@ const EXAMPLES = [
 /** A file's address in the page: its mtime keeps the browser from showing an older picture under the same name. */
 const fileUrl = (base: string, name: string, mtimeMs: number): string => `${base}${encodeURIComponent(name)}?v=${Math.round(mtimeMs)}`;
 
-export function Model3dWorkspace({ active, model, onOpenSettings }: { active: boolean; model: string; onOpenSettings(): void }) {
+/** `canSee`: whether the chosen model takes pictures (undefined while unknown). */
+export function Model3dWorkspace({ active, model, canSee, onOpenSettings }: { active: boolean; model: string; canSee?: boolean; onOpenSettings(): void }) {
   const [display, setDisplay] = useState<DisplayItem[]>([]);
   const [costs, setCosts] = useState<Model3dCost[]>([]);
   const [busy, setBusy] = useState(false);
@@ -33,7 +37,10 @@ export function Model3dWorkspace({ active, model, onOpenSettings }: { active: bo
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [text, setText] = useState("");
+  const [pictures, setPictures] = useState<ChatAttachment[]>([]);
+  const [pictureNote, setPictureNote] = useState<string | null>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   const reload = useCallback(async () => {
     try {
@@ -87,14 +94,38 @@ export function Model3dWorkspace({ active, model, onOpenSettings }: { active: bo
     [reload]
   );
 
+  /** Add pictures for reference: only picture files, at most MODEL3D_MAX_PICTURES per message, each shrunk to send. */
+  const addPictures = async (files: Iterable<File>): Promise<void> => {
+    const list = [...files];
+    const usable = list.filter((f) => isPictureType(f.type));
+    const notes: string[] = [];
+    if (usable.length < list.length) notes.push("Only pictures (PNG, JPEG, WebP or GIF) can be attached.");
+    const room = MODEL3D_MAX_PICTURES - pictures.length;
+    if (usable.length > room) notes.push(`At most ${MODEL3D_MAX_PICTURES} pictures per message.`);
+    const added: ChatAttachment[] = [];
+    for (const f of usable.slice(0, Math.max(0, room))) {
+      try {
+        const p = await toPicture(f);
+        if (p) added.push(p);
+      } catch (e) {
+        notes.push(`${f.name}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    setPictures((prev) => [...prev, ...added].slice(0, MODEL3D_MAX_PICTURES));
+    setPictureNote(notes.length ? notes.join(" ") : null);
+  };
+
   const send = (): void => {
     const t = text.trim();
-    if (!t || busy) return;
+    if ((!t && pictures.length === 0) || busy) return;
+    const sent = pictures;
     setText("");
+    setPictures([]);
+    setPictureNote(null);
     setError(null);
     // Shown at once; the saved conversation replaces it when the request ends.
-    setDisplay((prev) => [...prev, { kind: "user", text: t }]);
-    void window.cascade.sendModel3d(t).then((started) => {
+    setDisplay((prev) => [...prev, { kind: "user", text: t || "Use the attached pictures as reference.", ...(sent.length ? { attachments: sent } : {}) }]);
+    void window.cascade.sendModel3d(t, sent).then((started) => {
       if (!started) void reload();
     });
   };
@@ -117,7 +148,22 @@ export function Model3dWorkspace({ active, model, onOpenSettings }: { active: bo
 
   return (
     <div className="m3-workspace" data-testid="model3d-workspace">
-      <section className="m3-chat" aria-label="3D Assistant chat">
+      <section
+        className="m3-chat"
+        aria-label="3D Assistant chat"
+        // A file dropped here is always taken from the browser (left to it, the window would open the file), and
+        // added only when the assistant is free.
+        onDragOver={(e) => {
+          if (!hasDraggedFiles(e.dataTransfer)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = busy ? "none" : "copy";
+        }}
+        onDrop={(e) => {
+          if (!hasDraggedFiles(e.dataTransfer)) return;
+          e.preventDefault();
+          if (!busy) void addPictures(e.dataTransfer.files);
+        }}
+      >
         <header className="m3-head">
           <strong>3D Assistant</strong>
           <span className="m3-beta">beta</span>
@@ -158,7 +204,36 @@ export function Model3dWorkspace({ active, model, onOpenSettings }: { active: bo
             )}
           </div>
         )}
+        {(pictures.length > 0 || pictureNote) && (
+          <div className="attachments m3-pictures" data-testid="model3d-pictures">
+            {pictures.map((p, i) => (
+              <div key={i} className="attachment" title={p.name}>
+                <img src={p.dataUrl} alt={p.name} />
+                <button aria-label={`Remove ${p.name}`} onClick={() => setPictures((prev) => prev.filter((_, j) => j !== i))}>
+                  <XIcon size={11} />
+                </button>
+              </div>
+            ))}
+            {pictures.length > 0 && canSee === false && <span className="attach-warning">{model} can't see pictures: pick a model with image input</span>}
+            {pictureNote && <span className="m3-dim">{pictureNote}</span>}
+          </div>
+        )}
         <div className="composer m3-composer">
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            hidden
+            data-testid="model3d-picture-input"
+            onChange={(e) => {
+              if (e.target.files) void addPictures(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <button className="attach" title="Attach pictures for reference" aria-label="Attach pictures for reference" disabled={busy} onClick={() => fileRef.current?.click()}>
+            <AttachFileIcon size={18} className="attach-glyph" />
+          </button>
           <AutoTextarea
             ref={boxRef}
             value={text}
@@ -166,6 +241,13 @@ export function Model3dWorkspace({ active, model, onOpenSettings }: { active: bo
             placeholder={busy ? "The assistant is working…" : "Describe a model, or a change to one"}
             aria-label="Message to the 3D Assistant"
             onChange={(e) => setText(e.target.value)}
+            onPaste={(e) => {
+              // A pasted picture (a screenshot, a copied image) is attached; pasted text goes in as usual.
+              const files = [...e.clipboardData.files].filter((f) => isPictureType(f.type));
+              if (!files.length) return;
+              e.preventDefault();
+              void addPictures(files);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
@@ -178,7 +260,7 @@ export function Model3dWorkspace({ active, model, onOpenSettings }: { active: bo
               Stop
             </button>
           ) : (
-            <button className="send" disabled={!text.trim()} onClick={send}>
+            <button className="send" disabled={!text.trim() && pictures.length === 0} onClick={send}>
               Send
             </button>
           )}

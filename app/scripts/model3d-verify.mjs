@@ -12,6 +12,12 @@
  *   5. a strict eval that would leave nothing is rolled back: the model is told, no file is written
  *   6. a path outside the working folder is refused before the user is asked, and no file appears there
  *   7. the request ends with its cost line
+ *   8. at 720 px wide the four tabs stay on one row
+ *   9. New chat, then a reference picture attached in the composer: a thumbnail, sent with the message (shrunk to
+ *      1568 px on its long side), shown in the chat
+ *  10. the agent reads the valve's saved script (test-valve.forma), rebuilds the scene from it in one eval, changes it
+ *      and saves test-valve-v2 with its own script
+ *  11. Forma's own CLI rebuilds both .glb files from their scripts, byte for byte
  *
  *   npm run build                       (first; or build elsewhere and pass --app)
  *   node scripts/model3d-verify.mjs [--app <dir>] [--out ../tasks/screenshots] [--port 9345] [--forma <forma-mcp.mjs>]
@@ -19,7 +25,7 @@
  * Output: <out>/<timestamp>-model3d/*.png and report.json. Exit 1 if a check fails or an error was logged; exit 2 when
  * there is no build or no Forma.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
@@ -89,14 +95,36 @@ function turnOf(body) {
     text: start >= 0 ? blocksOf(messages[start]).filter((b) => b.type === "text").map((b) => b.text).join("\n") : "",
     results: results.map(resultText),
     images: after.filter((b) => b.type === "image").length + results.reduce((n, b) => n + (Array.isArray(b.content) ? b.content.filter((c) => c.type === "image").length : 0), 0),
+    // Pictures the user attached to the message itself.
+    attached: start >= 0 ? blocksOf(messages[start]).filter((b) => b.type === "image") : [],
   };
 }
+/** A PNG's size from its header. */
+const pngSize = (b64) => {
+  const b = Buffer.from(b64 ?? "", "base64");
+  return b.subarray(1, 4).toString("latin1") === "PNG" ? `${b.readUInt32BE(16)}x${b.readUInt32BE(20)}` : null;
+};
+/** The evaluations a saved script holds (the app's own "#:" lines left out). */
+const blocksIn = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").split(/^#: --- evaluation \d+ of \d+ ---\n/m).slice(1).map((b) => b.trim()) : null);
 const use = (name, input) => ({ type: "tool_use", id: `toolu_${rand(6)}`, name, input });
 const usage = (i, o) => ({ input_tokens: i, output_tokens: o });
 const seen = [];
 const ASK = "Model a small metro valve wheel on a pipe section.";
+// The second conversation (after New chat): change the valve, as the skill says, from its saved script.
+const ASK2 = "Make the valve's stem taller, like the reference, as a variant.";
+const STEM = "stem = cyl(10, 140, z0=55)";
+const seen2 = [];
 function respond(body) {
   const turn = turnOf(body);
+  if (turn.text.includes(ASK2)) {
+    seen2.push({ turn });
+    const k = turn.results.length;
+    if (k === 0) return { blocks: [use("model3d_read_script", { name: "test-valve" })], usage: usage(4000, 30) };
+    if (k === 1) return { blocks: [use("forma__tx", { action: "reset" })], usage: usage(4500, 20) };
+    if (k === 2) return { blocks: [use("forma__eval", { code: turn.results[0] })], usage: usage(4600, 300) };
+    if (k === 3) return { blocks: [use("forma__eval", { code: STEM, out: ["test-valve-v2.glb", "test-valve-v2.png"], scene: true, view: "iso", size: 512 })], usage: usage(4800, 60) };
+    return { blocks: [{ type: "text", text: "test-valve-v2: the same valve with a 140 mm stem." }], usage: usage(5000, 30) };
+  }
   if (!turn.text.includes(ASK)) return { blocks: [{ type: "text", text: "(stand-in: no script for this request)" }], usage: usage(10, 5) };
   seen.push({ tools: (body.tools ?? []).map((t) => t.name), system: systemOf(body), turn });
   const n = turn.results.length;
@@ -236,7 +264,8 @@ try {
   const detailPicture = await pictureSize(page.locator('[data-testid="model3d-detail"] img'));
   const firstResult = seen[1]?.turn.results[0] ?? "";
   await shot(page, "04-gallery-detail");
-  check("4", "Forma wrote a real .glb and .png into the working folder; the gallery and its detail view show the picture; the model got it", JSON.stringify(files) === '["test-valve.glb","test-valve.png"]' && glbHead === "glTF" && !!cardPicture && !!detailPicture && (seen[1]?.turn.images ?? 0) >= 1 && /WT=ok/.test(firstResult), `files: ${files.join(", ")}; glb magic: ${glbHead}; card ${cardPicture}, detail ${detailPicture}; pictures to the model: ${seen[1]?.turn.images ?? 0}; result: ${firstResult.split("\n")[0]}`);
+  const valveScript = blocksIn(path.join(work, "test-valve.forma"));
+  check("4", "Forma wrote a real .glb and .png into the working folder, and the app the script beside them; the gallery and its detail view show the picture; the model got it", JSON.stringify(files) === '["test-valve.forma","test-valve.glb","test-valve.png"]' && JSON.stringify(valveScript) === JSON.stringify([VALVE]) && glbHead === "glTF" && !!cardPicture && !!detailPicture && (seen[1]?.turn.images ?? 0) >= 1 && /WT=ok/.test(firstResult), `files: ${files.join(", ")}; script blocks: ${valveScript?.length}; glb magic: ${glbHead}; card ${cardPicture}, detail ${detailPicture}; pictures to the model: ${seen[1]?.turn.images ?? 0}; result: ${firstResult.split("\n")[0]}`);
 
   // 5. The bad input.
   const bad = seen[3]?.turn;
@@ -259,6 +288,78 @@ try {
   const rows = await page.evaluate(() => new Set([...document.querySelectorAll('[role="tab"].view-tab')].map((t) => Math.round(t.getBoundingClientRect().top))).size);
   await shot(page, "06-narrow");
   check("8", "at 720 px wide the four tabs stay on one row", rows === 1, `rows: ${rows}`);
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await sleep(300);
+
+  /* ---------- 9. New chat, and a picture for reference ---------- */
+  await page.locator(".m3-link", { hasText: "New chat" }).click();
+  await page.locator('.modal[role="alertdialog"] .modal-actions button', { hasText: "New chat" }).click();
+  await page.locator('.modal[role="alertdialog"]').waitFor({ state: "detached", timeout: 5000 });
+  // A large picture, as a phone photo would be: drawn in the page, saved to a file, attached through the real input.
+  const photoB64 = await page.evaluate(() => {
+    const c = document.createElement("canvas");
+    c.width = 3000;
+    c.height = 2000;
+    const g = c.getContext("2d");
+    g.fillStyle = "#6b4a2f";
+    g.fillRect(0, 0, 3000, 2000);
+    g.fillStyle = "#8c1a10";
+    g.fillRect(1200, 200, 600, 1600);
+    return c.toDataURL("image/png").split(",")[1];
+  });
+  const photoFile = path.join(scratch, "reference-photo.png");
+  fs.writeFileSync(photoFile, Buffer.from(photoB64, "base64"));
+  await page.locator('[data-testid="model3d-picture-input"]').setInputFiles(photoFile);
+  await page.locator('[data-testid="model3d-pictures"] .attachment > img').waitFor({ timeout: 10_000 });
+  // A second picture dropped on the chat (as from Explorer), then taken off again with its remove button.
+  await page.evaluate((b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], "dropped.png", { type: "image/png" }));
+    const zone = document.querySelector(".m3-chat");
+    zone.dispatchEvent(new DragEvent("dragover", { dataTransfer: dt, bubbles: true, cancelable: true }));
+    zone.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  }, fs.readFileSync(path.join(work, "test-valve.png")).toString("base64"));
+  await page.locator('[data-testid="model3d-pictures"] .attachment > img[alt="dropped.png"]').waitFor({ timeout: 10_000 });
+  const afterDrop = await page.locator('[data-testid="model3d-pictures"] .attachment > img').count();
+  await page.getByRole("button", { name: "Remove dropped.png" }).click();
+  const thumbs = await page.locator('[data-testid="model3d-pictures"] .attachment > img').count();
+  await page.locator(".m3-composer textarea").fill(ASK2);
+  await shot(page, "07-reference-attached");
+  await page.locator(".m3-composer .send").click();
+  const ended = Date.now() + 120_000;
+  while (Date.now() < ended && !(seen2.at(-1)?.turn.results.length >= 4)) {
+    const ask = page.locator(".modal", { has: page.locator(".approval-detail") });
+    if (await ask.count()) await ask.getByRole("button", { name: /Allow all forma tools/ }).click().catch(() => {});
+    await sleep(250);
+  }
+  await page.locator(".m3-composer .send").waitFor({ timeout: 30_000 });
+  await sleep(1000);
+  const sentPicture = seen2[0]?.turn.attached ?? [];
+  const sentSize = pngSize(sentPicture[0]?.source?.data);
+  const inChat = await page.locator(".m3-chat .msg-attachments img").count();
+  const rowLeft = await page.locator('[data-testid="model3d-pictures"]').count();
+  check("9", "pictures attached in the composer (chosen, or dropped on the chat) show as thumbnails and can be removed; the one sent reaches the model with the message (3000x2000 shrunk to 1568x1045), shows in the chat, and leaves the composer", afterDrop === 2 && thumbs === 1 && sentPicture.length === 1 && sentSize === "1568x1045" && inChat === 1 && rowLeft === 0, `thumbnails: ${afterDrop} after the drop, ${thumbs} after removing one; sent: ${sentPicture.length} (${sentSize}); in the chat: ${inChat}; left in the composer: ${rowLeft}`);
+
+  /* ---------- 10. the saved script, read back and changed ---------- */
+  const second = seen2.at(-1)?.turn;
+  const readBack = second?.results[0] ?? "";
+  const replay = second?.results[2] ?? "";
+  const v2 = blocksIn(path.join(work, "test-valve-v2.forma"));
+  const card2 = page.locator('.m3-card[data-stem="test-valve-v2"]');
+  await card2.waitFor({ timeout: 15_000 });
+  await shot(page, "08-variant");
+  check("10", "after New chat the agent reads test-valve.forma, rebuilds the scene from it in one eval, and the change is saved as test-valve-v2 with its own script", readBack.startsWith("#: test-valve: the Forma-Pipe script of test-valve.glb, test-valve.png") && !/^ERROR/.test(replay) && /parts=3/.test(replay) && JSON.stringify(v2) === JSON.stringify([VALVE, STEM]) && fs.existsSync(path.join(work, "test-valve-v2.glb")), `read: ${readBack.split("\n")[0]}; replay: ${replay.split("\n")[0]}; v2 blocks: ${v2?.length}`);
+
+  /* ---------- 11. Forma's CLI rebuilds the models from their scripts ---------- */
+  const cli = path.join(path.dirname(formaMcp), "forma.mjs");
+  const rebuilt = ["test-valve", "test-valve-v2"].map((stem) => {
+    const out = path.join(scratch, `${stem}-rebuilt.glb`);
+    const r = spawnSync(process.execPath, [cli, "eval", "--scene", "--out", out, path.join(work, `${stem}.forma`)], { encoding: "utf8" });
+    const same = r.status === 0 && fs.existsSync(out) && Buffer.compare(fs.readFileSync(out), fs.readFileSync(path.join(work, `${stem}.glb`))) === 0;
+    return { stem, status: r.status, same, error: r.status ? (r.stderr || r.stdout).trim().split("\n")[0] : "" };
+  });
+  check("11", "forma-3d's own CLI rebuilds test-valve.glb and test-valve-v2.glb from their .forma scripts, byte for byte", rebuilt.every((r) => r.same), rebuilt.map((r) => `${r.stem}: exit ${r.status}, ${r.same ? "identical" : `differs ${r.error}`}`).join("; "));
 } catch (e) {
   check("run", "the run finished", false, e instanceof Error ? e.stack ?? e.message : String(e));
 } finally {

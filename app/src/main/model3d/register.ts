@@ -7,7 +7,7 @@
  */
 import { shell } from "electron";
 import type { ApprovalDecision, ApprovalRequest } from "@core";
-import type { Model3dEvent, Model3dServer, Model3dView } from "../../shared/model3d.js";
+import { validPictures, type Model3dEvent, type Model3dServer, type Model3dView } from "../../shared/model3d.js";
 import type { ListRates } from "../../shared/usage.js";
 import type { McpToolSet } from "../mcp-tools.js";
 import { createModel3dSession } from "./session.js";
@@ -46,7 +46,7 @@ const friendly = (e: unknown): string => {
   return /abort/i.test(m) ? "Stopped." : `The 3D Assistant ran into a problem: ${m}`;
 };
 
-export function registerModel3d(deps: Model3dHostDeps): { resetAgent(): void; assistantBusy(): boolean; mediaFolderForHost(host: string): string | null; serversChanged(): void; dispose(): void } {
+export function registerModel3d(deps: Model3dHostDeps): { resetAgent(): void; assistantBusy(): boolean; mediaFolderForHost(host: string): string | null; serversChanged(how: { restarted: boolean }): void; dispose(): void } {
   const store = createModel3dStore(deps.root);
   const emit = (event: Model3dEvent): void => deps.send("model3d:event", event);
   const session = createModel3dSession({
@@ -69,11 +69,12 @@ export function registerModel3d(deps: Model3dHostDeps): { resetAgent(): void; as
   };
 
   deps.handle("model3d:open", () => view());
-  deps.handle("model3d:send", (_e, text: unknown) => {
-    if (typeof text !== "string" || !text.trim()) return false;
+  deps.handle("model3d:send", (_e, text: unknown, attachments?: unknown) => {
+    const pictures = validPictures(attachments);
+    if (typeof text !== "string" || !pictures || (!text.trim() && !pictures.length)) return false;
     if (session.isBusy()) return false;
     // The request runs on; its progress and result arrive as events.
-    void session.send(text.trim()).catch((err) => deps.log(`[model3d] send failed: ${err instanceof Error ? err.message : String(err)}`));
+    void session.send(text.trim() || "Use the attached pictures as reference.", pictures).catch((err) => deps.log(`[model3d] send failed: ${err instanceof Error ? err.message : String(err)}`));
     return true;
   });
   const stop = (): void => {
@@ -102,8 +103,11 @@ export function registerModel3d(deps: Model3dHostDeps): { resetAgent(): void; as
     assistantBusy: () => session.isBusy(),
     mediaFolderForHost: (host: string) => (host === MODEL3D_MEDIA_HOST ? store.workDir() : null),
     // A running request finishes on the agent it started with; the next one gets the new tools.
-    serversChanged: () => {
+    // `restarted`: an MCP reload, which starts every server again with an empty scene (so the scripts start again too);
+    // not when the user only ticks or unticks a server's "3D" switch.
+    serversChanged: (how: { restarted: boolean }) => {
       session.reset();
+      if (how.restarted) session.forgetScenes();
       emit({ type: "servers", servers: deps.servers() });
     },
   };

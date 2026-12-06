@@ -17,8 +17,9 @@ has to look finished. Conditions:
    Never ship Forma's files in Cascade's installer and never import it as a library (see Licensing).
 2. **Pin the version** (0.4.5 now) and re-test before moving: the docs are already ahead of the release.
 3. **Before calling it more than beta:** a "Use as layout reference" action that puts a preview into a production's
-   `references/` with purpose `layout`; keep each model's script beside it (`name.forma`) so a model stays editable
-   after a restart or a new chat; give the 3D tab its own Forma process (today the scene is shared with Chat).
+   `references/` with purpose `layout`; give the 3D tab its own Forma process (today the scene is shared with Chat).
+   Done since: each model's script is kept beside it (`name.forma`), so a model stays editable after a restart or a
+   new chat; and the 3D chat takes reference pictures (see "Follow-up" below).
 
 What would change this to "park": if storyboards in practice never use blockout plates (image models alone are
 enough), the fourth tab is not worth its upkeep. Forma would still be useful from Chat through the skill alone.
@@ -54,7 +55,7 @@ Every Forma run in this evaluation ended cleanly on Windows, with no crash, hang
 
 - dozens of CLI evaluations;
 - MCP probes;
-- the built-app check with the real server (8/8);
+- the built-app check with the real server (8/8, then 11/11 with the follow-up);
 - two live runs with Claude (four props and one bad input).
 
 Speeds:
@@ -84,7 +85,7 @@ With the guard removed, a test wrote `escape.glb` into the repository root.
   - the path guard (`paths.ts`);
   - previews go to the model when it can see, but are kept out of the saved history;
   - every Forma call asks for approval, as MCP calls do in Chat.
-- **The skill `app/skills/3d/forma.md`** (9.2k characters, under the 20k cap). It is a flat Cascade skill
+- **The skill `app/skills/3d/forma.md`** (9.2k characters, 10.7k after the follow-up; under the 20k cap). It is a flat Cascade skill
   (`kind: utility`, `namespace: 3d`, triggers), listed in Chat and used whole as the 3D tab's instructions.
   - Forma's own SKILL.md (13.7k) would have fit under the cap. It was rewritten in our own words for two reasons: its
     text is GPL-3.0, and it describes the newer docs (`features()`, local `load()`), not 0.4.5.
@@ -97,6 +98,75 @@ With the guard removed, a test wrote `escape.glb` into the repository root.
   - `app/scripts/model3d-verify.mjs`: the built app, an isolated profile, a stand-in model API, the real Forma
     server.
   - `app/scripts/model3d-live.mjs`: the real profile; it spends credits and refuses to run without `--spend`.
+
+## Follow-up: each model's script beside it, and reference pictures (2026-12-06)
+
+Asked for after the first review: keep the script next to the model, and let the user attach pictures for reference.
+
+**Scripts (`name.forma`).** Forma keeps a scene, not a script, so the app records one (`app/src/main/model3d/script.ts`).
+- What it records: every eval the 3D tab sends, mirroring Forma's state stack as probed on 0.4.5:
+  - a successful eval adds its code;
+  - an eval Forma rolled back ("ERR: line N: ...") adds nothing;
+  - an eval whose file could not be written after it ran is kept, and the script is marked unsure;
+  - undo, checkpoint, rollback and reset do what they do in Forma.
+- When a 3D call writes a model file (`.glb`, `.gltf`, `.stl`, `.obj`, `.3mf`, `.step`, `.blend`), the app writes
+  `name.forma` beside it.
+  - The file starts with the app's notes (`#:` comments): what it is, the rebuild command, and a warning when the
+    model was written without `scene: true` or a call could not be followed.
+  - Then come the evaluations in order.
+- The gallery lists the script with the model (`glb · png · forma`).
+- A new tool, `model3d_read_script`, gives a saved script back to the agent. It is read-only and limited to the
+  gallery, so no approval is asked.
+  - The skill's new section "Changing a model later" says how to use it: read, `tx reset`, evaluate the script
+    unchanged, make the change, export.
+  - A script that is read back and evaluated again loses the old notes, so headers never nest.
+- The scripts outlive "New chat", as Forma's scene does. An MCP reload restarts the servers and starts the scripts
+  again; ticking a server's "3D" switch does not.
+- Proof that the script is the model:
+  - A scene built in three evals, with a failed eval and an undo between them, exported the same `.glb` byte for byte
+    as its script in one run of Forma's CLI (`forma-3d eval --scene --out x.glb x.forma`).
+  - The built-app check repeats this for both of its models.
+- Limits:
+  - Only calls made from the 3D tab are recorded. Chat shares the Forma process, so a change made from Chat to the same
+    scene is missing from the script. It is one more reason for the tab's own process.
+  - A model made before this change, or in Chat, has no script.
+
+**Reference pictures.** The 3D chat now takes pictures, as Chat does:
+- how: an attach button, paste, or drop on the chat;
+- at most 6 per message, PNG, JPEG, WebP or GIF;
+- each is shrunk to 1,568 px on its long side before sending;
+- thumbnails can be removed; a model that cannot see gets the same warning as in Chat.
+Main checks each picture again (type, data URL, count) and refuses the message otherwise. The user's pictures stay in
+the saved conversation, so later requests still have the brief; the tools' previews are still dropped from it. The
+skill says what a solid model can take from a picture (proportions, masses, the layout of details) and what it cannot
+(texture, printed text, logos).
+- Limit: the pictures are stored in the conversation file as data URLs (a few MB for a full message), and that file
+  is written at each step of a request.
+- Found while testing, older than this branch: no page-wide guard stops a file dropped outside a drop zone from
+  opening in the window. Packaged builds trust every `file://` address. The 3D chat now always takes a file dropped on
+  it; the rest of the app is unchanged.
+
+**Results.**
+- App suite: typecheck plus 315 files and 3,633 tests passed. Of these, 13 are new in `model3d.test.ts`, now 35 tests:
+  - the script's bookkeeping, one test per probed Forma rule;
+  - scripts written beside models (eval and export), and none for a picture alone or an unseen scene;
+  - the read tool, including names that try to leave the gallery;
+  - the round trip after New chat;
+  - pictures in the request and in the saved history, previews not;
+  - main's picture checks, the send handler, and a restart versus a switch change.
+- Mutation check: eleven deliberate breaks, each caught by a failing test.
+  - Covered: failed evals kept, undo ignored, notes kept on replay, the user's pictures stripped, previews kept,
+    scripts kept after a restart, scripts forgotten on a switch change, any picture type accepted, the read tool
+    unconfined, an empty script saved, the partial-export note dropped.
+  - The first run of the tests also found a real bug, now fixed: a server restart cleared the list of scripts, but the
+    live agent's tools still held the old ones.
+- Built-app check with the real Forma server, now 11/11. The new checks:
+  - 4: `test-valve.forma` is written beside the model;
+  - 9: a 3000 x 2000 picture is chosen, a second is dropped and removed, and the one sent reaches the model at
+    1568 x 1045 and shows in the chat;
+  - 10: after New chat the agent reads the script, rebuilds the scene in one eval and saves `test-valve-v2` with its
+    own script;
+  - 11: Forma's CLI rebuilds both `.glb` files from their scripts, byte for byte.
 
 ## Test results
 

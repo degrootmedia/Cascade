@@ -201,6 +201,12 @@ const validators: Record<string, (args: unknown[]) => void> = {
     checkMographId(args[0]);
     if (!isString(args[1]) || !/^[A-Za-z0-9 _.()-]{1,200}\.(mp4|png)$/.test(args[1])) throw new Error("IPC validation: export file name is not valid");
   },
+  "mograph:useInStoryboard": (args) => {
+    checkArgCount(args, 3, "useInStoryboard");
+    checkMographId(args[0]);
+    if (!isString(args[1]) || !/^[A-Za-z0-9 _.()-]{1,200}\.mp4$/.test(args[1])) throw new Error("IPC validation: export file name is not valid");
+    checkPathString(args[2], "shotId", 256);
+  },
   "mograph:setTtsKey": (args) => {
     if (args[0] !== null) checkText(args[0], "voice service key", 400, 1);
   },

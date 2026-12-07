@@ -1401,6 +1401,9 @@ export interface CascadeApi {
   exportMographFrame(id: string, timeMs: number): Promise<{ file: string; bytes: number }>;
   cancelMographExport(id: string): void;
   revealMographExport(id: string, file: string): Promise<boolean>;
+  /** "Use in storyboard": the export becomes the shot's clip (a reference video piped to its output), in Animatic and
+   *  Assembly. The shot's number and the reference's name. */
+  useMographInStoryboard(id: string, file: string, shotId: string): Promise<{ shot: string; reference: string }>;
   getMographTts(): Promise<TtsStatus>;
   /** Save (or with null, forget) the voice service key. It is never returned. */
   setMographTtsKey(key: string | null): Promise<TtsStatus>;

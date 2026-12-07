@@ -304,6 +304,11 @@ describe("mograph IPC", () => {
     expect(() => validateIpcArgs("mograph:addAssetData", [id, "a.png", "data:image/png;base64,AAAA"])).not.toThrow();
     expect(() => validateIpcArgs("mograph:revealExport", [id, "..\\..\\evil.exe"])).toThrow();
     expect(() => validateIpcArgs("mograph:revealExport", [id, "My video frame 1.20s.png"])).not.toThrow();
+    // "Use in storyboard": one of the video's MP4 exports, by name, and a shot id.
+    expect(() => validateIpcArgs("mograph:useInStoryboard", [id, "Intro 20261207-101500.mp4", "shot-1"])).not.toThrow();
+    for (const file of ["../out.mp4", "..\\out.mp4", "Intro frame 1.20s.png", ""]) expect(() => validateIpcArgs("mograph:useInStoryboard", [id, file, "shot-1"])).toThrow(/IPC validation/);
+    expect(() => validateIpcArgs("mograph:useInStoryboard", [id, "Intro.mp4", ""])).toThrow(/IPC validation/);
+    expect(() => validateIpcArgs("mograph:useInStoryboard", [id, "Intro.mp4"])).toThrow(/IPC validation/);
     expect(() => validateIpcArgs("mograph:exportFrame", [id, 1200])).not.toThrow();
     for (const bad of [-1, Number.NaN, "0", 1e12]) expect(() => validateIpcArgs("mograph:exportFrame", [id, bad])).toThrow();
     expect(() => validateIpcArgs("mograph:voiceover", [id, "../voices"])).toThrow();

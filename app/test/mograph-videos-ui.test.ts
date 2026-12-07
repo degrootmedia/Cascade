@@ -18,6 +18,7 @@ import { PRODUCTION_DRAG } from "../src/renderer/src/mograph/asset-drag.js";
 import type { MographMeta, MographProjectView } from "../src/shared/mograph/types.js";
 import { MographWorkspace } from "../src/renderer/src/mograph/MographWorkspace.js";
 import { titleFrom } from "../src/shared/mograph/title.js";
+import type { PickableShot } from "../src/renderer/src/components/production/ShotPicker.js";
 
 vi.mock("../src/renderer/src/mograph/StageView.js", () => ({ StageView: () => null }));
 const dialogs = vi.hoisted(() => ({ names: [] as Array<{ title: string; initial: string }>, answer: null as string | null, confirm: true }));
@@ -257,6 +258,64 @@ describe("the header and the Export tab", () => {
     await click(buttonNamed("Export"));
     expect(host.textContent).not.toContain("Generation costs");
     expect($(".mg-costs")).toBeNull();
+  });
+});
+
+describe("Use in storyboard, in the Export tab", () => {
+  const exported = { file: "Metro 20261207-101500.mp4", at: "2026-12-07T10:00:00.000Z", bytes: 2_097_152, durationMs: 4000, hasAudio: false };
+  const shots: PickableShot[] = [
+    { id: "s1", number: "0100", visual: "The city at night.", scene: "Opening", thumb: "cascade-media://prod-1/boards%2F0100.jpg?thumb=1", hasClip: false },
+    { id: "s2", number: "0200", visual: "A train arrives.", scene: "Opening", thumb: null, hasClip: true },
+  ];
+  const picker = (): HTMLElement | null => document.querySelector('[data-testid="shot-picker"]');
+  const tile = (shotId: string): HTMLButtonElement => document.querySelector<HTMLButtonElement>(`.shot-pick-tile[data-shot="${shotId}"]`)!;
+  let answer: () => Promise<{ shot: string; reference: string }>;
+  beforeEach(() => {
+    videos = [view("a", "Metro", { exports: [exported] })];
+    answer = async () => ({ shot: "0200", reference: "Metro" });
+    const cascade = (window as unknown as { cascade: Record<string, unknown> }).cascade;
+    cascade.getMographTts = async () => ({ hasKey: false, keyHint: null });
+    cascade.useMographInStoryboard = async (id: string, file: string, shotId: string) => {
+      calls.push(["useInStoryboard", id, file, shotId]);
+      return answer();
+    };
+  });
+
+  it("is off, saying why, when the production has no shots", async () => {
+    await mount();
+    await click(buttonNamed("Export"));
+    const use = testId("mograph-use-in-storyboard")!;
+    expect(use.textContent).toBe("Use in storyboard…");
+    expect(use.disabled).toBe(true);
+    expect(use.title).toBe("This production has no shots yet.");
+  });
+
+  it("opens the production's shots; picking one puts the export on it and says where it plays", async () => {
+    await mount({ shots });
+    await click(buttonNamed("Export"));
+    await click(testId("mograph-use-in-storyboard"));
+    expect(picker()!.getAttribute("aria-label")).toBe("Use this video on a shot");
+    expect(picker()!.querySelector(".shot-pick-note")!.textContent).toBe("Metro 20261207-101500.mp4 becomes the shot's clip. What the shot showed stays in its node graph.");
+    expect([...document.querySelectorAll(".shot-pick-tile")].map((t) => t.textContent)).toEqual(["Shot 0100The city at night.", "Shot 0200Has a clipA train arrives."]);
+    await act(async () => tile("s2").click());
+    await vi.waitFor(() => expect(picker()).toBeNull());
+    expect(calls.filter(([c]) => c === "useInStoryboard")).toEqual([["useInStoryboard", "a", "Metro 20261207-101500.mp4", "s2"]]);
+    expect(testId("mograph-placed")!.textContent).toBe("Shot 0200 plays Metro now, in Animatic and Assembly.");
+  });
+
+  it("an error stays in the picker, which can be cancelled", async () => {
+    answer = async () => {
+      throw new Error("Error invoking remote method 'mograph:useInStoryboard': Error: That shot is no longer in the production.");
+    };
+    await mount({ shots });
+    await click(buttonNamed("Export"));
+    await click(testId("mograph-use-in-storyboard"));
+    await act(async () => tile("s1").click());
+    await vi.waitFor(() => expect(picker()!.querySelector('[role="alert"]')!.textContent).toBe("That shot is no longer in the production."));
+    expect(tile("s1").disabled).toBe(false);
+    await act(async () => [...picker()!.querySelectorAll("button")].find((b) => b.textContent === "Cancel")!.click());
+    expect(picker()).toBeNull();
+    expect(testId("mograph-placed")).toBeNull();
   });
 });
 

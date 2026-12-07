@@ -153,6 +153,12 @@ try {
     const p = await window.cascade.loadProduction(id);
     await window.cascade.saveProduction({ ...p, brand: { colors: ["#0d1117", "#a371f7", "#2ea043"], font: "Inter" } });
   }, created.id);
+  /* one shot, for "Use in storyboard" (shots come from script ingestion, which needs a model; written in the document here) */
+  const prodDoc = path.join(userData, "productions", `${created.id}.json`);
+  const seeded = JSON.parse(fs.readFileSync(prodDoc, "utf8"));
+  seeded.scenes = [{ number: 1, title: "Opening", shots: [{ id: "shot-0100", number: "0100", audio: "", visual: "The city at night." }] }];
+  await sleep(50);
+  fs.writeFileSync(prodDoc, JSON.stringify(seeded, null, 2));
 
   /* 2. start page */
   await page.getByRole("tab", { name: "Production Assistant" }).click();
@@ -316,6 +322,44 @@ try {
     return { srcs: v.spec.elements.flatMap((e) => (e.src ? [e.src] : [])), assets: v.assets.map((a) => a.rel) };
   });
   check("5d", "From this production lists the reference; dragged onto the preview, it is copied into the video's assets (once) and put in the video", groups.includes("References") && placed.srcs.includes("assets/Logo.png") && placed.assets.filter((a) => /Logo/.test(a)).length === 1, JSON.stringify({ groups, ...placed }));
+
+  /* 5e. The Export tab's "Use in storyboard…": a finished export becomes a shot's clip (a reference video piped to its output) */
+  const exported = await page.evaluate(async () => {
+    const id = document.querySelector('[data-testid="mograph-root"]').dataset.projectId;
+    try {
+      return await window.cascade.exportMograph(id, "draft");
+    } catch (e) {
+      return { error: String(e) };
+    }
+  });
+  await page.locator(".mg-side-tab", { hasText: "Export" }).click();
+  const useBtn = page.locator('[data-testid="mograph-use-in-storyboard"]').first();
+  await useBtn.waitFor({ timeout: 10_000 }).catch(() => {});
+  await useBtn.click().catch(() => {});
+  const pickerTiles = (await page.locator('[data-testid="shot-picker"] .shot-pick-tile').allTextContents().catch(() => [])).map((t) => t.trim());
+  await shot(page, "04e-mograph-use-in-storyboard");
+  await page.locator('[data-testid="shot-picker"] .shot-pick-tile[data-shot="shot-0100"]').click().catch(() => {});
+  await page.locator('[data-testid="mograph-placed"]').waitFor({ timeout: 15_000 }).catch(() => {});
+  const placedLine = (await page.locator('[data-testid="mograph-placed"]').textContent().catch(() => "")) ?? "";
+  const onShot = await page.evaluate(async (id) => {
+    const p = await window.cascade.loadProduction(id);
+    const s = p.scenes[0].shots[0];
+    const ref = (p.references ?? []).find((r) => r.id === s.graphOutputRefId);
+    return { source: s.graphOutputSource ?? null, videoPath: s.videoPath ?? null, ref: ref?.name ?? null, media: ref?.media ?? null };
+  }, prodId);
+  const copied = !!onShot.videoPath && fs.existsSync(path.join(prodFolder, onShot.videoPath)) && fs.existsSync(path.join(prodFolder, "out", "mograph", exported.file ?? "none"));
+  check(
+    "5e",
+    "Export tab: Use in storyboard… lists the production's shots; picking one makes the export that shot's clip, a reference video in References (the export stays in out/mograph)",
+    !exported.error && JSON.stringify(pickerTiles) === JSON.stringify(["Shot 0100The city at night."]) && onShot.source === "ref" && onShot.media === "video" && onShot.ref === "Opening titles" && /^references\//.test(onShot.videoPath ?? "") && copied && placedLine === "Shot 0100 plays Opening titles now, in Animatic and Assembly.",
+    JSON.stringify({ exported, pickerTiles, onShot, copied, placedLine }),
+  );
+  await useBtn.click().catch(() => {});
+  const refreshed = (await page.locator('[data-testid="shot-picker"] .shot-pick-tile').allTextContents().catch(() => [])).map((t) => t.trim());
+  await page.keyboard.press("Escape");
+  await sleep(200);
+  await shot(page, "04f-mograph-export-placed");
+  check("5e", "the Production Assistant took the change: picking again, the shot has a clip", JSON.stringify(refreshed) === JSON.stringify(["Shot 0100Has a clipThe city at night."]), refreshed.join(" | "));
 
   /* a model in the production's 3d folder before 3D Suite opens: a triangle, and its preview */
   fs.mkdirSync(path.join(prodFolder, "3d"), { recursive: true });

@@ -250,7 +250,7 @@ B2 Mograph Suite
       - Proof (first pass): mograph-videos-ui (12), updated cost tests (mograph-session, model3d, model3d-tripo,
         mograph-model3d-ui), pa-suites-verify 23/23 (start card, Start empty asks a name, header menu, rename from
         the menu renames the folder).
-- [ ] Later: "Use in storyboard": a finished render becomes a shot's video take, so it reaches Animatic and Assembly.
+- [x] Later: "Use in storyboard": a finished render becomes a shot's video take, so it reaches Animatic and Assembly. Done: each export in the Export tab has "Use in storyboard…", which opens a shot picker (ShotPicker, reusable for B4: by scene, search, arrows/Enter/Escape, "Has a clip"). The export is copied into References once, as a reference video named after the video, and piped to the shot's output the way a dropped clip is (pipeline `pipeVideoFileToShot`); saved through `saveJobResult` so the Production Assistant refreshes. Verified in the built app (pa-suites-verify 5e: a real draft export placed on a shot).
       The Assembly timeline imports only audio today.
 
 B3 3D Suite

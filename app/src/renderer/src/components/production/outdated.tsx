@@ -29,7 +29,7 @@ interface Props {
  * Inline data URLs and already-built cascade URLs pass through unchanged.
  * Resolved through the shared display helper (pipe, else legacy mirrors).
  */
-function thumbUrl(prod: Production, shot: ProductionShot): string | null {
+export function shotThumbUrl(prod: Production, shot: ProductionShot): string | null {
   const display = resolveShotDisplay(shot);
   const rel = display.media === "still" ? display.path : display.media === "clip" ? display.stillPath ?? display.path : undefined;
   if (!rel) return null;
@@ -59,7 +59,7 @@ const OutdatedCard = memo(function OutdatedCard({
   onMutate: Props["onMutate"];
   onZoom: (media: { url: string; kind: "image" | "video"; rel: string; label: string }) => void;
 }) {
-  const src = thumbUrl(prod, shot);
+  const src = shotThumbUrl(prod, shot);
   return (
     <figure className="prod-outdated-card">
       <button

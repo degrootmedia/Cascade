@@ -15,7 +15,7 @@ vi.mock("../src/main/scripting.js", () => ({
   isGoogleDocUrl: vi.fn(() => false),
 }));
 
-import { importBoardVideo } from "../src/main/pipeline.js";
+import { importBoardVideo, pipeVideoFileToShot } from "../src/main/pipeline.js";
 
 function makeShot(number: string, overrides: Partial<ProductionShot> = {}): ProductionShot {
   return { id: `shot-${number}`, number, audio: "", visual: `Visual ${number}`, ...overrides };
@@ -103,6 +103,78 @@ describe("importBoardVideo", () => {
       );
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+/** Mograph Suite's "Use in storyboard": an export (a file already in the production's out/ folder) becomes a shot's clip. */
+describe("pipeVideoFileToShot", () => {
+  function setup() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cascade-board-video-"));
+    const export1 = path.join(root, "out", "mograph", "Intro 20261207-101500.mp4");
+    fs.mkdirSync(path.dirname(export1), { recursive: true });
+    fs.writeFileSync(export1, "mograph-bytes");
+    const a = makeShot("0100", { artwork: "boards/0100/shot-0100-old.jpg" });
+    const b = makeShot("0200");
+    const p = makeProduction(root, [a, b]);
+    return { root, export1, a, b, p, done: () => fs.rmSync(root, { recursive: true, force: true }) };
+  }
+
+  it("copies the export into References as a reference video named after the video, and pipes it to the shot's output", () => {
+    const t = setup();
+    try {
+      const lines: string[] = [];
+      const r = pipeVideoFileToShot(t.p, t.a.id, t.export1, "Intro", (m) => lines.push(m));
+      expect(r).toEqual({ shotNumber: "0100", refName: "Intro" });
+      const refs = t.p.references ?? [];
+      expect(refs).toEqual([expect.objectContaining({ name: "Intro", media: "video", mediaPath: "references/Intro 20261207-101500.mp4" })]);
+      expect(fs.readFileSync(path.join(t.root, refs[0].mediaPath!), "utf8")).toBe("mograph-bytes");
+      // The export itself stays where it was: deleting the reference must not take it.
+      expect(fs.existsSync(t.export1)).toBe(true);
+      expect(t.a).toMatchObject({ graphOutputSource: "ref", graphOutputRefId: refs[0].id, videoPath: refs[0].mediaPath });
+      expect(t.a.artwork).toBeUndefined();
+      expect(t.a.graphLayout?.positions?.[`ref:${refs[0].id}`]).toEqual({ x: 0, y: 116 });
+      expect(lines).toEqual(["Shot 0100: Intro from Mograph Suite, piped to the output."]);
+    } finally {
+      t.done();
+    }
+  });
+
+  it("the same export used again (on another shot) pipes the reference the first use made", () => {
+    const t = setup();
+    try {
+      pipeVideoFileToShot(t.p, t.a.id, t.export1, "Intro", noop);
+      const r = pipeVideoFileToShot(t.p, t.b.id, t.export1, "Intro", noop);
+      expect(r).toEqual({ shotNumber: "0200", refName: "Intro" });
+      expect(t.p.references).toHaveLength(1);
+      expect(t.b.graphOutputRefId).toBe(t.p.references![0].id);
+      expect(fs.readdirSync(path.join(t.root, "references"))).toEqual(["Intro 20261207-101500.mp4"]);
+    } finally {
+      t.done();
+    }
+  });
+
+  it("another export of a video whose name a reference has gets a numbered name; a name that cannot be a tag is cleaned", () => {
+    const t = setup();
+    try {
+      t.p.references = [{ id: "r-old", name: "intro", imagePath: "references/intro.png", shotIds: [] }];
+      expect(pipeVideoFileToShot(t.p, t.a.id, t.export1, "Intro", noop).refName).toBe("Intro_001");
+      const export2 = path.join(t.root, "out", "mograph", "Logo 20261207-101600.mp4");
+      fs.writeFileSync(export2, "logo");
+      expect(pipeVideoFileToShot(t.p, t.b.id, export2, "Logo @[Brand]", noop).refName).toBe("Logo Brand");
+    } finally {
+      t.done();
+    }
+  });
+
+  it("says so when the shot or the export is gone", () => {
+    const t = setup();
+    try {
+      expect(() => pipeVideoFileToShot(t.p, "nope", t.export1, "Intro", noop)).toThrow("That shot is no longer in the production.");
+      expect(() => pipeVideoFileToShot(t.p, t.a.id, path.join(t.root, "out", "mograph", "gone.mp4"), "Intro", noop)).toThrow("That export is gone. Export the video again.");
+      expect(t.p.references ?? []).toEqual([]);
+    } finally {
+      t.done();
     }
   });
 });

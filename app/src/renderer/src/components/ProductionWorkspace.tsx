@@ -32,6 +32,7 @@ import { magicCastReviewCount, type MagicCastNeed } from "../../../shared/magic-
 import { askName } from "./NamePromptDialog.js";
 import { BoardCard, EditBoardModal, StoryboardPdfModal, VideoGenModal } from "./production/boards.js";
 import { OutdatedSection } from "./production/outdated.js";
+import { pickableShots } from "./production/ShotPicker.js";
 import { SequenceBarChrome, SequenceBarLayer, SequenceCreateStrip, type SequenceBarTarget } from "./production/sequence-bar.js";
 import { SequenceGraphModal, type SequenceVideoGenOpts, type SequenceEditVideoGenOpts } from "./production/sequence-graph.js";
 import { ModelOptionsForm, pruneModelOptionValues, type ModelOptionValues } from "./ModelOptionsForm.js";
@@ -754,6 +755,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   const suiteRefs = useMemo(() => (prod ? allPromptRefs(prod) : []), [prod]);
   // Design's palette, font and styles, for Mograph Suite's "Use production brand".
   const suiteBrand = useMemo(() => (prod ? productionBrandOf(prod) : null), [prod]);
+  const suiteShots = useMemo(() => (prod ? pickableShots(prod) : []), [prod]);
   const seqMemberIds = useMemo(() => {
     const set = new Set<string>();
     for (const s of prod?.shotSequences ?? []) for (const id of s.shotIds) set.add(id);
@@ -5626,7 +5628,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
             visit to a page keeps their undo, playhead and running request. */}
         {!detached && mountedSuites.includes("mograph") && (
           <div className="prod-suite-host" hidden={panel !== "mograph"} style={panel !== "mograph" ? { display: "none" } : undefined}>
-            <MographWorkspace productionId={prod.meta.id} active={active && panel === "mograph"} model={model} references={suiteRefs} brand={suiteBrand} onUndo={onPanelUndo} />
+            <MographWorkspace productionId={prod.meta.id} active={active && panel === "mograph"} model={model} references={suiteRefs} brand={suiteBrand} shots={suiteShots} onUndo={onPanelUndo} />
           </div>
         )}
         {!detached && mountedSuites.includes("model3d") && (

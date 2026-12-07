@@ -11,10 +11,11 @@ import { outputSize } from "../../../shared/mograph/output.js";
 import type { RenderQuality } from "../../../shared/mograph/post.js";
 import type { MographSpec } from "../../../shared/mograph/spec.js";
 import { currentRevision } from "../../../shared/mograph/storyboard.js";
-import { formatCost, imageCost, tripoCost, type GenerationCost, type MographAsset, type ProductionMediaItem, type TtsStatus, type TtsVoice } from "../../../shared/mograph/types.js";
+import { formatCost, imageCost, tripoCost, type GenerationCost, type MographAsset, type MographExport, type ProductionMediaItem, type TtsStatus, type TtsVoice } from "../../../shared/mograph/types.js";
 import { dragAsset, dragProductionFile } from "./asset-drag.js";
 import type { AssetImport } from "./useAssetImport.js";
 import type { MographController } from "./useMographProject.js";
+import { ShotPicker, type PickableShot } from "../components/production/ShotPicker.js";
 
 const EXAMPLES = [
   "A 6-second title card for a product called Northwind: dark background, the name builds in word by word, a thin accent line draws under it.",
@@ -365,9 +366,12 @@ const narrationOf = (spec: MographSpec): string =>
     .filter(Boolean)
     .join("\n");
 
-export function ExportPanel({ ctl, spec, clock }: { ctl: MographController; spec: MographSpec; clock: { get(): number } }) {
+export function ExportPanel({ ctl, spec, clock, shots = [] }: { ctl: MographController; spec: MographSpec; clock: { get(): number }; /** The production's shots, for "Use in storyboard". */ shots?: PickableShot[] }) {
   const id = ctl.meta?.id;
   const [error, setError] = useState<string | null>(null);
+  /** The export whose shot is being chosen, and the last one put on a shot. */
+  const [placing, setPlacing] = useState<MographExport | null>(null);
+  const [placed, setPlaced] = useState<{ file: string; shot: string; reference: string } | null>(null);
   const [still, setStill] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   /** "draft": a quick export with no bloom and half the particles. */
@@ -492,12 +496,41 @@ export function ExportPanel({ ctl, spec, clock }: { ctl: MographController; spec
                   {e.quality === "draft" ? " · draft" : ""}
                   {e.renderMs !== undefined ? ` · rendered in ${renderTime(e.renderMs)}` : ""}
                 </span>
-                <button className="mg-btn" onClick={() => void window.cascade.revealMographExport(id, e.file)}>
-                  Show in folder
-                </button>
+                <span className="mg-export-actions">
+                  <button
+                    className="mg-btn"
+                    data-testid="mograph-use-in-storyboard"
+                    disabled={!shots.length}
+                    title={shots.length ? "Put this video on a shot: Animatic plays it and Assembly takes it." : "This production has no shots yet."}
+                    onClick={() => setPlacing(e)}
+                  >
+                    Use in storyboard…
+                  </button>
+                  <button className="mg-btn" onClick={() => void window.cascade.revealMographExport(id, e.file)}>
+                    Show in folder
+                  </button>
+                </span>
               </li>
             ))}
           </ul>
+        )}
+        {placed && (
+          <p className="mg-dim" role="status" data-testid="mograph-placed">
+            Shot {placed.shot} plays {placed.reference} now, in Animatic and Assembly.
+          </p>
+        )}
+        {placing && (
+          <ShotPicker
+            title="Use this video on a shot"
+            note={`${placing.file} becomes the shot's clip. What the shot showed stays in its node graph.`}
+            shots={shots}
+            onCancel={() => setPlacing(null)}
+            onPick={async (shot) => {
+              const r = await window.cascade.useMographInStoryboard(id, placing.file, shot.id);
+              setPlaced({ file: placing.file, ...r });
+              setPlacing(null);
+            }}
+          />
         )}
       </section>
 

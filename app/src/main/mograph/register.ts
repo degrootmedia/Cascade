@@ -80,6 +80,9 @@ export interface MographHostDeps {
   brand?(productionId: string): ProductionBrand | null;
   /** Image Suite's results in a production, newest first, for the Assets tab's "From this production". */
   imageResults?(productionId: string): ImageResult[];
+  /** "Use in storyboard": the export file becomes the shot's clip (a reference video piped to its output); the
+   *  production is saved and every window told. The shot's number and the reference's name. */
+  pipeToShot?(productionId: string, shotId: string, file: string, name: string): { shot: string; reference: string };
 }
 
 const MAX_ASSET_BYTES = 30 * 1024 * 1024;
@@ -619,6 +622,13 @@ export function registerMograph(deps: MographHostDeps): MographHost {
     } finally {
       importing.delete(id);
     }
+  });
+  handle("mograph:useInStoryboard", (_e, id: string, file: string, shotId: string): { shot: string; reference: string } => {
+    const p = store.loadProject(id);
+    if (!deps.pipeToShot) throw new Error("The storyboard cannot take videos here.");
+    const name = path.basename(file);
+    if (!p.exports.some((e) => e.file === name)) throw new Error("That export is not one of this video's.");
+    return deps.pipeToShot(p.productionId, shotId, path.join(store.outDir(id), name), p.title);
   });
   handle("mograph:addAssetData", (_e, id: string, name: string, dataUrl: string) => {
     store.loadProject(id);

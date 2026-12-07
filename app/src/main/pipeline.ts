@@ -5527,25 +5527,70 @@ export function importBoardVideo(
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes as Uint8Array);
   if (!buf.length) throw new Error("The video is empty.");
   const base = path.basename(String(fileName || "clip")).trim() || "clip";
+  const rel = freeReferencePath(p, base);
+  fs.writeFileSync(assetPath(p, rel), buf);
+  const name = path.parse(base).name.trim().replace(/\s+/g, " ").slice(0, 60) || "Dropped clip";
+  const refId = addClipReference(p, rel, name);
+  pipeClipToOutput(shot, refId, rel);
+  emit(`Shot ${shot.number}: imported ${base} as a reference video piped to the output.`);
+  return p;
+}
+
+/**
+ * Mograph Suite's "Use in storyboard": a finished export becomes the shot's
+ * clip the way a dropped clip does (a reference video piped into the frame
+ * output), so Animatic plays it and Assembly takes it. The export is copied
+ * into References once: using it again, on this shot or another, pipes the
+ * reference the first use made (same file name and size). The reference is
+ * named after the video, numbered when a reference already has that name.
+ */
+export function pipeVideoFileToShot(p: Production, shotId: string, src: string, name: string, emit: EmitFn): { shotNumber: string; refName: string } {
+  const shot = p.scenes.flatMap((s) => s.shots).find((s) => s.id === shotId);
+  if (!shot) throw new Error("That shot is no longer in the production.");
+  const size = fs.statSync(src, { throwIfNoEntry: false });
+  if (!size?.isFile()) throw new Error("That export is gone. Export the video again.");
+  const base = path.basename(src);
+  const sameRel = `${p.assets.referencesDir}/${base}`;
+  let ref = (p.references ?? []).find(
+    (r) => r.media === "video" && r.mediaPath === sameRel && fs.statSync(assetPath(p, sameRel), { throwIfNoEntry: false })?.size === size.size
+  );
+  if (!ref) {
+    const rel = freeReferencePath(p, base);
+    fs.copyFileSync(src, assetPath(p, rel));
+    const clean = sanitizeReferenceName(name) || "Mograph video";
+    const names = (p.references ?? []).map((r) => r.name);
+    const free = !names.some((n) => n.trim().toLowerCase() === clean.toLowerCase());
+    const refId = addClipReference(p, rel, free ? clean : nextNumberedRefName(names, clean));
+    ref = (p.references ?? []).find((r) => r.id === refId)!;
+  }
+  pipeClipToOutput(shot, ref.id, ref.mediaPath!);
+  emit(`Shot ${shot.number}: ${ref.name} from Mograph Suite, piped to the output.`);
+  return { shotNumber: shot.number, refName: ref.name };
+}
+
+/** A free path for `base` in the production's References folder ("name (2).mp4" when taken); the folder is made. */
+function freeReferencePath(p: Production, base: string): string {
   const parsed = path.parse(base);
   const dir = p.assets.referencesDir;
   fs.mkdirSync(assetPath(p, dir), { recursive: true });
   let rel = `${dir}/${base}`;
-  let i = 2;
-  while (fs.existsSync(assetPath(p, rel))) {
-    rel = `${dir}/${parsed.name} (${i})${parsed.ext}`;
-    i++;
-  }
-  fs.writeFileSync(assetPath(p, rel), buf);
+  for (let i = 2; fs.existsSync(assetPath(p, rel)); i++) rel = `${dir}/${parsed.name} (${i})${parsed.ext}`;
+  return rel;
+}
+
+/** Register a video written at `rel` (in References) and add it as a reference video: its id. */
+function addClipReference(p: Production, rel: string, name: string): string {
   mediaFiles.register(p, rel, "video", "imported");
   queueVideoFilePostProcess(assetPath(p, rel));
-  const name = parsed.name.trim().replace(/\s+/g, " ").slice(0, 60) || "Dropped clip";
-  const refId = `ref-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  const refId = newRefId();
   p.references = [...(p.references ?? []), { id: refId, name, media: "video" as const, mediaPath: rel, shotIds: [] }];
+  return refId;
+}
+
+/** Pipe a reference video into the shot's output, its node placed in the graph. */
+function pipeClipToOutput(shot: ProductionShot, refId: string, rel: string): void {
   setShotSelectedOutput(shot, { kind: "ref", refId, media: "clip", path: rel });
   placeRefNode(shot, refId);
-  emit(`Shot ${shot.number}: imported ${base} as a reference video piped to the output.`);
-  return p;
 }
 
 /**

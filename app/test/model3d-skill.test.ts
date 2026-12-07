@@ -50,3 +50,39 @@ describe("bundled 3d:forma skill", () => {
     expect(read.endsWith("or into Blender as it is.")).toBe(true);
   });
 });
+
+/**
+ * The 3D tab's Tripo-mode instructions (app/src/main/model3d/tripo.md, packaged as model3d-tripo.md, 2026-12-06):
+ * listed nowhere, neither in Chat (Chat has no Tripo tools) nor in surface-skills (the Mograph Assistant lists that
+ * whole folder). Tested like code: whole, plain text, and naming exactly the tools Tripo mode has, with the parameters
+ * those tools take.
+ */
+describe("the 3D tab's Tripo skill", () => {
+  const tripoFile = path.resolve(__dirname, "../src/main/model3d/tripo.md");
+  const tripoText = fs.readFileSync(tripoFile, "utf8");
+  const tripoBody = parseFrontmatter(tripoText).body;
+
+  it("is whole under the cap, in plain text, and read as main reads it", () => {
+    expect(tripoText.length).toBeLessThan(MAX_SKILL_CHARS);
+    const lf = tripoText.replace(/\r\n/g, "\n");
+    expect(/[^\x09\x0a\x20-\x7e]/.test(lf), "ASCII only").toBe(false);
+    const read = parseFrontmatter(tripoText.slice(0, MAX_SKILL_CHARS)).body.trim();
+    expect(read.startsWith("# Tripo Studio")).toBe(true);
+    expect(read.endsWith("or into Blender as it is.")).toBe(true);
+  });
+
+  it("names every Tripo tool the agent is offered (and no other), and only arguments those tools take", async () => {
+    const { createTripoTools } = await import("../src/main/model3d/tripo-tools.js");
+    // @ts-expect-error a plain .mjs fixture
+    const { TRIPO_TOOL_LIST } = await import("./fixtures/tripo-studio-standin.mjs");
+    const tools = createTripoTools({ work: "w", references: "r", emitModels: () => {}, jobStarted: () => {}, signal: () => new AbortController().signal, conn: { call: async () => ({ content: [] }), tools: () => TRIPO_TOOL_LIST } });
+    const named = new Set([...tripoBody.matchAll(/\btripo_[a-z_]+\b/g)].map((m) => m[0]).filter((n) => n !== "tripo_list_"));
+    expect([...named].filter((n) => !(n in tools)), "named but not offered").toEqual([]);
+    expect(Object.keys(tools).filter((n) => !named.has(n)), "offered but not named").toEqual([]);
+    const takes = new Set(Object.values(tools).flatMap((t) => Object.keys((t.definition.function.parameters as { properties: object }).properties)));
+    const args = [...tripoBody.matchAll(/`([a-z_]+)`/g)].map((m) => m[1]);
+    expect(args.filter((a) => !takes.has(a)), "arguments no tool takes").toEqual([]);
+    // It never gives a credit price: Tripo reports none.
+    expect(tripoBody).toContain("Never state a credit figure");
+  });
+});

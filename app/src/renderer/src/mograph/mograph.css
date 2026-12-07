@@ -269,6 +269,7 @@
 .mg-check.ok { color: var(--ok); }
 .mg-check.warn { color: var(--amber); }
 .mg-cost { color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.mg-progress { color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mg-composer.composer { padding: 10px 14px 6px; border-top: 1px solid var(--border); }
 .mg-composer.composer button { padding: 0 16px; }
 .mg-model-line { padding: 0 14px 8px; font-size: 0.72rem; color: var(--text-dim); }

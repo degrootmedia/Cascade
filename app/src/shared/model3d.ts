@@ -17,14 +17,59 @@ export interface Model3dFile {
   mtimeMs: number;
 }
 
+/**
+ * Who made a model of the gallery and where it was asked for (`<userData>/model3d/gallery.json`, 2026-12-06). Models
+ * made before have no record; one with a `.forma` script beside it reads as Forma's.
+ */
+export interface Model3dMade {
+  by: "forma" | "tripo";
+  /** Tripo's operation: "text_to_model", "texture_model"... */
+  op?: string;
+  /** Asked for by the Mograph Assistant for this project (its name when it asked). Absent: in the 3D tab. */
+  for?: Model3dOrigin;
+  /** When (ISO); absent for a model read as Forma's by its script. */
+  at?: string;
+}
+
+/** A Mograph project that asked the 3D Assistant for a model. */
+export interface Model3dOrigin {
+  projectId: string;
+  projectName: string;
+}
+
+/** Where a request came from, as the gallery and the tab's bar say it: "Mograph · Product launch". */
+export function originWords(o: Model3dOrigin): string {
+  return `Mograph · ${o.projectName}`;
+}
+
+/** The pictures another surface may hand the 3D Assistant (what Tripo's uploads take), by extension, with their type. */
+export const MODEL3D_PICTURES: Readonly<Record<string, string>> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" };
+
+/** A request of another surface the 3D Assistant is working on (the tab shows a bar for it, with Stop). */
+export interface Model3dExternal {
+  /** "Mograph · Product launch". */
+  from: string;
+  mode: Model3dMode;
+  /** What it is doing now: "Tripo: text to model job running". */
+  line: string;
+  /** When it started (ms since the epoch). */
+  started: number;
+}
+
 /** Files that share a name: a model, its preview and its other exports. */
 export interface Model3dModel {
   stem: string;
   files: Model3dFile[];
-  /** The file name of its picture (a .png), if it has one. */
+  /** The file name of its picture (a .png, else a .webp: Tripo's), if it has one. */
   preview: string | null;
   /** The newest file's time: the gallery shows the newest model first. */
   mtimeMs: number;
+  made?: Model3dMade;
+}
+
+/** A gallery record's words: "Tripo (text to model)", "Forma". */
+export function madeByWords(m: Model3dMade): string {
+  return m.by === "tripo" ? `Tripo${m.op ? ` (${m.op.replace(/_/g, " ")})` : ""}` : "Forma";
 }
 
 /** What one request cost, as the provider reported it. */
@@ -44,6 +89,11 @@ export interface Model3dCost {
   credits?: number;
   /** Calls the agent made to the 3D tools in this request. */
   toolCalls: number;
+  /**
+   * Tripo Studio jobs this request started (making, importing, texturing a model). Each spends the person's Studio
+   * credits; Tripo's MCP server does not say how many (probed 2026-12-06), so the count is what the line can show.
+   */
+  tripoJobs?: number;
 }
 
 /** A server the user lets the 3D Assistant use (Settings > MCP servers > "3D"), as it is right now. */
@@ -55,6 +105,23 @@ export interface Model3dServer {
   error?: string;
 }
 
+/**
+ * Who builds a new shape when the request does not say (naming an engine wins): "forma" builds it in Forma (local),
+ * with all of Tripo Studio's tools beside it when signed in (texturing, rigging, a model Tripo is asked for); "tripo"
+ * does everything with Tripo Studio, Forma off. Saved in the settings.
+ */
+export type Model3dMode = "forma" | "tripo";
+export const MODEL3D_MODES: readonly Model3dMode[] = ["forma", "tripo"];
+
+/** The 3D tab's Tripo Studio connection, for the page. */
+export type Model3dTripo =
+  | { state: "signed-out"; message?: string }
+  | { state: "signed-in" }
+  | { state: "signing-in" }
+  | { state: "connecting" }
+  | { state: "connected"; tools: string[] }
+  | { state: "error"; message: string };
+
 export interface Model3dView {
   display: DisplayItem[];
   costs: Model3dCost[];
@@ -65,9 +132,17 @@ export interface Model3dView {
   mediaBase: string;
   models: Model3dModel[];
   servers: Model3dServer[];
+  mode: Model3dMode;
+  tripo: Model3dTripo;
+  /** A Mograph request the 3D Assistant is working on now, or null. */
+  external: Model3dExternal | null;
 }
 
 export type Model3dEvent =
+  /** Tripo signed in or out, connected, or failed. */
+  | { type: "tripo"; tripo: Model3dTripo }
+  /** A request of the Mograph Assistant started, moved on, or ended (null). */
+  | { type: "external"; external: Model3dExternal | null }
   | { type: "agent"; event: AgentEventIpc }
   | { type: "busy"; busy: boolean }
   | { type: "models"; models: Model3dModel[] }
@@ -78,7 +153,9 @@ export type Model3dEvent =
 
 /** The file types a 3D tool writes that the gallery shows. */
 /** `forma`: the model's script, saved by the app beside it (main/model3d/script.ts). */
-export const MODEL3D_EXTENSIONS = ["glb", "gltf", "png", "svg", "stl", "step", "3mf", "obj", "blend", "forma"] as const;
+// .webp: Tripo's previews (Tripo delivers them so, and Electron cannot convert them to .png). .jpg: a picture Tripo
+// made (an upscale). .fbx, .usdz: Tripo's exports for other programs.
+export const MODEL3D_EXTENSIONS = ["glb", "gltf", "png", "webp", "svg", "stl", "step", "3mf", "obj", "blend", "forma", "jpg", "fbx", "usdz"] as const;
 
 /** Pictures attached to one message, at most; the renderer shrinks each to this many pixels on its long side. */
 export const MODEL3D_MAX_PICTURES = 6;
@@ -105,9 +182,15 @@ const ORDER = new Map<string, number>(MODEL3D_EXTENSIONS.map((e, i) => [e, i]));
 
 /** A model's sheet of all four views: `valve-views.png` belongs to `valve` (its picture stays `valve.png`). */
 const VIEWS_SUFFIX = "-views";
+/** Tripo's views of one object, one picture each: `fox-front.png` ... `fox-back.png` are one item, `fox`. */
+const VIEW_PICTURES = ["front", "left", "right", "back"] as const;
+const PICTURES = new Set(["png", "webp", "jpg"]);
 
-/** Group the working folder's files into models, newest first. Files of other types are left out. */
-export function groupModels(files: readonly Model3dFile[]): Model3dModel[] {
+/**
+ * Group the working folder's files into models, newest first. Files of other types are left out. `records`: the
+ * gallery's records by name (who made each model, where it was asked for).
+ */
+export function groupModels(files: readonly Model3dFile[], records: Readonly<Record<string, Model3dMade>> = {}): Model3dModel[] {
   const by = new Map<string, Model3dFile[]>();
   for (const f of files) {
     if (!ORDER.has(f.ext)) continue;
@@ -124,11 +207,25 @@ export function groupModels(files: readonly Model3dFile[]): Model3dModel[] {
     by.set(owner, [...by.get(owner)!, ...list]);
     by.delete(stem);
   }
-  const rank = (f: Model3dFile): number => (sheets.has(f.name) ? 100 : 0) + (ORDER.get(f.ext) ?? 99);
+  // Tripo's view pictures join their object (made yet or not), unless a model of their own name has them as its preview.
+  const views = new Map<string, number>();
+  for (const [stem, list] of [...by.entries()]) {
+    const view = VIEW_PICTURES.findIndex((v) => stem.endsWith(`-${v}`));
+    if (view < 0 || !list.every((f) => PICTURES.has(f.ext))) continue;
+    const owner = stem.slice(0, -VIEW_PICTURES[view].length - 1);
+    if (!owner) continue;
+    for (const f of list) views.set(f.name, view);
+    by.set(owner, [...(by.get(owner) ?? []), ...list]);
+    by.delete(stem);
+  }
+  const rank = (f: Model3dFile): number => (sheets.has(f.name) ? 100 : views.has(f.name) ? 200 + views.get(f.name)! : 0) + (ORDER.get(f.ext) ?? 99);
   return [...by.entries()]
     .map(([stem, list]) => {
       const sorted = [...list].sort((a, b) => rank(a) - rank(b));
-      return { stem, files: sorted, preview: sorted.find((f) => f.ext === "png")?.name ?? null, mtimeMs: Math.max(...sorted.map((f) => f.mtimeMs)) };
+      // By rank: its own .png, .webp or .jpg, then a views sheet, then its front view.
+      const picture = sorted.find((f) => PICTURES.has(f.ext));
+      const made = records[stem] ?? (list.some((f) => f.ext === "forma") ? { by: "forma" as const } : undefined);
+      return { stem, files: sorted, preview: picture?.name ?? null, mtimeMs: Math.max(...sorted.map((f) => f.mtimeMs)), ...(made ? { made } : {}) };
     })
     .sort((a, b) => b.mtimeMs - a.mtimeMs || a.stem.localeCompare(b.stem));
 }
@@ -142,10 +239,16 @@ export function fileSize(bytes: number): string {
 
 const n = (v: number): string => v.toLocaleString("en-US");
 
+/** The Tripo jobs of a request, as every cost line says them (the 3D tab's and the Mograph Assistant's): "2 Tripo jobs (Tripo Studio credits)". */
+export function tripoJobsWords(jobs: number): string {
+  return `${n(jobs)} Tripo job${jobs === 1 ? "" : "s"} (Tripo Studio credits)`;
+}
+
 /** One line: what a request cost. "$0.0412 · 12,840 tokens in (9,912 from cache), 618 out · 3 model calls · 2 tool calls · claude-…". */
 export function model3dCostLine(c: Model3dCost): string {
   const money = c.costUsd !== undefined ? (c.estimated ? `about ${formatUsd(c.costUsd)} (estimated from list prices)` : formatUsd(c.costUsd)) : c.credits ? `${n(c.credits)} credits` : "price not reported by this provider";
   const cache = [c.cachedTokens ? `${n(c.cachedTokens)} from cache` : "", c.cacheWriteTokens ? `${n(c.cacheWriteTokens)} written to cache` : ""].filter(Boolean);
   const calls = (k: number, word: string) => `${n(k)} ${word}${k === 1 ? "" : "s"}`;
-  return `${money} · ${n(c.inputTokens)} tokens in${cache.length ? ` (${cache.join(", ")})` : ""}, ${n(c.outputTokens)} out · ${calls(c.modelCalls, "model call")} · ${calls(c.toolCalls, "tool call")} · ${c.model}`;
+  const tripo = c.tripoJobs ? ` · ${tripoJobsWords(c.tripoJobs)}` : "";
+  return `${money} · ${n(c.inputTokens)} tokens in${cache.length ? ` (${cache.join(", ")})` : ""}, ${n(c.outputTokens)} out · ${calls(c.modelCalls, "model call")} · ${calls(c.toolCalls, "tool call")}${tripo} · ${c.model}`;
 }

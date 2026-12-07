@@ -3,6 +3,7 @@
  *
  *   session.json      the conversation: the transcript as shown, the model's history (pictures stripped), costs
  *   work/             every file the 3D tools write: the models and their previews (the gallery)
+ *   gallery.json      who made each model (Forma or Tripo) and where it was asked for (the 3D tab, a Mograph project)
  *   cascade-images/   pictures the tools return, saved for the chat (core's MCP handling writes them here)
  *
  * One conversation at a time; "New chat" empties it and leaves the files. Main is the only writer, so the document
@@ -11,7 +12,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { DisplayItem } from "../../shared/ipc.js";
-import { MODEL3D_EXTENSIONS, groupModels, type Model3dCost, type Model3dFile, type Model3dModel } from "../../shared/model3d.js";
+import { MODEL3D_EXTENSIONS, groupModels, type Model3dCost, type Model3dFile, type Model3dMade, type Model3dModel } from "../../shared/model3d.js";
 import { replaceFile } from "../replace-file.js";
 
 export interface Model3dSession {
@@ -81,7 +82,24 @@ export function createModel3dStore(root: string) {
       return out;
     },
     models(): Model3dModel[] {
-      return groupModels(this.files());
+      return groupModels(this.files(), this.records());
+    },
+    /** Who made each model and where it was asked for (gallery.json), by name. */
+    records(): Record<string, Model3dMade> {
+      try {
+        const raw = JSON.parse(fs.readFileSync(path.join(root, "gallery.json"), "utf8")) as unknown;
+        return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, Model3dMade>) : {};
+      } catch {
+        return {};
+      }
+    },
+    /** Note who made `stem` (a model saved again gets a new record). A failed write is logged by the caller, not fatal. */
+    record(stem: string, made: Omit<Model3dMade, "at">): void {
+      fs.mkdirSync(root, { recursive: true });
+      const target = path.join(root, "gallery.json");
+      const tmp = `${target}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ ...this.records(), [stem]: { ...made, at: new Date().toISOString() } }, null, 1));
+      replaceFile(tmp, target);
     },
     /** A file of the working folder by its bare name, or null (no paths, nothing outside). */
     fileInWork(name: string): string | null {

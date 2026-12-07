@@ -362,3 +362,51 @@ store tests. Each entry below: what happened, what to do instead, how you can te
 - Happened: (2026-12-06) removing a scratch worktree whose `app/node_modules` and `core/node_modules` were junctions to the real ones: `cmd //c "rmdir ..."` from Git Bash failed on its quoting, and `git worktree remove --force` ran anyway (chained with `;`). It left the junctions alone and the real folders were intact, but a recursive delete through a junction empties the real folder.
 - Do: unlink from PowerShell, checking each is a junction first (`(Get-Item -Force p).LinkType -eq 'Junction'`, then `[System.IO.Directory]::Delete(p, $false)`, which removes the link only); chain the worktree removal with `&&` after that, never `;`; count the real folder's entries before and after.
 - Tell: "The filename, directory name, or volume label syntax is incorrect" from a `cmd //c` call in Git Bash.
+
+## An idempotency key hands back its first job forever, dead or alive
+- Happened: (2026-12-06, found by review) the Tripo tools derived one stable key per intent, as Tripo's server asks. Tripo returns the first task of a key it has seen, so after a Stop (cancelled) or a failed job every later try of the same intent got the dead task back: that model could never be textured again. The stand-in did exactly this, but no test retried after a failure.
+- Do: with server-side idempotency, keep the key stable while the job can still give a result (running, succeeded), and move to a derived key (`<key>-2`...) when the job handed back ended without one. Any key derived from content alone (the import's, from the file's bytes) needs a way out too. Test the retry after Stop, after a failure, and after the result was deleted on the server.
+- Tell: a retry that fails instantly with the same words as the first failure. Guard: the retry tests in `app/test/model3d-tripo.test.ts`.
+
+## An SDK request given a long-lived AbortSignal: give each request its own
+- Happened: (2026-12-06) the live Tripo run logged "MaxListenersExceededWarning: 11 abort listeners added to [AbortSignal]" half a minute into a job. The MCP SDK's `Protocol.request` adds an abort listener to the signal it is given and never removes it; every 4 s poll shared the request's one Stop signal, so a 30-minute job would hold hundreds, and a Stop would send a cancellation for every finished poll. No stand-in test showed it; only the real run's main log did.
+- Do: pass a library a per-call `AbortController` linked to the outer signal, and unlink in `finally` (`call()` in `app/src/main/model3d/tripo-connection.ts`). Read the main log of every live run for warnings, not only the checks' PASS lines.
+- Tell: `MaxListenersExceededWarning` in main.log. Guard: `getEventListeners(signal, "abort")` stays 0 in `app/test/tripo-connection.test.ts`.
+
+## State told before it is set: emit after the assignment, and test the first event
+- Happened: (2026-12-06, found by review) `signIn()` called `changed()` inside its async body, which runs synchronously up to the first `await`, before `signingIn` was assigned: the page heard "signed-out" and never showed "Waiting for the browser... Cancel". Fixing it exposed a second bug: a Cancel before the callback server listened closed it before `listening` fired, and the sign-in waited forever. The tests read the state later, or sent the page the event by hand.
+- Do: emit change events after the state they describe exists; assert the first event a listener receives, and cancel at the earliest moment as well as the usual one.
+- Tell: a status that skips its in-between state; a spinner the user cannot cancel. Guard: the "while the browser is out" test in `app/test/tripo-connection.test.ts`.
+
+## A folder another surface scans whole is not a shared drawer
+- Happened: (2026-12-06) the 3D tab's Tripo instructions went into `app/surface-skills/model3d/`; the Mograph Assistant lists and reads every skill in `surface-skills/`, so its system prompt offered a Tripo skill it has no tools for. The full app suite caught it (`mograph-motion-skills.test.ts`), not the 3D tests.
+- Do: before adding a file to a shared folder, grep for who reads that folder and how (`loadSkills(dir)` reads it whole). Run the full suite, not only the feature's tests, before calling a batch done.
+- Tell: another surface's skill list grows by one. Guard: `app/test/mograph-motion-skills.test.ts`.
+
+## Reproduce a bug by changing the one line, never by stashing the file
+- Happened: (2026-12-06) to show a test failing without a fix, `git stash push <file>` reverted the whole file to HEAD (all of the batch's work in it), so the "red" run tested different code. Separately, `sed` was used twice on a test file, against the rule that file text changes go through the edit tool.
+- Do: reintroduce the bug with a one-line edit (and edit it back), so the only difference is the fix; change file text with the edit tool only.
+- Tell: a red run whose failures are not the ones the test was written for.
+- Again: (2026-12-06, Tripo for Mograph) a test block was appended to `model3d-tripo.test.ts` with `cat >> <<EOF`. A heredoc append is a shell edit too: add the block with the edit tool, after the file's last `});`.
+
+## An agent believes its tool list: a wrapped service is only what the wrapper offers
+- Happened: (2026-12-06) the 3D Assistant told the user "Tripo can't create a model from a text description here; its tool only paints textures". The app had offered 1 of Tripo's 39 tools in Forma mode (2 in Tripo mode), and its instructions said "Tripo Studio paints textures". The agent reported its own world truthfully; the user read it as a fact about Tripo.
+- Do: when the app wraps an outside service for an agent, decide per tool (offer, pass through read-only, or keep as app plumbing) from the service's whole tool list, and keep that table in a test against a fixture of the live list. Describe the service in the instructions by everything it offers here; when something is deliberately left out, the instructions say so and say where the user can get it.
+- Tell: an agent saying a service "can't" do what the service's own site advertises. Guard: the "every one of Tripo's 39 tools is a job, a read or the app's plumbing" test in `app/test/model3d-tripo.test.ts`, and the skill test that every offered tool is named in `tripo.md`.
+
+## A second caller of a one-owner subsystem: list the state it shares, and decide each piece
+- Happened: (2026-12-06, review of Tripo for Mograph) the Mograph Assistant began running the 3D Assistant, which until then had one caller, the 3D tab. The busy lock, the Stop and the context were thought through. Two pieces of shared state were not:
+  - The Forma scene and its script: the run built on the tab's bench, and the run's `crate.forma` would have held the bench's evals.
+  - The approvals: Mograph's Stop called the app-wide "deny every pending approval", which also turned down Chat's and the other projects'.
+- Do: when a subsystem gets a second caller, write down everything it holds between calls (the scene, the script, the locks, the abort controller, the approval queue, the cost counters). For each one, decide: shared, the caller's own, or reset around the call. A Stop scopes to its own request: pass its signal down rather than call a global release.
+- Tell: a fix that calls a global "release all" or "reset all" from a new place.
+
+## Prove a UI claim in the built app before reporting it to the user
+- Happened: (2026-12-06) I told Chuck "after any Stop, the approval card stays on screen until clicked", from reading the code. The built app showed that a card's backdrop covers the window, so no Stop button can be pressed while one is up. The stale card came from Stops that need no click (a settings change, the window closing). The real everyday harm was something else: a second card replaced the first.
+- Do: before telling the user how the UI behaves, reproduce it in the built app (Playwright over CDP, as the verify scripts do). Report what was seen, and say when a claim comes only from reading the code.
+- Tell: a sentence about what the user will see, written without a screenshot or a check behind it.
+
+## The Production Assistant's steps are places, not a sequence
+- Happened: (2026-12-07, corrected by the user) the suites plan proposed numbering the nav ("1 Script ... 5 Assembly") to match the page headings. The user: "we don't show numbers anymore because users will go back and forth during a normal production." The headings ("1 · Script ingestion", "3 · Storyboard") and help texts ("from Step 2") were leftovers, not the current design.
+- Do: name the PA's pages by what they are (Script, Design, Storyboard, Animatic, Assembly); never add or copy a step number or "Step N" into UI text, tooltips or agent-facing prompts. When older text disagrees with how the user describes the product, the user's description wins; flag the leftovers instead of matching them.
+- Tell: a digit or "Step" in front of a PA page name in new UI text.

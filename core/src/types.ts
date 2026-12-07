@@ -378,7 +378,10 @@ export interface AgentConfig {
    * only, never the conversation's text. Omitted ⇒ nothing is logged.
    */
   log?: (line: string) => void;
-  /** Called before any mutating action. Return a decision. */
-  requestApproval: (req: ApprovalRequest) => Promise<ApprovalDecision>;
+  /**
+   * Called before any mutating action. Return a decision. `signal` is the running request's Stop: aborted by stop(),
+   * so the host can withdraw this request's card (denied) and leave other requests' cards alone.
+   */
+  requestApproval: (req: ApprovalRequest, signal?: AbortSignal) => Promise<ApprovalDecision>;
   onEvent: (event: AgentEvent) => void;
 }

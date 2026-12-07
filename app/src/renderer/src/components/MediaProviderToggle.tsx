@@ -1,6 +1,7 @@
 import openartLogo from "../assets/providers/openart.png";
 import higgsfieldLogo from "../assets/providers/higgsfield.png";
 import type { MediaProviderId, MediaProviderInfo } from "../../../shared/ipc.js";
+import { SegmentedToggle } from "./SegmentedToggle.js";
 
 /** Remaining balances per media vendor (null = unknown/unconnected). */
 export type MediaCredits = Record<MediaProviderId, number | null>;
@@ -49,10 +50,12 @@ export function MediaProviderToggle({
         available: true,
       }));
   return (
-    <div className="media-toggle" role="radiogroup" aria-label="Media generation provider">
-      {list.map(({ id, displayName }) => {
+    <SegmentedToggle
+      ariaLabel="Media generation provider"
+      active={active}
+      onSelect={onSelect}
+      choices={list.map(({ id, displayName }) => {
         const name = displayName || id;
-        const isActive = active === id;
         const balance = formatMediaBalance(id, credits[id] ?? null);
         const connected = available[id] !== false;
         const isCli = id.endsWith("-cli");
@@ -61,21 +64,8 @@ export function MediaProviderToggle({
           : isCli
             ? `${name} isn't set up — install its CLI and sign in, or set a custom binary path in Settings → Media generation`
             : `${name} MCP isn't connected — add its MCP server below`;
-        return (
-          <button
-            key={id}
-            role="radio"
-            aria-checked={isActive}
-            aria-label={`${name}, ${balance} credits`}
-            title={title}
-            className={"media-half" + (isActive ? " active" : "")}
-            onClick={() => onSelect(id)}
-          >
-            <img src={LOGOS[id] ?? higgsfieldLogo} alt="" width={18} height={18} className="media-logo" draggable={false} />
-            <span className="media-balance">{balance}</span>
-          </button>
-        );
+        return { id, logo: LOGOS[id] ?? higgsfieldLogo, detail: balance, title, ariaLabel: `${name}, ${balance} credits` };
       })}
-    </div>
+    />
   );
 }

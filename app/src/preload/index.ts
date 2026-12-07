@@ -27,10 +27,20 @@ function buildApi(): CascadeApi {
     ipcRenderer.on("approval:request", listener);
     return () => ipcRenderer.removeListener("approval:request", listener);
   };
+  api.onApprovalCancel = (cb: (id: number) => void) => {
+    const listener = (_e: unknown, id: number) => cb(id);
+    ipcRenderer.on("approval:cancel", listener);
+    return () => ipcRenderer.removeListener("approval:cancel", listener);
+  };
   api.onVerificationRequest = (cb: (req: VerificationRequestIpc) => void) => {
     const listener = (_e: unknown, req: VerificationRequestIpc) => cb(req);
     ipcRenderer.on("verification:request", listener);
     return () => ipcRenderer.removeListener("verification:request", listener);
+  };
+  api.onVerificationCancel = (cb: (id: number) => void) => {
+    const listener = (_e: unknown, id: number) => cb(id);
+    ipcRenderer.on("verification:cancel", listener);
+    return () => ipcRenderer.removeListener("verification:cancel", listener);
   };
   api.onMentionAdded = (cb: (e: { sessionId: string; dataUrl: string; filename: string }) => void) => {
     const listener = (_e: unknown, e: { sessionId: string; dataUrl: string; filename: string }) => cb(e);

@@ -41,6 +41,8 @@ export function useMographProject() {
   const [assets, setAssets] = useState<MographAsset[]>([]);
   /** The video file being converted for this project right now. */
   const [importing, setImporting] = useState<string | null>(null);
+  /** What a long tool of the running request is doing ("3D Assistant · Tripo: text to model job running"). */
+  const [progress, setProgress] = useState<string | null>(null);
   const [exports, setExports] = useState<MographExport[]>([]);
   const [exportState, setExportState] = useState<ExportState | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -130,6 +132,7 @@ export function useMographProject() {
       setVersions(p.versions);
       setAssets(p.assets);
       setImporting(null);
+      setProgress(p.progress ?? null);
       setExports(p.exports);
       setStoryboard(p.storyboard);
       setStoryboardNeeded(p.storyboardNeeded);
@@ -203,6 +206,7 @@ export function useMographProject() {
             setCheck(null);
           } else {
             endedRef.current++;
+            setProgress(null);
             setHistory((h) => (h ? sealEdit(h) : h));
             void window.cascade.listMographs().then(setList);
           }
@@ -233,6 +237,9 @@ export function useMographProject() {
           break;
         case "importing":
           setImporting(event.name);
+          break;
+        case "progress":
+          setProgress(event.text);
           break;
         case "export":
           setExportState({ phase: event.phase, done: event.done, total: event.total, message: event.message });
@@ -391,6 +398,7 @@ export function useMographProject() {
     assets,
     setAssets,
     importing,
+    progress,
     exports,
     exportState,
     setExportState,

@@ -13,6 +13,7 @@ import { prettierFormat, Agent, ChatClient, LlmError, suggestChatTitle, friendly
 import { ReplyCalls, addToChat, estimateCalls } from "./chat-usage.js";
 import type { CallUsage } from "../shared/usage.js";
 import * as settings from "./settings.js";
+import { createUserPrompts } from "./user-prompts.js";
 import * as sessions from "./sessions.js";
 import { searchSessions } from "./session-search.js";
 import * as agents from "./agents.js";
@@ -891,32 +892,48 @@ function setActiveProduction(id: string | null): void {
   emitWorkspaceChanged();
 }
 
-// ---- approval plumbing ----------------------------------------------------
-let approvalSeq = 0;
-const pendingApprovals = new Map<number, (d: ApprovalDecisionIpc) => void>();
+// ---- approval and verification consent cards (user-prompts.ts) -------------
+// A card is answered by the user, or withdrawn when the request that asked stops: then it is denied and taken off the
+// screen. A Stop withdraws its own request's cards only; another surface's card stays up, waiting.
 
-function requestApprovalFromUser(req: { tool: string; summary: string; detail: string }) {
-  return new Promise<ApprovalDecisionIpc>((resolve) => {
-    const id = ++approvalSeq;
-    pendingApprovals.set(id, resolve);
-    win?.webContents.send("approval:request", { id, ...req });
-    // Flash the taskbar icon so a background approval prompt gets noticed.
-    if (win && !win.isFocused()) win.flashFrame(true);
-  });
+/** Flash the taskbar icon so a card that comes up while the window is in the background gets noticed. */
+const flashIfAway = (): void => {
+  if (win && !win.isFocused()) win.flashFrame(true);
+};
+const stopFlashIfAnswered = (): void => {
+  if (approvals.waiting() === 0 && verifications.waiting() === 0) win?.flashFrame(false);
+};
+const approvals = createUserPrompts<{ tool: string; summary: string; detail: string }, ApprovalDecisionIpc>(
+  {
+    show: (card) => {
+      win?.webContents.send("approval:request", card);
+      flashIfAway();
+    },
+    hide: (id) => win?.webContents.send("approval:cancel", id),
+    settled: stopFlashIfAnswered,
+  },
+  "deny"
+);
+const verifications = createUserPrompts<{ commands: VerifyCommandIpc[] }, VerificationDecisionIpc>(
+  {
+    show: (card) => {
+      win?.webContents.send("verification:request", card);
+      flashIfAway();
+    },
+    hide: (id) => win?.webContents.send("verification:cancel", id),
+    settled: stopFlashIfAnswered,
+  },
+  "deny"
+);
+
+/** `signal`: the asking request's Stop; once it stops, this card is withdrawn (denied), and no other. */
+function requestApprovalFromUser(req: { tool: string; summary: string; detail: string }, signal?: AbortSignal) {
+  return approvals.ask(req, { signal });
 }
 
-// ---- verification consent plumbing ----------------------------------------
-let verifySeq = 0;
-const pendingVerifications = new Map<number, (d: VerificationDecisionIpc) => void>();
-
-/** Ask the user once whether the agent may auto-run detected checks. */
-function requestVerificationFromUser(commands: VerifyCommandIpc[]) {
-  return new Promise<VerificationDecisionIpc | "none">((resolve) => {
-    const id = ++verifySeq;
-    pendingVerifications.set(id, resolve);
-    win?.webContents.send("verification:request", { id, commands });
-    if (win && !win.isFocused()) win.flashFrame(true);
-  });
+/** Ask the user once whether the agent may auto-run detected checks. `chatId`: the chat asking (its Stop withdraws it). */
+function requestVerificationFromUser(commands: VerifyCommandIpc[], chatId: string) {
+  return verifications.ask({ commands }, { owner: chatId });
 }
 
 /** The per-chat store backing the verification-consent decision. */
@@ -1028,7 +1045,7 @@ function ensureAgent(entry: LiveChat, sending?: string): Agent {
         helperModel: settings.getHelperModel(),
         ...agentContext(),
         pureChat: true,
-        requestApproval: (req) => requestApprovalFromUser(req),
+        requestApproval: (req, signal) => requestApprovalFromUser(req, signal),
         onEvent: (e) => {
           if (entry.agent === pureAgent) forwardChatEvent(entry, e);
         },
@@ -1174,7 +1191,7 @@ function ensureAgent(entry: LiveChat, sending?: string): Agent {
       resolveVerification: makeVerificationResolver({
         workspace,
         store: verificationStoreFor(entry),
-        prompt: (commands) => requestVerificationFromUser(commands),
+        prompt: (commands) => requestVerificationFromUser(commands, entry.session.id),
       }),
       // Feed-forward: tell the model which checks exist once the user has
       // approved them (session grant or workspace grant).
@@ -1189,7 +1206,7 @@ function ensureAgent(entry: LiveChat, sending?: string): Agent {
       extraTools,
       lazyTools,
       lazyGroupNotes: lazyNotes,
-      requestApproval: (req) => requestApprovalFromUser(req),
+      requestApproval: (req, signal) => requestApprovalFromUser(req, signal),
       onEvent: (e) => {
         if (entry.agent === thisAgent) forwardChatEvent(entry, e);
       },
@@ -1237,15 +1254,6 @@ function resetAllAgents() {
 /** Provider-aware prompt for a missing API key (label comes from the registry). */
 function apiKeyRequired(): string {
   return `Add your ${getProvider(settings.getProviderId())?.label ?? "LLM provider"} API key in Settings first.`;
-}
-
-/** Resolve any pending approval modals as denied so an abandoned agent can't act. */
-function rejectPendingApprovals() {
-  for (const resolve of pendingApprovals.values()) resolve("deny" as ApprovalDecisionIpc);
-  pendingApprovals.clear();
-  for (const resolve of pendingVerifications.values()) resolve("deny" as VerificationDecisionIpc);
-  pendingVerifications.clear();
-  win?.flashFrame(false);
 }
 
 /**
@@ -1660,7 +1668,9 @@ function registerIpc() {
     }
     entry.turnAgent = null;
     entry.agent = null; // next prompt in this chat starts a clean loop
-    rejectPendingApprovals(); // don't let an abandoned agent act on a pending modal
+    // Its approval card went with its agent's Stop (the card is asked with that request's signal); its verification
+    // consent card goes now. Other chats' and surfaces' cards stay up.
+    verifications.withdraw(sessionId);
     entry.sendToken++; // invalidate the in-flight handler so it can't overwrite newer state
     entry.running = false; // unblock THIS chat's composer immediately
     // Clear the streaming cursor in that chat's transcript.
@@ -1732,17 +1742,9 @@ function registerIpc() {
     return { restored: outcome.restored, files: outcome.files.map(rel) };
   });
 
-  on("approval:response", (_e, id: number, decision: ApprovalDecisionIpc) => {
-    pendingApprovals.get(id)?.(decision);
-    pendingApprovals.delete(id);
-    if (pendingApprovals.size === 0) win?.flashFrame(false); // nothing left awaiting input
-  });
+  on("approval:response", (_e, id: number, decision: ApprovalDecisionIpc) => approvals.answer(id, decision));
 
-  on("verification:response", (_e, id: number, decision: VerificationDecisionIpc) => {
-    pendingVerifications.get(id)?.(decision);
-    pendingVerifications.delete(id);
-    if (pendingVerifications.size === 0 && pendingApprovals.size === 0) win?.flashFrame(false);
-  });
+  on("verification:response", (_e, id: number, decision: VerificationDecisionIpc) => verifications.answer(id, decision));
 
   on("display:sync", (_e, sessionId: string, display: DisplayItem[]) => {
     // Renderer owns display items; mirror them into that chat's session file.
@@ -6265,9 +6267,14 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       while (fs.existsSync(assetPath(p, `${dir}/${parsed.name} (${i})${parsed.ext}`))) i++;
       rel = `${dir}/${parsed.name} (${i})${parsed.ext}`;
     }
-    fs.copyFileSync(src, assetPath(p, rel));
+    // Validate the destination once, before the copy, and reuse it. Re-checking
+    // the just-written copy races sync clients: a file copied out of Dropbox
+    // into a Dropbox folder answers lstat with EPERM for ~10ms while Dropbox
+    // converts it, which failed the import after the file had landed.
+    const abs = assetPath(p, rel);
+    fs.copyFileSync(src, abs);
     const ffBin = await resolveFfmpeg();
-    const probed = ffBin ? await probeMedia(ffBin, assetPath(p, rel)).catch(() => null) : null;
+    const probed = ffBin ? await probeMedia(ffBin, abs).catch(() => null) : null;
     productionEmit(id, `Imported audio -> ${rel}.`);
     return { rel, name: path.basename(src), durationSec: probed?.durationSec ?? null };
   });
@@ -7141,7 +7148,8 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     }),
     modelHasVision: (model) => modelVisionCache.get(model) === true,
     modelRates: (model) => modelRatesCache.get(model) ?? null,
-    requestApproval: (req) => requestApprovalFromUser(req),
+    // With the asking request's Stop: Stop denies that approval only.
+    requestApproval: (req, signal) => requestApprovalFromUser(req, signal),
     // The servers switched on for it in Settings > MCP servers, split by "On demand" as Chat's are.
     mcpTools: () => splitMcpTools(mcp.getTools(), settings.getMcpOnDemand(), settings.getMcpMograph()),
     missingKeyMessage: apiKeyRequired,
@@ -7177,6 +7185,8 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     getTtsKey:() => settings.getApiKey("elevenlabs"),
     setTtsKey: (key) => (key ? settings.setApiKey(key, "elevenlabs") : settings.clearApiKey("elevenlabs")),
     log: (line) => mainLog(line),
+    // The 3D Assistant is registered just below: its agent makes models for the Mograph Assistant (model3d_make).
+    model3d: () => model3d,
   });
 
   // ---- 3D Assistant (beta): its own agent, and its own processes of the MCP servers ticked "3D" (Forma first) ----
@@ -7198,17 +7208,36 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     }),
     modelHasVision: (model) => modelVisionCache.get(model) === true,
     modelRates: (model) => modelRatesCache.get(model) ?? null,
-    requestApproval: (req) => requestApprovalFromUser(req),
-    releaseApprovals: () => rejectPendingApprovals(),
+    requestApproval: (req, signal) => requestApprovalFromUser(req, signal),
     // The tab starts its own processes of these servers (model3d/servers.ts), apart from Chat's.
     mcpConfigPath: path.join(app.getPath("userData"), "mcp.json"),
     selectedServers: () => settings.getMcpModel3d(),
-    skill: () => {
+    // Forma mode: the 3d:forma skill Chat lists too. Tripo mode: the tab's own file, listed nowhere: not in Chat (Chat
+    // has no Tripo tools: the Tripo connection is the 3D tab's own) and not in surface-skills (the Mograph Assistant
+    // lists and reads every skill in that folder).
+    skill: (mode = "forma") => {
       try {
-        return parseFrontmatter(fs.readFileSync(path.join(bundledSkills, "3d", "forma.md"), "utf8").slice(0, MAX_SKILL_CHARS)).body.trim() || null;
+        const tripoFile = app.isPackaged ? path.join(process.resourcesPath, "model3d-tripo.md") : path.join(app.getAppPath(), "src", "main", "model3d", "tripo.md");
+        const file = mode === "tripo" ? tripoFile : path.join(bundledSkills, "3d", "forma.md");
+        return parseFrontmatter(fs.readFileSync(file, "utf8").slice(0, MAX_SKILL_CHARS)).body.trim() || null;
       } catch {
         return null;
       }
+    },
+    mode: () => settings.getModel3dMode(),
+    setMode: (mode) => settings.setModel3dMode(mode),
+    // Tripo Studio's hosted MCP server, signed in with the person's own Tripo account (the app's own connection, not
+    // an mcp.json entry). CASCADE_TRIPO_MCP_URL points it at a local stand-in for the built-app check only; then the
+    // "browser" is a plain fetch of the sign-in page, so the check never opens the person's browser.
+    tripo: {
+      authDir: path.join(app.getPath("userData"), "model3d", "tripo-auth"),
+      ...(process.env.CASCADE_TRIPO_MCP_URL && /^http:\/\/127\.0\.0\.1:\d+\//.test(process.env.CASCADE_TRIPO_MCP_URL)
+        ? { url: process.env.CASCADE_TRIPO_MCP_URL, openUrl: (u: string) => void fetch(u, { redirect: "follow" }).catch(() => {}) }
+        : {}),
+    },
+    addToMograph: (id, abs) => {
+      if (!mograph) throw new Error("The Mograph Assistant is not ready yet.");
+      return mograph.addModelFile(id, abs);
     },
     missingKeyMessage: apiKeyRequired,
     log: (line) => mainLog(line),

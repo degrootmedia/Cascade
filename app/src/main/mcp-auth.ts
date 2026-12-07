@@ -9,6 +9,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as http from "node:http";
+import { randomBytes } from "node:crypto";
 
 // Soft dependency (see mcp.ts): OAuth flows only run inside Electron, but the
 // module must load in the test harness too.
@@ -36,14 +37,42 @@ interface AuthState {
   verifier?: string;
 }
 
+export interface McpOAuthOptions {
+  /**
+   * Whether this connection may open the browser for a sign-in now. Absent: always (Chat's servers, as before). An
+   * app-owned connection that must never open a tab by itself (the 3D tab's Tripo) answers false except while its
+   * "Sign in" button runs; a sign-in the server then asks for is only recorded (`blockedRedirect`).
+   */
+  interactive?: () => boolean;
+  /** The scope to register with when the server's metadata names none (the SDK prefers the server's list). */
+  scope?: string;
+  /** Opens the authorization page (default: the system browser). */
+  openUrl?: (url: string) => void;
+  /** The loopback port the browser comes back to (default CALLBACK_PORT); the listener must use the same one. */
+  callbackPort?: number;
+}
+
 export class McpOAuthProvider implements OAuthClientProvider {
   private auth: AuthState;
   private file: string;
+  /** The authorization page a non-interactive connection was sent to and did not open. */
+  blockedRedirect: URL | null = null;
+  /** The `state` of the sign-in in progress (see `state()`). */
+  private pendingState: string | null = null;
 
-  constructor(serverName: string, storageDir: string) {
+  constructor(
+    serverName: string,
+    storageDir: string,
+    private opts: McpOAuthOptions = {}
+  ) {
     fs.mkdirSync(storageDir, { recursive: true });
     this.file = path.join(storageDir, `${serverName.replace(/[^a-zA-Z0-9_-]/g, "_")}.bin`);
     this.auth = this.load();
+  }
+
+  /** Whether a sign-in is stored (tokens; they may have expired). */
+  hasTokens(): boolean {
+    return !!this.auth.tokens?.access_token;
   }
 
   private load(): AuthState {
@@ -74,16 +103,17 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   get redirectUrl(): string {
-    return CALLBACK_URL;
+    return this.opts.callbackPort ? `http://127.0.0.1:${this.opts.callbackPort}/callback` : CALLBACK_URL;
   }
 
   get clientMetadata(): OAuthClientMetadata {
     return {
       client_name: "Cascade",
-      redirect_uris: [CALLBACK_URL],
+      redirect_uris: [this.redirectUrl],
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
       token_endpoint_auth_method: "none", // public client with PKCE
+      ...(this.opts.scope ? { scope: this.opts.scope } : {}),
     };
   }
 
@@ -106,8 +136,31 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   redirectToAuthorization(authorizationUrl: URL): void {
+    if (this.opts.interactive && !this.opts.interactive()) {
+      this.blockedRedirect = authorizationUrl;
+      return;
+    }
+    if (this.opts.openUrl) {
+      this.opts.openUrl(authorizationUrl.toString());
+      return;
+    }
     if (!shell) throw new Error("browser hand-off requires Electron");
     void shell.openExternal(authorizationUrl.toString());
+  }
+
+  /**
+   * A fresh random `state` for each authorization page: the browser must bring it back with the code, so a callback
+   * this app did not start is refused. Some servers require it (Tripo's, an Ory Hydra, refuses a sign-in without one
+   * of at least 8 characters: `invalid_state`).
+   */
+  state(): string {
+    this.pendingState = randomBytes(24).toString("base64url");
+    return this.pendingState;
+  }
+
+  /** The `state` the browser must bring back, while a sign-in is in progress. */
+  expectedState(): string | null {
+    return this.pendingState;
   }
 
   saveCodeVerifier(codeVerifier: string): void {
@@ -133,46 +186,78 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 }
 
+/** The authorization server answered the callback with an error (`access_denied` when the person declined). */
+export class AuthorizationDeniedError extends Error {
+  constructor(readonly code: string) {
+    super(`authorization failed: ${code}`);
+  }
+}
+
+export interface AuthorizationListener {
+  /** Resolves once the loopback server listens (open the browser after this), rejects if it cannot. */
+  listening: Promise<void>;
+  /** The authorization code the browser brings back. */
+  code: Promise<string>;
+  /** Stop waiting (cancel): `code` rejects with "sign-in cancelled". */
+  close(): void;
+}
+
+/**
+ * Listen on the loopback callback for an authorization code. Start it BEFORE the browser opens: a browser that is
+ * already signed in can come back at once. One flow at a time; the server closes as soon as a code (or an error)
+ * arrives, on timeout, or on `close()`. `expectedState`: the provider's `expectedState`; a code that comes back with
+ * another state is refused (`state_mismatch`).
+ */
+export function listenForAuthorizationCode(timeoutMs = 180_000, port = CALLBACK_PORT, expectedState?: () => string | null): AuthorizationListener {
+  let settle: { resolve(code: string): void; reject(e: Error): void } | null = null;
+  const code = new Promise<string>((resolve, reject) => (settle = { resolve, reject }));
+  // A caller that only awaits `listening` must not see an unhandled rejection from `code`.
+  code.catch(() => {});
+  const finish = (e: Error | null, value?: string): void => {
+    clearTimeout(timer);
+    server.close();
+    const s = settle;
+    settle = null;
+    if (!s) return;
+    if (e) s.reject(e);
+    else s.resolve(value!);
+  };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
+    if (url.pathname !== "/callback") {
+      res.writeHead(404).end();
+      return;
+    }
+    const error = url.searchParams.get("error");
+    const want = expectedState?.();
+    const stateOk = !expectedState || (!!want && url.searchParams.get("state") === want);
+    const got = stateOk ? url.searchParams.get("code") : null;
+    res.writeHead(200, { "Content-Type": "text/html" });
+    res.end(
+      `<html><body style="font-family:sans-serif;background:#111417;color:#e6e9ec;display:flex;align-items:center;justify-content:center;height:100vh">
+          <div style="text-align:center"><h2>${got ? "Signed in" : "Sign-in failed"}</h2>
+          <p>You can close this tab and return to Cascade.</p></div></body></html>`
+    );
+    if (got) finish(null, got);
+    else finish(new AuthorizationDeniedError(error ?? (stateOk ? "no code returned" : "state_mismatch")));
+  });
+  const timer = setTimeout(() => finish(new Error(`sign-in timed out after ${Math.round(timeoutMs / 60_000)} minutes`)), timeoutMs);
+  const listening = new Promise<void>((resolve, reject) => {
+    server.once("listening", () => resolve());
+    server.on("error", (e) => {
+      const err = new Error(`callback server failed (is another sign-in in progress?): ${e.message}`);
+      reject(err);
+      finish(err);
+    });
+  });
+  server.listen(port, "127.0.0.1");
+  return { listening, code, close: () => finish(new Error("sign-in cancelled")) };
+}
+
 /**
  * Wait for the browser to hit the loopback callback with an authorization
  * code. One flow at a time; server closes as soon as a code arrives.
  */
-export function waitForAuthorizationCode(timeoutMs = 180_000): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const server = http.createServer((req, res) => {
-      const url = new URL(req.url ?? "/", CALLBACK_URL);
-      if (url.pathname !== "/callback") {
-        res.writeHead(404).end();
-        return;
-      }
-      const code = url.searchParams.get("code");
-      const error = url.searchParams.get("error");
-      res.writeHead(200, { "Content-Type": "text/html" });
-      res.end(
-        `<html><body style="font-family:sans-serif;background:#111417;color:#e6e9ec;display:flex;align-items:center;justify-content:center;height:100vh">
-          <div style="text-align:center"><h2>${code ? "Signed in" : "Sign-in failed"}</h2>
-          <p>You can close this tab and return to Cascade.</p></div></body></html>`
-      );
-      cleanup();
-      if (code) resolve(code);
-      else reject(new Error(`authorization failed: ${error ?? "no code returned"}`));
-    });
-
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(new Error("sign-in timed out after 3 minutes"));
-    }, timeoutMs);
-
-    function cleanup() {
-      clearTimeout(timer);
-      server.close();
-    }
-
-    server.on("error", (e) => {
-      cleanup();
-      reject(new Error(`callback server failed (is another sign-in in progress?): ${e.message}`));
-    });
-
-    server.listen(CALLBACK_PORT, "127.0.0.1");
-  });
+export function waitForAuthorizationCode(timeoutMs = 180_000, expectedState?: () => string | null): Promise<string> {
+  return listenForAuthorizationCode(timeoutMs, CALLBACK_PORT, expectedState).code;
 }

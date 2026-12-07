@@ -554,7 +554,8 @@ export class Agent {
       } catch (e) {
         return { text: `ERROR: ${e instanceof Error ? e.message : e}`, isError: true };
       }
-      const decision = await requestApproval(req);
+      // With this request's Stop: a host can withdraw the card when the request stops, and only this request's card.
+      const decision = await requestApproval(req, this.abort?.signal);
       if (decision === "deny") {
         const result = "DENIED: the user rejected this action.";
         onEvent({ type: "tool-result", name: call.function.name, result, isError: true });

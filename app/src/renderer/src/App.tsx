@@ -1,15 +1,14 @@
 import { hasDraggedFiles } from "./drag-files.js";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import type { AgentEventIpc, AgentMeta, ApprovalRequestIpc, VerificationRequestIpc, ChatBalance, MediaProviderId, MediaProviderInfo, ModelInfo, SessionGoal, SessionMeta, SessionTasks, SettingsView, VoiceStatusIpc, WorkspaceInstructionsInfo, ActiveProductionInfo } from "../../shared/ipc.js";
+import type { AgentEventIpc, AgentMeta, ChatBalance, MediaProviderId, MediaProviderInfo, ModelInfo, SessionGoal, SessionMeta, SessionTasks, SettingsView, VoiceStatusIpc, WorkspaceInstructionsInfo, ActiveProductionInfo } from "../../shared/ipc.js";
 import type { ChatAttachment, DisplayItem } from "./types.js";
 import { useVoiceInput } from "./voice-input.js";
 import { Transcript } from "./components/Transcript.js";
 import { TodoPanel } from "./components/TodoPanel.js";
 import { GoalPanel } from "./components/GoalPanel.js";
-import { ApprovalModal } from "./components/ApprovalModal.js";
+import { ApprovalCards, VerificationCards } from "./components/PromptCards.js";
 import { ConfirmHost } from "./components/ConfirmDialog.js";
 import { NamePromptHost } from "./components/NamePromptDialog.js";
-import { VerifyApprovalModal } from "./components/VerifyApprovalModal.js";
 import { SettingsPanel } from "./components/SettingsPanel.js";
 import { OPEN_SETTINGS_EVENT } from "./components/settings/open-settings.js";
 import { ModelCustomizer } from "./components/ModelCustomizer.js";
@@ -78,8 +77,6 @@ export function App() {
     const base = voiceBase.trim();
     setInput(base ? `${base} ${transcript}` : transcript);
   });
-  const [approval, setApproval] = useState<ApprovalRequestIpc | null>(null);
-  const [verification, setVerification] = useState<VerificationRequestIpc | null>(null);
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const openSettings = useCallback(() => setShowSettings(true), []);
@@ -480,8 +477,6 @@ export function App() {
       }
       if (event.type === "error") setBusyIds((p) => ({ ...p, [sessionId]: false }));
     });
-    const offApproval = window.cascade.onApprovalRequest(setApproval);
-    const offVerification = window.cascade.onVerificationRequest(setVerification);
     const offRenamed = window.cascade.onSessionRenamed(() => void window.cascade.listSessions().then(setSessionList));
     const offMention = window.cascade.onMentionAdded(({ sessionId, dataUrl, filename }) => {
       updateTranscript(sessionId, (prev) => [...prev, { kind: "mention", filename, image: dataUrl }]);
@@ -495,8 +490,6 @@ export function App() {
     return () => {
       offSwitched();
       offEvent();
-      offApproval();
-      offVerification();
       offRenamed();
       offMention();
       offTodos();
@@ -1001,24 +994,8 @@ export function App() {
       </div>
       <ConfirmHost />
       <NamePromptHost />
-      {approval && (
-        <ApprovalModal
-          request={approval}
-          onDecision={(d) => {
-            window.cascade.respondApproval(approval.id, d);
-            setApproval(null);
-          }}
-        />
-      )}
-      {verification && (
-        <VerifyApprovalModal
-          request={verification}
-          onDecision={(d) => {
-            window.cascade.respondVerification(verification.id, d);
-            setVerification(null);
-          }}
-        />
-      )}
+      <ApprovalCards />
+      <VerificationCards />
       {showSettings && settings && (
         <SettingsPanel
           settings={settings}

@@ -82,6 +82,8 @@ interface SettingsFile {
    * Assistant these servers' tools are always attached: the surface exists for them, so "On demand" does not apply.
    */
   mcpModel3d: string[];
+  /** How the 3D Assistant models: Forma (local, textured by Tripo) or Tripo Studio (model and texture). */
+  model3dMode: "forma" | "tripo";
   /** Which MCP vendor serves image/video generation (global setting). */
   mediaProvider: string;
   /** Custom path to the `higgsfield` CLI binary (null = resolve from PATH). */
@@ -228,6 +230,7 @@ const DEFAULTS: SettingsFile = {
   mcpOnDemand: ["openart"],
   mcpMograph: [],
   mcpModel3d: [],
+  model3dMode: "forma",
   mediaProvider: "openart",
   higgsfieldCliBinary: null,
   openartCliBinary: null,
@@ -668,6 +671,15 @@ export function getMcpModel3d(): string[] {
 
 export function setMcpModel3d(names: string[]): void {
   load().mcpModel3d = names;
+  save();
+}
+
+export function getModel3dMode(): "forma" | "tripo" {
+  return load().model3dMode === "tripo" ? "tripo" : "forma";
+}
+
+export function setModel3dMode(mode: "forma" | "tripo"): void {
+  load().model3dMode = mode === "tripo" ? "tripo" : "forma";
   save();
 }
 

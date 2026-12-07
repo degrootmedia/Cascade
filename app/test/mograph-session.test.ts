@@ -339,6 +339,51 @@ describe("a GPT-style model over the OpenRouter wire produces a valid spec", () 
     expect(asked[1]).toContain("192.168.1.1");
   });
 
+  it("asks each approval with its project's Stop: Stop denies the one this project waits on, and not another project's (2026-12-06, found by review)", async () => {
+    const a = store.createProject("Capture A");
+    const b = store.createProject("Capture B");
+    const asked: Array<{ summary: string; signal?: AbortSignal }> = [];
+    let wake = (): void => {};
+    const sessions = createMographSessions({
+      provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model: "openai/gpt-test", baseUrl, helperModel: "openai/gpt-test", maxIterations: 20 }),
+      modelHasVision: () => false,
+      // The app's approval: open until the user answers, or until the signal it was asked with stops it.
+      requestApproval: (req, signal) =>
+        new Promise((resolve) => {
+          asked.push({ summary: `${req.summary} ${req.detail}`, signal });
+          signal?.addEventListener("abort", () => resolve("deny"), { once: true });
+          wake();
+        }),
+      emit: () => {},
+      skill: () => ({ instructions: skillBody, metas: [], readTool: null }),
+      listAssets: () => [],
+      renderCheck: async () => ({ report: { issues: [], times: [0] }, images: [] }),
+      captureUrl: async () => {
+        throw new Error("never approved");
+      },
+      missingKeyMessage: () => "No key.",
+      friendlyError: String,
+    });
+    const approvalAsked = (): Promise<void> => new Promise((r) => (wake = r));
+    const usage = { prompt_tokens: 10, completion_tokens: 10 };
+    script = [{ calls: [{ name: "mograph_capture_url", args: { url: "https://example.com/a" } }], usage }];
+    let open = approvalAsked();
+    const first = sessions.send(a.id, "Capture page A.");
+    await open;
+    script = [{ calls: [{ name: "mograph_capture_url", args: { url: "https://example.com/b" } }], usage }];
+    open = approvalAsked();
+    const second = sessions.send(b.id, "Capture page B.");
+    await open;
+    expect(asked.map((x) => [x.summary.includes("/a") ? "a" : "b", x.signal?.aborted])).toEqual([["a", false], ["b", false]]);
+    sessions.stop(a.id);
+    await first;
+    expect(asked.map((x) => x.signal?.aborted)).toEqual([true, false]);
+    expect(sessions.isBusy(b.id)).toBe(true);
+    sessions.stop(b.id);
+    await second;
+    expect(asked.map((x) => x.signal?.aborted)).toEqual([true, true]);
+  });
+
   it("is not left busy when the project cannot be written at the end of a request", async () => {
     const project = store.createProject("Stuck");
     const { sessions, events } = harness([]);

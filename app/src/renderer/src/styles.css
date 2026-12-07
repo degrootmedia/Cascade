@@ -242,6 +242,9 @@ body {
 .media-half:hover { color: var(--text); background: var(--bg-panel); }
 .media-half.active { color: var(--text); background: var(--bg-raised); border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .media-half:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.media-half:disabled { cursor: default; opacity: 0.6; }
+.media-half:disabled:hover { color: var(--text-dim); background: none; }
+.media-half.active:disabled:hover { color: var(--text); background: var(--bg-raised); }
 .media-logo { width: 18px; height: 18px; border-radius: 4px; object-fit: contain; }
 .media-balance { font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) { .media-half { transition: none; } }

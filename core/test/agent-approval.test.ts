@@ -7,7 +7,7 @@
  * replays a scripted list of assistant turns.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import type { AgentTool, ApprovalDecision } from "../src/types.js";
+import type { AgentTool, ApprovalDecision, ApprovalRequest } from "../src/types.js";
 
 const { state } = vi.hoisted(() => ({
   state: { script: [] as Array<Record<string, unknown>> },
@@ -57,7 +57,7 @@ function toolCall(name: string, id = "1") {
 }
 
 function makeAgent(opts: {
-  requestApproval: () => Promise<ApprovalDecision>;
+  requestApproval: (req: ApprovalRequest, signal?: AbortSignal) => Promise<ApprovalDecision>;
   extraTools: Record<string, AgentTool>;
   autonomousMode?: boolean;
   initialAllowedTools?: string[];
@@ -183,5 +183,39 @@ describe("agent approval gate", () => {
     });
     await agent.send("go");
     expect(onApprovalGrant).toHaveBeenCalledWith({ kind: "group", value: "openart" });
+  });
+});
+
+describe("an approval belongs to its request (2026-12-06)", () => {
+  it("is asked with the request's Stop signal: stop() aborts it, and the next request asks with a fresh one", async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    let asked = (): void => {};
+    const agent = makeAgent({
+      // The host's card: open until the user answers, or until the signal it was asked with stops it.
+      requestApproval: (_req, signal) =>
+        new Promise<ApprovalDecision>((resolve) => {
+          signals.push(signal);
+          signal?.addEventListener("abort", () => resolve("deny"), { once: true });
+          asked();
+        }),
+      extraTools: { danger: dangerTool("danger") },
+    });
+    state.script = [{ tool_calls: [toolCall("danger")] }];
+    let open = new Promise<void>((r) => (asked = r));
+    const first = agent.send("go");
+    await open;
+    expect(signals[0]?.aborted).toBe(false);
+    agent.stop();
+    await first;
+    expect(signals[0]?.aborted).toBe(true);
+    state.script = [{ tool_calls: [toolCall("danger", "2")] }];
+    open = new Promise<void>((r) => (asked = r));
+    const second = agent.send("again");
+    await open;
+    expect(signals[1]).not.toBe(signals[0]);
+    expect(signals[1]?.aborted).toBe(false);
+    agent.stop();
+    await second;
+    expect(signals[1]?.aborted).toBe(true);
   });
 });

@@ -13,17 +13,20 @@ import { applyEvent, clearStreaming } from "../../shared/chat-events.js";
 import type { RenderReport } from "../../shared/mograph/check.js";
 import { describeSpec, type MographSpec } from "../../shared/mograph/spec.js";
 import { approvalMessage, approvalScope, boardToBuild, describeStoryboard, needsStoryboard, shotPrints, skillsReadIn, type MographStoryboard, type StoryboardApproval } from "../../shared/mograph/storyboard.js";
-import { MAX_FIX_PASSES, imageCost, type GenerationCost, type MographAsset, type MographEvent } from "../../shared/mograph/types.js";
-import { addUsage as addToTally, emptyTally, estimateUsd, promptTokens, type UsageTally } from "../../shared/usage.js";
+import { MAX_FIX_PASSES, imageCost, tripoCost, type GenerationCost, type MographAsset, type MographEvent } from "../../shared/mograph/types.js";
+import { madeByWords, type Model3dMode, type Model3dModel } from "../../shared/model3d.js";
+import { addUsage as addToTally, emptyTally, estimateUsd, promptTokens, sumTallies, type UsageTally } from "../../shared/usage.js";
 import { lazyGroupNotes, mcpGroups, type McpToolSet } from "../mcp-tools.js";
+import type { Model3dRunRequest, Model3dRunResult } from "../model3d/session.js";
 import * as store from "./store.js";
-import { fixPassesUsed, makeMographTools, newGenerationState, type GenerationState, type ImageRequest, type MadeImage, type MographToolHost } from "./tools.js";
+import { fixPassesUsed, makeMographTools, newGenerationState, type GenerationState, type ImageRequest, type MadeImage, type Model3dToolHost, type MographToolHost } from "./tools.js";
 
 export interface MographSessionDeps {
   provider(): { id: string; apiKey: string | null; model: string; baseUrl: string; helperModel: string; maxIterations: number; promptCache?: { ttl: "1h" | "5m" } | false; compactAtTokens?: number };
   modelHasVision(model: string): boolean;
   modelRates?(model: string): { input: number | null; output: number } | null;
-  requestApproval(req: ApprovalRequest): Promise<ApprovalDecision>;
+  /** `signal`: the project's Stop for the request that asks; once it stops, this approval is denied (no other project's). */
+  requestApproval(req: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalDecision>;
   /** The tools of the MCP servers the user lets this assistant use, split by "On demand" as Chat's are. */
   mcpTools?(): McpToolSet;
   /** Add a file from the project's working folder to its assets, as a drag-in does; the assets it added. */
@@ -43,6 +46,35 @@ export interface MographSessionDeps {
   friendlyError(e: unknown): string;
   /** The app log: what each request sends the model, and what compaction did (counts, never text). */
   log?(line: string): void;
+  /** The 3D Assistant, once it is registered (null before): model3d_make and mograph_add_model. Absent: no 3D tools. */
+  model3d?(): Model3dLink | null;
+  /** Add a model file to a project's assets, as a drop on the Assets tab does: the asset's path. */
+  addModelFile?(projectId: string, abs: string): Promise<string>;
+}
+
+/** The 3D Assistant as the Mograph Assistant reaches it (main/model3d/register.ts). */
+export interface Model3dLink {
+  runFor(req: Model3dRunRequest): Promise<Model3dRunResult>;
+  /** The gallery, newest first. */
+  models(): Model3dModel[];
+  /** A file of the gallery by its bare name, as an absolute path, or null. */
+  fileInWork(name: string): string | null;
+  /** The 3D tab's toggle, and whether Tripo Studio is signed in there. */
+  status(): { mode: Model3dMode; tripo: boolean };
+}
+
+/**
+ * What the agent is told about the 3D Assistant with each message: who builds by default, whether Tripo can be used,
+ * and the gallery's newest models (for mograph_add_model).
+ */
+export function model3dState(status: { mode: Model3dMode; tripo: boolean }, gallery: readonly Model3dModel[], projectId: string): string {
+  const who =
+    status.mode === "tripo"
+      ? `the 3D tab's toggle is on Tripo, so Tripo Studio makes it${status.tripo ? "" : ", but Tripo Studio is not signed in (the 3D tab's \"Sign in to Tripo\" button): ask for engine \"forma\" or tell the user"}`
+      : `the 3D tab's toggle is on Forma, so Forma builds new shapes; ${status.tripo ? "Tripo Studio is signed in (textures, rigging, animation, or a model the user asks Tripo for)" : "Tripo Studio is not signed in, so no textures, rigging or Tripo models (the 3D tab's \"Sign in to Tripo\" button)"}`;
+  const models = gallery.filter((m) => m.files.some((f) => f.ext === "glb")).slice(0, 12);
+  const list = models.map((m) => `${m.stem}${m.made ? ` (${madeByWords(m.made)}${m.made.for?.projectId === projectId ? ", made for this project" : ""})` : ""}`);
+  return `3D Assistant (model3d_make): ${who}. 3D gallery (mograph_add_model), newest first: ${list.length ? list.join(", ") : "empty"}.`;
 }
 
 /**
@@ -77,6 +109,8 @@ interface Live {
   usage: UsageTally;
   /** The project's working folder, when the agent has tools of MCP servers (they save files there). */
   work?: string;
+  /** What the 3D Assistant is doing for this request (the status row), for a project opened meanwhile. */
+  progress?: string | null;
 }
 
 const SURFACE_ROLE = `You are the Mograph Assistant inside Cascade, a desktop app. You make motion-graphics and software demo videos by writing a timeline spec: a JSON document that the app renders to HTML, lets an artist fine-tune in a visual timeline editor, and records to video.`;
@@ -150,6 +184,7 @@ export function costOf(total: UsageTally, gen: GenerationState, provider: string
     ...(total.hasCost ? { costUsd: Math.round(total.costUsd * 1e6) / 1e6 } : estimate !== null ? { costUsd: Math.round(estimate * 1e6) / 1e6, estimated: true } : {}),
     ...(total.credits > 0 ? { credits: total.credits } : {}),
     ...(gen.imagesMade > 0 ? { images: { count: gen.imagesMade, by: artGenerator, ...(gen.imagesPriced === gen.imagesMade ? { credits: gen.imageCredits } : {}) } } : {}),
+    ...(gen.tripoJobs > 0 ? { tripoJobs: gen.tripoJobs } : {}),
     fixPasses: fixPassesUsed(gen),
     issuesLeft: gen.lastIssues.length,
   };
@@ -162,16 +197,62 @@ export function formatCost(c: GenerationCost): string {
   const money = usd ? (c.estimated ? `about ${usd} (estimated from list prices)` : usd) : c.credits ? `${n(c.credits)} credits` : "price not reported by this provider";
   const fromCache = [c.cachedTokens ? `${n(c.cachedTokens)} from cache` : "", c.cacheWriteTokens ? `${n(c.cacheWriteTokens)} written to cache` : ""].filter(Boolean);
   const cached = fromCache.length ? ` (${fromCache.join(", ")})` : "";
-  return `${money}${imageCost(c)} · ${n(c.inputTokens)} tokens in${cached}, ${n(c.outputTokens)} out · ${c.modelCalls} model call${c.modelCalls === 1 ? "" : "s"} · ${c.fixPasses} of ${MAX_FIX_PASSES} fix passes · ${c.model}`;
+  return `${money}${imageCost(c)}${tripoCost(c)} · ${n(c.inputTokens)} tokens in${cached}, ${n(c.outputTokens)} out · ${c.modelCalls} model call${c.modelCalls === 1 ? "" : "s"} · ${c.fixPasses} of ${MAX_FIX_PASSES} fix passes · ${c.model}`;
 }
 
 export function createMographSessions(deps: MographSessionDeps) {
   const live = new Map<string, Live>();
   const entry = (id: string): Live => live.get(id) ?? live.set(id, { agent: null, gen: newGenerationState(), busy: false, stop: new AbortController(), usage: emptyTally() }).get(id)!;
 
+  /**
+   * The 3D Assistant for this project's agent. A request runs with the request's Stop, its steps on the status line,
+   * and what it cost (model calls, Tripo jobs) counted in this request's cost line.
+   */
+  function model3dHost(projectId: string): Model3dToolHost {
+    const link = (): Model3dLink => {
+      const l = deps.model3d?.();
+      if (!l) throw new Error("The 3D Assistant is not ready yet.");
+      return l;
+    };
+    const say = (text: string | null): void => {
+      entry(projectId).progress = text;
+      deps.emit(projectId, { type: "progress", text });
+    };
+    return {
+      make: async (req) => {
+        const e = entry(projectId);
+        try {
+          const r = await link().runFor({
+            ...req,
+            pictures: req.pictures?.flatMap((rel) => store.assetAbs(projectId, rel) ?? []),
+            from: { projectId, projectName: store.loadProject(projectId).title },
+            signal: e.stop.signal,
+            progress: (line) => say(`3D Assistant · ${line}`),
+          });
+          e.usage = sumTallies(e.usage, r.usage);
+          e.gen.tripoJobs += r.tripoJobs;
+          return r;
+        } finally {
+          say(null);
+        }
+      },
+      gallery: () => deps.model3d?.()?.models() ?? [],
+      add: async (stem) => {
+        const abs = link().fileInWork(`${stem}.glb`);
+        if (!abs) throw new Error(`${stem}.glb is not in the 3D tab's gallery.`);
+        if (!deps.addModelFile) throw new Error("Models cannot be added to this project here.");
+        const rel = await deps.addModelFile(projectId, abs);
+        const asset = deps.listAssets(projectId).find((a) => a.rel === rel);
+        if (!asset) throw new Error(`${stem}.glb was not added to the project.`);
+        return asset;
+      },
+    };
+  }
+
   /** `work`: the project's working folder, when the agent has tools of MCP servers (then it can import from it). */
   function toolHost(projectId: string, work?: string): MographToolHost {
     return {
+      ...(deps.model3d ? { model3d: model3dHost(projectId) } : {}),
       ...(work && deps.importFile ? { importFile: (file: string) => deps.importFile!(projectId, file) } : {}),
       getSpec: () => store.loadProject(projectId).spec,
       commitSpec: (spec, label) => {
@@ -189,7 +270,7 @@ export function createMographSessions(deps: MographSessionDeps) {
             mayShare: async (files: string[]) => {
               const { name } = deps.art!.status();
               const what = files.length === 1 ? "this file" : `these ${files.length} files`;
-              return (await deps.requestApproval({ tool: "mograph_generate_images", summary: `Send ${what} of yours to ${name}, as an example for new images`, detail: files.join("\n") })) !== "deny";
+              return (await deps.requestApproval({ tool: "mograph_generate_images", summary: `Send ${what} of yours to ${name}, as an example for new images`, detail: files.join("\n") }, entry(projectId).stop.signal)) !== "deny";
             },
           }
         : {}),
@@ -261,7 +342,8 @@ export function createMographSessions(deps: MographSessionDeps) {
       // name, so it would let the model open any further address (or take any
       // further screenshot) without the user seeing which.
       requestApproval: async (req) => {
-        const decision = await deps.requestApproval(req);
+        // With this request's Stop (a new one each request): Stop denies the approval it waits on, no other project's.
+        const decision = await deps.requestApproval(req, entry(projectId).stop.signal);
         return ASK_EVERY_TIME.has(req.tool) && decision !== "deny" ? "allow" : decision;
       },
       onEvent: (ev: AgentEvent) => {
@@ -299,6 +381,7 @@ export function createMographSessions(deps: MographSessionDeps) {
     const models = all.filter((a) => a.kind === "model");
     const lotties = all.filter((a) => a.kind === "lottie");
     const art = deps.art?.status();
+    const m3 = deps.model3d?.();
     return [
       // Core knows this line: compaction keeps it with the newest message only, where it is current.
       APP_CONTEXT_MARK,
@@ -312,6 +395,7 @@ export function createMographSessions(deps: MographSessionDeps) {
       ...(live.get(projectId)?.work ? [`Working folder (for files from other programs, added with mograph_import_file): ${live.get(projectId)!.work}`] : []),
       ...(art ? [art.ready ? `Art generator: ${art.name}, ready to make images. Photos and other scene pictures that are missing: make them yourself, do not ask the user for them.` : `Art generator: ${art.name} is not connected, so no images can be generated.`] : []),
       ...(p.imageJobs.length ? [`Images still being made (they will appear in the assets by themselves): ${p.imageJobs.map((j) => j.name).join(", ")}`] : []),
+      ...(m3 ? [model3dState(m3.status(), m3.models(), projectId)] : []),
     ].join("\n");
   }
 
@@ -391,6 +475,8 @@ export function createMographSessions(deps: MographSessionDeps) {
   return {
     isBusy: (projectId: string): boolean => live.get(projectId)?.busy === true,
     anyBusy: (): boolean => [...live.values()].some((e) => e.busy),
+    /** The status row's line while the 3D Assistant works for this project's request (null: none). */
+    progress: (projectId: string): string | null => live.get(projectId)?.progress ?? null,
     send,
 
     /**

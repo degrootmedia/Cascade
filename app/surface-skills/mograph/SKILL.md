@@ -57,6 +57,7 @@ In every approach, decide this for each thing that must be seen:
 | Real software: an app, a web page, its logo | A screenshot or file the user provided, or a capture. If there is none, row 3 applies. |
 | An invented interface, or one you were asked to recreate | `html` elements. |
 | A photo, place, person, object, texture or backdrop | An asset the user provided, if one fits. If not, generate it with `mograph_generate_images`. |
+| A 3D object in a 3D scene | A model asset, else the 3D Assistant: see `references/spec-3d.md`. |
 
 - **Generated images are for scenes only, never for software.** Never generate a real product's interface, a screenshot or a logo, and no invented interface either. A screen inside a picture stays dark; lay the real screenshot over it.
 - A script that calls for a photo is the order for it: generate it. Do not ask the user for photos, and do not ask before you make them.

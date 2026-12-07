@@ -1,5 +1,543 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Mograph Suite and 3D Suite inside the Production Assistant (2026-12-07, approved; building)
+
+Asked: move the Mograph Assistant and the 3D Assistant into the Production Assistant (PA), as "Mograph Suite (beta)"
+and "3D Suite (beta)" buttons next to Image Suite. Their files go in the production folder, the PA way. They get
+reference tags like the rest of the PA (type @ in a prompt to make a tag chip). Also suggest UI/UX improvements for
+both suites and for the Image Suite. UX is the main focus. Plan only; build nothing until approved.
+
+Found:
+- Today both are top-level tabs (`ViewTabs.tsx:33-50`). Neither is tied to a production.
+  - Mograph: `userData/mographs/<id>.json` plus `<id>/assets|thumbs|out|work`, served as `cascade-media://mograph-<id>/`.
+  - 3D: one global chat and one global gallery in `userData/model3d/` (`work/` holds every model).
+- The PA way (Image Suite included): the working document lives in Cascade's app data
+  (`productions/<id>.json`, `suites/<id>.json`). Every file goes in the production folder (`references/`, `boards/`,
+  `out/suite/`, ...). Deleting a production removes its documents (`sideFiles`) and never touches the folder.
+- The PA shell has three booleans for its panels (`showSuite`, `showExpenses`, `showMoodboard`), cleared by hand in
+  7 places (`ProductionWorkspace.tsx:269-275`, nav at :4587-4621). They are not reset when another production opens,
+  so it opens in the last panel.
+- Tags: `ReferencePromptEditor` (`production/prompt-panel.tsx:10`) is the @ menu plus chips. It needs only a
+  `PromptReference[]` (`allPromptRefs(prod)`); with no Style paragraph and `includeBrand={false}` it is a single box.
+  Main resolves tags with `resolvePromptRefs` (`providers/refs.ts:50`), which needs no shot.
+- Mograph and 3D each have a hand-copied composer (`AutoTextarea`): no @, no chips.
+- Money: Mograph's generated images are billed under the Mograph id (`image-maker.ts:58-70`), so no Expenses page
+  ever shows them. Tripo jobs are counted only in the chat's cost line.
+- The top-bar model picker shows and changes the chat persona's model (`App.tsx:235, 690-701`). Mograph and 3D use
+  `settings.model`, so on those screens the picker can show a model they don't use.
+- Mograph stays mounted when you leave its tab, so its undo and playhead survive. PA panels unmount when you switch
+  steps. Moved as they are, Mograph would lose its undo history at every visit to Storyboard.
+- The PA's Ctrl+Z undoes the production document (`ProductionWorkspace.tsx:1261-1270`). It stands down only when
+  something else handled the key first.
+- Old productions may already have a `models/` folder from the removed 3D generator (`assets.modelsDir`,
+  deprecated), so the 3D Suite must not use that name.
+- About 2,000 lines of Tripo and approval-card work are not committed yet (the two sections below). They touch the
+  same files.
+
+## Part A: the move (what was asked)
+
+How it reads to the user:
+1. The top bar has two tabs, Chat and Production Assistant. Motion graphics and 3D models belong to a production.
+2. A production's Mograph videos, 3D models and Image Suite pictures are all in its folder and in its Expenses.
+3. Typing @ does the same thing in every prompt box of the PA: it picks one of the production's references and shows
+   it as a chip.
+
+Storage (the PA way: working documents in app data, every file in the production folder):
+
+    <production folder>/
+      references/  boards/  voiceover/  music/        (as today)
+      out/suite/   out/assembly/                       (as today)
+      out/mograph/          NEW  exported MP4s and saved frames
+      mograph/<Video name>/ NEW  assets/ (images, clips, .glb, Lottie, voiceover), thumbs/, work/ (MCP only)
+      3d/                   NEW  every model: .glb, preview, .forma script, -views sheets
+      3d/pictures/          NEW  pictures sent to Tripo
+
+    <app data>/
+      mographs/<prodId>/<videoId>.json   spec, versions, chat, costs   (moves from mographs/<id>.json)
+      model3d/<prodId>.json              3D chat, costs, who made which model
+      model3d/tripo-auth/, tripo-models.json   stay global: they belong to your Tripo account, not a production
+
+- [ ] A0 Commit the finished Tripo and approval-card work first, so the move starts from a clean tree. Its live run
+      and `npm run review` stay open items.
+- [ ] A1 Shell (S-M)
+      - One `view` value instead of three booleans: a step (1-5) or a panel (moodboard, image, mograph, 3d,
+        expenses). One place decides what is shown. It resets when another production opens, and each production
+        remembers its last view.
+      - Nav buttons in this order: Image Suite, Mograph Suite `beta`, 3D Suite `beta`, then Expenses. Icons match
+        the existing style, and `beta` is the small pill the 3D tab uses today.
+      - Remove the two top-level tabs. A saved `cascade.view` of "mograph" or "model3d" opens the PA.
+      - Mograph Suite and 3D Suite stay mounted, hidden, while their production is open, so undo, playhead and
+        scroll survive a visit to Storyboard. They unmount when the production closes.
+      - Without a production open, the PA's start page says that Mograph and 3D live inside a production.
+- [ ] A2 Mograph storage (M)
+      - Videos belong to one production. The store keeps documents per production. Files go in
+        `mograph/<Video name>/`, exports in `out/mograph/`.
+      - Links keep their form (`cascade-media://mograph-<id>/...`); only the folder they resolve to changes. The stage,
+        the recorder and the right-click menu need no change. Spec paths are already relative (`assets/x.png`).
+      - Renaming a video renames its folder, only while nothing in it is running. If Windows refuses (file in use),
+        the folder keeps its old name and nothing breaks.
+      - Production delete and archive take the video documents along (`sideFiles`), as they do for Image Suite.
+      - Image spend is billed to the production, so it shows in Expenses.
+- [ ] A3 3D storage (M)
+      - Each production has its own gallery (`3d/`) and its own 3D chat.
+      - The agent's work folder is `3d/`, but tool-result pictures (core's `cascade-images/`) stay in app data, so
+        the folder holds only models and their pictures.
+      - "Add to Mograph video" lists this production's videos. A Mograph video's `model3d_make` writes into the same
+        production's gallery.
+      - Still one 3D run at a time (one Forma scene). A run stays bound to the production that asked for it. Any other
+        production's 3D Suite says "3D is busy for <production>" and offers Stop.
+      - Tripo jobs go into Expenses as rows of a new `3d` kind ("Tripo Studio credits; Tripo doesn't report the
+        amount").
+- [ ] A4 Reference tags (M)
+      - One composer for both suites, `AssistantComposer`, built on `ReferencePromptEditor`:
+        - @ menu and chips;
+        - Enter sends, but picks the highlighted tag while the menu is open; Shift+Enter makes a new line;
+        - an attach button;
+        - Stop in place of Send while running;
+        - one status line (cost and model).
+      - User messages in the transcript show tags as chips, not as `@[Name]`.
+      - Main resolves the tags against the video's or the chat's production, with the same rules as image prompts
+        (aliases; a style-tagged reference stays a name):
+        - Mograph: an image or video reference is copied into the video's `assets/` (once per file, by content hash;
+          the sidecar remembers `fromRef`). The agent is told "@Logo is assets/Logo.png (1200 x 800)" and sees the
+          picture if the model has vision.
+        - 3D: the picture is attached for the agent and is available to the Tripo tools by name (image to model).
+          No copy is made; it is read from `references/`.
+        - Audio references stay names, with a note that the suite can't use audio yet.
+- A5 Older work: dropped (the user: they were all test projects). The old `userData/mographs/<id>.json` and
+      `userData/model3d/` stay on disk, untouched and unlisted.
+- [ ] A6 Words (S)
+      - Every "3D tab", "Mograph tab", "Mograph Assistant" and "3D Assistant" becomes "3D Suite" or "Mograph Suite".
+        This covers prompts, skills, tooltips, approval cards, gallery chips and the Settings ticks (the 3D survey
+        lists about 15 places, e.g. `model3d/session.ts:119,143,176`, `mograph/tools.ts:692-750`, `tripo.md:82`,
+        `skills/3d/forma.md:28,35`).
+      - Chat's routing text (`production-tools.ts:894`) points to "Mograph Suite in the Production Assistant".
+      - Approval cards name their source: "Mograph Suite · <video>".
+- [ ] A7 Proof
+      - Tests fail first:
+        - view state;
+        - store paths per production;
+        - tag resolution for both suites;
+        - ledger rows;
+        - a run bound to its production.
+      - Update the tests and scripts the surveys found: about 10 test files with `mographs/` paths or
+        `storedView`, and about 15 scripts that click the old tabs (`mograph-verify*.mjs`, `model3d-*.mjs`,
+        `assets-menu-verify`, `brief-verify`).
+      - Built-app checks:
+        - the whole Mograph and 3D flows opened from the PA;
+        - nav on one row at 1280 px and readable at 900 px;
+        - display scale 100% and 150%, and app zoom in and out (lessons).
+      - Build in a side folder if the dev app is running. Then an independent review, and CONTEXT.md updated.
+
+## Part B: UX improvements (all approved; "first pass" and "Later" now only mark the order)
+
+Wireframes (rough):
+
+    Bright Future   D:\Films\Bright Future                  12 shots  Undo  Redo  Generations  Close
+    Script  Design  Storyboard  Animatic  Assembly       Moodboard  Image Suite  Mograph Suite(beta)•  3D Suite(beta)  | Expenses
+                                                                   (• = something is running there)
+
+    Mograph Suite
+    [Video: Title card v]  1280 x 720 · 30 fps                                           [+ New video]
+    +------------- stage --------------+   Assistant | Storyboard | Assets | Versions | Export
+    |                                  |   ...transcript...
+    +----------------------------------+
+    > 0:01.20 / 0:04.00  Loop  ...         +-----------------------------------------------+
+    timeline ...           | properties    | Animate [Logo] flying over [City night]...      |
+                           |               +-[Attach v]-------------------------- [Send] ---+
+                                           Last request $0.04 · claude-sonnet-5-5
+
+    3D Suite
+    3D Suite (beta)   [Forma | Tripo]   Tripo: signed in                                   [New chat]
+    chat ...                     | Models (4)   [search]   Open folder     +- treasure-chest -------+
+                                 | [  ] [  ] [  ] [  ]                     | Made by Tripo, 7 Dec   |
+    +--------------------------+ |                                         | [Add to video v]       |
+    | A chest like [Prop 3]... | |                                         | Save as reference      |
+    +-[Attach v]------- [Send]-+ |                                         | Rename  Delete         |
+
+B1 Across all three suites
+- [ ] (first pass) The same result actions, in the same order, as buttons and on right-click:
+      - Use in... (a Mograph video, a storyboard frame);
+      - Save as reference;
+      - Edit in Image Suite;
+      - Show in folder;
+      - Delete.
+
+      Results can then travel between suites (picture to video, model to video, video frame to reference).
+- [ ] (first pass) Background work is visible:
+      - a dot on the suite's nav button while it works;
+      - Mograph requests and exports and 3D jobs listed in Generations;
+      - clicking one opens the right suite on the right item. Today clicking an Image Suite job there does nothing
+        (`ProductionWorkspace.tsx:3013`).
+- [ ] (first pass) Empty states use this production's real references in their examples ("Animate [Logo] in over
+      [City night]").
+- [ ] (first pass) Undo and Redo in the header act on what is in front:
+      - in Mograph Suite, the video, so its second Undo/Redo pair in the transport bar goes;
+      - in 3D Suite, disabled;
+      - elsewhere, the production, as today.
+
+      Ctrl+Z follows the same rule, so it never undoes an unseen production change.
+- [ ] (first pass) The top-bar model picker shows and sets the model the PA and its suites really use, whenever the
+      PA is in front.
+- [ ] @ works in every prompt box. The node-graph boxes say "type @" but have no menu
+      (`NodeGraphModal.tsx:184,195,205,1027,1856,2016`).
+
+B2 Mograph Suite
+- [ ] (first pass) The left project rail becomes a video menu in a header row. A production has a few videos, and
+      the editor gets about 230 px back. Inside the PA it has about 150 px less height than today.
+- [ ] (first pass) "New video" asks for a name. No "My first video" or "Untitled" appears on its own. A production
+      with no video shows one card: the composer, three examples, and "Start empty".
+- [ ] (first pass) The cost shows once, in the status line under the composer:
+      - the "Generation cost" message in the transcript goes;
+      - the Export tab's cost list goes, since spend now lives in Expenses;
+      - Export keeps voiceover and export.
+- [ ] The production's brand (colors, font) and Design styles are offered to the agent. A "Use production brand"
+      switch is on by default. Title cards then match the film with no extra words.
+- [ ] Assets tab, "From this production": references, 3D models and Image Suite results, which drag straight onto
+      the stage or timeline.
+- [ ] One place to talk to the agent: the Storyboard tab's "Request changes" box becomes the same composer, with a
+      context chip "about the storyboard".
+- [ ] Header: "approach: explainer" becomes plain words ("Explainer"), or goes.
+- [ ] Later: "Use in storyboard": a finished render becomes a shot's video take, so it reaches Animatic and Assembly.
+      The Assembly timeline imports only audio today.
+
+B3 3D Suite
+- [ ] (first pass) Rename and Delete for models. There are none today, and a production folder needs them.
+- [ ] (first pass) The model detail opens as a side panel and no longer pushes the grid down.
+- [ ] (first pass) "Save as reference": the preview becomes a production reference, so storyboard prompts can tag
+      it.
+- [ ] (first pass) Setup in one strip in the suite header: "Forma: set up / not set up (how)" and
+      "Tripo: sign in / signed in". Today Forma's tick is in Settings > MCP servers.
+- [ ] (first pass) Pictures can be dropped anywhere on the suite, not only on the chat column. The attach menu adds
+      "Production reference...", which inserts a tag.
+- [ ] Later (bigger): a real 3D viewer to orbit a model before using it, reusing the Mograph stage's three.js loader
+      (`mograph-stage/scene3d.ts`).
+
+B4 Image Suite
+- [ ] (first pass) The cost shows once, on the button ("Last quote" goes).
+- [ ] (first pass) Mode tabs: "Generate · Edit · Upscale". "Edit image" is the odd one out.
+- [ ] (first pass) "Use as frame for shot...". Main already exports to `boards/`, but no button calls it
+      (`SuiteCanvas.tsx:54`).
+- [ ] (first pass) The edit-source picker gets a search box and category groups, plus "Recent results" and
+      storyboard frames. Today it is a 220 px scroll of every reference.
+- [ ] Variations made from a result are grouped under it in the history rail. Today the rail is flat, though
+      branching is saved. "Branching from ... / Run as new root" becomes "Starting from [thumb] · Start fresh".
+- [ ] Portrait sizes (9:16, 3:4, 4:5) where the model supports them. Today it offers 1:1, 4:3 and 16:9.
+
+B5 PA shell
+- [ ] (first pass) Steps on the left, with no numbers (the user: people go back and forth during a production).
+      Tools on the right: Moodboard, Image Suite, Mograph Suite, 3D Suite, then Expenses. Today Moodboard sits
+      before Script without an icon, as if it were a step.
+- [ ] (first pass) The page headings lose their leftover numbers too ("1 · Script ingestion", "3 · Storyboard",
+      `ProductionWorkspace.tsx:4664,4700,5023,5517`, `assembly.tsx:67`), and help texts say "from Design", not
+      "from Step 2".
+- [ ] Later: "Pop out" for Mograph Suite, as Moodboard has, for a second monitor.
+
+Decided (2026-12-07, the user):
+1. Video documents (spec, versions, chat) stay in app data, like the rest of the PA. Every file goes in the
+   production folder.
+2. No move of older Mograph and 3D work; it was all test projects.
+3. Regroup the nav: steps on the left, tools on the right, with no step numbers.
+4. All of Part B.
+5. Commit the finished Tripo and approval-card work first (A0), on a branch (`feature/pa-suites`).
+
+Accepted: Mograph and 3D now need a production.
+
+Build order (each phase ends with its tests and gates green):
+1. A0 commit.
+2. Shell: A1, B5, plus B1's header Undo/Redo and model picker.
+3. Storage: A2, A3.
+4. Composer and tags: A4.
+5. Words: A6.
+6. B2 Mograph.
+7. B3 3D (the viewer last).
+8. B4 Image Suite.
+9. B1 cross-suite: actions, background work, empty states, @ in the node graph.
+10. A7 built-app proof, review, CONTEXT.md.
+
+# Approval cards: a Stop closes its own card, and no other (2026-12-06)
+
+Asked: fix the approval card issue.
+
+Found:
+- Main sometimes answers an approval itself: Chat's Stop and the 3D tab's Stop deny every waiting approval, and a
+  Mograph or 3D request's Stop denies its own. The window is never told, so the card stays up, and clicking it does
+  nothing.
+- The window holds one card at a time. A second approval (another surface, another project) replaces the first, and
+  the first then waits until a Stop.
+- Chat's Stop and the 3D tab's Stop deny every surface's approvals and Chat's verification consent ("deny all"), not
+  only their own.
+
+Plan:
+- [x] Core: the agent asks `requestApproval(req, signal)` with the running request's Stop signal (its abort
+      controller), so every host can scope an approval to its request.
+- [x] Main: `user-prompts.ts` keeps the cards main is waiting on (approvals, verification consent): ask, answer,
+      withdraw. A card answered by anything but the user is taken off the screen
+      (`approval:cancel` / `verification:cancel`). index.ts uses it for both kinds.
+- [x] Each Stop withdraws only its own cards:
+      - Chat's approvals: the agent's signal.
+      - Chat's verification consent: by chat.
+      - 3D tab: its request's signal.
+      - Mograph: already scoped.
+      Then `rejectPendingApprovals` and the 3D tab's `releaseApprovals` are gone.
+- [x] Window: cards wait in a queue (`components/PromptCards.tsx`). A new one waits behind the one shown, and a
+      withdrawn one leaves the queue (approvals and verification consent).
+- [x] Tests fail first:
+      - core: the signal reaches the approval, and Stop aborts it;
+      - user-prompts: withdraw by signal or owner hides only that card;
+      - the queue: two cards in turn, a withdrawn one gone;
+      - the 3D tab: Stop denies its own approval only.
+      Then the gates.
+
+## Review (2026-12-06)
+
+- Built as planned. The built-app check has a new step 7. The 3D tab asks for a Tripo job and Mograph asks for a page
+  capture at the same time:
+  - the first card stays, and the second waits behind it;
+  - the 3D tab's Stop takes its own card off, and Mograph's comes up;
+  - Mograph's Stop leaves no card;
+  - neither job ran.
+
+  With the "take it off the screen" line removed, step 7 fails (the stopped card stays); restored, 8/8 pass.
+- Found while proving it: with a card up, its backdrop covers the window, and the run records Stop as "covered by the
+  card". So a Stop button can't be pressed then. A card was withdrawn without a click in other ways:
+  - a settings or model change resets the agents;
+  - the window closes;
+  - before this change, a second card replaced the first. The first request then waited unseen, and a later Stop
+    denied it with no card left.
+
+  With the queue, every waiting card is on screen in turn.
+- Behaviour change: a stopped agent's pending approval is now denied. Before, a card answered "Allow" after its agent
+  was stopped could still let the stopped request's tool run.
+- Gates: core 328 tests and check:fast (0 errors); app 3,806 tests and typecheck; build; ui:verify; built-app check 8/8.
+  Mutation checks caught three changes: the queue, the take-it-off step (unit tests and the built app), and the
+  signal in core.
+
+# 3D: all of Tripo in both modes; Tripo and the 3D Assistant from the Mograph Assistant (2026-12-06, built; live run and review open)
+
+Asked: the 3D Assistant should reach every Tripo tool the MCP offers (certainly making models), Tripo and the 3D suite
+should be reachable from the Mograph Assistant, and models made there should show in the 3D gallery. UX and UI must
+stay consistent and easy to understand.
+
+Found:
+- The gas-mask chat (Forma mode): "Tripo can't create a model from a text description here. Its tool only paints
+  textures". True of what it was given: Forma mode gets only `tripo_texture_model` (`model3d/tripo-tools.ts:494`), and
+  its instructions say "Tripo Studio paints textures" (`model3d/session.ts:104`). Tripo mode gets 2 of Tripo's 39 tools.
+- Tripo's 39 tools, by what they are for:
+  - make: text_to_model, image_to_model, multiview_to_model, generate_multiview_images;
+  - surface: texture_model, generate_pbr, texture_upscale;
+  - mesh: remesh_model, smart_low_poly_model, uv_unwrap, segment_model, complete_model, copy_model;
+  - animate: rig_model, retarget_model, text_to_motion, list_motion_presets;
+  - pictures: upscale_image, split_image;
+  - the account (read-only): list_model_assets, list_image_assets, list_motion_assets, list_model_tasks,
+    list_active_model_tasks, list_model_exports;
+  - plumbing the app does itself: the upload grants, get_*_task (by id, by idempotency key, progress), get_*_asset,
+    export_model / get_model_export, import_model, cancel_model_task.
+- Tripo's own rules: signed links, grants and keys never reach logs or chat; one idempotency key per intent. Smart
+  Mesh's native file is .fbx, and Mograph takes only .glb (needs `tripo_export_model`). Rigs and animations come as
+  retarget clips that need an export bake.
+- Mograph Assistant:
+  - It has no 3D tools.
+  - `mograph_import_file` reads only the project's `work/`, and exists only when a server is ticked "Mograph".
+  - The Tripo connection is a local inside `registerModel3d` (`model3d/register.ts:64`), so Mograph can't reach it.
+  - Its Stop doesn't release pending approvals (the 3D tab's does).
+  - Mograph already plays a model's own animations (`Object3dInspector`).
+- Core has no way for a long tool to report progress: a card says only "running" for minutes.
+
+How it should read to the user (one story everywhere):
+1. One 3D Assistant, one gallery, one Tripo sign-in. The Mograph Assistant asks that same 3D Assistant. What it
+   makes lands in the 3D gallery and in the project.
+2. The toggle picks who builds a new shape when the message doesn't say. Naming an engine wins: "use Tripo to..."
+   uses Tripo in either mode. When signed in, every Tripo tool is there in both modes; Forma mode adds Forma.
+   Tripo mode is Tripo only, and the agent says to switch the toggle for Forma.
+3. The same words in every place:
+   - tool names are Tripo's own;
+   - every Tripo job's approval card has one shape: "Tripo Studio: <what> (spends your Tripo Studio credits)";
+   - the 3D tab and Mograph end the cost line the same way: "N Tripo jobs (Tripo Studio credits)".
+4. Every gallery card says who made it (Forma or Tripo) and where it was asked for (3D tab or Mograph, with the
+   project's name).
+5. There is one place to sign in to Tripo: the 3D tab. Everywhere else, the message names that button.
+
+Decided (2026-12-06, the user):
+- Mograph reaches 3D by asking the 3D Assistant (`model3d_make`), not with its own Tripo or Forma tools. This costs a
+  second model's calls per model, about $0.10-0.20.
+- Requests from Mograph don't show in the 3D tab's chat. They show as the gallery chip, and as the "Working for
+  Mograph · <project>" bar while they run.
+- The toggle keeps "Forma | Tripo"; the new meaning is in its tooltips and texts.
+
+Plan:
+- [x] A1 Read Tripo's tool schemas (`tools/list`, free) into a test fixture with no secrets, and have the stand-in
+      serve it. A table puts each of the 39 tools in one of three groups: offered job, read-only pass-through, or
+      plumbing.
+- [x] A2 One engine, one table (`tripo-tools.ts`). Each job tool is offered under Tripo's own name, with Tripo's own
+      schema, changed in three ways:
+      - `idempotency_key` is removed; the app keeps one per intent (the key chain it has now).
+      - A model-id argument also takes a gallery model's name. The app imports the model if Tripo doesn't have it
+        (the ledger knows).
+      - An image-key argument takes a picture's name. The app uploads it.
+
+      The app waits for the job and puts the result in the gallery:
+      - a model becomes a .glb plus its preview; a native .fbx goes through `tripo_export_model`, and the card says so;
+      - pictures become .png files; a multiview sheet is saved as `<name>-views`, which the gallery already joins
+        to its model;
+      - a rig or animation becomes a .glb whose clips are baked in by export, which Mograph plays.
+
+      Read-only account tools pass through with links removed. Plumbing is never offered. A tool Tripo adds later
+      passes through if it is read-only; a new job tool is logged and waits for a table row.
+      `tripo_make_model` becomes Tripo's own `tripo_text_to_model` and `tripo_image_to_model`. The app's defaults
+      (HD 3.1, 100,000 faces, textured) apply when the agent leaves those settings out.
+- [x] A3 One approval card for every job. The summary is "Tripo Studio: <verb> <input> as <name>.glb (spends your
+      Tripo Studio credits)". The detail gives:
+      - the settings in plain words;
+      - what gets uploaded;
+      - how many jobs it makes (an import or a conversion is one more).
+
+      Read-only calls ask nothing.
+- [x] A4 Modes and instructions:
+      - Both modes get every Tripo tool when signed in.
+      - `formaTexturing` becomes a "Tripo" paragraph: new shapes default to Forma. Use Tripo when the user names it,
+        or for what Forma can't do (organic shapes, from a picture, rig or animate, remesh).
+      - Tripo mode adds: "Forma is off; for exact shapes, switch the toggle."
+      - `tripo.md` is rewritten around the six groups, and says which tool fits which request.
+- [x] A5 Toggle words. The labels stay "Forma | Tripo", using the same component. The tooltips, the empty-state text
+      and the sign-in text say the new meaning:
+      - Forma: "Forma builds new shapes to exact sizes; Tripo paints them and does anything you ask Tripo for."
+      - Tripo: "Tripo Studio does it all: models from words or pictures, textures, rigs, animation, remeshing."
+      - One example in Forma mode names Tripo.
+- [x] B1 `registerModel3d` hands index.ts:
+      - a way to run the 3D Assistant for another surface;
+      - the gallery (list a model, take a model);
+      - the Tripo state.
+
+      There is still one Tripo connection per profile.
+- [x] B2 Mograph tool `model3d_make` `{brief, name?, engine?: forma|tripo, pictures?}`.
+      - It runs the 3D Assistant with the 3D tab's mode, skill, tools and gallery, in a fresh context (not the 3D
+        tab's conversation). `engine` is set only when the user named one.
+      - The 3D Assistant's own approval cards appear in Mograph.
+      - Mograph's Stop stops it and cancels the Tripo job. Mograph's Stop also starts releasing pending approvals,
+        as the 3D tab's does. (Built differently after review: each request asks its approvals with its own Stop
+        signal, so Mograph's Stop denies only the approval its request waits on. A global release would also turn
+        down Chat's, the 3D tab's or another project's.)
+      - One 3D run at a time. While the 3D tab is busy, the card says "Waiting for the 3D tab" until it is free;
+        Stop leaves the wait.
+      - The new models go into the project's assets by the "Add to Mograph project" path.
+      - The result gives the asset paths and the preview, so the Mograph agent places them as `model` elements.
+- [x] B3 Mograph tool `mograph_add_model` `{model}` puts a gallery model in the project by the same path. It is always
+      there; no server tick is needed.
+- [x] B4 Mograph's message state lists the gallery's newest models, so "use the gas mask from the gallery" works.
+      `surface-skills/mograph/SKILL.md` gets a short "3D models" paragraph: when to ask the 3D Assistant, and when
+      primitives are enough. (Built: SKILL.md was 254 characters under its 20,000 limit, so it got one table row that
+      points to `references/spec-3d.md`, where the paragraph is.)
+- [x] B5 Progress where the user is looking:
+      - A small core addition: a tool can report progress lines, which the tool card shows ("3D Assistant (Tripo):
+        texture job, 1 min 10 s"). (Built without a core change: the lines show in the Mograph chat's status row,
+        "3D Assistant · Tripo: text to model job running", and clear when the request ends.)
+      - While a run for Mograph is going, the 3D tab shows "Working for Mograph · <project>" with a Stop button, and
+        the toggle is locked.
+- [x] B6 Mograph's cost line adds the 3D run's model calls, plus the same "N Tripo jobs" ending. One shared formatter
+      writes it.
+- [x] C1 `model3d/gallery.json` records, per model:
+      - who made it: Forma, or Tripo and which operation;
+      - where it was asked for: the 3D tab, or a Mograph project (id and name);
+      - when.
+
+      The Tripo engine, Forma's export (script save) and runs for Mograph write it. Older models have no record; one
+      with a `.forma` beside it reads as Forma.
+- [x] C2 Card chips: "Forma" or "Tripo", and "Mograph · <project>". The detail panel says, for example, "Made by Tripo
+      (text to model) for Mograph · <project>, 7 Dec". (Built as "Made by Tripo (text to model), asked for by the
+      Mograph Assistant for “<project>”, <date and time>".)
+- [x] C3 A model made from Mograph shows in the 3D gallery at once. (The media protocol already serves .jpg.)
+- [ ] D Proof. Tests fail first, then pass:
+      - [x] Forma mode, signed in, offers `tripo_text_to_model` (fails today).
+      - [x] The instructions no longer call Tripo a painter.
+      - [x] Every one of the 39 tools is in the table.
+      - [x] Each kind of output works against the stand-in: a model, .fbx to .glb, pictures, a rig plus a baked
+            animation.
+      - [x] Mograph: a model lands in the gallery and in the project's assets; Stop cancels; the wait for a busy tab
+            works; the cost line is right.
+      - [x] The gallery records are written.
+
+      Then:
+      - [x] Extend the built-app check: "use tripo to generate..." in Forma mode, a model asked for from Mograph
+            (chip, project asset, drawn), and no console errors. (7/7.)
+      - [x] Independent review. Six findings, all fixed, each with a test that failed first:
+            - A run used the tab's Forma scene. It now empties the scene at its first Forma call and again before it
+              frees the tab, so the tab's next message is told the scene is empty.
+            - Mograph's Stop denied every app approval. Approvals now carry the asking request's Stop.
+            - Forma plus Tripo added both crate and crate-textured. Only the newest is added now; the others are named
+              for `mograph_add_model`.
+            - GIF/SVG pictures were dropped silently. They are now refused before the run starts.
+            - The progress line was lost when the project was reopened. It is now in the project view.
+            - Models were added after a Stop. Nothing is added now unless the request finished.
+      - [ ] Live run (spends credits): one model from Forma mode and one from Mograph. A rig plus animation only if
+            you want it. Waits for your go-ahead.
+      - [x] Full gates.
+      - [ ] `npm run review`, once `GAB_API_KEY` is there.
+
+# 3D Assistant: Forma/Tripo toggle, Tripo Studio MCP for models and textures (2026-12-06, built; two open items)
+
+Builds on #51 (the 3D Assistant beta tab). Spec: the batch text of 2026-12-06 (items 1-8 and the acceptance checks).
+
+Found before building:
+- `msapi.tripo3d.ai/mcp` answers 401 with protected-resource metadata pointing at `oauth.tripo3d.ai`. That server
+  supports dynamic client registration, PKCE S256 and public clients (`token_endpoint_auth_method: none`), which is
+  what `mcp-auth.ts` already does. Advertised scopes: asset:read/download/upload/create/edit, task:read/cancel (no
+  `offline_access` advertised, but asked for it is granted: a refresh token, access tokens of 15 minutes).
+- The registration endpoint is rate-limited: the first probe got 429 "registration rate limit exceeded",
+  `retry-after: 1383`. Register once per machine and keep it; say so in plain words when it happens.
+- Mograph refuses Draco/Meshopt/KTX2 GLBs (`model-import.ts`): check what Tripo's GLBs carry.
+
+Plan:
+- [x] Probe: signed in (Tripo's Ory Hydra refuses an OAuth `state` under 8 characters: `invalid_state`; the SDK
+      sends one only if the provider has `state()`), listed the 39 tools, and textured a real gallery GLB over MCP:
+      `tripo_create_model_upload_grant` + signed PUT + `tripo_import_model` + `tripo_texture_model`. No REST fallback.
+- [x] OAuth without surprise browser tabs: only "Sign in to Tripo" opens the browser; signed out = no request at
+      all. A random 32-character `state`, checked on the callback (Chat's MCP sign-ins get it too). Plain-words
+      errors (rate limit, expired or revoked sign-in, declined, a callback Cascade did not start).
+- [x] Tripo connection owned by the 3D tab (`model3d/tripo-connection.ts`): app-defined server, tokens encrypted
+      under the profile, refresh via `offline_access`, sign in / sign out, status for the page.
+- [x] Mode setting `forma | tripo`, saved; toggle in the 3D tab's header = the top bar's `SegmentedToggle`
+      (`components/SegmentedToggle.tsx`, which `MediaProviderToggle` now uses too).
+- [x] Tripo mode: `tripo_make_model` (text or an attached picture) and `tripo_texture_model`
+      (`model3d/tripo-tools.ts`); gallery gets `name.glb` + `name.webp` (Tripo's preview is WebP). Instructions:
+      `app/src/main/model3d/tripo.md` (packaged as `model3d-tripo.md`; not in `surface-skills/`, which the Mograph
+      Assistant lists whole).
+- [x] Forma mode: Forma tools plus `tripo_texture_model`; the copy is fitted back to the Forma model's size and place
+      (`skip_normalization` + `fitTo`). Tripo's GLBs require Meshopt: decoded on download (`model3d/glb-plain.ts`).
+- [x] Gallery: "Add to Mograph project" (the Mograph import path: checked, packed, drawn with three.js).
+- [x] Credit spend: Tripo reports none (no cost field, no balance tool). The approval names the spend; the cost line
+      counts the Tripo jobs ("2 Tripo jobs (Tripo Studio credits)"); the agent never states a credit figure.
+- [x] Tests, built-app check (`app/scripts/model3d-tripo-verify.mjs`), live run with the real account, independent
+      review (no `GAB_API_KEY`; spec saved as `tasks/tripo-studio-spec.md` for `npm run review` later).
+
+Open:
+- [ ] Credit cost per job: Tripo's MCP reports none, so read it in Tripo Studio's credit history for the test jobs
+      (2026-12-07 UTC): probe import 00:04:55 + texture about 00:10:35 (Blender valve); live in-app text-to-model
+      00:46:03 (treasure chest, HD v3.1, textured, 20,000 faces), import 00:47:46 + texture 00:47:51 (Forma crate).
+- [ ] Known limits, not fixed (review nits): a callback with a wrong `state` ends the sign-in (fails closed; sign in
+      again); a refresh that meets a Tripo server error (5xx) is treated by the MCP SDK like a refused sign-in, so the
+      person is signed out and signs in again.
+
+## Review (2026-12-06)
+
+- Items 1-8: toggle = the top bar's own component (computed styles identical in the built app); Tripo mode makes
+  textured models from words or a picture; Forma mode textures through the MCP import (no REST fallback, so no
+  billing change); OAuth sign-in to `msapi.tripo3d.ai/mcp` works from Cascade itself (live, 9 s); models land in the
+  gallery and go into Mograph projects; no installs; credits: Tripo reports none, the cost line counts jobs.
+- Evidence: built-app check 6/6 (`tasks/screenshots/2026-12-07T01-11-23-340Z-model3d-tripo/`), live run 5/5 against
+  the real account (`tasks/screenshots/2026-12-07T00-45-50-493Z-model3d-tripo-live/`: chest 1 min 40 s; crate
+  import 5 s + texture 37 s, fitted back to 0.40 m exactly; both drawn in Mograph's preview and a recorded frame;
+  no console errors). App 3,763 tests, core 327 + `check:fast`; `ui:verify` clean.
+- The live run's main log showed the MCP SDK leaking one abort listener per request on a shared Stop signal
+  ("MaxListenersExceededWarning" half a minute into a job): fixed in `tripo-connection.ts` (a signal per call).
+- Independent review: 5 defects, all fixed red-first: a stopped or failed job's idempotency key was a dead end for
+  that intent (now `<key>`, `<key>-2`...); the sign-in told the page "signed-out" so Cancel never showed, and a Cancel
+  before the callback server listened hung forever; a Forma request waited for a pending browser sign-in; the cost
+  line counted a picked-up job twice; a model Tripo no longer has stayed in the ledger (now imported again). Also: the
+  Tripo instructions had been put in `surface-skills/`, which the Mograph Assistant lists whole (moved).
+- The live run used the code before the review fixes; on its path (first key, one sign-in, no Stop) they change
+  nothing, and the fixed paths are proven against the stand-in.
+
 # Open items (2026-12-06)
 
 Everything else that was in this file is finished and now in `tasks/archive/todo-2026.md`. Each item below names the

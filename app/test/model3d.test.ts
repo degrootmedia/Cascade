@@ -28,14 +28,14 @@ vi.mock("electron", () => ({
   },
 }));
 
-import type { ApprovalDecision } from "@core";
+import type { ApprovalDecision, ApprovalRequest } from "@core";
 import { McpManager } from "../src/main/mcp.js";
 import { splitMcpTools, type McpToolSet } from "../src/main/mcp-tools.js";
 import { confineArgs, confinePath } from "../src/main/model3d/paths.js";
-import { NO_TOOLS, createModel3dSession, sessionState, surfaceIntro } from "../src/main/model3d/session.js";
+import { NO_TOOLS, createModel3dSession, formaTripo, sessionState, surfaceIntro } from "../src/main/model3d/session.js";
 import { createModel3dStore } from "../src/main/model3d/store.js";
 import { registerModel3d } from "../src/main/model3d/register.js";
-import { MODEL3D_MAX_PICTURES, groupModels, model3dCostLine, validPictures, type Model3dEvent, type Model3dFile } from "../src/shared/model3d.js";
+import { MODEL3D_MAX_PICTURES, groupModels, madeByWords, model3dCostLine, validPictures, type Model3dEvent, type Model3dFile } from "../src/shared/model3d.js";
 import { createSceneScript, scriptText } from "../src/main/model3d/script.js";
 import { createModel3dServers } from "../src/main/model3d/servers.js";
 import { fitWithin } from "../src/renderer/src/model3d/pictures.js";
@@ -145,7 +145,7 @@ afterEach(() => {
 });
 
 /** The tab as main wires it (register.ts): its own servers, started from `config`, and its IPC handlers by channel. */
-function tab(opts: { config?: string; selected?: () => string[]; vision?: boolean; requestApproval?: () => Promise<ApprovalDecision>; releaseApprovals?: () => void; logs?: string[] } = {}) {
+function tab(opts: { config?: string; selected?: () => string[]; vision?: boolean; requestApproval?: (req: ApprovalRequest, signal?: AbortSignal) => Promise<ApprovalDecision>; logs?: string[] } = {}) {
   const handlers = new Map<string, (...a: unknown[]) => unknown>();
   const events: Model3dEvent[] = [];
   const root = path.join(dataDir, `register-${++roots}`);
@@ -158,10 +158,14 @@ function tab(opts: { config?: string; selected?: () => string[]; vision?: boolea
     modelHasVision: () => opts.vision ?? false,
     modelRates: () => null,
     requestApproval: opts.requestApproval ?? (async () => "allow"),
-    releaseApprovals: opts.releaseApprovals ?? (() => {}),
     mcpConfigPath: opts.config ?? configPath,
     selectedServers: opts.selected ?? (() => ["forma"]),
     skill: () => "SKILL BODY",
+    mode: () => "forma",
+    setMode: () => {},
+    // Signed out (nothing stored under authDir): the tab never contacts this address.
+    tripo: { authDir: path.join(root, "tripo-auth"), url: "http://127.0.0.1:9/mcp" },
+    addToMograph: async () => "assets/none.glb",
     missingKeyMessage: () => "No key.",
     log: (line: string) => opts.logs?.push(line),
   });
@@ -225,9 +229,38 @@ describe("the gallery: files grouped into models", () => {
     expect(sheetOnly.preview, "with no picture of its own, the sheet shows").toBe("crate-views.png");
     expect(groupModels([f("lamp-views.png", 1)]).map((m) => m.stem)).toEqual(["lamp-views"]);
   });
+  it("a Tripo model's .webp preview is its picture; its own .png comes first, a views sheet after (2026-12-06)", () => {
+    const [chest] = groupModels([f("chest.glb", 3), f("chest.webp", 3)]);
+    expect(chest).toMatchObject({ stem: "chest", preview: "chest.webp" });
+    expect(chest.files.map((x) => x.name)).toEqual(["chest.glb", "chest.webp"]);
+    expect(groupModels([f("chest.webp", 3), f("chest.png", 3), f("chest.glb", 3)])[0].preview).toBe("chest.png");
+    expect(groupModels([f("crate-views.png", 1), f("crate.glb", 1), f("crate.webp", 1)])[0].preview).toBe("crate.webp");
+  });
   it("a model without a picture has none, and the extensions are read in any case", () => {
     const [m] = groupModels([f("PART.GLB", 1)]);
     expect(m).toMatchObject({ stem: "PART", preview: null });
+  });
+  it("Tripo's view pictures are one item with their object, front first; a model of that name keeps them (2026-12-06)", () => {
+    const [fox] = groupModels([f("fox-back.png", 2), f("fox-front.png", 2), f("fox-right.png", 2), f("fox-left.png", 2)]);
+    expect(fox.stem).toBe("fox");
+    expect(fox.files.map((x) => x.name)).toEqual(["fox-front.png", "fox-left.png", "fox-right.png", "fox-back.png"]);
+    expect(fox.preview).toBe("fox-front.png");
+    const [made] = groupModels([f("fox-front.png", 2), f("fox-left.png", 2), f("fox.glb", 3), f("fox.webp", 3)]);
+    expect(made.files.map((x) => x.name)).toEqual(["fox.glb", "fox.webp", "fox-front.png", "fox-left.png"]);
+    expect(made.preview).toBe("fox.webp");
+    // A model of its own that only ends like a view keeps its name.
+    expect(groupModels([f("door-back.glb", 1), f("door-back.png", 1)]).map((m) => m.stem)).toEqual(["door-back"]);
+  });
+  it("says who made each model from the gallery's records; one with a Forma script beside it reads as Forma's (2026-12-06)", () => {
+    const records = { chest: { by: "tripo" as const, op: "text_to_model", for: { projectId: "p", projectName: "Cave" }, at: "2026-12-06T21:00:00.000Z" } };
+    const models = groupModels([f("chest.glb", 3), f("valve.glb", 2), f("valve.forma", 2), f("old.glb", 1)], records);
+    expect(models.map((m) => [m.stem, m.made])).toEqual([
+      ["chest", records.chest],
+      ["valve", { by: "forma" }],
+      ["old", undefined],
+    ]);
+    expect(madeByWords(records.chest)).toBe("Tripo (text to model)");
+    expect(madeByWords({ by: "forma" })).toBe("Forma");
   });
 });
 
@@ -256,7 +289,8 @@ describe("which tools the 3D Assistant has", () => {
     await session.send("Model a valve.");
     // The app's own read-only tool for the saved scripts comes with them.
     expect(toolNames(0).sort()).toEqual(["forma__eval", "forma__export", "forma__inspect", "forma__tx", "model3d_read_script"]);
-    expect(systemOf(0)).toBe(`${surfaceIntro(["forma"], work)}\n\nSKILL BODY`);
+    // Not signed in to Tripo here: the instructions say texturing needs the sign-in (Forma mode, 2026-12-06 Tripo batch).
+    expect(systemOf(0)).toBe(`${surfaceIntro(["forma"], work)}\n\n${formaTripo(false)}\n\nSKILL BODY`);
     expect(systemOf(0)).toContain(`every file a tool writes goes in the 3D working folder, ${work}`);
     expect(lastUserText(0)).toContain("[Project state, added by the app]\nThe gallery is empty.");
   });
@@ -265,7 +299,7 @@ describe("which tools the 3D Assistant has", () => {
     const { session, store } = harness({ skill: null });
     await session.send("Model a valve.");
     expect(requests).toHaveLength(0);
-    expect(store.load().display.at(-1)).toMatchObject({ kind: "notice", text: "The 3D skill file is missing from this installation." });
+    expect(store.load().display.at(-1)).toMatchObject({ kind: "notice", text: "The 3D skill file for Forma is missing from this installation." });
   });
 });
 
@@ -404,42 +438,46 @@ describe("review fixes (2026-12-06)", () => {
     expect(store.load().display.at(-2)).toEqual({ kind: "assistant", text: "Still here." });
   });
 
-  it("Stop releases the approvals still waiting (as Chat's Stop does); closing the window stops a running request and leaves an idle one alone", async () => {
-    let released = 0;
+  it("Stop denies the approval its request waits on, through the request's own signal (2026-12-06: no longer every surface's); closing the window stops a running request and leaves an idle one alone", async () => {
+    const signals: Array<AbortSignal | undefined> = [];
     let waiting = false;
-    let decide: (d: ApprovalDecision) => void = () => {};
     const t = tab({
-      requestApproval: () =>
+      // The app's card: open until the user answers, or until the signal it was asked with stops it.
+      requestApproval: (_req, signal) =>
         new Promise<ApprovalDecision>((r) => {
           waiting = true;
-          decide = r;
+          signals.push(signal);
+          signal?.addEventListener(
+            "abort",
+            () => {
+              waiting = false;
+              r("deny");
+            },
+            { once: true }
+          );
         }),
-      releaseApprovals: () => {
-        released += 1;
-        waiting = false;
-        decide("deny");
-      },
     });
     const approvalWaits = async (): Promise<void> => {
       for (let i = 0; i < 500 && !waiting; i++) await sleep(10);
       expect(waiting, "the approval is waiting").toBe(true);
     };
     t.host.dispose();
-    expect(released, "nothing running: nothing to release").toBe(0);
     script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1,1,1)", out: ["held.glb"] } }] }, { text: "Stopped." }];
     expect(await t.call("model3d:send", "Model a box.")).toBe(true);
     await approvalWaits();
+    expect(signals[0]?.aborted).toBe(false);
     t.call("model3d:stop");
-    expect(released).toBe(1);
+    expect(signals[0]?.aborted, "Stop withdrew the card of its own request").toBe(true);
     await t.idle();
     expect(t.host.assistantBusy(), "the request ended").toBe(false);
     expect(formaCalls().filter((c) => c.name === "eval"), "the call the user never approved did not run").toEqual([]);
-    // Closing the window while a call waits for approval: the same release, and the request ends.
+    // Closing the window while a call waits for approval: the same, and the request ends.
     script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1,1,1)", out: ["held2.glb"] } }] }, { text: "Stopped." }];
     expect(await t.call("model3d:send", "Model another box.")).toBe(true);
     await approvalWaits();
+    expect(signals[1]).not.toBe(signals[0]);
     t.host.dispose();
-    expect(released).toBe(2);
+    expect(signals[1]?.aborted).toBe(true);
     await t.idle();
     expect(t.host.assistantBusy()).toBe(false);
     expect(formaCalls().filter((c) => c.name === "eval")).toEqual([]);

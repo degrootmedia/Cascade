@@ -37,12 +37,24 @@
 .m3-noimg { width: 100%; aspect-ratio: 1; display: flex; align-items: center; justify-content: center; color: var(--text-dim); font-size: 0.8rem; background: var(--bg-inset); border-radius: 4px; }
 .m3-card-name { font-size: 0.84rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m3-card-files { font-size: 0.72rem; color: var(--text-dim); }
+/* Who made a model and where it was asked for: "Tripo", "Mograph · Cave". */
+.m3-card-made { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.m3-chip { font-size: 0.68rem; line-height: 1.5; color: var(--text-dim); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m3-chip.for { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+/* The bar of a request the Mograph Assistant asked for: who asked, what it does, Stop. */
+.m3-external { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--accent) 8%, var(--bg)); font-size: 0.82rem; }
+.m3-external strong { white-space: nowrap; }
+.m3-external-line { flex: 1; min-width: 0; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m3-detail { display: flex; gap: 14px; margin: 14px 14px 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel); }
 .m3-detail-img { width: min(512px, 60%); aspect-ratio: 1; object-fit: contain; border-radius: 4px; background: #f4f6f9; }
 .m3-detail-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; align-items: flex-start; }
 .m3-files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 0.82rem; }
 .m3-files li { display: flex; gap: 8px; align-items: baseline; }
 .m3-files .m3-link { margin-left: 0; padding: 0; }
+.m3-to-mograph { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.82rem; }
+.m3-to-mograph select { max-width: 220px; }
+.m3-head .m3-mode { margin-left: 6px; }
+.m3-setup-note { display: block; margin-top: 4px; color: var(--danger-soft); }
 
 /* Pictures attached for reference: Chat's attachment row, fitted to the chat column. */
 .m3-pictures {

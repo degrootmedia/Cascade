@@ -8,7 +8,9 @@ import { resolve } from "node:path";
 // node_modules at runtime; electron-builder packages production deps.
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin()],
+    // three is bundled, not loaded from node_modules: main uses only its Meshopt decoder (model3d/glb-plain.ts), an ES
+    // module that this CommonJS bundle could not require.
+    plugins: [externalizeDepsPlugin({ exclude: ["three"] })],
     resolve: {
       alias: { "@core": resolve(__dirname, "../core/src/index.ts") },
     },

@@ -17,7 +17,7 @@ import { cameraGridChannels } from "./ipc-channels/camera-grid.js";
 import { voiceChannels } from "./ipc-channels/voice.js";
 import { mographChannels } from "./ipc-channels/mograph.js";
 import { model3dChannels } from "./ipc-channels/model3d.js";
-import type { Model3dEvent, Model3dView } from "./model3d.js";
+import type { Model3dEvent, Model3dMode, Model3dTripo, Model3dView } from "./model3d.js";
 import type { MographSpec } from "./mograph/spec.js";
 import type { MographAsset, MographEventIpc, MographExport, MographMeta, MographProjectView, MographSaveResult, MographVersion, MographVersionMeta, TtsStatus, TtsVoice, VoiceoverOutcome } from "./mograph/types.js";
 import type { MographStoryboard, StoryboardApproval } from "./mograph/storyboard.js";
@@ -416,7 +416,11 @@ export interface CascadeApi {
   respondVerification(id: number, decision: VerificationDecisionIpc): void;
   onAgentEvent(cb: (e: ChatEvent) => void): () => void;
   onApprovalRequest(cb: (req: ApprovalRequestIpc) => void): () => void;
+  /** Main withdrew approval card `id` (the request that asked stopped; it was denied): take it off the screen. */
+  onApprovalCancel(cb: (id: number) => void): () => void;
   onVerificationRequest(cb: (req: VerificationRequestIpc) => void): () => void;
+  /** Main withdrew verification consent card `id` (its chat was stopped): take it off the screen. */
+  onVerificationCancel(cb: (id: number) => void): () => void;
   /** Called when a reference image is picked/uploaded via the OpenArt native picker. */
   onMentionAdded(cb: (e: { sessionId: string; dataUrl: string; filename: string }) => void): () => void;
 
@@ -1409,6 +1413,14 @@ export interface CascadeApi {
   /** Show a file of the working folder in Explorer. */
   revealModel3dFile(name: string): Promise<boolean>;
   openModel3dFolder(): Promise<boolean>;
+  /** Forma or Tripo; the agent of the next message follows it. */
+  setModel3dMode(mode: Model3dMode): Promise<Model3dView>;
+  /** Open the browser on Tripo's sign-in page; resolves when signed in (or with the reason it did not). */
+  signInTripo(): Promise<Model3dTripo>;
+  cancelTripoSignIn(): void;
+  signOutTripo(): Promise<Model3dTripo>;
+  /** Add a model of the gallery (its .glb, by file name) to a Mograph project's assets. */
+  addModel3dToMograph(projectId: string, fileName: string): Promise<{ ok: true; rel: string } | { ok: false; error: string }>;
   onModel3dEvent(cb: (e: Model3dEvent) => void): () => void;
 }
 
@@ -1454,7 +1466,9 @@ export const ipcContract = {
 type SubscriptionMethod =
   | "onAgentEvent"
   | "onApprovalRequest"
+  | "onApprovalCancel"
   | "onVerificationRequest"
+  | "onVerificationCancel"
   | "onMentionAdded"
   | "onOpenSettings"
   | "onZoomChanged"

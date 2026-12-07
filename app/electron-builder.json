@@ -46,6 +46,10 @@
       "to": "magic-prompt.md"
     },
     {
+      "from": "src/main/model3d/tripo.md",
+      "to": "model3d-tripo.md"
+    },
+    {
       "from": "resources/whisper",
       "to": "whisper"
     }

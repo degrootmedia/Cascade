@@ -11,18 +11,125 @@ import { AttachFileIcon, XIcon } from "../components/icons.js";
 import { hasDraggedFiles } from "../drag-files.js";
 import { applyEvent, clearStreaming } from "../../../shared/chat-events.js";
 import type { ChatAttachment, DisplayItem } from "../../../shared/ipc.js";
-import { MODEL3D_MAX_PICTURES, fileSize, model3dCostLine, type Model3dCost, type Model3dModel, type Model3dServer } from "../../../shared/model3d.js";
+import { MODEL3D_MAX_PICTURES, fileSize, madeByWords, model3dCostLine, originWords, type Model3dCost, type Model3dExternal, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dServer, type Model3dTripo } from "../../../shared/model3d.js";
+import type { MographMeta } from "../../../shared/mograph/types.js";
+import { SegmentedToggle } from "../components/SegmentedToggle.js";
 import { isPictureType, toPicture } from "./pictures.js";
 import "./model3d.css";
 
-const EXAMPLES = [
-  "A rusted valve wheel from a Soviet-era metro tunnel: five spokes, a thick rim, a hub on a short stem, about 40 cm across.",
-  "A heavy metro car door, about 2 m tall: a riveted steel panel with a small round window and a recessed handle.",
-  "A product mock-up of a ceramic diffuser bottle with a rounded shoulder and a wooden cap, about 18 cm tall.",
+const EXAMPLES: Record<Model3dMode, string[]> = {
+  forma: [
+    "A rusted valve wheel from a Soviet-era metro tunnel: five spokes, a thick rim, a hub on a short stem, about 40 cm across.",
+    "A heavy metro car door, about 2 m tall: a riveted steel panel with a small round window and a recessed handle.",
+    "A product mock-up of a ceramic diffuser bottle with a rounded shoulder and a wooden cap, about 18 cm tall.",
+    "Use Tripo to make a cartoon fox sitting upright, then rig it and make it wave.",
+  ],
+  tripo: [
+    "A weathered wooden treasure chest with iron bands and a brass lock, about 60 cm wide.",
+    "A vintage brass desk lamp with a green glass shade.",
+    "A stylised cartoon fox sitting upright, orange fur with a white chest.",
+  ],
+};
+
+/**
+ * The modes as the toggle shows them: who builds a new shape when the message does not say (naming Tripo wins). Both
+ * have all of Tripo Studio's tools when signed in.
+ */
+const MODES = [
+  { id: "forma" as const, label: "Forma", title: "Forma builds new shapes to exact sizes, locally; Tripo paints them and does anything you ask Tripo for (Tripo Studio credits)" },
+  { id: "tripo" as const, label: "Tripo", title: "Tripo Studio does it all: models from words or pictures, textures, rigs, animation, remeshing (Tripo Studio credits)" },
 ];
+
+/** The Tripo connection in a few words, for the gallery's server line. */
+function tripoWords(t: Model3dTripo): string {
+  switch (t.state) {
+    case "connected":
+      return "signed in";
+    case "signed-in":
+      return "signed in";
+    case "connecting":
+      return "connecting";
+    case "signing-in":
+      return "signing in";
+    case "error":
+      return "error";
+    default:
+      return "signed out";
+  }
+}
+
+/** Who made a gallery model and where it was asked for, as chips: "Tripo", "Mograph · Cave". */
+function MadeChips({ made }: { made: Model3dMade }) {
+  return (
+    <span className="m3-card-made" data-testid="model3d-made-chips">
+      <span className={`m3-chip ${made.by}`} title={madeByWords(made)}>
+        {made.by === "tripo" ? "Tripo" : "Forma"}
+      </span>
+      {made.for && (
+        <span className="m3-chip for" title={`Asked for by the Mograph Assistant for “${made.for.projectName}”`}>
+          {originWords(made.for)}
+        </span>
+      )}
+    </span>
+  );
+}
 
 /** A file's address in the page: its mtime keeps the browser from showing an older picture under the same name. */
 const fileUrl = (base: string, name: string, mtimeMs: number): string => `${base}${encodeURIComponent(name)}?v=${Math.round(mtimeMs)}`;
+
+/**
+ * "Add to Mograph project": the model's .glb goes into a Mograph project's assets through the Mograph tab's own import
+ * (checked, packed, its picture drawn with three.js), ready to place as a 3D object.
+ */
+function ToMograph({ model }: { model: Model3dModel }) {
+  const file = model.files.find((f) => f.ext === "glb") ?? model.files.find((f) => f.ext === "gltf");
+  const [projects, setProjects] = useState<MographMeta[] | null>(null);
+  const [target, setTarget] = useState("");
+  const [working, setWorking] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    if (!file) return;
+    let live = true;
+    void window.cascade.listMographs().then((list) => {
+      if (!live) return;
+      setProjects(list);
+      setTarget((t) => t || list[0]?.id || "");
+    });
+    return () => {
+      live = false;
+    };
+  }, [file]);
+  if (!file) return null;
+  const add = async (): Promise<void> => {
+    setWorking(true);
+    setResult(null);
+    const r = await window.cascade.addModel3dToMograph(target, file.name);
+    setWorking(false);
+    const title = projects?.find((p) => p.id === target)?.title ?? "the project";
+    setResult(r.ok ? { ok: true, text: `Added to “${title}” (${r.rel}). Place it from the Mograph tab's Assets.` } : { ok: false, text: r.error });
+  };
+  return (
+    <div className="m3-to-mograph" data-testid="model3d-to-mograph">
+      {projects && projects.length === 0 ? (
+        <span className="m3-dim">No Mograph project yet: make one in the Mograph tab to add this model to it.</span>
+      ) : (
+        <>
+          <select aria-label="Mograph project" value={target} onChange={(e) => setTarget(e.target.value)} disabled={!projects || working}>
+            {(projects ?? []).map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.title}
+              </option>
+            ))}
+          </select>
+          <button onClick={() => void add()} disabled={!target || working}>
+            {working ? "Adding…" : "Add to Mograph project"}
+          </button>
+        </>
+      )}
+      {result && <span className={result.ok ? "m3-dim" : "m3-error"}>{result.text}</span>}
+    </div>
+  );
+}
 
 /** `canSee`: whether the chosen model takes pictures (undefined while unknown). */
 export function Model3dWorkspace({ active, model, canSee, onOpenSettings }: { active: boolean; model: string; canSee?: boolean; onOpenSettings(): void }) {
@@ -39,6 +146,10 @@ export function Model3dWorkspace({ active, model, canSee, onOpenSettings }: { ac
   const [text, setText] = useState("");
   const [pictures, setPictures] = useState<ChatAttachment[]>([]);
   const [pictureNote, setPictureNote] = useState<string | null>(null);
+  const [mode, setMode] = useState<Model3dMode>("forma");
+  const [tripo, setTripo] = useState<Model3dTripo>({ state: "signed-out" });
+  /** A Mograph Assistant request the 3D Assistant is working on (its own context: not in this chat). */
+  const [external, setExternal] = useState<Model3dExternal | null>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -54,6 +165,9 @@ export function Model3dWorkspace({ active, model, canSee, onOpenSettings }: { ac
       setServers(v.servers);
       setMediaBase(v.mediaBase);
       setWork(v.work);
+      setMode(v.mode);
+      setTripo(v.tripo);
+      setExternal(v.external);
       setLoaded(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -88,6 +202,12 @@ export function Model3dWorkspace({ active, model, canSee, onOpenSettings }: { ac
             break;
           case "servers":
             setServers(event.servers);
+            break;
+          case "tripo":
+            setTripo(event.tripo);
+            break;
+          case "external":
+            setExternal(event.external);
             break;
         }
       }),
@@ -142,7 +262,33 @@ export function Model3dWorkspace({ active, model, canSee, onOpenSettings }: { ac
     }
   };
 
-  const ready = servers.some((s) => s.connected);
+  const switchMode = async (next: Model3dMode): Promise<void> => {
+    if (next === mode) return;
+    setMode(next);
+    try {
+      const v = await window.cascade.setModel3dMode(next);
+      setMode(v.mode);
+      setTripo(v.tripo);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const signIn = async (): Promise<void> => {
+    setTripo({ state: "signing-in" });
+    setTripo(await window.cascade.signInTripo());
+  };
+  const signOut = async (): Promise<void> => {
+    const ok = await confirmDestructive({ title: "Sign out of Tripo?", body: "Cascade forgets your Tripo sign-in on this computer. The models stay in the gallery.", confirmLabel: "Sign out", danger: false });
+    if (!ok) return;
+    try {
+      setTripo(await window.cascade.signOutTripo());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const formaReady = servers.some((s) => s.connected);
+  const tripoReady = tripo.state === "connected" || tripo.state === "signed-in" || tripo.state === "connecting";
   const last = costs[costs.length - 1];
   const chosen = models.find((m) => m.stem === selected) ?? null;
 
@@ -167,17 +313,33 @@ export function Model3dWorkspace({ active, model, canSee, onOpenSettings }: { ac
         <header className="m3-head">
           <strong>3D Assistant</strong>
           <span className="m3-beta">beta</span>
+          <SegmentedToggle className="m3-mode" ariaLabel="How the 3D Assistant models" testId="model3d-mode" choices={MODES} active={mode} disabled={busy} onSelect={(m) => void switchMode(m)} />
           <button className="m3-link" onClick={() => void newChat()} disabled={busy || display.length === 0}>
             New chat
           </button>
         </header>
+        {external && (
+          <div className="m3-external" data-testid="model3d-external" role="status">
+            <strong>Working for {external.from}</strong>
+            <span className="m3-external-line" title={`In ${external.mode === "tripo" ? "Tripo" : "Forma"} mode, in a context of its own: this chat does not show it.`}>
+              {external.line}
+            </span>
+            <button className="m3-link" onClick={() => window.cascade.stopModel3d()} title="Stop the model the Mograph Assistant asked for">
+              Stop
+            </button>
+          </div>
+        )}
         {display.length === 0 ? (
           <div className="m3-empty">
             <h3>Describe a 3D model</h3>
-            <p>The assistant models it with your 3D tools (Forma), checks that it is a closed, valid solid, and saves a .glb with a preview picture to the gallery on the right.</p>
-            <p className="m3-dim">Use a preview as a storyboard reference or start frame; open the .glb in Blender or add it to a Mograph project.</p>
+            {mode === "tripo" ? (
+              <p>Tripo Studio makes the model from your words or a picture and textures it; it can also rig, animate, remesh or export it. The .glb and a preview picture land in the gallery on the right. Each job spends your Tripo Studio credits.</p>
+            ) : (
+              <p>The assistant models it with Forma, checks that it is a closed, valid solid, then has Tripo paint a texture on it. Name Tripo for anything else: a model from a picture, a character, rigging or animation. Tripo jobs spend your Tripo Studio credits. The .glb and a preview picture land in the gallery on the right.</p>
+            )}
+            <p className="m3-dim">Use a preview as a storyboard reference or start frame; open the .glb in Blender or add it to a Mograph project. The Mograph Assistant can ask for models too: they land in the same gallery.</p>
             <div className="m3-examples">
-              {EXAMPLES.map((ex) => (
+              {EXAMPLES[mode].map((ex) => (
                 <button
                   key={ex}
                   className="m3-example"
@@ -238,7 +400,7 @@ export function Model3dWorkspace({ active, model, canSee, onOpenSettings }: { ac
             ref={boxRef}
             value={text}
             maxHeight={220}
-            placeholder={busy ? "The assistant is working…" : "Describe a model, or a change to one"}
+            placeholder={external ? `The assistant is working for ${external.from}…` : busy ? "The assistant is working…" : "Describe a model, or a change to one"}
             aria-label="Message to the 3D Assistant"
             onChange={(e) => setText(e.target.value)}
             onPaste={(e) => {
@@ -273,18 +435,27 @@ export function Model3dWorkspace({ active, model, canSee, onOpenSettings }: { ac
           <strong>Models</strong>
           <span className="m3-dim">{models.length ? `${models.length}` : ""}</span>
           <span className="m3-servers" data-testid="model3d-servers">
-            {loaded && servers.length === 0 && "No 3D tools switched on"}
-            {servers.map((s) => (
-              <span key={s.name} className={"m3-server" + (s.connected ? " on" : "")} title={s.error ?? (s.connected ? `${s.toolCount} tools` : "not connected yet")}>
-                {s.name} · {s.connected ? `${s.toolCount} tools` : s.error ? "error" : "starting"}
-              </span>
-            ))}
+            {mode === "forma" && loaded && servers.length === 0 && "No 3D tools switched on"}
+            {mode === "forma" &&
+              servers.map((s) => (
+                <span key={s.name} className={"m3-server" + (s.connected ? " on" : "")} title={s.error ?? (s.connected ? `${s.toolCount} tools` : "not connected yet")}>
+                  {s.name} · {s.connected ? `${s.toolCount} tools` : s.error ? "error" : "starting"}
+                </span>
+              ))}
+            <span className={"m3-server" + (tripo.state === "connected" ? " on" : "")} data-testid="model3d-tripo" title={"message" in tripo && tripo.message ? tripo.message : "Tripo Studio, with your own Tripo account"}>
+              tripo · {tripoWords(tripo)}
+            </span>
           </span>
+          {(tripo.state === "connected" || tripo.state === "signed-in") && (
+            <button className="m3-link" onClick={() => void signOut()} disabled={busy} title="Forget the Tripo sign-in on this computer">
+              Sign out of Tripo
+            </button>
+          )}
           <button className="m3-link" onClick={() => void window.cascade.openModel3dFolder()} title={work}>
             Open folder
           </button>
         </header>
-        {loaded && !ready && (
+        {loaded && mode === "forma" && !formaReady && (
           <div className="m3-setup" data-testid="model3d-setup">
             {servers.length === 0 ? (
               <p>
@@ -296,11 +467,39 @@ export function Model3dWorkspace({ active, model, canSee, onOpenSettings }: { ac
             <button onClick={onOpenSettings}>Open Settings</button>
           </div>
         )}
+        {loaded && !tripoReady && (mode === "tripo" || formaReady) && (
+          <div className="m3-setup" data-testid="model3d-tripo-setup">
+            {tripo.state === "signing-in" ? (
+              <>
+                <p>Waiting for the browser: sign in to Tripo there, then come back. Nothing else to set up.</p>
+                <button onClick={() => window.cascade.cancelTripoSignIn()}>Cancel</button>
+              </>
+            ) : (
+              <>
+                <p>
+                  {mode === "tripo" ? "Tripo makes the models and their textures, rigs and animation." : "Tripo textures Forma's models, and makes, rigs or animates a model when you ask for Tripo."} Sign in with your Tripo Studio account (jobs spend its credits); there is
+                  nothing to install.
+                  {"message" in tripo && tripo.message && <span className="m3-setup-note">{tripo.message}</span>}
+                </p>
+                <button className="primary" onClick={() => void signIn()} data-testid="model3d-tripo-signin">
+                  Sign in to Tripo
+                </button>
+              </>
+            )}
+          </div>
+        )}
         {chosen && (
           <div className="m3-detail" data-testid="model3d-detail">
             {chosen.preview ? <img className="m3-detail-img" src={fileUrl(mediaBase, chosen.preview, chosen.mtimeMs)} alt={`Preview of ${chosen.stem}`} /> : <div className="m3-noimg">No preview</div>}
             <div className="m3-detail-side">
               <strong>{chosen.stem}</strong>
+              {chosen.made && (
+                <span className="m3-dim" data-testid="model3d-made">
+                  Made by {madeByWords(chosen.made)}
+                  {chosen.made.for ? `, asked for by the Mograph Assistant for “${chosen.made.for.projectName}”` : ""}
+                  {chosen.made.at ? `, ${new Date(chosen.made.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : ""}
+                </span>
+              )}
               <ul className="m3-files">
                 {chosen.files.map((f) => (
                   <li key={f.name}>
@@ -311,6 +510,7 @@ export function Model3dWorkspace({ active, model, canSee, onOpenSettings }: { ac
                   </li>
                 ))}
               </ul>
+              <ToMograph key={`to-mograph:${chosen.stem}`} model={chosen} />
               <button className="m3-link" onClick={() => setSelected(null)}>
                 Close
               </button>
@@ -325,6 +525,7 @@ export function Model3dWorkspace({ active, model, canSee, onOpenSettings }: { ac
               <button key={m.stem} className={"m3-card" + (m.stem === selected ? " selected" : "")} onClick={() => setSelected(m.stem === selected ? null : m.stem)} data-stem={m.stem}>
                 {m.preview ? <img src={fileUrl(mediaBase, m.preview, m.mtimeMs)} alt="" loading="lazy" /> : <span className="m3-noimg">No preview</span>}
                 <span className="m3-card-name">{m.stem}</span>
+                {m.made && <MadeChips made={m.made} />}
                 <span className="m3-card-files">{m.files.map((f) => f.ext).join(" · ")}</span>
               </button>
             ))}

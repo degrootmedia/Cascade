@@ -22,6 +22,7 @@ import { formatReport, type RenderReport } from "../../shared/mograph/check.js";
 import { keepFiling } from "../../shared/mograph/elements.js";
 import { LIBRARY, LOTTIE_PREFIX } from "../../shared/mograph/library.js";
 import { keepResolution } from "../../shared/mograph/output.js";
+import { MODEL3D_PICTURES, madeByWords, type Model3dMode, type Model3dModel } from "../../shared/model3d.js";
 import { applyPatch } from "../../shared/mograph/patch.js";
 import { formatTime } from "../../shared/mograph/playback.js";
 import { describeSpec, validateSpec, type MographSpec } from "../../shared/mograph/spec.js";
@@ -62,6 +63,8 @@ export interface GenerationState {
   imageCredits: number;
   /** Storyboards proposed (and saved) in this request. */
   proposals: number;
+  /** Tripo Studio jobs the 3D Assistant ran for this request (model3d_make). */
+  tripoJobs: number;
   /** After an approved change: the shots it leaves alone, which a write must not alter. */
   scope?: StoryboardScope;
   /**
@@ -73,7 +76,7 @@ export interface GenerationState {
   board?: StoryboardRevision | null;
 }
 
-export const newGenerationState = (): GenerationState => ({ writes: 0, rejected: 0, lastIssues: [], imagesOrdered: 0, imagesMade: 0, imagesPriced: 0, imageCredits: 0, proposals: 0 });
+export const newGenerationState = (): GenerationState => ({ writes: 0, rejected: 0, lastIssues: [], imagesOrdered: 0, imagesMade: 0, imagesPriced: 0, imageCredits: 0, proposals: 0, tripoJobs: 0 });
 export const fixPassesUsed = (g: GenerationState): number => Math.max(0, g.writes - 1);
 
 /** How many invalid specs in a row are tolerated before the tools stop the loop. */
@@ -124,7 +127,26 @@ export interface MographToolHost {
   importFile?(file: string): Promise<MographAsset[]>;
   /** The project's storyboard. Absent: no storyboard step, no gate (tests and older hosts). */
   storyboard?: StoryboardToolHost;
+  /** The 3D Assistant (the 3D tab): its gallery and its models. Absent: no 3D tools. */
+  model3d?: Model3dToolHost;
 }
+
+/** The 3D Assistant as the Mograph tools reach it. */
+export interface Model3dToolHost {
+  /**
+   * Ask the 3D Assistant for a model: it works with the 3D tab's mode, tools and gallery, and each of its steps asks
+   * the user. `pictures`: image assets of the project. What it made or changed in the gallery, newest first.
+   */
+  make(req: { brief: string; name?: string; engine?: Model3dMode; pictures?: string[] }): Promise<{ ok: boolean; text: string; models: Model3dModel[]; fresh: string[] }>;
+  /** The gallery's models, newest first. */
+  gallery(): Model3dModel[];
+  /** Add a gallery model's .glb to the project's assets, as the 3D tab's "Add to Mograph project" does. Throws with the reason. */
+  add(stem: string): Promise<MographAsset>;
+}
+
+/** A gallery model's name from what the agent wrote: "crate", "crate.glb". */
+const stemOf = (v: unknown): string => String(v ?? "").trim().replace(/\.(glb|gltf)$/i, "");
+const hasGlb = (m: Model3dModel): boolean => m.files.some((f) => f.ext === "glb");
 
 const def = (name: string, description: string, properties: Record<string, unknown>, required: string[] = []): AgentTool["definition"] => ({
   type: "function",
@@ -654,6 +676,83 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
         }
         if (!added.length) return `Nothing was added from "${file}".`;
         return `Added to the assets:\n${assetList(added)}\nUse the asset path as an element's src.`;
+      },
+    };
+  }
+  if (host.model3d) {
+    const m3 = host.model3d;
+    /** The gallery's models with a .glb, as the agent reads them: "crate (Forma), chest (Tripo)". */
+    const galleryWords = (): string => {
+      const list = m3.gallery().filter(hasGlb).slice(0, 20);
+      return list.length ? list.map((m) => `${m.stem}${m.made ? ` (${madeByWords(m.made)})` : ""}`).join(", ") : "none yet";
+    };
+    tools.model3d_make = {
+      definition: def(
+        "model3d_make",
+        "Ask Cascade's 3D Assistant (the 3D tab) to make a 3D model, or to change one of its gallery (texture, rig or animate it). It builds with Forma (exact shapes to size, made locally) or Tripo Studio (models from words or a picture, textures, rigging, animation; spends the user's Tripo Studio credits). Each of its steps asks the user; it takes minutes. The finished .glb is added to this project's assets, and stays in the 3D tab's gallery.",
+        {
+          brief: { type: "string", description: "Everything it needs, as it cannot ask you: the object, its look and style, its real size in metres, any animation, and how the video uses it (seen from where, how close)." },
+          name: { type: "string", description: 'The gallery name for it: short, lowercase, hyphens ("treasure-chest"). To change a gallery model, name that model in the brief.' },
+          engine: { type: "string", enum: ["forma", "tripo"], description: "Who builds it. Leave it out unless the user named Forma or Tripo: the 3D tab's toggle decides." },
+          pictures: { type: "array", items: { type: "string" }, description: 'PNG, JPEG or WebP image assets of this project to model from or match, by asset path ("assets/logo.png").' },
+        },
+        ["brief"]
+      ),
+      // The 3D Assistant's own steps ask the user (a Forma call, a Tripo job), as on the 3D tab.
+      requiresApproval: false,
+      run: async (args) => {
+        const brief = String(args.brief ?? "").trim();
+        if (!brief) return "Nothing was asked: give the brief (what to make, its look, its size, how the video uses it).";
+        const name = stemOf(args.name) || undefined;
+        if (name && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) return `Not asked: the name "${name}" must be short, lowercase letters, digits and hyphens ("treasure-chest").`;
+        const engine = args.engine === "forma" || args.engine === "tripo" ? args.engine : undefined;
+        if (args.engine !== undefined && !engine) return 'Not asked: engine is "forma" or "tripo", or left out (the 3D tab\'s toggle decides).';
+        const pictures = Array.isArray(args.pictures) ? args.pictures.map((p) => String(p)) : [];
+        const images = new Set(host.listAssets().filter((a) => a.kind === "image").map((a) => a.rel));
+        const unknown = pictures.filter((p) => !images.has(p));
+        if (unknown.length) return `Not asked: ${unknown.join(", ")} ${unknown.length === 1 ? "is not an image asset" : "are not image assets"} of this project. Image assets: ${[...images].join(", ") || "none"}.`;
+        const untaken = pictures.filter((p) => !MODEL3D_PICTURES[/\.([^./]+)$/.exec(p)?.[1].toLowerCase() ?? ""]);
+        if (untaken.length) return `Not asked: the 3D Assistant takes PNG, JPEG or WebP pictures, not ${untaken.join(", ")}.`;
+        const r = await m3.make({ brief, ...(name ? { name } : {}), ...(engine ? { engine } : {}), ...(pictures.length ? { pictures } : {}) });
+        // The models whose .glb this request wrote (a gallery model only given a new picture is not one), newest first.
+        const made = r.models.filter((m) => m.files.some((f) => f.ext === "glb" && r.fresh.includes(f.name))).sort((a, b) => b.mtimeMs - a.mtimeMs);
+        const lines = [r.ok ? `The 3D Assistant answered: ${r.text}` : `The 3D Assistant did not finish: ${r.text}`];
+        if (!r.ok) {
+          // Stopped, or it failed: what it saved stays in the gallery, and the project is not changed.
+          if (made.length) lines.push("It did not finish, so nothing was added to the assets (mograph_add_model adds a model of the gallery).");
+        } else if (made.length) {
+          // The newest is what the request ended with (a textured, rigged or animated copy comes after its model).
+          const [last, ...earlier] = made;
+          try {
+            lines.push(`Added to the assets:\n${assetList([await m3.add(last.stem)])}\nUse the asset path as a model element's src.`);
+          } catch (e) {
+            lines.push(`Not added: ${last.stem}.glb: ${e instanceof Error ? e.message : String(e)}`);
+          }
+          if (earlier.length) lines.push(`Also new in the 3D gallery, not added: ${earlier.map((m) => m.stem).join(", ")} (mograph_add_model adds one).`);
+        } else {
+          lines.push(r.models.length ? "It wrote no .glb, so nothing was added to the assets." : "Nothing new is in the 3D gallery, so nothing was added to the assets.");
+        }
+        if (r.models.length) lines.push(`In the 3D tab's gallery: ${r.models.map((m) => m.stem).join(", ")}.`);
+        return lines.join("\n");
+      },
+    };
+    tools.mograph_add_model = {
+      definition: def(
+        "mograph_add_model",
+        "Add a model of the 3D tab's gallery (its .glb) to this project's assets, as the 3D tab's \"Add to Mograph project\" does. The project state lists the gallery's newest models.",
+        { model: { type: "string", description: 'The model\'s name in the gallery, e.g. "treasure-chest".' } },
+        ["model"]
+      ),
+      requiresApproval: false,
+      run: async (args) => {
+        const stem = stemOf(args.model);
+        const found = stem ? m3.gallery().find((m) => m.stem === stem && hasGlb(m)) : undefined;
+        if (!found) return `Nothing was added: there is no model "${stem}" with a .glb in the 3D tab's gallery. Its models: ${galleryWords()}.`;
+        try {
+          return `Added to the assets:\n${assetList([await m3.add(found.stem)])}\nUse the asset path as a model element's src.`;
+        } catch (e) {
+          return `Nothing was added: ${e instanceof Error ? e.message : String(e)}`;
+        }
       },
     };
   }

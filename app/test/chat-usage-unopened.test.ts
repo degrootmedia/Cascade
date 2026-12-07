@@ -75,7 +75,9 @@ function installCascade() {
       return () => {};
     },
     onApprovalRequest: () => () => {},
+    onApprovalCancel: () => () => {},
     onVerificationRequest: () => () => {},
+    onVerificationCancel: () => () => {},
     onSessionRenamed: () => () => {},
     onMentionAdded: () => () => {},
     onTodosChanged: () => () => {},

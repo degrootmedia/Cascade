@@ -9,7 +9,7 @@ import { outputSize } from "../../../shared/mograph/output.js";
 import type { RenderQuality } from "../../../shared/mograph/post.js";
 import type { MographSpec } from "../../../shared/mograph/spec.js";
 import { currentRevision } from "../../../shared/mograph/storyboard.js";
-import { imageCost, type GenerationCost, type MographAsset, type TtsStatus, type TtsVoice } from "../../../shared/mograph/types.js";
+import { imageCost, tripoCost, type GenerationCost, type MographAsset, type TtsStatus, type TtsVoice } from "../../../shared/mograph/types.js";
 import { dragAsset } from "./asset-drag.js";
 import type { AssetImport } from "./useAssetImport.js";
 import type { MographController } from "./useMographProject.js";
@@ -27,7 +27,7 @@ export const renderTime = (ms: number): string => (ms < 60_000 ? `${(ms / 1000).
 export function costLine(c: GenerationCost): string {
   const usd = c.costUsd !== undefined ? `$${c.costUsd < 0.01 ? c.costUsd.toFixed(4) : c.costUsd.toFixed(2)}` : null;
   const money = usd ? (c.estimated ? `about ${usd} (estimate)` : usd) : c.credits ? `${n(c.credits)} credits` : "price not reported";
-  return `${money}${imageCost(c)} · ${n(c.inputTokens)} tokens in, ${n(c.outputTokens)} out · ${c.fixPasses} fix pass${c.fixPasses === 1 ? "" : "es"}`;
+  return `${money}${imageCost(c)}${tripoCost(c)} · ${n(c.inputTokens)} tokens in, ${n(c.outputTokens)} out · ${c.fixPasses} fix pass${c.fixPasses === 1 ? "" : "es"}`;
 }
 
 export function ChatPanel({ ctl, model, onReviewStoryboard }: { ctl: MographController; model: string; onReviewStoryboard(): void }) {
@@ -75,8 +75,13 @@ export function ChatPanel({ ctl, model, onReviewStoryboard }: { ctl: MographCont
       ) : (
         <Transcript items={ctl.display} pictures />
       )}
-      {(ctl.check || last || waiting !== null) && (
+      {(ctl.check || last || waiting !== null || (ctl.busy && ctl.progress)) && (
         <div className="mg-status" data-testid="mograph-status">
+          {ctl.busy && ctl.progress && (
+            <div className="mg-progress" data-testid="mograph-progress" aria-live="polite">
+              {ctl.progress}
+            </div>
+          )}
           {waiting !== null && (
             <div className="mg-board-waiting" data-testid="mograph-storyboard-waiting">
               {`Storyboard revision ${waiting} waits for your approval · `}

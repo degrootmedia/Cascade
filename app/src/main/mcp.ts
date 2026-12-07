@@ -333,7 +333,7 @@ export class McpManager {
     // Browser has been opened to the authorization page; wait for the code.
     // (No overall timeout here beyond the 3-minute callback wait — the user
     // is off signing in.)
-    const code = await waitForAuthorizationCode();
+    const code = await waitForAuthorizationCode(undefined, () => authProvider.expectedState());
     const finishTransport = new StreamableHTTPClientTransport(new URL(url), { authProvider });
     await finishTransport.finishAuth(code);
     await finishTransport.close();

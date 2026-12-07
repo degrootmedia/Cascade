@@ -14,7 +14,7 @@ import * as path from "node:path";
 import { APP_CONTEXT_MARK, Agent, TOOL_IMAGES_TEXT, restoreUserMessages, stopMessages, type AgentEvent, type AgentTool, type ApprovalDecision, type ApprovalRequest, type Attachment, type ChatMessage } from "@core";
 import type { AgentEventIpc, DisplayItem } from "../../shared/ipc.js";
 import { applyEvent, clearStreaming } from "../../shared/chat-events.js";
-import { model3dCostLine, type Model3dCost, type Model3dEvent, type Model3dModel } from "../../shared/model3d.js";
+import { MODEL3D_PICTURES, model3dCostLine, originWords, type Model3dCost, type Model3dEvent, type Model3dExternal, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dOrigin } from "../../shared/model3d.js";
 import { addUsage, emptyTally, estimateUsd, promptTokens, type ListRates, type UsageTally } from "../../shared/usage.js";
 import { mcpGroups, type McpToolSet } from "../mcp-tools.js";
 import { PATH_KEYS, confineArgs } from "./paths.js";
@@ -26,20 +26,121 @@ export interface Model3dSessionDeps {
   provider(): { id: string; apiKey: string | null; model: string; baseUrl: string; helperModel: string; maxIterations: number; promptCache?: { ttl: "1h" | "5m" } | false; compactAtTokens?: number };
   modelHasVision(model: string): boolean;
   modelRates?(model: string): ListRates | null;
-  requestApproval(req: ApprovalRequest): Promise<ApprovalDecision>;
+  /** `signal`: the asking request's Stop. Once it stops, this approval is denied (this one, not any other surface's). */
+  requestApproval(req: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalDecision>;
   /** The tools of the servers switched on for 3D. "On demand" does not apply here: both halves are attached. */
   mcpTools(): McpToolSet;
-  /** Resolves when the 3D servers are started and current (the tab's own, servers.ts); absent: they always are. */
-  ready?(): Promise<void>;
-  /** The 3D skill's body (its instructions), or null when the file is missing. */
-  skill(): string | null;
+  /**
+   * Empty the scene of each running Forma server of the tab; the servers whose scene is now empty. A run for another
+   * surface builds on an empty scene of its own (absent: the run shares the tab's scene).
+   */
+  resetScenes?(): Promise<readonly string[]>;
+  /**
+   * Resolves when what this mode uses is started and current: in Forma mode the tab's own 3D servers (servers.ts) and
+   * Tripo when signed in; in Tripo mode Tripo only. Absent: they always are.
+   */
+  ready?(mode: Model3dMode): Promise<void>;
+  /** The 3D skill's body for a mode (its instructions), or null when the file is missing. */
+  skill(mode?: Model3dMode): string | null;
+  /** Forma or Tripo (the tab's toggle). Absent: Forma. */
+  mode?(): Model3dMode;
+  /** The app's Tripo tools (all of Tripo's, in both modes: tripo-tools.ts), empty when Tripo is not connected. */
+  tripoTools?(ctx: Model3dTripoToolContext): Record<string, AgentTool>;
   emit(event: Model3dEvent): void;
   missingKeyMessage(): string;
   friendlyError(e: unknown): string;
   log?(line: string): void;
 }
 
+/** What the Tripo tools get from the session. */
+export interface Model3dTripoToolContext {
+  /** The working folder (the gallery). */
+  work: string;
+  /** The pictures the person attached to messages in this chat, saved for the tools (by name). */
+  references: string;
+  /** The gallery changed. */
+  emitModels(): void;
+  /**
+   * A Tripo job was started (it spends the person's Studio credits): counted on the request's cost line, once per task
+   * (a job picked up again with the same idempotency key is the same task, and is not counted again).
+   */
+  jobStarted(taskId: string): void;
+  /**
+   * The running request's Stop: aborted when the person presses Stop, so a tool waiting for a Tripo job stops waiting.
+   * A function, not a signal: the agent keeps its tools from one request to the next, and each request has its own.
+   */
+  signal(): AbortSignal;
+  /** A line on what a long job is doing ("Tripo: texture model job running"), for whoever waits on it. */
+  progress?(line: string): void;
+  /** A Tripo job saved `stem` in the gallery (`op`: Tripo's operation, "text_to_model"): the gallery's record of it. */
+  made?(stem: string, op: string): void;
+}
+
+/** A request of another surface for the 3D Assistant (the Mograph Assistant's model3d_make). */
+export interface Model3dRunRequest {
+  /** What to make or change, in the asker's words. */
+  brief: string;
+  /** The gallery name to save it under ("treasure-chest"). */
+  name?: string;
+  /** Who builds it; absent: the 3D tab's toggle. */
+  engine?: Model3dMode;
+  /** Pictures to model from or to match: absolute paths of the asker's files. */
+  pictures?: string[];
+  /** The project that asks (the gallery's record, the tab's bar). */
+  from: Model3dOrigin;
+  /** The asker's Stop. */
+  signal?: AbortSignal;
+  /** What the run is doing now, for the asker's status line. */
+  progress?(line: string): void;
+}
+
+export interface Model3dRunResult {
+  ok: boolean;
+  /** The 3D Assistant's last words, or why it did not run. */
+  text: string;
+  /** The gallery's models the run made or changed, newest first. */
+  models: Model3dModel[];
+  /** The gallery's files it wrote (new or changed), by name: a model whose .glb is not among them was only given a picture. */
+  fresh: string[];
+  /** The 3D Assistant's model calls: the asker's cost line counts them. */
+  usage: UsageTally;
+  toolCalls: number;
+  tripoJobs: number;
+  /** The provider's model that did the work. */
+  model: string;
+}
+
 export const BUSY = "The 3D Assistant is still working on the last request.";
+
+/** The asker's status line while the 3D tab finishes a request of its own. */
+export const WAITING = "Waiting for the 3D Assistant to finish the request it is working on";
+
+/** What a run is told, without a model call, when Tripo is asked for but not signed in. */
+export const NO_TRIPO_FOR = 'Tripo Studio is not signed in: the user signs in with the "Sign in to Tripo" button above the gallery on the 3D tab. Without it, ask for Forma (engine "forma"), which builds shapes locally.';
+
+/** A picture larger than this is not shown to the model (providers take about 5 MB per picture, in base64). */
+const MAX_SHOWN_BYTES = 3_500_000;
+
+/** A tool call as the tab's bar and the asker's status line say it: "Tripo: text to model", "forma: eval". */
+export function toolWords(name: string): string {
+  if (name.startsWith("tripo_")) return `Tripo: ${name.slice("tripo_".length).replace(/_/g, " ")}`;
+  const cut = name.indexOf("__");
+  if (cut > 0) return `${name.slice(0, cut)}: ${name.slice(cut + 2).replace(/_/g, " ")}`;
+  return name.replace(/_/g, " ");
+}
+
+/** What the 3D Assistant is told for a run: who asks, that nobody can answer, the request and its terms. */
+export function runMessage(req: Pick<Model3dRunRequest, "brief" | "name" | "engine" | "from">, tripoSignedIn: boolean, pictures: readonly string[]): string {
+  const engine = req.engine === "tripo" ? " Make it with Tripo Studio." : req.engine === "forma" ? ` Build the shape with Forma${tripoSignedIn ? " (texture it with Tripo, as usual)" : ""}.` : "";
+  const name = req.name ? ` Save it in the gallery as "${req.name}".` : "";
+  const seen = pictures.length ? ` The pictures for it are saved for the Tripo tools as: ${pictures.join(", ")}.` : "";
+  return `This request comes from the Mograph Assistant, for the motion-graphics project "${req.from.projectName}": the user is not in this chat and cannot answer, so ask nothing; decide sensibly and say what you decided. The Mograph Assistant puts the finished .glb into the project.${engine}${name}${seen}
+
+Request: ${req.brief}`;
+}
+
+/** What the user is told, without a model call, in Tripo mode while Tripo is not signed in. */
+export const NO_TRIPO = "Tripo makes the models in this mode: sign in to Tripo first (the button above the gallery), or switch to Forma.";
 
 /** What the user is told, without a model call, when no 3D tools are switched on. */
 export const NO_TOOLS =
@@ -59,6 +160,31 @@ Your tools are those of these MCP servers: ${servers.join(", ")}. A tool's name 
 Files: every file a tool writes goes in the 3D working folder, ${work}. In the "out", "path" and "paths" arguments (Forma's), a bare file name such as "valve.glb" is saved there and a path outside the folder is refused; for a file argument of any other name, give its full path inside the folder. The user sees the folder as a gallery beside this chat: files that share a name are one model, so give a model and its preview the same name ("metro-valve.glb" and "metro-valve.png"). Use short lowercase names with hyphens. Never overwrite an earlier model unless the user asks you to change that model; for a variant use a new name ("metro-valve-v2").
 
 Finish every model with a .glb and a .png preview of it, then say in two or three sentences what you made, its size in metres, and anything you could not do.`;
+}
+
+/** What Tripo Studio does, in one line (both modes say it the same way). */
+const TRIPO_CAN = "it makes models from words, pictures or views, textures them, adds PBR materials, remeshes them or makes low-poly versions, splits them into parts, rigs and animates them, draws views and upscales pictures, and exports other formats";
+
+/**
+ * Forma mode's word on Tripo, after the intro (2026-12-06: it used to say only that Tripo paints textures, and the agent
+ * told a user who asked Tripo for a model that it could not). The toggle picks who builds a new shape when the user does
+ * not say; naming Tripo wins.
+ */
+export function formaTripo(connected: boolean): string {
+  return connected
+    ? `Tripo Studio: the user is signed in to Tripo, so you also have Tripo Studio's tools (names starting with tripo_; the Tripo instructions below say which does what): ${TRIPO_CAN}. Each Tripo job spends the user's Tripo Studio credits and asks the user first. Who builds a new shape: Forma, unless the user names Tripo ("use Tripo to...") or asks for what Forma cannot do well (an organic or character shape, a model from a picture, rigging or animation); then Tripo makes it (tripo_text_to_model, tripo_image_to_model). When a Forma model is finished, texture it with tripo_texture_model unless the user asked for an untextured model: the textured copy is saved beside it as "<name>-textured", at the Forma model's size. Tripo jobs take minutes. Tripo does not report what a job costs: never state a credit figure.`
+    : `Tripo Studio: the user has not signed in to Tripo on this tab, so you cannot use it now (${TRIPO_CAN}). Deliver untextured Forma models; when the user asks for Tripo or a texture, say that it needs the "Sign in to Tripo" button above the gallery.`;
+}
+
+/** The opening of the agent's instructions in Tripo mode. `work`: the working folder. */
+export function tripoIntro(work: string): string {
+  return `${ROLE}
+
+In this mode Tripo Studio does the modelling: your tools are Tripo Studio's (names starting with tripo_): ${TRIPO_CAN}; and they read the lists of the user's Tripo account. Each job spends the user's Tripo Studio credits (the same credits as Tripo's web app) and asks the user first; reading is free. You cannot write files or run code otherwise. Forma is off in this mode: for a shape that needs exact dimensions or mechanical precision, tell the user that the toggle above the chat switches to Forma.
+
+Files: the tools save what they make in the 3D working folder, ${work}, which the user sees as a gallery beside this chat: a model is "<name>.glb" with its preview picture. Use short lowercase names with hyphens. Never reuse the name of an earlier model unless the user asks you to replace it; for a variant use a new name ("treasure-chest-v2").
+
+Finish with what was asked in the gallery, then say in two or three sentences what you made and anything you could not do. Tripo does not report what a job costs: never state a credit figure.`;
 }
 
 /** An MCP tool whose pictures (its previews) reach the model as well as the chat. Core sends them only to a model that can see. */
@@ -138,7 +264,7 @@ function writtenPaths(args: Record<string, unknown>): string[] {
  * A Forma tool that keeps the scene's script: evals and tx calls are recorded, and each model file a call writes
  * gets `<name>.forma` beside it with the script as it is now.
  */
-export function scripted(tool: AgentTool, op: string, script: SceneScript, log?: (line: string) => void): AgentTool {
+export function scripted(tool: AgentTool, op: string, script: SceneScript, log?: (line: string) => void, made?: (stem: string) => void): AgentTool {
   return {
     ...tool,
     run: async (args, ws) => {
@@ -152,6 +278,7 @@ export function scripted(tool: AgentTool, op: string, script: SceneScript, log?:
         const models = written.filter((p) => MODEL_EXTENSIONS.has(path.extname(p).slice(1).toLowerCase()));
         for (const model of models) {
           const stem = path.basename(model, path.extname(model));
+          made?.(stem);
           if (!script.blocks().length) {
             log?.(`[model3d] no script for ${path.basename(model)}: the app did not see how this scene was built`);
             continue;
@@ -240,19 +367,124 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
   let stopped = false;
   let usage: UsageTally = emptyTally();
   let toolCalls = 0;
+  /** Tripo jobs this request started, and every Tripo task counted while the app runs (a job picked up later is not new). */
+  let tripoJobs = 0;
+  const countedTasks = new Set<string>();
+  /** This request's Stop, for the Tripo tools' waits. */
+  let aborter = new AbortController();
+  /** The mode the live agent was built for: a message in another mode builds a new one. */
+  let agentMode: Model3dMode = "forma";
+  const modeNow = (): Model3dMode => deps.mode?.() ?? "forma";
+  /** Pictures the person attached, kept for the Tripo tools (by name), beside the working folder. */
+  const references = path.join(store.root, "references");
   /** Each Forma server's scene script. It outlives the agent (the server keeps its scene); a server restart clears it. */
   const scripts = new Map<string, SceneScript>();
   const scriptOf = (server: string): SceneScript => scripts.get(server) ?? scripts.set(server, createSceneScript()).get(server)!;
+  /**
+   * These servers' scenes are empty (all of them when none are named: the servers stopped or started again), so
+   * their scripts start again: the same objects, which a live agent's tools hold.
+   */
+  function forgetScenes(servers?: readonly string[]): void {
+    for (const [server, script] of scripts) if (!servers || servers.includes(server)) script.forget();
+  }
+  /** Empty the tab's Forma scenes and forget what built them. Never throws: a scene not emptied keeps its script. */
+  async function emptyScenes(): Promise<void> {
+    try {
+      forgetScenes(await deps.resetScenes!());
+    } catch (e) {
+      deps.log?.(`[model3d] could not empty the scenes: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
 
   const models = (): Model3dModel[] => store.models();
   const emitModels = (): void => deps.emit({ type: "models", models: models() });
+  /** A run for another surface (the Mograph Assistant), while it runs: the tab shows it, and it holds the tab. */
+  let external: Model3dExternal | null = null;
+  /** The agent of the request that is running (the tab's or a run's): what Stop stops. */
+  let running: Agent | null = null;
+  /** Runs waiting for the tab to be free. */
+  const waiters: Array<() => void> = [];
+  const setExternal = (next: Model3dExternal | null): void => {
+    external = next;
+    deps.emit({ type: "external", external: next });
+  };
+  /** The tab is free again: say so, and let the next waiting run in. */
+  function release(): void {
+    // Settings changed while the request ran: the next one builds the agent again.
+    if (stale) {
+      agent = null;
+      stale = false;
+    }
+    busy = false;
+    running = null;
+    deps.emit({ type: "busy", busy: false });
+    waiters.shift()?.();
+  }
 
-  function ensureAgent(servers: string[], tools: Record<string, AgentTool>): Agent {
-    if (agent) return agent;
+  /** The gallery's record of a model (who made it, where it was asked for). Never fails a tool. */
+  const note = (stem: string, made: Omit<Model3dMade, "at">): void => {
+    try {
+      store.record(stem, made);
+    } catch (e) {
+      deps.log?.(`[model3d] could not keep the gallery's record of ${stem}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  /** Tripo's tools for a request: its jobs counted once each, its Stop, its records (`origin`: a Mograph project). */
+  function tripoFor(origin?: Model3dOrigin, progress?: (line: string) => void): Record<string, AgentTool> {
+    return (
+      deps.tripoTools?.({
+        work: store.workDir(),
+        references,
+        emitModels,
+        jobStarted: (taskId) => {
+          if (countedTasks.has(taskId)) return;
+          countedTasks.add(taskId);
+          tripoJobs += 1;
+        },
+        signal: () => aborter.signal,
+        made: (stem, op) => note(stem, { by: "tripo", op, ...(origin ? { for: origin } : {}) }),
+        ...(progress ? { progress } : {}),
+      }) ?? {}
+    );
+  }
+
+  function ensureAgent(mode: Model3dMode, servers: string[], tools: Record<string, AgentTool>, tripo: Record<string, AgentTool>): Agent {
+    if (agent && agentMode === mode) return agent;
+    const next = buildAgent(mode, servers, tools, tripo, (ev, self) => {
+      if (agent !== self) return;
+      if (ev.type === "turn-done" || ev.type === "usage") addUsage(usage, ev.usage);
+      if (ev.type === "tool-start") toolCalls += 1;
+      const s = store.load();
+      s.display = applyEvent(s.display, ev as AgentEventIpc);
+      // Streaming text comes in many small pieces: write the file at the events that end a step. A failed write is
+      // logged, not thrown: core is between a tool call and its result here, and the request saves again at its end.
+      if (ev.type !== "text-delta") {
+        try {
+          store.save(s);
+        } catch (e) {
+          deps.log?.(`[model3d] could not save the conversation: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      deps.emit({ type: "agent", event: ev as AgentEventIpc });
+    });
+    const s = store.load();
+    const said = s.display.flatMap((d) => (d.kind === "user" ? [d.text] : [])).slice(0, -1);
+    next.loadHistory(restoreUserMessages(s.history as ChatMessage[], said));
+    agent = next;
+    agentMode = mode;
+    return next;
+  }
+
+  /**
+   * An agent for a mode with these tools; `onEvent` hears it. `origin`: whose request (for the gallery's records).
+   * `firstForma`: awaited before each Forma call runs (a run takes the scene for itself at its first one).
+   */
+  function buildAgent(mode: Model3dMode, servers: string[], tools: Record<string, AgentTool>, tripo: Record<string, AgentTool>, onEvent: (ev: AgentEvent, self: Agent) => void, origin?: Model3dOrigin, firstForma?: () => Promise<void>): Agent {
     const prov = deps.provider();
     if (!prov.apiKey) throw new Error("NO_API_KEY");
-    const skill = deps.skill();
-    if (!skill) throw new Error("The 3D skill file is missing from this installation.");
+    const skill = deps.skill(mode);
+    if (!skill) throw new Error(`The 3D skill file for ${mode === "tripo" ? "Tripo" : "Forma"} is missing from this installation.`);
     const work = store.workDir();
     const vision = deps.modelHasVision(prov.model);
     const log = (line: string): void => deps.log?.(line);
@@ -262,10 +494,28 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
         const [server, op] = [name.slice(0, name.indexOf("__")), name.slice(name.indexOf("__") + 2)];
         const forma = formas.includes(server);
         // Inner to outer: the script sees the rewritten paths; the gallery is told after the script is written.
-        return [name, seeing(confinedTool(forma ? scripted(tool, op, scriptOf(server), log) : tool, work, emitModels))];
+        const made = (stem: string): void => note(stem, { by: "forma", ...(origin ? { for: origin } : {}) });
+        // Innermost: the scene is the run's (emptied, its script forgotten) before the call and its script entry.
+        const own: AgentTool =
+          forma && firstForma
+            ? {
+                ...tool,
+                run: async (args, ws) => {
+                  await firstForma();
+                  return tool.run(args, ws);
+                },
+              }
+            : tool;
+        return [name, seeing(confinedTool(forma ? scripted(own, op, scriptOf(server), log, made) : tool, work, emitModels))];
       })
     );
-    extraTools.model3d_read_script = readScriptTool(store);
+    if (mode === "forma") extraTools.model3d_read_script = readScriptTool(store);
+    // The app's own Tripo tools save into the gallery themselves; their previews reach a model that can see.
+    for (const [name, tool] of Object.entries(tripo)) extraTools[name] = seeing(tool);
+    const connected = Object.keys(tripo).length > 0;
+    const intro = mode === "tripo" ? tripoIntro(work) : `${surfaceIntro(servers, work)}\n\n${formaTripo(connected)}`;
+    // Forma mode with Tripo's tools: the Tripo instructions come with them (Tripo mode's own skill is that file).
+    const tripoSkill = mode === "forma" && connected ? deps.skill("tripo") : null;
     const next: Agent = new Agent({
       apiKey: prov.apiKey,
       model: prov.model,
@@ -275,54 +525,87 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       promptCache: prov.promptCache ?? false,
       compactAtTokens: prov.compactAtTokens,
       visionEnabled: vision,
-      surface: { systemPrompt: `${surfaceIntro(servers, work)}\n\n${skill}` },
+      surface: { systemPrompt: `${intro}\n\n${skill}${tripoSkill ? `\n\n${tripoSkill}` : ""}` },
       // Where core saves the pictures a tool returns (cascade-images/): beside the working folder, not in it.
       workspaceRoot: store.root,
       extraTools,
-      requestApproval: (req) => deps.requestApproval(req),
-      onEvent: (ev: AgentEvent) => {
-        if (agent !== next) return;
-        if (ev.type === "turn-done" || ev.type === "usage") addUsage(usage, ev.usage);
-        if (ev.type === "tool-start") toolCalls += 1;
-        const s = store.load();
-        s.display = applyEvent(s.display, ev as AgentEventIpc);
-        // Streaming text comes in many small pieces: write the file at the events that end a step. A failed write is
-        // logged, not thrown: core is between a tool call and its result here, and the request saves again at its end.
-        if (ev.type !== "text-delta") {
-          try {
-            store.save(s);
-          } catch (e) {
-            deps.log?.(`[model3d] could not save the conversation: ${e instanceof Error ? e.message : String(e)}`);
-          }
-        }
-        deps.emit({ type: "agent", event: ev as AgentEventIpc });
-      },
+      // With the running request's Stop (each request has its own): Stop denies the approval it waits on, and no other.
+      requestApproval: (req) => deps.requestApproval(req, aborter.signal),
+      onEvent: (ev: AgentEvent) => onEvent(ev, next),
       log: (line) => deps.log?.(`[model3d] ${line}`),
     });
-    const s = store.load();
-    const said = s.display.flatMap((d) => (d.kind === "user" ? [d.text] : [])).slice(0, -1);
-    next.loadHistory(restoreUserMessages(s.history as ChatMessage[], said));
-    agent = next;
     return next;
+  }
+
+  /** The person's pictures of this message, saved where the Tripo tools read them: their names, in order. */
+  function keepReferences(attachments: Attachment[]): string[] {
+    const names: string[] = [];
+    for (const [i, a] of attachments.entries()) {
+      const m = /^data:image\/(png|jpeg|webp|gif);base64,(.*)$/s.exec(a.dataUrl);
+      if (!m) continue;
+      const name = `reference-${Date.now()}-${i + 1}.${m[1] === "jpeg" ? "jpg" : m[1]}`;
+      try {
+        fs.mkdirSync(references, { recursive: true });
+        fs.writeFileSync(path.join(references, name), Buffer.from(m[2], "base64"));
+        names.push(name);
+      } catch (e) {
+        deps.log?.(`[model3d] could not keep a reference picture: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    return names;
+  }
+
+  /** Take the tab for a request: busy, not stopped, and told. */
+  function claim(): void {
+    busy = true;
+    stopped = false;
+    deps.emit({ type: "busy", busy: true });
+  }
+
+  /**
+   * Wait until the tab is free (the person's request or another run ends), then take it. False: `signal` stopped the
+   * wait first; the tab is not taken.
+   */
+  async function claimWhenFree(signal?: AbortSignal): Promise<boolean> {
+    while (busy && !signal?.aborted) {
+      await new Promise<void>((resolve) => {
+        const wake = (): void => {
+          signal?.removeEventListener("abort", gone);
+          resolve();
+        };
+        const gone = (): void => {
+          const i = waiters.indexOf(wake);
+          if (i >= 0) waiters.splice(i, 1);
+          resolve();
+        };
+        waiters.push(wake);
+        signal?.addEventListener("abort", gone, { once: true });
+      });
+    }
+    if (signal?.aborted) {
+      // Woken, then stopped: the next one waiting gets the free tab instead.
+      if (!busy) waiters.shift()?.();
+      return false;
+    }
+    claim();
+    return true;
   }
 
   async function send(text: string, attachments: Attachment[] = []): Promise<void> {
     if (busy) throw new Error(BUSY);
     // Claimed before anything waits: the tab's servers may still be starting, and no second message may slip in.
-    busy = true;
-    stopped = false;
-    deps.emit({ type: "busy", busy: true });
-    const idle = (): void => {
-      busy = false;
-      deps.emit({ type: "busy", busy: false });
-    };
+    claim();
+    const idle = release;
     let set: McpToolSet;
     const s = store.load();
+    // The mode of this message, read once: the toggle is locked while a request runs.
+    const mode = modeNow();
     try {
       s.display = [...clearStreaming(s.display), { kind: "user", text, ...(attachments.length ? { attachments } : {}) } satisfies DisplayItem];
       store.save(s);
-      await deps.ready?.();
-      set = deps.mcpTools();
+      await deps.ready?.(mode);
+      // Tripo mode models with Tripo alone: the Forma servers are left out (and never started for it).
+      set = mode === "tripo" ? { tools: {}, lazy: {} } : deps.mcpTools();
     } catch (e) {
       idle();
       throw e;
@@ -342,22 +625,31 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     }
     const tools = { ...set.tools, ...set.lazy };
     const servers = mcpGroups({ tools, lazy: {} });
-    if (!servers.length) {
+    // A new Stop for this request. The Tripo tools ask for the current one: a live agent keeps the tools it was built with.
+    aborter = new AbortController();
+    const tripo = tripoFor();
+    const nothing = mode === "tripo" ? (Object.keys(tripo).length ? null : NO_TRIPO) : servers.length ? null : NO_TOOLS;
+    if (nothing) {
       // Nothing to model with: say so without spending a model call.
-      s.display = [...s.display, { kind: "notice", text: NO_TOOLS }];
+      s.display = [...s.display, { kind: "notice", text: nothing }];
       store.save(s);
-      deps.emit({ type: "notice", text: NO_TOOLS });
+      deps.emit({ type: "notice", text: nothing });
       idle();
       return;
     }
     usage = emptyTally();
     toolCalls = 0;
+    tripoJobs = 0;
     const prov = deps.provider();
     let used: Agent | null = null;
     try {
-      used = ensureAgent(servers, tools);
-      const scenes = formaServers(tools).map((server) => ({ server, evaluations: scriptOf(server).blocks().length }));
-      const request = used.send(`${text}\n\n${sessionState(models(), scenes)}`, attachments.length ? attachments : undefined);
+      used = ensureAgent(mode, servers, tools, tripo);
+      running = used;
+      const scenes = mode === "forma" ? formaServers(tools).map((server) => ({ server, evaluations: scriptOf(server).blocks().length })) : [];
+      // The Tripo tools take the person's pictures by name (a picture to model from, a texture reference).
+      const kept = Object.keys(tripo).length && attachments.length ? keepReferences(attachments) : [];
+      const pictures = kept.length ? `\nThe pictures attached to this message are saved for the Tripo tools as: ${kept.join(", ")}.` : "";
+      const request = used.send(`${text}\n\n${sessionState(models(), scenes)}${pictures}`, attachments.length ? attachments : undefined);
       // The message is in the history now: save it as unfinished, so it is not lost if the app closes meanwhile.
       const started = used.getHistory();
       const p = store.load();
@@ -375,7 +667,9 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
         const p = store.load();
         if (used) p.history = stripImages(used.getHistory());
         p.display = clearStreaming(p.display);
-        const cost = usage.calls > 0 ? costOf(usage, toolCalls, prov.id, prov.model, deps.modelRates?.(prov.model)) : null;
+        const base = usage.calls > 0 ? costOf(usage, toolCalls, prov.id, prov.model, deps.modelRates?.(prov.model)) : null;
+        // Tripo's jobs are paid in the person's Studio credits: counted beside the model's price, never added to it.
+        const cost = base && tripoJobs > 0 ? { ...base, tripoJobs } : base;
         if (cost) {
           store.addCost(p, cost);
           // An ordinary message, not a notice: notices read as errors.
@@ -387,38 +681,145 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
         if (cost) deps.emit({ type: "cost", cost });
         emitModels();
       } finally {
-        if (stale) {
-          agent = null;
-          stale = false;
-        }
-        busy = false;
-        deps.emit({ type: "busy", busy: false });
+        release();
       }
     }
+  }
+
+  /** The tab's Stop: the request that is running, the person's or a run's. */
+  function stop(): void {
+    // Before the agent runs (the servers still starting), the request ends when they are up, without a model call.
+    if (busy) stopped = true;
+    aborter.abort();
+    (running ?? agent)?.stop();
+  }
+
+  /** The asker's pictures, copied where the Tripo tools read them; their names, and the ones a seeing model is shown. */
+  function keepPictures(files: readonly string[], vision: boolean): { names: string[]; attachments: Attachment[] } {
+    const names: string[] = [];
+    const attachments: Attachment[] = [];
+    for (const [i, file] of files.entries()) {
+      const ext = path.extname(file).slice(1).toLowerCase();
+      const mime = MODEL3D_PICTURES[ext];
+      if (!mime) continue;
+      try {
+        const bytes = fs.readFileSync(file);
+        const name = `reference-${Date.now()}-${i + 1}.${ext === "jpeg" ? "jpg" : ext}`;
+        fs.mkdirSync(references, { recursive: true });
+        fs.writeFileSync(path.join(references, name), bytes);
+        names.push(name);
+        // A picture past what a provider takes whole is still the tools' (by name); the model is told it, not shown it.
+        if (vision && bytes.length <= MAX_SHOWN_BYTES) attachments.push({ dataUrl: `data:${mime};base64,${bytes.toString("base64")}`, name: path.basename(file), mime });
+      } catch (e) {
+        deps.log?.(`[model3d] could not keep a picture for the run: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    return { names, attachments };
+  }
+
+  /**
+   * A request of another surface (the Mograph Assistant), worked on by the 3D Assistant with the tab's mode (or the
+   * engine asked for), skills, tools and gallery, in a context of its own: the tab's conversation neither sees it nor
+   * keeps it. It waits for the tab to be free, holds the tab while it runs (the tab shows a bar for it, with Stop), and
+   * every model it makes is recorded as made for `from`. Never throws: what went wrong is in the result's text.
+   */
+  async function runFor(req: Model3dRunRequest): Promise<Model3dRunResult> {
+    const prov = deps.provider();
+    const tally = emptyTally();
+    let calls = 0;
+    let jobs = 0;
+    const done = (ok: boolean, text: string, made: Model3dModel[] = [], fresh: string[] = []): Model3dRunResult => ({ ok, text, models: made, fresh, usage: tally, toolCalls: calls, tripoJobs: jobs, model: prov.model });
+    if (busy) req.progress?.(WAITING);
+    if (!(await claimWhenFree(req.signal))) return done(false, "Stopped before the 3D Assistant started.");
+    const mode = req.engine ?? modeNow();
+    const from = originWords(req.from);
+    const started = Date.now();
+    const say = (line: string): void => {
+      setExternal({ from, mode, line, started });
+      req.progress?.(line);
+    };
+    say("Starting");
+    aborter = new AbortController();
+    // The asker's Stop is the tab's Stop for this run.
+    const onAbort = (): void => stop();
+    req.signal?.addEventListener("abort", onAbort, { once: true });
+    tripoJobs = 0;
+    const before = new Map(store.files().map((f) => [f.name, f.mtimeMs]));
+    let finalText = "";
+    let error = "";
+    // The tab's Forma scene is not the run's to build on (its script would go into the run's models' scripts): at the
+    // run's first Forma call the scenes are emptied, and after the run again, so the tab's next message starts on an
+    // empty scene and is told so. A run that never calls Forma leaves the tab's scene as it is.
+    let taken: Promise<void> | null = null;
+    const takeScene = deps.resetScenes ? (): Promise<void> => (taken ??= emptyScenes()) : undefined;
+    try {
+      await deps.ready?.(mode);
+      if (stopped) return done(false, "Stopped before the 3D Assistant started.");
+      const set = mode === "tripo" ? { tools: {}, lazy: {} } : deps.mcpTools();
+      const tools = { ...set.tools, ...set.lazy };
+      const servers = mcpGroups({ tools, lazy: {} });
+      const tripo = tripoFor(req.from, say);
+      const signedIn = Object.keys(tripo).length > 0;
+      const nothing = mode === "tripo" ? (signedIn ? null : NO_TRIPO_FOR) : servers.length ? null : NO_TOOLS;
+      if (nothing) return done(false, nothing);
+      const run = buildAgent(
+        mode,
+        servers,
+        tools,
+        tripo,
+        (ev) => {
+          if (ev.type === "turn-done" || ev.type === "usage") addUsage(tally, ev.usage);
+          if (ev.type === "tool-start") {
+            calls += 1;
+            say(toolWords(ev.call.name));
+          }
+          if (ev.type === "agent-done") finalText = ev.finalText;
+          if (ev.type === "error") error = ev.message;
+        },
+        req.from,
+        takeScene
+      );
+      running = run;
+      // The scene the run builds on: empty (it is emptied at the run's first Forma call), or the tab's when it cannot be.
+      const scenes = mode === "forma" ? formaServers(tools).map((server) => ({ server, evaluations: takeScene ? 0 : scriptOf(server).blocks().length })) : [];
+      const kept = req.pictures?.length ? keepPictures(req.pictures, deps.modelHasVision(prov.model)) : { names: [], attachments: [] };
+      const asked = runMessage(req, signedIn, kept.names);
+      await run.send(`${asked}\n\n${sessionState(models(), scenes)}`, kept.attachments.length ? kept.attachments : undefined);
+    } catch (e) {
+      error = e instanceof Error && e.message === "NO_API_KEY" ? deps.missingKeyMessage() : deps.friendlyError(e);
+    } finally {
+      jobs = tripoJobs;
+      req.signal?.removeEventListener("abort", onAbort);
+      // Still holding the tab: the run's scene is emptied before the tab's next message can build on it.
+      if (taken) {
+        await taken;
+        await emptyScenes();
+      }
+      setExternal(null);
+      emitModels();
+      release();
+    }
+    const fresh = new Set(store.files().flatMap((f) => (before.has(f.name) && before.get(f.name)! >= f.mtimeMs ? [] : [f.name])));
+    const made = models().filter((m) => m.files.some((f) => fresh.has(f.name)));
+    if (error) return done(false, made.length ? `${error} (before it stopped, it saved ${made.map((m) => m.stem).join(", ")} in the gallery)` : error, made, [...fresh]);
+    return done(true, finalText || "The 3D Assistant finished without a word.", made, [...fresh]);
   }
 
   return {
     isBusy: (): boolean => busy,
     send,
+    runFor,
+    /** The request of another surface running now, or null (for the page's first view). */
+    external: (): Model3dExternal | null => external,
     models,
-    stop(): void {
-      // Before the agent runs (the servers still starting), the request ends when they are up, without a model call.
-      if (busy) stopped = true;
-      agent?.stop();
-    },
+    stop,
     /** A new conversation. The files stay. */
     clear(): void {
       if (busy) throw new Error(BUSY);
       agent = null;
       store.save({ display: [], history: [], costs: store.load().costs });
     },
-    /**
-     * These servers' scenes are empty (all of them when none are named: the servers stopped or started again), so
-     * their scripts start again: the same objects, which a live agent's tools hold.
-     */
-    forgetScenes(servers?: readonly string[]): void {
-      for (const [server, script] of scripts) if (!servers || servers.includes(server)) script.forget();
-    },
+    forgetScenes,
     /** Forget the live agent (model, key, skills or the 3D servers changed). The conversation is on disk. */
     reset(): void {
       if (busy) stale = true;

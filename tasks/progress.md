@@ -250,3 +250,45 @@ Append a few lines at the end of every session: completed, blocked, next.
 - Completed: the wheel (and Ctrl+wheel) over the timeline zooms it in the app's wheel steps, 1-8, wheel up closer, with the playhead held at its screen x (out of sight: brought to the middle of the lanes); Shift/sideways wheels, the scrollbars and drags still scroll. Numpad minus/plus close/open every object (any depth) and folder, only with the pointer over the timeline, not into a text field, not with Ctrl/Cmd/Alt; #42 and the page zoom keys unchanged. Review found 4 defects, fixed red-first.
 - Evidence: app 3,719 tests (typecheck clean, `npm run build` clean); 27 new unit tests, 5 mutations caught; built app 273/278 at scale 1 (all 15 #55/#56 checks pass; the 5 failures are the same on a build without the change, which fails 11 of the 15), 273/278 at scale 1.5 likewise.
 - Blocked: nothing. Not committed (not asked).
+
+## 2026-12-06 - 3D Assistant: Forma/Tripo toggle, Tripo Studio MCP for models and textures (master, uncommitted)
+- Completed: Forma/Tripo toggle in the 3D tab's header (the top bar's own `SegmentedToggle`, shared). Tripo Studio's hosted MCP (`msapi.tripo3d.ai/mcp`) as the tab's own connection: OAuth (DCR, PKCE, a 32-character `state` Tripo's Hydra requires, `offline_access`), tokens encrypted, sign in/out, no browser unless the button. Tripo mode: `tripo_make_model` (text or picture, HD v3.1, textured); both modes: `tripo_texture_model` (MCP upload grant + PUT + import + texture; no REST fallback). Meshopt decoded on download, textured copies fitted to the source's size, WebP previews in the gallery, "Add to Mograph project". Cost line counts Tripo jobs (Tripo reports no credits). Chat's MCP sign-ins now send and check `state` too.
+- Evidence: live in Cascade with the real account (sign-in 9 s; chest 1 min 40 s; Forma crate import 5 s + texture 37 s at its exact size; both drawn in Mograph; no console errors), built-app check 6/6, app 3,763 tests, core 327 + check:fast, ui:verify clean. Independent review: 5 defects fixed red-first; one more from the live run's main log (SDK abort-listener leak), fixed.
+- Blocked: fresh-eyes reviewer needs `GAB_API_KEY` (spec saved as `tasks/tripo-studio-spec.md`). Credit cost per job not readable over the MCP: the job times to look up in Tripo Studio's credit history are in `tasks/todo.md`.
+- Next: read the test jobs' credits in Tripo Studio; not committed (not asked).
+
+## 2026-12-06 - All of Tripo for the 3D Assistant; Tripo and the 3D Assistant for the Mograph Assistant (master, uncommitted)
+- Completed: both modes offer all 28 of Tripo's jobs and reads once signed in (39 tools sorted: offered, or the app's plumbing). The instructions say Tripo makes models too, and the toggle's tooltips and texts say the same.
+- Completed: the Mograph Assistant asks the 3D Assistant through `model3d_make`, and adds gallery models with `mograph_add_model`.
+  - The 3D Assistant runs in its own context, one request at a time, waiting while the tab is busy.
+  - The 3D tab shows a "Working for Mograph · project" bar with Stop. The Mograph status row shows its steps.
+  - The Mograph cost line counts its calls and Tripo jobs.
+- Completed: the gallery records who made each model and for which project. Cards show chips for this.
+- Completed: review fixes.
+  - A run builds on an empty Forma scene of its own. It empties the scene at its first Forma call and again before it frees the tab, so the tab is told the scene is empty.
+  - Approvals carry the asking request's Stop signal. Mograph's Stop no longer denies Chat's, the 3D tab's or another project's.
+  - Only the newest model a request made is added; the others are named for `mograph_add_model`.
+  - Pictures that are not PNG, JPEG or WebP are refused before the run starts.
+  - The progress line is in the project view, so a reopened project still shows it.
+  - Nothing is added after a Stop.
+- Evidence: app 3,798 tests (one earlier run had a 5 s timeout in `llm-model-visibility` while core ran at the same time; it passed 3/3 alone and the full rerun passed); typecheck clean; core 327 and check:fast clean (0 errors); `npm run build` clean; ui:verify clean; built-app check 7/7 (`app/scripts/model3d-tripo-verify.mjs`: a model asked for from Mograph, its chip, the project asset, drawn, no console errors). Five mutation checks caught (origin left out of records; no wait for a busy tab; the scene not taken; Mograph's approval without its Stop; adding without newest-first).
+- Blocked: the live run spends Tripo credits and waits for Chuck's go-ahead. `npm run review` needs `GAB_API_KEY`.
+- Not changed (pre-existing, for Chuck): the 3D tab's own Stop, like Chat's, still denies every pending approval in the app. After any Stop, the approval card stays on screen until clicked, and the click does nothing. (Fixed in the next entry.)
+- Next: the live run once asked; not committed (not asked).
+
+## 2026-12-06 - Approval cards: a Stop withdraws its own card, and no other (master, uncommitted)
+- Completed:
+  - Core asks `requestApproval(req, signal)` with the running request's Stop.
+  - Main keeps its cards in `app/src/main/user-prompts.ts` (approvals and Chat's verification consent). A card withdrawn because its request stopped is denied and taken off the screen (`approval:cancel`, `verification:cancel`).
+  - Each Stop withdraws its own cards only: Chat by its agent's signal, plus its verification card by chat; the 3D tab and Mograph by their request's signal. The app-wide `rejectPendingApprovals` and the 3D tab's `releaseApprovals` are gone.
+  - The window queues cards (`components/PromptCards.tsx`): a second card waits behind the first instead of replacing it.
+- Found: with a card up, its backdrop covers the window (the built app reports the Stop as "covered by the card"). The stale card came from Stops that need no click: a settings or model change, or the window closing. The bigger problem was the second card replacing the first: that request waited unseen until a Stop denied it. Core ran an approved tool without checking for a Stop, so before this change an "Allow" on a card left up after a settings change had stopped its agent could still run that tool. Now that approval is denied.
+- Evidence: core 328 tests and check:fast (0 errors); app 3,806 tests (8 new) and typecheck; `npm run build`; ui:verify clean; built-app check 8/8. Its new step 7 runs two cards at once (3D Tripo job, Mograph page capture): in turn, the 3D Stop takes only its own, Mograph's Stop the other, nothing ran. With the take-it-off step removed, step 7 fails; restored, it passes. Mutation checks caught three changes: the queue, take-it-off, and the core signal (failing test first).
+- Blocked: nothing new. The Tripo live run still waits for Chuck's go-ahead; `npm run review` needs `GAB_API_KEY`.
+- Next: not committed (not asked).
+
+## 2026-12-07 - Animatic audio import: "Refusing to touch outside the production folder" (master, uncommitted)
+- Found: not a path escape. `production:importTimelineAudio` copied the file, then re-ran the containment guard on the fresh copy for the probe. In a Dropbox production, a file copied out of Dropbox answers lstat/stat/readlink with EPERM for ~10-15 ms while Dropbox converts it. The guard turned every I/O error other than ENOENT into "Refusing to touch outside the production folder". Both of the user's imports landed in `audio/` (`IMMI Main.mp3`, `IMMI Main (2).mp3`) and then failed, so no clip was placed (main.log 15:43:45Z / 15:44:09Z, stack at the probe line).
+- Completed: the handler validates the destination once before the copy and reuses `abs` for copy + probe (`app/src/main/index.ts`). The guard still fails closed on I/O errors, but now says "Couldn't verify <rel> is inside the production folder: <real error>" (`app/src/main/pipeline.ts`). New `app/test/asset-path-io-error.test.ts` (fs-mocked EPERM).
+- Evidence: real Dropbox run with the user's source file: the old sequence failed 2/5 with EPERM; the fixed sequence succeeded 5/5 with ffprobe duration 84.51 s (scratch test and temp folder deleted). App typecheck clean; full vitest 3,808 passed.
+- Next: the two orphaned copies in the IMMI production's `audio/` are left for the user. Not committed (not asked).

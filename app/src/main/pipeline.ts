@@ -417,7 +417,10 @@ function assetPathWithFolder(folder: string, rel: string): string {
     }
   } catch (e: unknown) {
     if ((e as Error)?.message?.startsWith("Refusing to touch")) throw e;
-    throw new Error(`Refusing to touch outside the production folder: ${rel}`);
+    // Still fail closed, but name the real cause: an I/O error (EPERM from a
+    // sync client such as Dropbox briefly holding a fresh file) is not an
+    // escape, and calling it one hides what actually went wrong.
+    throw new Error(`Couldn't verify ${rel} is inside the production folder: ${(e as Error)?.message ?? String(e)}`);
   }
   return abs;
 }

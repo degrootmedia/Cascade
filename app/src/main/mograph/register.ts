@@ -25,7 +25,7 @@ import { buildStillArgs, convertClip, isVideoFile, VIDEO_EXTENSIONS } from "./cl
 import { createImageMaker, type ArtHost } from "./image-maker.js";
 import { isModelFile, loadModelFile, MODEL_EXTENSIONS } from "./model-import.js";
 import { captureFrame, clipSound, EXPORT_DIR_PREFIX, exportVideo, renderCheck, sweepStaleExportDirs } from "./render.js";
-import { createMographSessions, storyboardEvent, surfaceSkill } from "./session.js";
+import { createMographSessions, storyboardEvent, surfaceSkill, type Model3dLink } from "./session.js";
 import { createStageWindow } from "./stage-window.js";
 import * as store from "./store.js";
 import { svgSize } from "./svg-size.js";
@@ -43,7 +43,8 @@ export interface MographHostDeps {
   modelHasVision(model: string): boolean;
   /** The model's listed prices in USD per million tokens, when the provider lists them. */
   modelRates(model: string): { input: number | null; output: number } | null;
-  requestApproval(req: ApprovalRequest): Promise<ApprovalDecision>;
+  /** `signal`: the project's Stop for the request that asks; once it stops, this approval is denied (no other one). */
+  requestApproval(req: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalDecision>;
   /** The tools of the MCP servers the user lets the assistant use (Settings > MCP servers > "Mograph"). */
   mcpTools(): McpToolSet;
   missingKeyMessage(): string;
@@ -62,6 +63,8 @@ export interface MographHostDeps {
   getTtsKey(): string | null;
   setTtsKey(key: string | null): void;
   log(line: string): void;
+  /** The 3D Assistant, once it is registered (it is after this): the agent's model3d_make and mograph_add_model. */
+  model3d?(): Model3dLink | null;
 }
 
 const MAX_ASSET_BYTES = 30 * 1024 * 1024;
@@ -87,7 +90,7 @@ const friendly = (e: unknown): string => {
   return /abort/i.test(m) ? "Stopped." : `The Mograph Assistant ran into a problem: ${m}`;
 };
 
-export function registerMograph(deps: MographHostDeps): { resetAgents(): void; assistantBusy(): boolean; mediaFolderForHost(host: string): string | null; dispose(): void } {
+export function registerMograph(deps: MographHostDeps): { resetAgents(): void; assistantBusy(): boolean; mediaFolderForHost(host: string): string | null; addModelFile(id: string, file: string): Promise<string>; dispose(): void } {
   const stage = createStageWindow({ stagePage: deps.stagePage, log: deps.log });
   const emit = (projectId: string, event: MographEvent): void => deps.send("mograph:event", { projectId, event });
   const assetsOf = (id: string): MographAsset[] => store.listAssets(id, sizeOfFile);
@@ -197,6 +200,20 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; a
   }
 
   /**
+   * A model of the 3D tab's gallery into a project (its "Add to Mograph project", and the agent's model3d_make and
+   * mograph_add_model): the same import as a drop on the Assets tab (checked, packed into one .glb, its picture drawn
+   * with three.js); an open Mograph tab hears of it as of a drop. The new asset's path.
+   */
+  async function addModelFile(id: string, file: string): Promise<string> {
+    if (!isModelFile(file)) throw new Error("Only a .glb or .gltf model can be added.");
+    const before = new Set(assetsOf(id).map((a) => a.rel));
+    await addFiles(id, [file]);
+    const added = assetsOf(id).find((a) => a.kind === "model" && !before.has(a.rel));
+    if (!added) throw new Error(`${path.basename(file)} was not added to the project.`);
+    return added.rel;
+  }
+
+  /**
    * A file another program saved in the project's working folder (a model Blender exported), added the way a
    * drag-in adds it. Nothing outside that folder: the assistant reads no other file of the user's. Returns the assets
    * it added.
@@ -224,6 +241,7 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; a
     assets: assetsOf(p.id),
     assetBase: store.assetBaseFor(p.id),
     busy: sessions.isBusy(p.id),
+    progress: sessions.progress(p.id),
     storyboard: p.storyboard ?? null,
     storyboardNeeded: needsStoryboard(p),
   });
@@ -370,6 +388,7 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; a
     missingKeyMessage: deps.missingKeyMessage,
     friendlyError: friendly,
     log: deps.log,
+    ...(deps.model3d ? { model3d: deps.model3d, addModelFile } : {}),
   });
 
   const metas = (): MographMeta[] => store.listProjects();
@@ -406,6 +425,7 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; a
     void sessions.send(id, text).catch((err) => deps.log(`mograph send failed: ${err instanceof Error ? err.message : String(err)}`));
     return true;
   });
+  // The request's Stop also denies the approval it waits on (its own, or the 3D Assistant's working for it), no other.
   on("mograph:stop", (_e, id: string) => sessions.stop(id));
 
   handle("mograph:saveSpec", (_e, id: string, baseRev: number, raw: MographSpec): MographSaveResult => {
@@ -603,6 +623,7 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; a
     resetAgents: () => sessions.resetAll(),
     assistantBusy: () => sessions.anyBusy(),
     mediaFolderForHost: store.mediaFolderForHost,
+    addModelFile,
     dispose: () => {
       // The app is closing: an export in progress stops instead of running on without a window.
       closing = true;

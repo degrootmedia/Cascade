@@ -95,9 +95,11 @@ describe("mograph skill", () => {
   it("names only tools the agent really has", () => {
     // With a storyboard member, as the app's host has: the propose tool exists only then.
     const storyboard = { get: () => null, needs: () => false, skillsRead: () => new Set<string>(), propose: () => { throw new Error("not called here"); } };
-    const host = { getSpec: () => ({}) as never, commitSpec: () => {}, listAssets: () => [], renderCheck: async () => ({ report: { issues: [], times: [] }, images: [] }), onCheck: () => {}, captureUrl: async () => ({}) as never, captureScreen: async () => ({}) as never, viewAsset: async () => null, generateImages: async () => [], storyboard };
+    // And the 3D Assistant, as the app's host has it (2026-12-06: model3d_make, mograph_add_model).
+    const model3d = { make: async () => ({ ok: true, text: "", models: [], fresh: [] }), gallery: () => [], add: async () => ({}) as never };
+    const host = { getSpec: () => ({}) as never, commitSpec: () => {}, listAssets: () => [], renderCheck: async () => ({ report: { issues: [], times: [] }, images: [] }), onCheck: () => {}, captureUrl: async () => ({}) as never, captureScreen: async () => ({}) as never, viewAsset: async () => null, generateImages: async () => [], storyboard, model3d };
     const real = new Set([...Object.keys(makeMographTools(host, newGenerationState, { vision: true })), "read_skill"]);
-    for (const f of files) for (const name of read(f).match(/\bmograph_[a-z_]+\b/g) ?? []) expect([f, name, real.has(name)]).toEqual([f, name, true]);
+    for (const f of files) for (const name of read(f).match(/\b(?:mograph|model3d)_[a-z_]+\b/g) ?? []) expect([f, name, real.has(name)]).toEqual([f, name, true]);
   });
 
   it("says which animation tool to use, and sends the agent to the reference before it uses one", () => {

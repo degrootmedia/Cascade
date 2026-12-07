@@ -1,6 +1,6 @@
 # Storyboards
 
-A storyboard is the plan the user approves before anything is built: the shots in order, what each must get across, and when each runs. It is kept with the project, not in the spec, and shown in the Storyboard tab. You propose it with `mograph_propose_storyboard`; only the user's **Approve** button there approves it.
+A storyboard is the plan the user approves before anything is built: the shots in order, what each must get across, and when each runs. It is kept with the video, not in the spec, and shown in the Storyboard tab. You propose it with `mograph_propose_storyboard`; only the user's **Approve** button there approves it.
 
 Before you propose, read `motion:motion-graphics` and `motion:motion-design` with `read_skill`: they cover the brief, the style as numbers and the timing. `mograph_propose_storyboard` refuses until both are read.
 

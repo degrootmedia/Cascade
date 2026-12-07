@@ -166,7 +166,7 @@ describe("a GPT-style model over the OpenRouter wire produces a valid spec", () 
     const first = requests[0].body;
     const system = String(first.messages[0].content);
     expect(first.messages[0].role).toBe("system");
-    expect(system).toContain("You are the Mograph Assistant");
+    expect(system).toContain("You are the Mograph Suite assistant");
     expect(system).toContain("## 2. Choosing the approach");
     expect(system).not.toMatch(/write_file|run_command|\bgenerate_image/); // none of Chat's tools or instructions
     const toolNames = (first.tools ?? []).map((t) => t.function.name).sort();

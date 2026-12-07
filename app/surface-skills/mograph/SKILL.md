@@ -1,6 +1,6 @@
 ---
 name: mograph
-description: How the Mograph Assistant makes motion-graphics and software demo videos as a timeline spec (JSON).
+description: How Mograph Suite makes motion-graphics and software demo videos as a timeline spec (JSON).
 kind: sequential
 ---
 
@@ -11,7 +11,7 @@ A video here is ONE JSON document, the **timeline spec**. The app renders it to 
 ## 1. Every job, in this order
 
 1. **Pick the approach** (section 2). Write it in `approach.id` and say why in `approach.reason`.
-2. If the project already has a video, call `mograph_get_spec` first. The artist may have changed it; keep their changes unless asked otherwise.
+2. If a version of the video already exists, call `mograph_get_spec` first. The artist may have changed it; keep their changes unless asked otherwise.
 3. If the job uses images, video clips or 3D models, call `mograph_list_assets` for exact paths, pixel sizes and clip lengths.
 4. **Storyboard first.** For a new video or a change to its shots (order, timing, words): read `references/storyboard.md`, propose it with `mograph_propose_storyboard` and stop. Reply in a line or two that it waits for the **Approve** button in the Storyboard tab. Only that button approves it; until then the spec tools and `mograph_generate_images` are refused. A change inside a shot needs none.
 5. Once approved, build it in one write (`mograph_set_spec`, or `mograph_build_explainer` with `shot` per scene): one folder per shot, named by its id, with the shot's `in`/`out`. After an approved change, change only the shots it lists.
@@ -57,11 +57,11 @@ In every approach, decide this for each thing that must be seen:
 | Real software: an app, a web page, its logo | A screenshot or file the user provided, or a capture. If there is none, row 3 applies. |
 | An invented interface, or one you were asked to recreate | `html` elements. |
 | A photo, place, person, object, texture or backdrop | An asset the user provided, if one fits. If not, generate it with `mograph_generate_images`. |
-| A 3D object in a 3D scene | A model asset, else the 3D Assistant: see `references/spec-3d.md`. |
+| A 3D object in a 3D scene | A model asset, else 3D Suite: see `references/spec-3d.md`. |
 
 - **Generated images are for scenes only, never for software.** Never generate a real product's interface, a screenshot or a logo, and no invented interface either. A screen inside a picture stays dark; lay the real screenshot over it.
 - A script that calls for a photo is the order for it: generate it. Do not ask the user for photos, and do not ask before you make them.
-- If the project state says the art generator is not connected, build the scene from shapes and text, and say in your reply that pictures need it.
+- If the state with each message says the art generator is not connected, build the scene from shapes and text, and say in your reply that pictures need it.
 - Every picture costs the user credits. Make it after the storyboard is approved, before you write the spec, and only if you will use it. Read `references/pictures.md` first.
 - You can make still images only. If the user wants generated video clips, say that this is not available here.
 
@@ -114,7 +114,7 @@ Tracks (section 3) are the default: the artist can drag their keyframes. Use ano
 | `version` | Always `1`. |
 | `kind` | `"2d"`, `"3d"` (has mesh, model, light and camera elements) or `"explainer"`. |
 | `approach` | `{ "id", "reason" }`. `id` is one of `recreate-html`, `screenshots`, `capture`, `pictures`, `three`, `explainer`. `reason` is a full sentence. |
-| `meta` | `title`; `width` and `height` of the layout in pixels (even numbers, 16 to 4096); `fps` (1 to 60, normally 30); `durationMs` (100 to 600000); `background` (a color); optional `resolution`. Keep the project's `fps` unless the user asks for another. |
+| `meta` | `title`; `width` and `height` of the layout in pixels (even numbers, 16 to 4096); `fps` (1 to 60, normally 30); `durationMs` (100 to 600000); `background` (a color); optional `resolution`. Keep the video's `fps` unless the user asks for another. |
 | `meta.resolution` | The short side of the recorded video in pixels. For "make it 1080p" or "4K", set only this (1080, 2160): the same layout is recorded sharper and nothing moves. Change `width` and `height` only for another shape (square, vertical), and lay the video out again. |
 | `elements` | The things on screen. **Order is depth: later elements are in front.** |
 | `tracks` | The motion. One track animates one property of one element. |

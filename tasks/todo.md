@@ -126,7 +126,7 @@ Storage (the PA way: working documents in app data, every file in the production
         - Audio references stay names, with a note that the suite can't use audio yet.
 - A5 Older work: dropped (the user: they were all test projects). The old `userData/mographs/<id>.json` and
       `userData/model3d/` stay on disk, untouched and unlisted.
-- [ ] A6 Words (S)
+- [x] A6 Words (S) (63 files: words only, no identifiers, keys or test ids; the old-tab note in ViewTabs.tsx stays)
       - Every "3D tab", "Mograph tab", "Mograph Assistant" and "3D Assistant" becomes "3D Suite" or "Mograph Suite".
         This covers prompts, skills, tooltips, approval cards, gallery chips and the Settings ticks (the 3D survey
         lists about 15 places, e.g. `model3d/session.ts:119,143,176`, `mograph/tools.ts:692-750`, `tripo.md:82`,

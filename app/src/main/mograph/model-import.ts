@@ -1,5 +1,5 @@
 /**
- * Adding a 3D model to a Mograph project. A .glb file is kept as it is; a .gltf
+ * Adding a 3D model to a Mograph video. A .glb file is kept as it is; a .gltf
  * file, which keeps its shapes and pictures in files beside it, is packed with
  * them into one .glb, so the project holds everything the model needs.
  */

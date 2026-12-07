@@ -7,7 +7,7 @@
  * chat (store.ts); one request runs at a time, for whichever production asked (session.ts). Tripo's sign-in and its
  * record of which file is which Tripo model (`tripo-models.json`) belong to the user's Tripo account: one for all.
  *
- * The 3D servers are the suite's own processes (servers.ts): the servers ticked "3D" in Settings, started when it is
+ * The 3D servers are the suite's own processes (servers.ts): the servers ticked "3D Suite" in Settings, started when it is
  * first used, apart from Chat's. "New chat" empties their scenes.
  *
  * It never reads or writes chats, production documents, Mograph videos or the node graph.
@@ -50,9 +50,9 @@ export interface Model3dHostDeps {
    * other surface's), so a stopped request cannot act on it.
    */
   requestApproval(req: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalDecision>;
-  /** `<userData>/mcp.json`: the tab starts its own processes of the servers ticked "3D" in it. */
+  /** `<userData>/mcp.json`: the suite starts its own processes of the servers ticked "3D Suite" in it. */
   mcpConfigPath: string;
-  /** The servers ticked "3D" (Settings > MCP servers). */
+  /** The servers ticked "3D Suite" (Settings > MCP servers). */
   selectedServers(): readonly string[];
   /** The 3D skill's body for a mode (forma: the Forma skill; tripo: the Tripo skill), or null when the file is missing. */
   skill(mode?: Model3dMode): string | null;
@@ -76,7 +76,7 @@ export const MODEL3D_DIR = "3d";
 
 const friendly = (e: unknown): string => {
   const m = e instanceof Error ? e.message : String(e);
-  return /abort/i.test(m) ? "Stopped." : `The 3D Assistant ran into a problem: ${m}`;
+  return /abort/i.test(m) ? "Stopped." : `3D Suite ran into a problem: ${m}`;
 };
 
 /** What the 3D Suite gives the rest of the app. */
@@ -87,13 +87,13 @@ export interface Model3dHost {
   dispose(): void;
   /** A production was archived or deleted: its request stops, and its chat goes the same way (its folder is never touched). */
   productionRemoved(productionId: string, mode: "archive" | "delete"): void;
-  /** Another surface asks the 3D Assistant for a model (a Mograph video's model3d_make). Never throws. */
+  /** Another surface asks 3D Suite for a model (a Mograph video's model3d_make). Never throws. */
   runFor(req: Model3dRunRequest): Promise<Model3dRunResult>;
   /** A production's gallery, newest first (empty when the production is gone). */
   models(productionId: string): Model3dModel[];
   /** A file of a production's gallery by its bare name, as an absolute path, or null. */
   fileInWork(productionId: string, name: string): string | null;
-  /** The tab's toggle, and whether Tripo Studio is signed in (connected or about to be). */
+  /** The suite's toggle, and whether Tripo Studio is signed in (connected or about to be). */
   status(): { mode: Model3dMode; tripo: boolean };
 }
 
@@ -194,9 +194,9 @@ export function registerModel3d(deps: Model3dHostDeps): Model3dHost {
     modelHasVision: deps.modelHasVision,
     modelRates: deps.modelRates,
     requestApproval: deps.requestApproval,
-    // Inside the 3D tab "On demand" does not apply: the tab exists for these tools.
+    // Inside 3D Suite "On demand" does not apply: the suite exists for these tools.
     mcpTools: () => ({ tools: servers.tools(), lazy: {} }),
-    // A run for the Mograph Assistant builds on an empty scene of its own, as "New chat" empties the tab's.
+    // A run for Mograph Suite builds on an empty scene of its own, as "New chat" empties the suite's.
     resetScenes: () => servers.resetScenes(),
     // Tripo mode never starts the Forma servers; Tripo connects only when signed in (never a browser).
     ready: async (mode) => {
@@ -314,7 +314,7 @@ export function registerModel3d(deps: Model3dHostDeps): Model3dHost {
   return {
     resetAgent: () => session.reset(),
     // The window is closing: a running request stops instead of spending on without anyone to approve or see it, and
-    // the tab's servers stop (they start again when the tab is next used).
+    // the suite's servers stop (they start again when the suite is next used).
     dispose: () => {
       if (session.isBusy()) stop();
       void servers.shutdown();
@@ -356,7 +356,7 @@ export function registerModel3d(deps: Model3dHostDeps): Model3dHost {
       }
     },
     status: () => ({ mode: deps.mode(), tripo: ["signed-in", "connecting", "connected"].includes(tripo.state().state) }),
-    // The MCP servers file was saved or reloaded, or a "3D" switch changed. The tab's servers start again only if a
+    // The MCP servers file was saved or reloaded, or a "3D Suite" switch changed. The suite's servers start again only if a
     // ticked server's entry or the ticks changed (then `reset` above runs); Chat's reloads never restart them.
     serversChanged: () => {
       void servers.sync();

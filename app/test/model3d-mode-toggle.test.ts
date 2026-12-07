@@ -120,7 +120,7 @@ describe("the Forma/Tripo toggle", () => {
     // Forma mode: Tripo by name for anything else, and an example that does so.
     expect(container.textContent).toContain("Name Tripo for anything else: a model from a picture, a character, rigging or animation.");
     expect(container.textContent).toContain("Use Tripo to make a cartoon fox sitting upright, then rig it and make it wave.");
-    expect(container.textContent).toContain("The Mograph Assistant can ask for models too: they land in the same gallery.");
+    expect(container.textContent).toContain("Mograph Suite can ask for models too: they land in the same gallery.");
   });
 
   it("is locked while a request runs", async () => {
@@ -163,11 +163,11 @@ describe("requests of the Mograph Assistant on the 3D tab (2026-12-06)", () => {
     };
     await render();
     const chips = (stem: string): string[] => [...container.querySelectorAll(`[data-stem="${stem}"] .m3-chip`)].map((c) => c.textContent ?? "");
-    expect(chips("treasure-chest")).toEqual(["Tripo", "Mograph · Cave"]);
+    expect(chips("treasure-chest")).toEqual(["Tripo", "Mograph Suite · Cave"]);
     expect(chips("crate")).toEqual(["Forma"]);
     expect(chips("old")).toEqual([]);
     await act(async () => (container.querySelector('[data-stem="treasure-chest"]') as HTMLButtonElement).click());
-    expect(container.querySelector('[data-testid="model3d-made"]')!.textContent).toMatch(/^Made by Tripo \(text to model\), asked for by the Mograph Assistant for “Cave”, /);
+    expect(container.querySelector('[data-testid="model3d-made"]')!.textContent).toMatch(/^Made by Tripo \(text to model\), asked for by Mograph Suite for “Cave”, /);
   });
 });
 

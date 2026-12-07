@@ -1,6 +1,6 @@
 ---
 name: tripo
-description: How the 3D Assistant uses Tripo Studio (both modes of the 3D tab): models from words, pictures or views; textures and PBR materials; low-poly versions, remeshing and parts; rigging and animation; pictures; exports.
+description: How 3D Suite uses Tripo Studio (both of its modes): models from words, pictures or views; textures and PBR materials; low-poly versions, remeshing and parts; rigging and animation; pictures; exports.
 kind: utility
 ---
 
@@ -79,4 +79,4 @@ Tripo does not report what a job costs. Never state a credit figure; the cost li
 
 ## Finishing
 
-Look at the returned preview. Does it read as what was asked: the right parts, the right materials? If a part is missing or wrong, say what, and offer a second attempt with a clearer prompt (a new name) or a picture. Then tell the user in two or three sentences what is in the gallery and that a .glb can go into a Mograph project ("Add to Mograph project" under the model) or into Blender as it is.
+Look at the returned preview. Does it read as what was asked: the right parts, the right materials? If a part is missing or wrong, say what, and offer a second attempt with a clearer prompt (a new name) or a picture. Then tell the user in two or three sentences what is in the gallery and that a .glb can go into a Mograph video ("Add to Mograph video" under the model) or into Blender as it is.

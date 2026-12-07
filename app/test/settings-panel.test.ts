@@ -394,7 +394,7 @@ describe("settings MCP section", () => {
     const row = (name: string) => [...container.querySelectorAll(".mcp-server")].find((r) => r.querySelector(".mcp-server-name")?.textContent === name) as HTMLElement;
     const box = (name: string, cls: string) => row(name).querySelector(`.${cls} input`) as HTMLInputElement;
     expect(row("forma").querySelectorAll(".mcp-model3d")).toHaveLength(1);
-    expect(row("forma").querySelector(".mcp-model3d")?.textContent).toBe("3D");
+    expect(row("forma").querySelector(".mcp-model3d")?.textContent).toBe("3D Suite");
     expect(box("forma", "mcp-model3d").checked).toBe(false);
     expect(box("Blender", "mcp-model3d").checked).toBe(true);
     await act(async () => { box("forma", "mcp-model3d").click(); });

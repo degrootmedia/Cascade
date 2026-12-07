@@ -1,4 +1,4 @@
-/** 3D Assistant (beta) IPC channels. Fragment of ipcContract. */
+/** 3D Suite (beta) IPC channels. Fragment of ipcContract. */
 export const model3dChannels = {
   "model3d:open": { method: "openModel3d", kind: "invoke" },
   "model3d:send": { method: "sendModel3d", kind: "invoke" },
@@ -12,6 +12,6 @@ export const model3dChannels = {
   "model3d:tripoSignIn": { method: "signInTripo", kind: "invoke" },
   "model3d:tripoCancelSignIn": { method: "cancelTripoSignIn", kind: "send" },
   "model3d:tripoSignOut": { method: "signOutTripo", kind: "invoke" },
-  /** Put a model of the gallery into a Mograph project's assets. */
+  /** Put a model of the gallery into a Mograph video's assets. */
   "model3d:toMograph": { method: "addModel3dToMograph", kind: "invoke" },
 } as const;

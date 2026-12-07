@@ -49,7 +49,7 @@ const callLog = path.join(dataDir, "blender-calls.jsonl");
 const usage = { prompt_tokens: 10, completion_tokens: 10 };
 
 /** The Mograph Assistant's opening before MCP servers (it opens the cached part of every request): unchanged without them. */
-const INTRO_BEFORE = `You are the Mograph Assistant inside Cascade, a desktop app. You make motion-graphics and software demo videos by writing a timeline spec: a JSON document that the app renders to HTML, lets an artist fine-tune in a visual timeline editor, and records to video.
+const INTRO_BEFORE = `You are the Mograph Suite assistant inside Cascade, a desktop app. You make motion-graphics and software demo videos by writing a timeline spec: a JSON document that the app renders to HTML, lets an artist fine-tune in a visual timeline editor, and records to video.
 
 You work only through the mograph_* tools. You cannot write files or run code, and you never output JavaScript: all motion is keyframes in the spec. Always call a tool to change the video; do not paste a spec into the chat instead.`;
 

@@ -1,4 +1,4 @@
-/** Mograph Assistant IPC channels. Fragment of ipcContract (assembled in ../ipc.ts). */
+/** Mograph Suite IPC channels. Fragment of ipcContract (assembled in ../ipc.ts). */
 export const mographChannels = {
   "mograph:list": { method: "listMographs", kind: "invoke" },
   "mograph:create": { method: "createMograph", kind: "invoke" },

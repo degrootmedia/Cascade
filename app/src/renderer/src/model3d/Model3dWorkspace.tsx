@@ -1,5 +1,5 @@
 /**
- * The 3D Assistant (beta): a chat with the 3D agent on the left, the models its tools wrote on the right. The models
+ * 3D Suite (beta): a chat with the 3D agent on the left, the models its tools wrote on the right. The models
  * are the files of the working folder, grouped by name (`valve.glb` + `valve.png` is one model, `valve`); a model's
  * picture is the preview its tool rendered. A message can carry pictures for reference (attach, paste or drop).
  */
@@ -62,7 +62,7 @@ function tripoWords(t: Model3dTripo): string {
   }
 }
 
-/** Who made a gallery model and where it was asked for, as chips: "Tripo", "Mograph · Cave". */
+/** Who made a gallery model and where it was asked for, as chips: "Tripo", "Mograph Suite · Cave". */
 function MadeChips({ made }: { made: Model3dMade }) {
   return (
     <span className="m3-card-made" data-testid="model3d-made-chips">
@@ -70,7 +70,7 @@ function MadeChips({ made }: { made: Model3dMade }) {
         {made.by === "tripo" ? "Tripo" : "Forma"}
       </span>
       {made.for && (
-        <span className="m3-chip for" title={`Asked for by the Mograph Assistant for “${made.for.projectName}”`}>
+        <span className="m3-chip for" title={`Asked for by Mograph Suite for “${made.for.projectName}”`}>
           {originWords(made.for)}
         </span>
       )}
@@ -82,7 +82,7 @@ function MadeChips({ made }: { made: Model3dMade }) {
 const fileUrl = (base: string, name: string, mtimeMs: number): string => `${base}${encodeURIComponent(name)}?v=${Math.round(mtimeMs)}`;
 
 /**
- * "Add to Mograph project": the model's .glb goes into a Mograph project's assets through the Mograph tab's own import
+ * "Add to Mograph video": the model's .glb goes into a Mograph video's assets through Mograph Suite's own import
  * (checked, packed, its picture drawn with three.js), ready to place as a 3D object.
  */
 function ToMograph({ model, productionId }: { model: Model3dModel; productionId: string }) {
@@ -115,10 +115,10 @@ function ToMograph({ model, productionId }: { model: Model3dModel; productionId:
   return (
     <div className="m3-to-mograph" data-testid="model3d-to-mograph">
       {projects && projects.length === 0 ? (
-        <span className="m3-dim">No Mograph project yet: make one in the Mograph tab to add this model to it.</span>
+        <span className="m3-dim">No Mograph video yet: make one in this production's Mograph Suite to add this model to it.</span>
       ) : (
         <>
-          <select aria-label="Mograph project" value={target} onChange={(e) => setTarget(e.target.value)} disabled={!projects || working}>
+          <select aria-label="Mograph video" value={target} onChange={(e) => setTarget(e.target.value)} disabled={!projects || working}>
             {(projects ?? []).map((p) => (
               <option key={p.id} value={p.id}>
                 {p.title}
@@ -126,7 +126,7 @@ function ToMograph({ model, productionId }: { model: Model3dModel; productionId:
             ))}
           </select>
           <button onClick={() => void add()} disabled={!target || working}>
-            {working ? "Adding…" : "Add to Mograph project"}
+            {working ? "Adding…" : "Add to Mograph video"}
           </button>
         </>
       )}
@@ -152,7 +152,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, referenc
   const [pictureNote, setPictureNote] = useState<string | null>(null);
   const [mode, setMode] = useState<Model3dMode>("forma");
   const [tripo, setTripo] = useState<Model3dTripo>({ state: "signed-out" });
-  /** A Mograph Assistant request the 3D Assistant is working on (its own context: not in this chat). */
+  /** A Mograph Suite request that 3D Suite is working on (its own context: not in this chat). */
   const [external, setExternal] = useState<Model3dExternal | null>(null);
   /** The production whose request holds the 3D Suite (one at a time, for every production), or null. */
   const [owner, setOwner] = useState<Model3dOwner | null>(null);
@@ -164,7 +164,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, referenc
   const reload = useCallback(async () => {
     try {
       const v = await window.cascade.openModel3d(productionId);
-      // During a request the transcript here is the live one, built from its events (the tab stays mounted when
+      // During a request the transcript here is the live one, built from its events (the suite stays mounted when
       // hidden); the saved copy would end the reply being streamed and start the rest in a second bubble.
       setDisplay((prev) => (v.busy && prev.length > 0 ? prev : clearStreaming(v.display)));
       setCosts(v.costs);
@@ -183,7 +183,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, referenc
     }
   }, [productionId]);
 
-  // Read everything again whenever the tab is shown: servers connect in the background.
+  // Read everything again whenever the suite is shown: servers connect in the background.
   useEffect(() => {
     if (active) void reload();
   }, [active, reload]);
@@ -308,7 +308,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, referenc
     <div className="m3-workspace" data-testid="model3d-workspace">
       <section
         className="m3-chat"
-        aria-label="3D Assistant chat"
+        aria-label="3D Suite chat"
         // A file dropped here is always taken from the browser (left to it, the window would open the file), and
         // added only when the assistant is free.
         onDragOver={(e) => {
@@ -323,9 +323,9 @@ export function Model3dWorkspace({ productionId, active, model, canSee, referenc
         }}
       >
         <header className="m3-head">
-          <strong>3D Assistant</strong>
+          <strong>3D Suite</strong>
           <span className="m3-beta">beta</span>
-          <SegmentedToggle className="m3-mode" ariaLabel="How the 3D Assistant models" testId="model3d-mode" choices={MODES} active={mode} disabled={busy} onSelect={(m) => void switchMode(m)} />
+          <SegmentedToggle className="m3-mode" ariaLabel="How 3D Suite models" testId="model3d-mode" choices={MODES} active={mode} disabled={busy} onSelect={(m) => void switchMode(m)} />
           <button className="m3-link" onClick={() => void newChat()} disabled={busy || display.length === 0}>
             New chat
           </button>
@@ -345,7 +345,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, referenc
             <span className="m3-external-line" title={`In ${external.mode === "tripo" ? "Tripo" : "Forma"} mode, in a context of its own: this chat does not show it.`}>
               {external.line}
             </span>
-            <button className="m3-link" onClick={() => window.cascade.stopModel3d()} title="Stop the model the Mograph Assistant asked for">
+            <button className="m3-link" onClick={() => window.cascade.stopModel3d()} title="Stop the model Mograph Suite asked for">
               Stop
             </button>
           </div>
@@ -358,7 +358,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, referenc
             ) : (
               <p>The assistant models it with Forma, checks that it is a closed, valid solid, then has Tripo paint a texture on it. Name Tripo for anything else: a model from a picture, a character, rigging or animation. Tripo jobs spend your Tripo Studio credits. The .glb and a preview picture land in the gallery on the right.</p>
             )}
-            <p className="m3-dim">Use a preview as a storyboard reference or start frame; open the .glb in Blender or add it to a Mograph project. The Mograph Assistant can ask for models too: they land in the same gallery.</p>
+            <p className="m3-dim">Use a preview as a storyboard reference or start frame; open the .glb in Blender or add it to a Mograph video. Mograph Suite can ask for models too: they land in the same gallery.</p>
             <div className="m3-examples">
               {EXAMPLES[mode].map((ex) => (
                 <button
@@ -463,7 +463,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, referenc
           <div className="m3-setup" data-testid="model3d-setup">
             {servers.length === 0 ? (
               <p>
-                No 3D tools are switched on. In Settings &gt; MCP servers, add Forma (a local command server) and tick “3D” next to it.
+                No 3D tools are switched on. In Settings &gt; MCP servers, add Forma (a local command server) and tick “3D Suite” next to it.
               </p>
             ) : (
               <p>The 3D tools are not connected{servers.some((s) => s.error) ? `: ${servers.find((s) => s.error)?.error}` : " yet. They start in the background."}</p>
@@ -500,7 +500,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, referenc
               {chosen.made && (
                 <span className="m3-dim" data-testid="model3d-made">
                   Made by {madeByWords(chosen.made)}
-                  {chosen.made.for ? `, asked for by the Mograph Assistant for “${chosen.made.for.projectName}”` : ""}
+                  {chosen.made.for ? `, asked for by Mograph Suite for “${chosen.made.for.projectName}”` : ""}
                   {chosen.made.at ? `, ${new Date(chosen.made.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : ""}
                 </span>
               )}

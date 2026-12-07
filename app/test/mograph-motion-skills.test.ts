@@ -226,7 +226,7 @@ describe("the Mograph Assistant's skills", () => {
       const first = requests[0];
       expect(first.messages[0].role).toBe("system");
       const system = String(first.messages[0].content);
-      expect(system).toContain("You are the Mograph Assistant");
+      expect(system).toContain("You are the Mograph Suite assistant");
       expect(system).toContain("call read_skill with a skill's exact name");
       for (const label of LABELS) expect([label, new RegExp(`^- ${label}: \\S`, "m").test(system)]).toEqual([label, true]);
       expect(system).not.toMatch(/^- mograph\b/m);

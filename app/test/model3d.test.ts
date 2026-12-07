@@ -649,7 +649,7 @@ describe("the scene's script: Forma's state stack, as probed on forma-3d 0.4.5",
     const text = scriptText({ stem: "valve", files: ["valve.glb", "valve.png"], blocks: ['units("mm")\na = box(1, 1, 1)', "b = cyl(1, 2)  # the stem"], unsure: false, partial: false, at: new Date("2026-12-06T13:42:09Z") });
     expect(text).toBe(
       [
-        "#: valve: the Forma-Pipe script of valve.glb, valve.png, saved by Cascade's 3D Assistant (2026-12-06 13:42 UTC).",
+        "#: valve: the Forma-Pipe script of valve.glb, valve.png, saved by Cascade's 3D Suite (2026-12-06 13:42 UTC).",
         "#: Rebuild: forma-3d eval --scene --out valve.glb valve.forma",
         "#: The evaluations that built the scene, in order: a later one may change or delete a part of an earlier one.",
         "",

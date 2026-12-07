@@ -103,9 +103,9 @@ let mcp: McpManager;
 let agentProductionTools: Record<string, AgentTool> = {};
 /** The single detached canvas window (Spec 03) — created in `whenReady`. */
 let detached: DetachedCanvasController | null = null;
-/** The Mograph Assistant surface (its own agent, store and recorder). */
+/** The Mograph Suite surface (its own agent, store and recorder). */
 let mograph: ReturnType<typeof registerMograph> | null = null;
-/** The 3D Assistant (beta) surface (its own agent and working folder; Forma over MCP). */
+/** The 3D Suite (beta) surface (its own agent and working folder; Forma over MCP). */
 let model3d: ReturnType<typeof registerModel3d> | null = null;
 
 /**
@@ -588,7 +588,7 @@ async function openDataUrlExternally(win: BrowserWindow, dataUrl: string): Promi
   await openWithExternalEditor(tmp);
 }
 
-/** Reveal a media file (a production's, a Mograph project's or the 3D tab's) in the OS file manager, selecting
+/** Reveal a media file (a production's, a Mograph video's or 3D Suite's) in the OS file manager, selecting
  *  it when the platform supports it. No-op when it isn't a real file. */
 function revealProductionFile(target: { productionId?: string; relPath?: string; src?: string }): void {
   try {
@@ -608,7 +608,7 @@ function revealProductionFile(target: { productionId?: string; relPath?: string;
 async function openImageExternally(win: BrowserWindow, target: { productionId?: string; relPath?: string; dataUrl?: string; src?: string }): Promise<void> {
   try {
     const file = resolveProductionFile(target);
-    // A Mograph project's or the 3D tab's picture: the file itself (the folder also holds files tools wrote, so
+    // A Mograph video's or 3D Suite's picture: the file itself (the folder also holds files tools wrote, so
     // only a picture goes to the image editor).
     const own = file && appMediaFile(file);
     if (own) {
@@ -678,7 +678,7 @@ async function copyImageToClipboard(win: BrowserWindow, target: CopyImageTarget)
     const source = classifyCopyImageSource(target);
     let img: Electron.NativeImage | null = null;
     if (source.kind === "file") {
-      // A Mograph project's or the 3D tab's picture is its own file; a production's may have an original behind it.
+      // A Mograph video's or 3D Suite's picture is its own file; a production's may have an original behind it.
       const own = appMediaFile(source.file);
       const p = own ? null : productions.loadProduction(source.file.productionId);
       const candidates: string[] = own ? [own] : [];
@@ -1075,7 +1075,7 @@ function ensureAgent(entry: LiveChat, sending?: string): Agent {
       win?.webContents.send("mention:added", { sessionId: entry.session.id, dataUrl, filename });
     });
     const mcpTools = mcp.getTools();
-    // Every connected server; those marked "On demand" wait until the user names them (as in the Mograph Assistant).
+    // Every connected server; those marked "On demand" wait until the user names them (as in Mograph Suite).
     const mcpSet = splitMcpTools(mcpTools, settings.getMcpOnDemand());
     let extraTools: Record<string, AgentTool> = { ...mcpSet.tools };
     let lazyTools: Record<string, AgentTool> = { ...mcpSet.lazy };
@@ -2515,7 +2515,7 @@ function registerIpc() {
     resetAllAgents();
   });
 
-  // The servers the Mograph Assistant may use too: only its agents change.
+  // The servers Mograph Suite may use too: only its agents change.
   handle("mcp:mograph", () => settings.getMcpMograph());
 
   handle("mcp:setMograph", (_e, names: unknown) => {
@@ -2523,7 +2523,7 @@ function registerIpc() {
     mograph?.resetAgents();
   });
 
-  // The servers the 3D Assistant (beta) may use: only its agent changes.
+  // The servers 3D Suite (beta) may use: only its agent changes.
   handle("mcp:model3d", () => settings.getMcpModel3d());
 
   handle("mcp:setModel3d", (_e, names: unknown) => {
@@ -7133,7 +7133,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     safeSend("agents:switched", { sessionId, agentId: next, frame });
   });
 
-  // ---- Mograph Assistant (its own agent, projects and recorder) ----
+  // ---- Mograph Suite (its own agent, videos and recorder) ----
   // The surface's own skill lives beside the chat skills folder, not in it, so
   // it is never seeded into the user's skills and Chat's skill list is unchanged.
   const surfaceSkills = app.isPackaged ? path.join(process.resourcesPath, "surface-skills") : path.join(app.getAppPath(), "surface-skills");
@@ -7201,11 +7201,11 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     getTtsKey:() => settings.getApiKey("elevenlabs"),
     setTtsKey: (key) => (key ? settings.setApiKey(key, "elevenlabs") : settings.clearApiKey("elevenlabs")),
     log: (line) => mainLog(line),
-    // The 3D Assistant is registered just below: its agent makes models for the Mograph Assistant (model3d_make).
+    // 3D Suite is registered just below: its agent makes models for Mograph Suite (model3d_make).
     model3d: () => model3d,
   });
 
-  // ---- 3D Assistant (beta): its own agent, and its own processes of the MCP servers ticked "3D" (Forma first) ----
+  // ---- 3D Suite (beta): its own agent, and its own processes of the MCP servers ticked "3D Suite" (Forma first) ----
   // Its instructions are the bundled 3d:forma skill (the same file Chat lists), read from the app, not the user's copy.
   const bundledSkills = app.isPackaged ? path.join(process.resourcesPath, "skills") : path.join(app.getAppPath(), "skills");
   model3d = registerModel3d({
@@ -7234,11 +7234,11 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     modelHasVision: (model) => modelVisionCache.get(model) === true,
     modelRates: (model) => modelRatesCache.get(model) ?? null,
     requestApproval: (req, signal) => requestApprovalFromUser(req, signal),
-    // The tab starts its own processes of these servers (model3d/servers.ts), apart from Chat's.
+    // The suite starts its own processes of these servers (model3d/servers.ts), apart from Chat's.
     mcpConfigPath: path.join(app.getPath("userData"), "mcp.json"),
     selectedServers: () => settings.getMcpModel3d(),
-    // Forma mode: the 3d:forma skill Chat lists too. Tripo mode: the tab's own file, listed nowhere: not in Chat (Chat
-    // has no Tripo tools: the Tripo connection is the 3D tab's own) and not in surface-skills (the Mograph Assistant
+    // Forma mode: the 3d:forma skill Chat lists too. Tripo mode: the suite's own file, listed nowhere: not in Chat (Chat
+    // has no Tripo tools: the Tripo connection is 3D Suite's own) and not in surface-skills (Mograph Suite
     // lists and reads every skill in that folder).
     skill: (mode = "forma") => {
       try {
@@ -7261,7 +7261,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
         : {}),
     },
     addToMograph: (id, abs) => {
-      if (!mograph) throw new Error("The Mograph Assistant is not ready yet.");
+      if (!mograph) throw new Error("Mograph Suite is not ready yet.");
       return mograph.addModelFile(id, abs);
     },
     missingKeyMessage: apiKeyRequired,

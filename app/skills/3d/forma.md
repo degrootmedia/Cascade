@@ -1,5 +1,5 @@
 ---
-description: Build 3D props, set pieces and product mock-ups with Forma, a headless solid modeler reached over MCP. Every model ends as a watertight .glb plus a preview picture, usable as a storyboard reference, a start frame, or an asset for Blender and the Mograph Assistant.
+description: Build 3D props, set pieces and product mock-ups with Forma, a headless solid modeler reached over MCP. Every model ends as a watertight .glb plus a preview picture, usable as a storyboard reference, a start frame, or an asset for Blender and Mograph Suite.
 kind: utility
 namespace: 3d
 triggers: make a 3D model of a prop, model a set piece in 3D, build a .glb, use Forma
@@ -25,14 +25,14 @@ The eval tool's description already holds the language reference: do not ask for
 
 ## Where files go
 
-- In the **3D Assistant** tab: bare file names (`metro-valve.glb`). The app puts them in its working folder and shows them in the gallery.
+- In **3D Suite**: bare file names (`metro-valve.glb`). The app puts them in its working folder and shows them in the gallery.
 - In **Chat**: always absolute paths inside the user's workspace folder. A relative path would land in Cascade's own program folder.
 - Give a model and its preview the same name: `metro-valve.glb` and `metro-valve.png`. An extra sheet of all four views goes in `metro-valve-views.png`.
-- In the 3D Assistant tab the app saves each model's script beside it, `metro-valve.forma`: every evaluation that built the scene, in order. Do not export `.forma` yourself.
+- In 3D Suite the app saves each model's script beside it, `metro-valve.forma`: every evaluation that built the scene, in order. Do not export `.forma` yourself.
 
 ## One model in a few calls
 
-0. **Start clean.** The scene keeps every part until it is reset: the parts of the last model are still there, and `scene: true` exports them too. Before a new model, call `tx {action: "reset"}`. Skip it only to change the model that is in the scene. In the 3D Assistant tab the scene is the tab's own: it starts empty with each new chat, and each message says whether it is empty or what built it. In Chat it outlives the chat. If an eval reply lists parts you did not make (`unchanged(...)`), they are left over: `del("name")` them before exporting.
+0. **Start clean.** The scene keeps every part until it is reset: the parts of the last model are still there, and `scene: true` exports them too. Before a new model, call `tx {action: "reset"}`. Skip it only to change the model that is in the scene. In 3D Suite the scene is the suite's own: it starts empty with each new chat, and each message says whether it is empty or what built it. In Chat it outlives the chat. If an eval reply lists parts you did not make (`unchanged(...)`), they are left over: `del("name")` them before exporting.
 1. **Scale first.** Start with `units("mm")` and use real sizes (a door is about 2000 tall, a hand valve 300 to 400 across). The `.glb` is always written in metres, so it arrives at the right size in Blender.
 2. **Write the whole model in one eval.** One named part per material (`body`, `trim`, `glass`), numbers as named values at the top, helper shapes named with a leading underscore (`_cutter`) so they are never exported. `def` defines a small function; `[expr for i in range(n)]` makes lists of positions.
 3. **Export in the same call:** `out: ["name.glb", "name.png"], scene: true, view: "iso", size: 768`. Without `scene: true` only the last part changed is written. `iso` gives one clear three-quarter picture, which suits storyboards; the default `quad` is a four-view sheet.
@@ -42,7 +42,7 @@ The eval tool's description already holds the language reference: do not ask for
 
 ## Changing a model later
 
-Within one chat the parts are still in the scene: evaluate only what changes and export again under the same name. A model that is no longer in the scene (after a new chat, a restart of the app, or work on another model) is rebuilt from its saved script, in the 3D Assistant tab:
+Within one chat the parts are still in the scene: evaluate only what changes and export again under the same name. A model that is no longer in the scene (after a new chat, a restart of the app, or work on another model) is rebuilt from its saved script, in 3D Suite:
 
 1. `model3d_read_script {name: "metro-valve"}` returns the script.
 2. `tx {action: "reset"}`, then one eval of the whole script, unchanged. Check the parts and sizes in the reply.
@@ -119,4 +119,4 @@ The recess goes 3 deep into the front face (y = -70 to -67). The lights and the 
 ## Using the result in Cascade
 
 - The `.png` preview works as a storyboard reference or a blockout start frame: shape, proportion and layout are right, surface detail is not. For a photoreal frame, use it as the composition reference for an image model, or light and render the `.glb` in Blender.
-- The `.glb` goes into a Mograph project as a 3D model asset, or into Blender as it is.
+- The `.glb` goes into a Mograph video as a 3D model asset, or into Blender as it is.

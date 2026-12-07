@@ -891,7 +891,7 @@ export const PIPELINE_OFF =
   "the Cascade film pipeline is not on for this chat, so this tool makes no changes; do not work around it. " +
   "Ask the user whether they want a Cascade production (a film made shot by shot in the Production Assistant). " +
   'If they do, they can say so, for example "use the Production Assistant", or type /film. ' +
-  "A short motion graphic, a title card or a logo animation belongs in the Mograph Assistant instead.";
+  "A short motion graphic, a title card or a logo animation belongs in Mograph Suite in the Production Assistant instead.";
 
 /**
  * The production tools as one chat gets them: each tool that makes changes refuses while `pipelineOn()` is false,

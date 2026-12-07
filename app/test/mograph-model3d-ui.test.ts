@@ -84,11 +84,11 @@ describe("the 3D Assistant working for a Mograph request", () => {
     const pictures: Model3dModel = { stem: "fox", files: [{ name: "fox-front.png", ext: "png", bytes: 1, mtimeMs: 1 }], preview: "fox-front.png", mtimeMs: 1 };
     const gallery = [glb("chest", { by: "tripo", op: "text_to_model", for: { projectId: "p1", projectName: "Cave" } }), pictures, glb("valve", { by: "forma" }), glb("old")];
     expect(model3dState({ mode: "forma", tripo: true }, gallery, "p1")).toBe(
-      "3D Assistant (model3d_make): the 3D tab's toggle is on Forma, so Forma builds new shapes; Tripo Studio is signed in (textures, rigging, animation, or a model the user asks Tripo for). 3D gallery (mograph_add_model), newest first: chest (Tripo (text to model), made for this project), valve (Forma), old."
+      "3D Suite (model3d_make): 3D Suite's toggle is on Forma, so Forma builds new shapes; Tripo Studio is signed in (textures, rigging, animation, or a model the user asks Tripo for). 3D gallery (mograph_add_model), newest first: chest (Tripo (text to model), made for this video), valve (Forma), old."
     );
-    expect(model3dState({ mode: "forma", tripo: false }, [], "p1")).toContain('Tripo Studio is not signed in, so no textures, rigging or Tripo models (the 3D tab\'s "Sign in to Tripo" button). 3D gallery (mograph_add_model), newest first: empty.');
-    expect(model3dState({ mode: "tripo", tripo: true }, [], "p1")).toContain("the 3D tab's toggle is on Tripo, so Tripo Studio makes it.");
-    expect(model3dState({ mode: "tripo", tripo: false }, [], "p1")).toContain('but Tripo Studio is not signed in (the 3D tab\'s "Sign in to Tripo" button): ask for engine "forma" or tell the user.');
+    expect(model3dState({ mode: "forma", tripo: false }, [], "p1")).toContain('Tripo Studio is not signed in, so no textures, rigging or Tripo models (3D Suite\'s "Sign in to Tripo" button). 3D gallery (mograph_add_model), newest first: empty.');
+    expect(model3dState({ mode: "tripo", tripo: true }, [], "p1")).toContain("3D Suite's toggle is on Tripo, so Tripo Studio makes it.");
+    expect(model3dState({ mode: "tripo", tripo: false }, [], "p1")).toContain('but Tripo Studio is not signed in (3D Suite\'s "Sign in to Tripo" button): ask for engine "forma" or tell the user.');
   });
 
   it("the cost line counts the Tripo jobs in the 3D tab's words, in main's line and the page's", async () => {
@@ -141,13 +141,13 @@ describe("model3d_make, called directly (2026-12-06, found by review)", () => {
     const m = make({ ok: false, text: "Stopped by user. (before it stopped, it saved crate in the gallery)", models: [glb("crate", 1)], fresh: ["crate.glb"] });
     const out = await m.run({ brief: "A crate." });
     expect(m.added).toEqual([]);
-    expect(out).toContain("The 3D Assistant did not finish: Stopped by user.");
+    expect(out).toContain("3D Suite did not finish: Stopped by user.");
     expect(out).toContain("It did not finish, so nothing was added to the assets (mograph_add_model adds a model of the gallery).");
   });
 
   it("refuses pictures the 3D Assistant cannot take (it takes PNG, JPEG or WebP) before it asks", async () => {
     const m = make({});
-    expect(await m.run({ brief: "The logo in 3D.", pictures: ["assets/logo.svg", "assets/spin.gif"] })).toBe("Not asked: the 3D Assistant takes PNG, JPEG or WebP pictures, not assets/logo.svg, assets/spin.gif.");
+    expect(await m.run({ brief: "The logo in 3D.", pictures: ["assets/logo.svg", "assets/spin.gif"] })).toBe("Not asked: 3D Suite takes PNG, JPEG or WebP pictures, not assets/logo.svg, assets/spin.gif.");
     expect(m.asked).toEqual([]);
     await m.run({ brief: "The logo in 3D.", pictures: ["assets/logo.png"] });
     expect(m.asked).toHaveLength(1);

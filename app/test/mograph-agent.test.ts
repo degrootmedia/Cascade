@@ -81,7 +81,7 @@ describe("mograph tools: every write is validated, saved, rendered and checked",
     const tools = makeMographTools(host, newGenerationState.bind(null), { vision: false });
     const spec = { ...good("Demo"), elements: [...good("Demo").elements, { id: "shot", type: "image", src: "assets/invented.png" }] };
     const out = text(await tools.mograph_set_spec.run({ spec }, ""));
-    expect(out).toMatch(/uses assets\/invented\.png, which is not in this project/);
+    expect(out).toMatch(/uses assets\/invented\.png, which is not in this video/);
     expect(out).toMatch(/assets\/dashboard\.png {2}1920x1080/);
     expect(commits).toHaveLength(0);
   });

@@ -1,6 +1,6 @@
 # Demo videos from real screenshots
 
-Use this for the `screenshots` and `capture` approaches. The picture of the product is always a real image from the project's assets. You add the camera work, the highlights, the cursor, captions and narration.
+Use this for the `screenshots` and `capture` approaches. The picture of the product is always a real image from the video's assets. You add the camera work, the highlights, the cursor, captions and narration.
 
 ## Get the pixels
 

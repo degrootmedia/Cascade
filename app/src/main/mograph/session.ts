@@ -1,5 +1,5 @@
 /**
- * The Mograph Assistant's agent: one `Agent` per open project, with its own
+ * Mograph Suite's agent: one `Agent` per open video, with its own
  * instructions (the mograph skill), its own tools and its own event stream. It
  * shares nothing with the Chat agents except the provider layer: the model,
  * key and endpoint come from the same Settings the model picker writes.
@@ -51,35 +51,35 @@ export interface MographSessionDeps {
   friendlyError(e: unknown): string;
   /** The app log: what each request sends the model, and what compaction did (counts, never text). */
   log?(line: string): void;
-  /** The 3D Assistant, once it is registered (null before): model3d_make and mograph_add_model. Absent: no 3D tools. */
+  /** 3D Suite, once it is registered (null before): model3d_make and mograph_add_model. Absent: no 3D tools. */
   model3d?(): Model3dLink | null;
   /** Add a model file to a project's assets, as a drop on the Assets tab does: the asset's path. */
   addModelFile?(projectId: string, abs: string): Promise<string>;
 }
 
-/** The 3D Assistant as the Mograph Assistant reaches it (main/model3d/register.ts). */
+/** 3D Suite as Mograph Suite reaches it (main/model3d/register.ts). */
 export interface Model3dLink {
   runFor(req: Model3dRunRequest): Promise<Model3dRunResult>;
   /** A production's gallery, newest first. */
   models(productionId: string): Model3dModel[];
   /** A file of a production's gallery by its bare name, as an absolute path, or null. */
   fileInWork(productionId: string, name: string): string | null;
-  /** The 3D tab's toggle, and whether Tripo Studio is signed in there. */
+  /** 3D Suite's toggle, and whether Tripo Studio is signed in there. */
   status(): { mode: Model3dMode; tripo: boolean };
 }
 
 /**
- * What the agent is told about the 3D Assistant with each message: who builds by default, whether Tripo can be used,
+ * What the agent is told about 3D Suite with each message: who builds by default, whether Tripo can be used,
  * and the gallery's newest models (for mograph_add_model).
  */
 export function model3dState(status: { mode: Model3dMode; tripo: boolean }, gallery: readonly Model3dModel[], projectId: string): string {
   const who =
     status.mode === "tripo"
-      ? `the 3D tab's toggle is on Tripo, so Tripo Studio makes it${status.tripo ? "" : ", but Tripo Studio is not signed in (the 3D tab's \"Sign in to Tripo\" button): ask for engine \"forma\" or tell the user"}`
-      : `the 3D tab's toggle is on Forma, so Forma builds new shapes; ${status.tripo ? "Tripo Studio is signed in (textures, rigging, animation, or a model the user asks Tripo for)" : "Tripo Studio is not signed in, so no textures, rigging or Tripo models (the 3D tab's \"Sign in to Tripo\" button)"}`;
+      ? `3D Suite's toggle is on Tripo, so Tripo Studio makes it${status.tripo ? "" : ", but Tripo Studio is not signed in (3D Suite's \"Sign in to Tripo\" button): ask for engine \"forma\" or tell the user"}`
+      : `3D Suite's toggle is on Forma, so Forma builds new shapes; ${status.tripo ? "Tripo Studio is signed in (textures, rigging, animation, or a model the user asks Tripo for)" : "Tripo Studio is not signed in, so no textures, rigging or Tripo models (3D Suite's \"Sign in to Tripo\" button)"}`;
   const models = gallery.filter((m) => m.files.some((f) => f.ext === "glb")).slice(0, 12);
-  const list = models.map((m) => `${m.stem}${m.made ? ` (${madeByWords(m.made)}${m.made.for?.projectId === projectId ? ", made for this project" : ""})` : ""}`);
-  return `3D Assistant (model3d_make): ${who}. 3D gallery (mograph_add_model), newest first: ${list.length ? list.join(", ") : "empty"}.`;
+  const list = models.map((m) => `${m.stem}${m.made ? ` (${madeByWords(m.made)}${m.made.for?.projectId === projectId ? ", made for this video" : ""})` : ""}`);
+  return `3D Suite (model3d_make): ${who}. 3D gallery (mograph_add_model), newest first: ${list.length ? list.join(", ") : "empty"}.`;
 }
 
 /**
@@ -114,11 +114,11 @@ interface Live {
   usage: UsageTally;
   /** The project's working folder, when the agent has tools of MCP servers (they save files there). */
   work?: string;
-  /** What the 3D Assistant is doing for this request (the status row), for a project opened meanwhile. */
+  /** What 3D Suite is doing for this request (the status row), for a video opened meanwhile. */
   progress?: string | null;
 }
 
-const SURFACE_ROLE = `You are the Mograph Assistant inside Cascade, a desktop app. You make motion-graphics and software demo videos by writing a timeline spec: a JSON document that the app renders to HTML, lets an artist fine-tune in a visual timeline editor, and records to video.`;
+const SURFACE_ROLE = `You are the Mograph Suite assistant inside Cascade, a desktop app. You make motion-graphics and software demo videos by writing a timeline spec: a JSON document that the app renders to HTML, lets an artist fine-tune in a visual timeline editor, and records to video.`;
 
 const SURFACE_INTRO = `${SURFACE_ROLE}
 
@@ -136,7 +136,7 @@ export function surfaceIntro(servers: readonly string[], onRequest: readonly str
 
 You change the video only through the mograph_* tools. You have no tool of your own that writes files or runs code, and you never output JavaScript: all motion is keyframes in the spec. Always call a tool to change the video; do not paste a spec into the chat instead.
 
-The user has also given you the tools of these MCP servers: ${named}. A tool's name starts with its server's name and two underscores (${servers[0]}__...), and each call asks the user first. They work in other programs, not on the video. A file one of them makes reaches the video only through the project's working folder (its path comes with each message): have the program save the file there, then add it to the project's assets with mograph_import_file. A 3D model goes in as glTF binary (.glb) without Draco or Meshopt compression; a picture as .png or .jpg. Pictures a tool returns are saved in the working folder too.`;
+The user has also given you the tools of these MCP servers: ${named}. A tool's name starts with its server's name and two underscores (${servers[0]}__...), and each call asks the user first. They work in other programs, not on the video. A file one of them makes reaches the video only through the video's working folder (its path comes with each message): have the program save the file there, then add it to the video's assets with mograph_import_file. A 3D model goes in as glTF binary (.glb) without Draco or Meshopt compression; a picture as .png or .jpg. Pictures a tool returns are saved in the working folder too.`;
 }
 
 /** An MCP tool whose pictures (a view of the scene built in Blender) reach the model as well as the chat. Core sends them only to a model that can see. */
@@ -213,13 +213,13 @@ export function createMographSessions(deps: MographSessionDeps) {
   const entry = (id: string): Live => live.get(id) ?? live.set(id, { agent: null, gen: newGenerationState(), busy: false, stop: new AbortController(), usage: emptyTally() }).get(id)!;
 
   /**
-   * The 3D Assistant for this project's agent. A request runs with the request's Stop, its steps on the status line,
+   * 3D Suite for this video's agent. A request runs with the request's Stop, its steps on the status line,
    * and what it cost (model calls, Tripo jobs) counted in this request's cost line.
    */
   function model3dHost(projectId: string): Model3dToolHost {
     const link = (): Model3dLink => {
       const l = deps.model3d?.();
-      if (!l) throw new Error("The 3D Assistant is not ready yet.");
+      if (!l) throw new Error("3D Suite is not ready yet.");
       return l;
     };
     const say = (text: string | null): void => {
@@ -237,7 +237,7 @@ export function createMographSessions(deps: MographSessionDeps) {
             pictures: req.pictures?.flatMap((rel) => store.assetAbs(projectId, rel) ?? []),
             from: { projectId, projectName: store.loadProject(projectId).title },
             signal: e.stop.signal,
-            progress: (line) => say(`3D Assistant · ${line}`),
+            progress: (line) => say(`3D Suite · ${line}`),
           });
           e.usage = sumTallies(e.usage, r.usage);
           e.gen.tripoJobs += r.tripoJobs;
@@ -250,10 +250,10 @@ export function createMographSessions(deps: MographSessionDeps) {
       add: async (stem) => {
         const abs = link().fileInWork(store.loadProject(projectId).productionId, `${stem}.glb`);
         if (!abs) throw new Error(`${stem}.glb is not in this production's 3D Suite gallery.`);
-        if (!deps.addModelFile) throw new Error("Models cannot be added to this project here.");
+        if (!deps.addModelFile) throw new Error("Models cannot be added to this video here.");
         const rel = await deps.addModelFile(projectId, abs);
         const asset = deps.listAssets(projectId).find((a) => a.rel === rel);
-        if (!asset) throw new Error(`${stem}.glb was not added to the project.`);
+        if (!asset) throw new Error(`${stem}.glb was not added to the video.`);
         return asset;
       },
     };
@@ -396,7 +396,7 @@ export function createMographSessions(deps: MographSessionDeps) {
       // Core knows this line: compaction keeps it with the newest message only, where it is current.
       APP_CONTEXT_MARK,
       `Current spec: ${describeSpec(p.spec).replace(/\n/g, "; ")}`,
-      p.versions.length === 0 ? "No video has been generated in this project yet (the spec is a starter title card)." : edited ? "The artist has edited the spec since your last version: call mograph_get_spec before changing it, and keep their edits." : "The spec is your last version, unchanged.",
+      p.versions.length === 0 ? "No version of this video has been generated yet (the spec is a starter title card)." : edited ? "The artist has edited the spec since your last version: call mograph_get_spec before changing it, and keep their edits." : "The spec is your last version, unchanged.",
       ...describeStoryboard(p.storyboard ?? null, needsStoryboard(p)),
       assets.length ? `Image assets: ${assets.map((a) => `${a.rel}${a.width ? ` ${a.width}x${a.height}` : ""}`).join(", ")}` : "Image assets: none.",
       ...(clips.length ? [`Video assets: ${clips.map((a) => `${a.rel}${a.width ? ` ${a.width}x${a.height}` : ""}${a.durationMs ? ` ${a.durationMs} ms` : ""}`).join(", ")}`] : []),
@@ -418,7 +418,7 @@ export function createMographSessions(deps: MographSessionDeps) {
    */
   async function send(projectId: string, text: string): Promise<void> {
     const e = entry(projectId);
-    if (e.busy) throw new Error("The Mograph Assistant is still working on the last request.");
+    if (e.busy) throw new Error("Mograph Suite is still working on the last request.");
     const project = store.loadProject(projectId);
     const userItem: DisplayItem = { kind: "user", text };
     project.display = [...clearStreaming(project.display), userItem];
@@ -487,7 +487,7 @@ export function createMographSessions(deps: MographSessionDeps) {
   return {
     isBusy: (projectId: string): boolean => live.get(projectId)?.busy === true,
     anyBusy: (): boolean => [...live.values()].some((e) => e.busy),
-    /** The status row's line while the 3D Assistant works for this project's request (null: none). */
+    /** The status row's line while 3D Suite works for this video's request (null: none). */
     progress: (projectId: string): string | null => live.get(projectId)?.progress ?? null,
     send,
 

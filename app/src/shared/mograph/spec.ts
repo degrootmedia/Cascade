@@ -453,10 +453,10 @@ export function validateSpec(raw: unknown): ValidationResult {
           if (el.shape === "path" && (typeof el.d !== "string" || !PATH_RE.test(el.d) || el.d.length > LIMITS.maxPath)) err(`${at}.d must be SVG path data (M, L, C, Q, A, Z commands and numbers).`);
           break;
         case "image":
-          if (typeof el.src !== "string" || !(ASSET_RE.test(el.src) || DATA_IMAGE_RE.test(el.src))) err(`${at}.src must be a project asset path like "assets/screenshot.png" (see the asset list); web URLs are not allowed.`);
+          if (typeof el.src !== "string" || !(ASSET_RE.test(el.src) || DATA_IMAGE_RE.test(el.src))) err(`${at}.src must be an asset path of this video, like "assets/screenshot.png" (see the asset list); web URLs are not allowed.`);
           break;
         case "video": {
-          if (typeof el.src !== "string" || !VIDEO_RE.test(el.src)) err(`${at}.src must be a video in this project, like "assets/recording.mp4" (see the asset list).`);
+          if (typeof el.src !== "string" || !VIDEO_RE.test(el.src)) err(`${at}.src must be a video clip in this video's assets, like "assets/recording.mp4" (see the asset list).`);
           range("start", 0, Math.max(0, durationMs - 1), "must be when the clip begins, in ms, inside the video");
           range("length", 1, LIMITS.maxDurationMs, "must be how long the clip is shown, in ms", true);
           range("trim", 0, LIMITS.maxTrimMs, "must be how far into the file the clip begins, in ms");
@@ -467,7 +467,7 @@ export function validateSpec(raw: unknown): ValidationResult {
         case "lottie": {
           const starter = typeof el.src === "string" && el.src.startsWith(LOTTIE_PREFIX) ? el.src.slice(LOTTIE_PREFIX.length) : null;
           if (starter !== null ? !LOTTIE_STARTERS.includes(starter) : typeof el.src !== "string" || !LOTTIE_FILE_RE.test(el.src)) {
-            err(`${at}.src must be a built-in animation (${LOTTIE_STARTERS.map((n) => `"${LOTTIE_PREFIX}${n}"`).join(", ")}) or a Lottie file in this project, like "assets/confetti.lottie.json" (see the asset list); web URLs are not allowed.`);
+            err(`${at}.src must be a built-in animation (${LOTTIE_STARTERS.map((n) => `"${LOTTIE_PREFIX}${n}"`).join(", ")}) or a Lottie file in this video's assets, like "assets/confetti.lottie.json" (see the asset list); web URLs are not allowed.`);
           }
           range("start", 0, Math.max(0, durationMs - 1), "must be when the animation begins, in ms, inside the video");
           range("length", 1, LIMITS.maxDurationMs, "must be how long the animation is shown, in ms");
@@ -494,7 +494,7 @@ export function validateSpec(raw: unknown): ValidationResult {
           break;
         }
         case "model":
-          if (typeof el.src !== "string" || !MODEL_RE.test(el.src)) err(`${at}.src must be a 3D model in this project, like "assets/robot.glb" (see the asset list).`);
+          if (typeof el.src !== "string" || !MODEL_RE.test(el.src)) err(`${at}.src must be a 3D model in this video's assets, like "assets/robot.glb" (see the asset list).`);
           if (el.animation !== undefined && (typeof el.animation !== "string" || !el.animation || el.animation.length > 200)) err(`${at}.animation must be the name of one of the model's animations, or "none".`);
           range("speed", LIMITS.minSpeed, LIMITS.maxSpeed, `must be from ${LIMITS.minSpeed} to ${LIMITS.maxSpeed}`);
           break;

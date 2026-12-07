@@ -1,4 +1,4 @@
-/* 3D Assistant (beta). Classes are its own (m3-), so nothing here matches another view's selectors. */
+/* 3D Suite (beta). Classes are its own (m3-), so nothing here matches another view's selectors. */
 .m3-workspace { flex: 1; min-height: 0; min-width: 0; display: flex; background: var(--bg); }
 .m3-chat { flex: 0 0 clamp(320px, 38%, 560px); min-width: 0; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--bg-panel); }
 .m3-chat .transcript { padding: 14px; }
@@ -33,11 +33,11 @@
 .m3-noimg { width: 100%; aspect-ratio: 1; display: flex; align-items: center; justify-content: center; color: var(--text-dim); font-size: 0.8rem; background: var(--bg-inset); border-radius: 4px; }
 .m3-card-name { font-size: 0.84rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m3-card-files { font-size: 0.72rem; color: var(--text-dim); }
-/* Who made a model and where it was asked for: "Tripo", "Mograph · Cave". */
+/* Who made a model and where it was asked for: "Tripo", "Mograph Suite · Cave". */
 .m3-card-made { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .m3-chip { font-size: 0.68rem; line-height: 1.5; color: var(--text-dim); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m3-chip.for { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
-/* The bar of a request the Mograph Assistant asked for: who asked, what it does, Stop. */
+/* The bar of a request Mograph Suite asked for: who asked, what it does, Stop. */
 .m3-external { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--accent) 8%, var(--bg)); font-size: 0.82rem; }
 .m3-external strong { white-space: nowrap; }
 .m3-external-line { flex: 1; min-width: 0; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

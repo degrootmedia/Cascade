@@ -424,7 +424,7 @@ describe("mograph_generate_images", () => {
     await tool.run(refs(["assets/kite.png"]), "");
     expect(shared).toHaveLength(1);
     expect(ordered).toHaveLength(1);
-    expect(text(await tool.run(refs(["assets/nothing.png"]), ""))).toContain("assets/nothing.png is not in this project");
+    expect(text(await tool.run(refs(["assets/nothing.png"]), ""))).toContain("assets/nothing.png is not in this video");
   });
 });
 

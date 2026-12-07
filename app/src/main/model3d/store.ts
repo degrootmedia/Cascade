@@ -11,7 +11,7 @@
  *                                            writes them in cascade-images/), kept out of the production's folder
  *
  * "New chat" empties the conversation and leaves the files. Main is the only writer, so the document is kept in memory
- * and written whole (temp file, then rename) after each change. The 3D Assistant's files of before (session.json,
+ * and written whole (temp file, then rename) after each change. 3D Suite's files of before (session.json,
  * gallery.json, work/ in <userData>/model3d) are left as they were and not listed.
  */
 import * as fs from "node:fs";

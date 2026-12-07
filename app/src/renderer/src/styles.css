@@ -214,7 +214,7 @@ body {
 
 .app { display: flex; height: 100vh; min-width: 0; }
 
-/* ---------- top-level view tabs (Chat / Production Assistant / Mograph Assistant) ---------- */
+/* ---------- top-level view tabs (Chat / Production Assistant) ---------- */
 /* App is a column: tab bar on top, active view fills the rest. */
 .app { flex-direction: column; }
 .app-home { flex: 1; display: flex; min-height: 0; min-width: 0; }

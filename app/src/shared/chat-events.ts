@@ -1,6 +1,6 @@
 /**
  * Folding agent events into the transcript's display list. Shared by the Chat
- * view and the Mograph Assistant (which also folds them in main, so its saved
+ * view and Mograph Suite (which also folds them in main, so its saved
  * transcript and its live one are built by the same code).
  */
 import type { AgentEventIpc, DisplayItem } from "./ipc.js";

@@ -109,7 +109,7 @@ describe("mograph project store", () => {
     expect(store.mediaFolderForHost(p.id)).toBeNull(); // a production id is not ours
     expect(store.mediaFolderForHost("mograph-..")).toBeNull();
     expect(store.mediaFolderForHost("mograph-abc-missing")).toBeNull();
-    expect(() => store.projectDir("../sessions")).toThrow(/Invalid Mograph project id/);
+    expect(() => store.projectDir("../sessions")).toThrow(/Invalid Mograph video id/);
   });
 
   it("opens a project whose spec came from a newer app without destroying that spec", () => {

@@ -158,13 +158,13 @@ function buildApi(): CascadeApi {
     ipcRenderer.on("voice:progress", listener);
     return () => ipcRenderer.removeListener("voice:progress", listener);
   };
-  // Mograph Assistant: agent progress, spec changes, export progress.
+  // Mograph Suite: agent progress, spec changes, export progress.
   api.onMographEvent = (cb: (e: import("../shared/mograph/types.js").MographEventIpc) => void) => {
     const listener = (_e: unknown, e: import("../shared/mograph/types.js").MographEventIpc) => cb(e);
     ipcRenderer.on("mograph:event", listener);
     return () => ipcRenderer.removeListener("mograph:event", listener);
   };
-  // 3D Assistant (beta): agent progress, the gallery's models, costs.
+  // 3D Suite (beta): agent progress, the gallery's models, costs.
   api.onModel3dEvent = (cb: (e: import("../shared/model3d.js").Model3dEvent) => void) => {
     const listener = (_e: unknown, e: import("../shared/model3d.js").Model3dEvent) => cb(e);
     ipcRenderer.on("model3d:event", listener);

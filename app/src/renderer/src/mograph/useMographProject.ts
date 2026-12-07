@@ -1,5 +1,5 @@
 /**
- * State for the open Mograph project: the spec with its undo history, the
+ * State for the open Mograph video: the spec with its undo history, the
  * transcript, and what main reports (agent progress, render checks, costs,
  * export progress). Edits apply at once and are saved to main shortly after;
  * main refuses an edit made against an older spec and the editor then shows
@@ -45,7 +45,7 @@ export function useMographProject(productionId: string) {
   const [assets, setAssets] = useState<MographAsset[]>([]);
   /** The video file being converted for this project right now. */
   const [importing, setImporting] = useState<string | null>(null);
-  /** What a long tool of the running request is doing ("3D Assistant · Tripo: text to model job running"). */
+  /** What a long tool of the running request is doing ("3D Suite · Tripo: text to model job running"). */
   const [progress, setProgress] = useState<string | null>(null);
   const [exports, setExports] = useState<MographExport[]>([]);
   const [exportState, setExportState] = useState<ExportState | null>(null);

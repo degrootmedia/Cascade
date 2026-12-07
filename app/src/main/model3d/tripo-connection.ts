@@ -1,5 +1,5 @@
 /**
- * The 3D tab's connection to Tripo Studio's hosted MCP server (beta): `https://msapi.tripo3d.ai/mcp`, signed in with
+ * 3D Suite's connection to Tripo Studio's hosted MCP server (beta): `https://msapi.tripo3d.ai/mcp`, signed in with
  * the person's own Tripo Studio account over OAuth (no API key, nothing installed). Jobs spend that account's Studio
  * credits, the same pool as Tripo's web app.
  *
@@ -7,7 +7,7 @@
  * open a browser for it:
  *   - signed out (no sign-in stored): it does not connect at all, so not even a client registration is attempted
  *     (Tripo rate-limits those);
- *   - signed in: it connects when the 3D tab needs it, without a browser; a sign-in that expired and cannot be
+ *   - signed in: it connects when 3D Suite needs it, without a browser; a sign-in that expired and cannot be
  *     refreshed turns into "signed out" with a note, never into a browser tab;
  *   - only `signIn()` (the "Sign in to Tripo" button) opens the browser. It listens on the loopback callback first,
  *     then sends the browser to Tripo's sign-in page, and connects when the code comes back.
@@ -238,7 +238,7 @@ export function createTripoConnection(deps: TripoConnectionDeps) {
 
   async function call(name: string, args: Record<string, unknown>, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<CallToolResult> {
     await ensure();
-    if (!client) throw new Error(state().state === "signed-out" ? "You are not signed in to Tripo. Sign in on the 3D tab (Tripo mode), then try again." : (note ?? "Tripo is not connected."));
+    if (!client) throw new Error(state().state === "signed-out" ? "You are not signed in to Tripo. Sign in from 3D Suite (Tripo mode), then try again." : (note ?? "Tripo is not connected."));
     // Each request gets its own signal, tied to the caller's for as long as the request runs: the SDK adds an abort
     // listener to the signal it is given and never removes it, and a job's polls share one Stop signal for up to 30
     // minutes (hundreds of listeners, and on Stop a cancellation sent for every finished poll).

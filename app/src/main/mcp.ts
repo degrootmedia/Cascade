@@ -107,7 +107,7 @@ export class McpManager {
 
   /**
    * `only`: start just these servers of the config (asked at each reload); the rest are left out, with no status.
-   * The 3D tab runs its own manager this way, so its servers are processes of their own, apart from Chat's.
+   * 3D Suite runs its own manager this way, so its servers are processes of their own, apart from Chat's.
    */
   constructor(
     private configPath: string,

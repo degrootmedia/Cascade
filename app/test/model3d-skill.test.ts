@@ -40,7 +40,7 @@ describe("bundled 3d:forma skill", () => {
     expect(body).toContain("forma__eval");
     expect(body).toContain("`features()`");
     // Where files go differs per surface; both are spelled out.
-    expect(body).toContain("In the **3D Assistant** tab: bare file names");
+    expect(body).toContain("In **3D Suite**: bare file names");
     expect(body).toContain("In **Chat**: always absolute paths");
   });
 

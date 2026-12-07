@@ -1,5 +1,5 @@
 /**
- * Mograph Assistant: main-process wiring. Everything the surface needs from
+ * Mograph Suite: main-process wiring. Everything the surface needs from
  * the rest of the app comes in through `MographHostDeps` (the provider layer,
  * the approval prompt, ffmpeg), and the only things it gives back are its own
  * IPC handlers and its hooks (reset agents, serve its media, a production
@@ -52,7 +52,7 @@ export interface MographHostDeps {
   modelRates(model: string): { input: number | null; output: number } | null;
   /** `signal`: the project's Stop for the request that asks; once it stops, this approval is denied (no other one). */
   requestApproval(req: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalDecision>;
-  /** The tools of the MCP servers the user lets the assistant use (Settings > MCP servers > "Mograph"). */
+  /** The tools of the MCP servers the user lets the assistant use (Settings > MCP servers > "Mograph Suite"). */
   mcpTools(): McpToolSet;
   missingKeyMessage(): string;
   /** The folder holding the bundled mograph skill (a folder skill: SKILL.md + references) and the motion skills. */
@@ -70,7 +70,7 @@ export interface MographHostDeps {
   getTtsKey(): string | null;
   setTtsKey(key: string | null): void;
   log(line: string): void;
-  /** The 3D Assistant, once it is registered (it is after this): the agent's model3d_make and mograph_add_model. */
+  /** 3D Suite, once it is registered (it is after this): the agent's model3d_make and mograph_add_model. */
   model3d?(): Model3dLink | null;
   /** A production's references, for the `@[Name]` tags of a message (none when the production is gone). */
   references?(productionId: string): TaggableRef[];
@@ -96,7 +96,7 @@ function sizeOfFile(abs: string): { width: number; height: number } | null {
 
 const friendly = (e: unknown): string => {
   const m = e instanceof Error ? e.message : String(e);
-  return /abort/i.test(m) ? "Stopped." : `The Mograph Assistant ran into a problem: ${m}`;
+  return /abort/i.test(m) ? "Stopped." : `Mograph Suite ran into a problem: ${m}`;
 };
 
 export interface MographHost {
@@ -212,7 +212,7 @@ export function registerMograph(deps: MographHostDeps): MographHost {
   /** Copy images into the project, and convert videos and 3D models for it, one after the other. */
   async function addFiles(id: string, files: string[]): Promise<MographAsset[]> {
     store.loadProject(id); // a missing project fails here, before anything starts
-    if (importing.has(id)) throw new Error("A video is still being added to this project. Try again when it is done.");
+    if (importing.has(id)) throw new Error("A clip is still being added to this video. Try again when it is done.");
     // Dragged out of a web page, a file exists only in the page.
     if (files.some((f) => !path.isAbsolute(f))) throw new Error("This file is not on your disk yet. Save it first, then add it.");
     importing.add(id);
@@ -250,16 +250,16 @@ export function registerMograph(deps: MographHostDeps): MographHost {
   }
 
   /**
-   * A model of the 3D tab's gallery into a project (its "Add to Mograph project", and the agent's model3d_make and
+   * A model of 3D Suite's gallery into a video (its "Add to Mograph video", and the agent's model3d_make and
    * mograph_add_model): the same import as a drop on the Assets tab (checked, packed into one .glb, its picture drawn
-   * with three.js); an open Mograph tab hears of it as of a drop. The new asset's path.
+   * with three.js); an open Mograph Suite hears of it as of a drop. The new asset's path.
    */
   async function addModelFile(id: string, file: string): Promise<string> {
     if (!isModelFile(file)) throw new Error("Only a .glb or .gltf model can be added.");
     const before = new Set(assetsOf(id).map((a) => a.rel));
     await addFiles(id, [file]);
     const added = assetsOf(id).find((a) => a.kind === "model" && !before.has(a.rel));
-    if (!added) throw new Error(`${path.basename(file)} was not added to the project.`);
+    if (!added) throw new Error(`${path.basename(file)} was not added to the video.`);
     return added.rel;
   }
 
@@ -487,9 +487,9 @@ export function registerMograph(deps: MographHostDeps): MographHost {
     return metasOf(id);
   });
   handle("mograph:delete", (_e, id: string) => {
-    if (sessions.isBusy(id) || exporting.has(id)) throw new Error("This project is busy. Stop the assistant or the export first.");
-    if (importing.has(id)) throw new Error("A video is still being added to this project. Delete it when that is done.");
-    if (images.isMaking(id)) throw new Error("Images are still being made for this project. Delete it when they have arrived.");
+    if (sessions.isBusy(id) || exporting.has(id)) throw new Error("This video is busy. Stop the assistant or the export first.");
+    if (importing.has(id)) throw new Error("A clip is still being added to this video. Delete it when that is done.");
+    if (images.isMaking(id)) throw new Error("Images are still being made for this video. Delete it when they have arrived.");
     const productionId = store.loadProject(id).productionId;
     sessions.forget(id);
     store.removeProject(id);
@@ -497,12 +497,12 @@ export function registerMograph(deps: MographHostDeps): MographHost {
   });
 
   handle("mograph:send", (_e, id: string, text: string) => {
-    if (sessions.isBusy(id)) throw new Error("The Mograph Assistant is still working on the last request.");
+    if (sessions.isBusy(id)) throw new Error("Mograph Suite is still working on the last request.");
     store.loadProject(id); // a missing project fails here, before anything starts
     void sessions.send(id, text).catch((err) => deps.log(`mograph send failed: ${err instanceof Error ? err.message : String(err)}`));
     return true;
   });
-  // The request's Stop also denies the approval it waits on (its own, or the 3D Assistant's working for it), no other.
+  // The request's Stop also denies the approval it waits on (its own, or 3D Suite's working for it), no other.
   on("mograph:stop", (_e, id: string) => sessions.stop(id));
 
   handle("mograph:saveSpec", (_e, id: string, baseRev: number, raw: MographSpec): MographSaveResult => {

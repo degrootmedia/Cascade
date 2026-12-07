@@ -1,4 +1,4 @@
-/** Mograph Assistant: the documents and events that cross between main and the renderer. */
+/** Mograph Suite: the documents and events that cross between main and the renderer. */
 import type { AgentEventIpc, DisplayItem } from "../ipc.js";
 import { tripoJobsWords } from "../model3d.js";
 import type { MographSpec } from "./spec.js";
@@ -43,7 +43,7 @@ export interface GenerationCost {
   credits?: number;
   /** Pictures made for this request, the art generator that bills for them and, when it says, the price in its credits (not part of the costs above). */
   images?: { count: number; by: string; credits?: number };
-  /** Tripo Studio jobs the 3D Assistant ran for this request (model3d_make): paid in the user's Tripo Studio credits. */
+  /** Tripo Studio jobs 3D Suite ran for this request (model3d_make): paid in the user's Tripo Studio credits. */
   tripoJobs?: number;
   /** Spec writes after the first one (0 to 3). */
   fixPasses: number;
@@ -58,7 +58,7 @@ export function imageCost({ images }: GenerationCost): string {
   return ` · ${images.count} image${images.count === 1 ? "" : "s"}${credits} billed by ${images.by}`;
 }
 
-/** The Tripo jobs' part of a cost line, in the 3D tab's words: " · 1 Tripo job (Tripo Studio credits)". */
+/** The Tripo jobs' part of a cost line, in 3D Suite's words: " · 1 Tripo job (Tripo Studio credits)". */
 export function tripoCost({ tripoJobs }: GenerationCost): string {
   return tripoJobs ? ` · ${tripoJobsWords(tripoJobs)}` : "";
 }
@@ -123,7 +123,7 @@ export interface MographProjectView {
   assetBase: string;
   /** The assistant is working on this project right now (the editor is read-only until it finishes). */
   busy: boolean;
-  /** What the 3D Assistant is doing for the running request ("3D Assistant · Tripo: rig model job running"); absent or null: nothing. */
+  /** What 3D Suite is doing for the running request ("3D Suite · Tripo: rig model job running"); absent or null: nothing. */
   progress?: string | null;
   /** The shot list the user approves before the agent writes a spec (null: none yet). */
   storyboard: MographStoryboard | null;
@@ -140,7 +140,7 @@ export type MographEvent =
   | { type: "assets"; assets: MographAsset[] }
   /** A video being converted for this project, by file name; null when there is none left. */
   | { type: "importing"; name: string | null }
-  /** What a long tool is doing now (the 3D Assistant making a model); null when it is done. */
+  /** What a long tool is doing now (3D Suite making a model); null when it is done. */
   | { type: "progress"; text: string | null }
   /** The storyboard changed (proposed, approved, reordered or a change discarded). */
   | { type: "storyboard"; storyboard: MographStoryboard | null; storyboardNeeded: boolean }

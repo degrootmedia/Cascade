@@ -1,7 +1,7 @@
 /**
  * Which MCP tools an agent is given: every connected server's tools (`server__tool`, McpManager.getTools), split in
  * two. Those of servers marked "On demand" wait until the user names the server; the rest go with every request.
- * Chat and the Mograph Assistant both take their sets from here, so the two cannot drift apart.
+ * Chat and Mograph Suite both take their sets from here, so the two cannot drift apart.
  */
 import type { AgentTool } from "@core";
 
@@ -19,7 +19,7 @@ export interface McpToolSet {
 }
 
 /**
- * Split `all` by the "On demand" setting. `only`: the servers this agent may use at all (the Mograph Assistant's
+ * Split `all` by the "On demand" setting. `only`: the servers this agent may use at all (Mograph Suite's
  * switch, Settings > MCP servers); absent, every connected server (Chat).
  */
 export function splitMcpTools(all: Record<string, AgentTool>, onDemand: readonly string[], only?: readonly string[]): McpToolSet {

@@ -220,9 +220,9 @@ export function AssetsPanel({ ctl, files, onInsert, onInsertBuiltIn }: { ctl: Mo
               <button
                 className="mg-tl-x"
                 aria-label={`Remove ${a.name}`}
-                title="Remove this file from the project"
+                title="Remove this file from the video"
                 onClick={() =>
-                  void confirmDestructive({ title: `Remove ${a.name}?`, body: "The file is deleted from this project.", confirmLabel: "Remove" }).then((ok) => {
+                  void confirmDestructive({ title: `Remove ${a.name}?`, body: "The file is deleted from this video.", confirmLabel: "Remove" }).then((ok) => {
                     if (ok) run(window.cascade.deleteMographAsset(id, a.rel));
                   })
                 }

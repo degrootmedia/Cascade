@@ -73,16 +73,16 @@ interface SettingsFile {
    */
   mcpOnDemand: string[];
   /**
-   * MCP server names the Mograph Assistant may use too (Settings > MCP servers, "Mograph"). None by default: a
-   * server's tools open every request they are in, and an image server would be a way round the project's assets.
+   * MCP server names Mograph Suite may use too (Settings > MCP servers, "Mograph Suite"). None by default: a
+   * server's tools open every request they are in, and an image server would be a way round the video's assets.
    */
   mcpMograph: string[];
   /**
-   * MCP server names the 3D Assistant (beta) may use (Settings > MCP servers, "3D"). None by default. Inside the 3D
-   * Assistant these servers' tools are always attached: the surface exists for them, so "On demand" does not apply.
+   * MCP server names 3D Suite (beta) may use (Settings > MCP servers, "3D Suite"). None by default. Inside 3D
+   * Suite these servers' tools are always attached: the surface exists for them, so "On demand" does not apply.
    */
   mcpModel3d: string[];
-  /** How the 3D Assistant models: Forma (local, textured by Tripo) or Tripo Studio (model and texture). */
+  /** How 3D Suite models: Forma (local, textured by Tripo) or Tripo Studio (model and texture). */
   model3dMode: "forma" | "tripo";
   /** Which MCP vendor serves image/video generation (global setting). */
   mediaProvider: string;
@@ -654,7 +654,7 @@ export function setMcpOnDemand(names: string[]): void {
   save();
 }
 
-/** MCP server names the Mograph Assistant may use (on demand there too when marked so). */
+/** MCP server names Mograph Suite may use (on demand there too when marked so). */
 export function getMcpMograph(): string[] {
   return load().mcpMograph ?? [];
 }
@@ -664,7 +664,7 @@ export function setMcpMograph(names: string[]): void {
   save();
 }
 
-/** MCP server names the 3D Assistant (beta) may use (always attached there, whatever "On demand" says). */
+/** MCP server names 3D Suite (beta) may use (always attached there, whatever "On demand" says). */
 export function getMcpModel3d(): string[] {
   return load().mcpModel3d ?? [];
 }

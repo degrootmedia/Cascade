@@ -12,7 +12,7 @@
  */
 
 /** A real asset on disk: the `cascade-media` host it is served under (a production's id, or `mograph-<id>` /
- *  `model3d` for a Mograph project's and the 3D tab's files) + its path in that host's folder. */
+ *  `model3d` for a Mograph video's and 3D Suite's files) + its path in that host's folder. */
 export interface ProductionFileRef {
   productionId: string;
   relPath: string;

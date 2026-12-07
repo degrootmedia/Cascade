@@ -1,6 +1,6 @@
 /**
  * The app's provider switch: a pill with one half per choice, the chosen half ringed in the accent colour. The top
- * bar's OpenArt/Higgsfield toggle (MediaProviderToggle) and the 3D Assistant's Forma/Tripo toggle are both this
+ * bar's OpenArt/Higgsfield toggle (MediaProviderToggle) and 3D Suite's Forma/Tripo toggle are both this
  * component, so they look and behave the same (styles: `.media-toggle`, `.media-half` in styles.css).
  */
 export interface ToggleChoice<T extends string> {

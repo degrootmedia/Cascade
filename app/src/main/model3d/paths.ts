@@ -1,7 +1,7 @@
 /**
  * Where a 3D tool may write. Forma's MCP server (and any like it) writes each `out`, `path` and `paths` argument
  * exactly where it is told, and a relative path lands in the server's own working folder, which is the folder
- * Cascade happened to start in. The 3D Assistant therefore rewrites every such path to an absolute one inside its
+ * Cascade happened to start in. 3D Suite therefore rewrites every such path to an absolute one inside its
  * working folder before the call, and refuses a path that leads out of it, so the user approves (and the tool
  * writes) only files the gallery shows.
  */

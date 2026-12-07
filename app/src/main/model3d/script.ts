@@ -1,9 +1,9 @@
 /**
- * The script of the scene in a Forma server, kept by the 3D tab so that every model it writes has its source beside
+ * The script of the scene in a Forma server, kept by 3D Suite so that every model it writes has its source beside
  * it (`valve.glb` -> `valve.forma`) and can be rebuilt and changed later: after "New chat", after a restart, or in
  * Forma's own CLI (`forma-3d eval --scene valve.forma`).
  *
- * Forma keeps no script, only the scene, so the tab records the evaluations that built it. The rules mirror Forma's
+ * Forma keeps no script, only the scene, so the suite records the evaluations that built it. The rules mirror Forma's
  * state stack, as probed on forma-3d 0.4.5 (2026-12-06):
  *   - a successful eval pushes the previous state and adds its code;
  *   - a failed eval changes nothing: Forma rolls back all of it, every line (its error starts "ERR: line N:");
@@ -99,7 +99,7 @@ export function createSceneScript(): SceneScript {
 export function scriptText(o: { stem: string; files: readonly string[]; blocks: readonly string[]; unsure: boolean; partial: boolean; at: Date }): string {
   const when = o.at.toISOString().slice(0, 16).replace("T", " ");
   const head = [
-    `${NOTE} ${o.stem}: the Forma-Pipe script of ${o.files.join(", ")}, saved by Cascade's 3D Assistant (${when} UTC).`,
+    `${NOTE} ${o.stem}: the Forma-Pipe script of ${o.files.join(", ")}, saved by Cascade's 3D Suite (${when} UTC).`,
     `${NOTE} Rebuild: forma-3d eval --scene --out ${o.stem}.glb ${o.stem}.forma`,
     `${NOTE} The evaluations that built the scene, in order: a later one may change or delete a part of an earlier one.`,
     ...(o.partial ? [`${NOTE} Note: the model was written without scene: true, so it holds one part only (the one named, or else the one changed last); this script builds the whole scene.`] : []),

@@ -1,12 +1,12 @@
 /**
- * The 3D tab's own MCP servers (beta): the servers ticked "3D" in Settings > MCP servers, started a second time for
- * the tab alone, apart from Chat's connections to the same entries of mcp.json. Forma keeps one scene per process, so
- * the tab's scene holds only what the tab built: nothing leaks between Chat and the tab, a reset or undo in one never
- * touches the other, and the tab's saved scripts (script.ts) see every change.
+ * 3D Suite's own MCP servers (beta): the servers ticked "3D Suite" in Settings > MCP servers, started a second time for
+ * the suite alone, apart from Chat's connections to the same entries of mcp.json. Forma keeps one scene per process, so
+ * the suite's scene holds only what the suite built: nothing leaks between Chat and the suite, a reset or undo in one never
+ * touches the other, and the suite's saved scripts (script.ts) see every change.
  *
- * They start when the tab is first used (opened, or its first message), not with the app. They start again only when
+ * They start when the suite is first used (opened, or its first message), not with the app. They start again only when
  * what they would start changes (a ticked server's entry in mcp.json, or which servers are ticked) or one of them
- * failed to start; any other edit of the MCP servers leaves the tab's scenes alone. Starting again empties every
+ * failed to start; any other edit of the MCP servers leaves the suite's scenes alone. Starting again empties every
  * scene, which `reset` reports.
  */
 import type { Model3dServer } from "../../shared/model3d.js";
@@ -16,7 +16,7 @@ import { formaServers } from "./script.js";
 export interface Model3dServersDeps {
   /** `<userData>/mcp.json`, the file Chat's servers come from too. */
   configPath: string;
-  /** The servers ticked "3D", asked each time. */
+  /** The servers ticked "3D Suite", asked each time. */
   selected(): readonly string[];
   /** The servers stopped or started again: every scene is empty, and the tools of before no longer work. */
   reset(): void;
@@ -100,7 +100,7 @@ export function createModel3dServers(deps: Model3dServersDeps) {
       });
     },
     /**
-     * Empty the scene of each running Forma server ("New chat"): the tab's own processes, so nothing of Chat's is
+     * Empty the scene of each running Forma server ("New chat"): the suite's own processes, so nothing of Chat's is
      * touched. Gives the servers (tool prefixes) whose scene is now empty.
      */
     async resetScenes(): Promise<string[]> {
@@ -120,7 +120,7 @@ export function createModel3dServers(deps: Model3dServersDeps) {
       }
       return emptied;
     },
-    /** Stop the processes (the window closed, the app quits). They start again when the tab is next used. */
+    /** Stop the processes (the window closed, the app quits). They start again when the suite is next used. */
     async shutdown(): Promise<void> {
       stops += 1;
       const was = running;

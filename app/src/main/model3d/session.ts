@@ -1,6 +1,6 @@
 /**
- * The 3D Assistant's agent (beta): one conversation, its own instructions (the 3D skill), and only the tools of the
- * MCP servers the user lets it use (Settings > MCP servers > "3D"; Forma first), run as processes of the tab's own
+ * 3D Suite's agent (beta): one conversation, its own instructions (the 3D skill), and only the tools of the
+ * MCP servers the user lets it use (Settings > MCP servers > "3D Suite"; Forma first), run as processes of the suite's own
  * (servers.ts). It shares nothing with the Chat or Mograph agents except the provider layer: model, key and endpoint
  * come from the same Settings.
  *
@@ -41,18 +41,18 @@ export interface Model3dSessionDeps {
   /** The tools of the servers switched on for 3D. "On demand" does not apply here: both halves are attached. */
   mcpTools(): McpToolSet;
   /**
-   * Empty the scene of each running Forma server of the tab; the servers whose scene is now empty. A run for another
-   * surface builds on an empty scene of its own (absent: the run shares the tab's scene).
+   * Empty the scene of each running Forma server of the suite; the servers whose scene is now empty. A run for another
+   * surface builds on an empty scene of its own (absent: the run shares the suite's scene).
    */
   resetScenes?(): Promise<readonly string[]>;
   /**
-   * Resolves when what this mode uses is started and current: in Forma mode the tab's own 3D servers (servers.ts) and
+   * Resolves when what this mode uses is started and current: in Forma mode the suite's own 3D servers (servers.ts) and
    * Tripo when signed in; in Tripo mode Tripo only. Absent: they always are.
    */
   ready?(mode: Model3dMode): Promise<void>;
   /** The 3D skill's body for a mode (its instructions), or null when the file is missing. */
   skill(mode?: Model3dMode): string | null;
-  /** Forma or Tripo (the tab's toggle). Absent: Forma. */
+  /** Forma or Tripo (the suite's toggle). Absent: Forma. */
   mode?(): Model3dMode;
   /** The app's Tripo tools (all of Tripo's, in both modes: tripo-tools.ts), empty when Tripo is not connected. */
   tripoTools?(ctx: Model3dTripoToolContext): Record<string, AgentTool>;
@@ -95,7 +95,7 @@ export interface Model3dTripoToolContext {
   made?(stem: string, op: string): void;
 }
 
-/** A request of another surface for the 3D Assistant (the Mograph Assistant's model3d_make). */
+/** A request of another surface for 3D Suite (Mograph Suite's model3d_make). */
 export interface Model3dRunRequest {
   /** The production the asker belongs to: the run works on its gallery. */
   productionId: string;
@@ -103,11 +103,11 @@ export interface Model3dRunRequest {
   brief: string;
   /** The gallery name to save it under ("treasure-chest"). */
   name?: string;
-  /** Who builds it; absent: the 3D tab's toggle. */
+  /** Who builds it; absent: 3D Suite's toggle. */
   engine?: Model3dMode;
   /** Pictures to model from or to match: absolute paths of the asker's files. */
   pictures?: string[];
-  /** The project that asks (the gallery's record, the tab's bar). */
+  /** The video that asks (the gallery's record, the suite's bar). */
   from: Model3dOrigin;
   /** The asker's Stop. */
   signal?: AbortSignal;
@@ -117,13 +117,13 @@ export interface Model3dRunRequest {
 
 export interface Model3dRunResult {
   ok: boolean;
-  /** The 3D Assistant's last words, or why it did not run. */
+  /** 3D Suite's last words, or why it did not run. */
   text: string;
   /** The gallery's models the run made or changed, newest first. */
   models: Model3dModel[];
   /** The gallery's files it wrote (new or changed), by name: a model whose .glb is not among them was only given a picture. */
   fresh: string[];
-  /** The 3D Assistant's model calls: the asker's cost line counts them. */
+  /** 3D Suite's model calls: the asker's cost line counts them. */
   usage: UsageTally;
   toolCalls: number;
   tripoJobs: number;
@@ -131,18 +131,18 @@ export interface Model3dRunResult {
   model: string;
 }
 
-export const BUSY = "The 3D Assistant is still working on the last request.";
+export const BUSY = "3D Suite is still working on the last request.";
 
-/** The asker's status line while the 3D tab finishes a request of its own. */
-export const WAITING = "Waiting for the 3D Assistant to finish the request it is working on";
+/** The asker's status line while 3D Suite finishes a request of its own. */
+export const WAITING = "Waiting for 3D Suite to finish the request it is working on";
 
 /** What a run is told, without a model call, when Tripo is asked for but not signed in. */
-export const NO_TRIPO_FOR = 'Tripo Studio is not signed in: the user signs in with the "Sign in to Tripo" button above the gallery on the 3D tab. Without it, ask for Forma (engine "forma"), which builds shapes locally.';
+export const NO_TRIPO_FOR = 'Tripo Studio is not signed in: the user signs in with the "Sign in to Tripo" button above the gallery in this production\'s 3D Suite. Without it, ask for Forma (engine "forma"), which builds shapes locally.';
 
 /** A picture larger than this is not shown to the model (providers take about 5 MB per picture, in base64). */
 const MAX_SHOWN_BYTES = 3_500_000;
 
-/** A tool call as the tab's bar and the asker's status line say it: "Tripo: text to model", "forma: eval". */
+/** A tool call as the suite's bar and the asker's status line say it: "Tripo: text to model", "forma: eval". */
 export function toolWords(name: string): string {
   if (name.startsWith("tripo_")) return `Tripo: ${name.slice("tripo_".length).replace(/_/g, " ")}`;
   const cut = name.indexOf("__");
@@ -150,12 +150,12 @@ export function toolWords(name: string): string {
   return name.replace(/_/g, " ");
 }
 
-/** What the 3D Assistant is told for a run: who asks, that nobody can answer, the request and its terms. */
+/** What 3D Suite's agent is told for a run: who asks, that nobody can answer, the request and its terms. */
 export function runMessage(req: Pick<Model3dRunRequest, "brief" | "name" | "engine" | "from">, tripoSignedIn: boolean, pictures: readonly string[]): string {
   const engine = req.engine === "tripo" ? " Make it with Tripo Studio." : req.engine === "forma" ? ` Build the shape with Forma${tripoSignedIn ? " (texture it with Tripo, as usual)" : ""}.` : "";
   const name = req.name ? ` Save it in the gallery as "${req.name}".` : "";
   const seen = pictures.length ? ` The pictures for it are saved for the Tripo tools as: ${pictures.join(", ")}.` : "";
-  return `This request comes from the Mograph Assistant, for the motion-graphics project "${req.from.projectName}": the user is not in this chat and cannot answer, so ask nothing; decide sensibly and say what you decided. The Mograph Assistant puts the finished .glb into the project.${engine}${name}${seen}
+  return `This request comes from Mograph Suite, for the motion-graphics video "${req.from.projectName}": the user is not in this chat and cannot answer, so ask nothing; decide sensibly and say what you decided. Mograph Suite puts the finished .glb into the video.${engine}${name}${seen}
 
 Request: ${req.brief}`;
 }
@@ -165,9 +165,9 @@ export const NO_TRIPO = "Tripo makes the models in this mode: sign in to Tripo f
 
 /** What the user is told, without a model call, when no 3D tools are switched on. */
 export const NO_TOOLS =
-  'The 3D Assistant has no 3D tools yet. Open Settings > MCP servers, add Forma (command: node, argument: the path to forma-3d\'s bin/forma-mcp.mjs; or npx -y -p forma-3d forma-3d-mcp) and tick "3D" next to it.';
+  '3D Suite has no 3D tools yet. Open Settings > MCP servers, add Forma (command: node, argument: the path to forma-3d\'s bin/forma-mcp.mjs; or npx -y -p forma-3d forma-3d-mcp) and tick "3D Suite" next to it.';
 
-const ROLE = `You are the 3D Assistant inside Cascade, a desktop app for film, storyboard and motion-graphics production. You build 3D models (props, set pieces, product mock-ups) with the 3D modeling tools the user gave you, so they can serve as storyboard references, start frames and 3D assets.`;
+const ROLE = `You are the 3D Suite assistant inside Cascade, a desktop app for film, storyboard and motion-graphics production. You build 3D models (props, set pieces, product mock-ups) with the 3D modeling tools the user gave you, so they can serve as storyboard references, start frames and 3D assets.`;
 
 /**
  * The opening of the agent's instructions. `servers`: the tool prefixes of the 3D servers; `work`: the working folder.
@@ -194,7 +194,7 @@ const TRIPO_CAN = "it makes models from words, pictures or views, textures them,
 export function formaTripo(connected: boolean): string {
   return connected
     ? `Tripo Studio: the user is signed in to Tripo, so you also have Tripo Studio's tools (names starting with tripo_; the Tripo instructions below say which does what): ${TRIPO_CAN}. Each Tripo job spends the user's Tripo Studio credits and asks the user first. Who builds a new shape: Forma, unless the user names Tripo ("use Tripo to...") or asks for what Forma cannot do well (an organic or character shape, a model from a picture, rigging or animation); then Tripo makes it (tripo_text_to_model, tripo_image_to_model). When a Forma model is finished, texture it with tripo_texture_model unless the user asked for an untextured model: the textured copy is saved beside it as "<name>-textured", at the Forma model's size. Tripo jobs take minutes. Tripo does not report what a job costs: never state a credit figure.`
-    : `Tripo Studio: the user has not signed in to Tripo on this tab, so you cannot use it now (${TRIPO_CAN}). Deliver untextured Forma models; when the user asks for Tripo or a texture, say that it needs the "Sign in to Tripo" button above the gallery.`;
+    : `Tripo Studio: the user has not signed in to Tripo here, so you cannot use it now (${TRIPO_CAN}). Deliver untextured Forma models; when the user asks for Tripo or a texture, say that it needs the "Sign in to Tripo" button above the gallery.`;
 }
 
 /** The opening of the agent's instructions in Tripo mode. `work`: the working folder. */
@@ -366,7 +366,7 @@ export function costOf(t: UsageTally, toolCalls: number, provider: string, model
 
 /**
  * What the model is told with each message: the gallery as it is now (it changes between messages), and what each
- * Forma scene holds. The scenes are the tab's own (servers.ts), so the app knows: `evaluations` counts the evals that
+ * Forma scene holds. The scenes are the suite's own (servers.ts), so the app knows: `evaluations` counts the evals that
  * built what is in it now.
  */
 export function sessionState(models: readonly Model3dModel[], scenes: ReadonlyArray<{ server: string; evaluations: number }> = []): string {
@@ -411,7 +411,7 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
   function forgetScenes(servers?: readonly string[]): void {
     for (const [server, script] of scripts) if (!servers || servers.includes(server)) script.forget();
   }
-  /** Empty the tab's Forma scenes and forget what built them. Never throws: a scene not emptied keeps its script. */
+  /** Empty the suite's Forma scenes and forget what built them. Never throws: a scene not emptied keeps its script. */
   async function emptyScenes(): Promise<void> {
     try {
       forgetScenes(await deps.resetScenes!());
@@ -423,17 +423,17 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
 
   const models = (g: Model3dGallery): Model3dModel[] => g.store.models();
   const emitModels = (g: Model3dGallery): void => deps.emit({ type: "models", productionId: g.productionId, models: models(g) });
-  /** A run for another surface (the Mograph Assistant), while it runs: the tab shows it, and it holds the tab. */
+  /** A run for another surface (Mograph Suite), while it runs: the suite shows it, and it holds the suite. */
   let external: Model3dExternal | null = null;
-  /** The agent of the request that is running (the tab's or a run's): what Stop stops. */
+  /** The agent of the request that is running (the suite's own or a run's): what Stop stops. */
   let running: Agent | null = null;
-  /** Runs waiting for the tab to be free. */
+  /** Runs waiting for the suite to be free. */
   const waiters: Array<() => void> = [];
   const setExternal = (next: Model3dExternal | null): void => {
     external = next;
     deps.emit({ type: "external", external: next });
   };
-  /** The tab is free again: say so, and let the next waiting run in. */
+  /** The suite is free again: say so, and let the next waiting run in. */
   function release(): void {
     // Settings changed while the request ran: the next one builds the agent again.
     if (stale) {
@@ -598,8 +598,8 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
   }
 
   /**
-   * Wait until the tab is free (the person's request or another run ends), then take it. False: `signal` stopped the
-   * wait first; the tab is not taken.
+   * Wait until the suite is free (the person's request or another run ends), then take it. False: `signal` stopped the
+   * wait first; the suite is not taken.
    */
   async function claimWhenFree(g: Model3dGallery, signal?: AbortSignal): Promise<boolean> {
     while (busy && !signal?.aborted) {
@@ -618,7 +618,7 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       });
     }
     if (signal?.aborted) {
-      // Woken, then stopped: the next one waiting gets the free tab instead.
+      // Woken, then stopped: the next one waiting gets the free suite instead.
       if (!busy) waiters.shift()?.();
       return false;
     }
@@ -730,7 +730,7 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     }
   }
 
-  /** The tab's Stop: the request that is running, the person's or a run's. */
+  /** The suite's Stop: the request that is running, the person's or a run's. */
   function stop(): void {
     // Before the agent runs (the servers still starting), the request ends when they are up, without a model call.
     if (busy) stopped = true;
@@ -763,9 +763,9 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
   }
 
   /**
-   * A request of another surface (the Mograph Assistant), worked on by the 3D Assistant with the tab's mode (or the
-   * engine asked for), skills, tools and gallery, in a context of its own: the tab's conversation neither sees it nor
-   * keeps it. It waits for the tab to be free, holds the tab while it runs (the tab shows a bar for it, with Stop), and
+   * A request of another surface (Mograph Suite), worked on by 3D Suite's agent with the suite's mode (or the
+   * engine asked for), skills, tools and gallery, in a context of its own: the suite's conversation neither sees it nor
+   * keeps it. It waits for the suite to be free, holds the suite while it runs (the suite shows a bar for it, with Stop), and
    * every model it makes is recorded as made for `from`. Never throws: what went wrong is in the result's text.
    */
   async function runFor(req: Model3dRunRequest): Promise<Model3dRunResult> {
@@ -782,7 +782,7 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     }
     const store = g.store;
     if (busy) req.progress?.(WAITING);
-    if (!(await claimWhenFree(g, req.signal))) return done(false, "Stopped before the 3D Assistant started.");
+    if (!(await claimWhenFree(g, req.signal))) return done(false, "Stopped before 3D Suite started.");
     const mode = req.engine ?? modeNow();
     const from = originWords(req.from);
     const started = Date.now();
@@ -792,21 +792,21 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     };
     say("Starting");
     aborter = new AbortController();
-    // The asker's Stop is the tab's Stop for this run.
+    // The asker's Stop is the suite's Stop for this run.
     const onAbort = (): void => stop();
     req.signal?.addEventListener("abort", onAbort, { once: true });
     tripoJobs = 0;
     const before = new Map(store.files().map((f) => [f.name, f.mtimeMs]));
     let finalText = "";
     let error = "";
-    // The tab's Forma scene is not the run's to build on (its script would go into the run's models' scripts): at the
-    // run's first Forma call the scenes are emptied, and after the run again, so the tab's next message starts on an
-    // empty scene and is told so. A run that never calls Forma leaves the tab's scene as it is.
+    // The suite's Forma scene is not the run's to build on (its script would go into the run's models' scripts): at the
+    // run's first Forma call the scenes are emptied, and after the run again, so the suite's next message starts on an
+    // empty scene and is told so. A run that never calls Forma leaves the suite's scene as it is.
     let taken: Promise<void> | null = null;
     const takeScene = deps.resetScenes ? (): Promise<void> => (taken ??= emptyScenes()) : undefined;
     try {
       await deps.ready?.(mode);
-      if (stopped) return done(false, "Stopped before the 3D Assistant started.");
+      if (stopped) return done(false, "Stopped before 3D Suite started.");
       const set = mode === "tripo" ? { tools: {}, lazy: {} } : deps.mcpTools();
       const tools = { ...set.tools, ...set.lazy };
       const servers = mcpGroups({ tools, lazy: {} });
@@ -833,7 +833,7 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
         takeScene
       );
       running = run;
-      // The scene the run builds on: empty (it is emptied at the run's first Forma call), or the tab's when it cannot be.
+      // The scene the run builds on: empty (it is emptied at the run's first Forma call), or the suite's when it cannot be.
       const scenes = mode === "forma" ? formaServers(tools).map((server) => ({ server, evaluations: takeScene ? 0 : scriptOf(server).blocks().length })) : [];
       const kept = req.pictures?.length ? keepPictures(g, req.pictures, deps.modelHasVision(prov.model)) : { names: [], attachments: [] };
       const asked = runMessage(req, signedIn, kept.names);
@@ -843,7 +843,7 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     } finally {
       jobs = tripoJobs;
       req.signal?.removeEventListener("abort", onAbort);
-      // Still holding the tab: the run's scene is emptied before the tab's next message can build on it.
+      // Still holding the suite: the run's scene is emptied before the suite's next message can build on it.
       if (taken) {
         await taken;
         await emptyScenes();
@@ -855,7 +855,7 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     const fresh = new Set(store.files().flatMap((f) => (before.has(f.name) && before.get(f.name)! >= f.mtimeMs ? [] : [f.name])));
     const made = models(g).filter((m) => m.files.some((f) => fresh.has(f.name)));
     if (error) return done(false, made.length ? `${error} (before it stopped, it saved ${made.map((m) => m.stem).join(", ")} in the gallery)` : error, made, [...fresh]);
-    return done(true, finalText || "The 3D Assistant finished without a word.", made, [...fresh]);
+    return done(true, finalText || "3D Suite finished without a word.", made, [...fresh]);
   }
 
   return {

@@ -63,7 +63,7 @@ export interface GenerationState {
   imageCredits: number;
   /** Storyboards proposed (and saved) in this request. */
   proposals: number;
-  /** Tripo Studio jobs the 3D Assistant ran for this request (model3d_make). */
+  /** Tripo Studio jobs 3D Suite ran for this request (model3d_make). */
   tripoJobs: number;
   /** After an approved change: the shots it leaves alone, which a write must not alter. */
   scope?: StoryboardScope;
@@ -127,20 +127,20 @@ export interface MographToolHost {
   importFile?(file: string): Promise<MographAsset[]>;
   /** The project's storyboard. Absent: no storyboard step, no gate (tests and older hosts). */
   storyboard?: StoryboardToolHost;
-  /** The 3D Assistant (the 3D tab): its gallery and its models. Absent: no 3D tools. */
+  /** 3D Suite: its gallery and its models. Absent: no 3D tools. */
   model3d?: Model3dToolHost;
 }
 
-/** The 3D Assistant as the Mograph tools reach it. */
+/** 3D Suite as the Mograph tools reach it. */
 export interface Model3dToolHost {
   /**
-   * Ask the 3D Assistant for a model: it works with the 3D tab's mode, tools and gallery, and each of its steps asks
-   * the user. `pictures`: image assets of the project. What it made or changed in the gallery, newest first.
+   * Ask 3D Suite for a model: it works with the suite's mode, tools and gallery, and each of its steps asks
+   * the user. `pictures`: image assets of the video. What it made or changed in the gallery, newest first.
    */
   make(req: { brief: string; name?: string; engine?: Model3dMode; pictures?: string[] }): Promise<{ ok: boolean; text: string; models: Model3dModel[]; fresh: string[] }>;
   /** The gallery's models, newest first. */
   gallery(): Model3dModel[];
-  /** Add a gallery model's .glb to the project's assets, as the 3D tab's "Add to Mograph project" does. Throws with the reason. */
+  /** Add a gallery model's .glb to the video's assets, as 3D Suite's "Add to Mograph video" does. Throws with the reason. */
   add(stem: string): Promise<MographAsset>;
 }
 
@@ -237,7 +237,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
       const have = new Set(host.listAssets().map((a) => a.rel));
       for (const el of checked.spec.elements) {
         // (A built-in animation, "lottie:<name>", is not a project file: the validator has already checked its name.)
-        if ((el.type === "image" || el.type === "video" || el.type === "model" || el.type === "lottie") && el.src && !el.src.startsWith("data:") && !el.src.startsWith(LOTTIE_PREFIX) && !have.has(el.src)) errors.push(`Element "${el.id}" uses ${el.src}, which is not in this project. Assets:\n${assetList(host.listAssets())}`);
+        if ((el.type === "image" || el.type === "video" || el.type === "model" || el.type === "lottie") && el.src && !el.src.startsWith("data:") && !el.src.startsWith(LOTTIE_PREFIX) && !have.has(el.src)) errors.push(`Element "${el.id}" uses ${el.src}, which is not in this video. Assets:\n${assetList(host.listAssets())}`);
       }
     }
     if (!checked.ok || errors.length) {
@@ -312,19 +312,19 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
 
   const tools: Record<string, AgentTool> = {
     mograph_get_spec: {
-      definition: def("mograph_get_spec", "Read the project's current timeline spec (JSON) and its assets. Call this before changing an existing video: the artist may have edited it since your last version.", {}),
+      definition: def("mograph_get_spec", "Read the video's current timeline spec (JSON) and its assets. Call this before changing an existing video: the artist may have edited it since your last version.", {}),
       requiresApproval: false,
       run: async () => `Current spec:\n${JSON.stringify(host.getSpec())}\n\nAssets:\n${assetList(host.listAssets())}`,
     },
     mograph_list_assets: {
-      definition: def("mograph_list_assets", "List the project's files: images (screenshots, logos, drawings) with their pixel sizes, video clips with their lengths, 3D models with their animations, Lottie animations with their lengths. An element's src must be one of these paths. Also lists what is built in: the starter Lottie animations and the particle presets.", {}),
+      definition: def("mograph_list_assets", "List the video's files: images (screenshots, logos, drawings) with their pixel sizes, video clips with their lengths, 3D models with their animations, Lottie animations with their lengths. An element's src must be one of these paths. Also lists what is built in: the starter Lottie animations and the particle presets.", {}),
       requiresApproval: false,
       run: async () => `${assetList(host.listAssets())}\n${BUILT_IN}`,
     },
     mograph_set_spec: {
       definition: def(
         "mograph_set_spec",
-        "Replace the project's timeline spec with a complete new one. It is validated, saved as a version, rendered and checked; the result lists any problems to fix. Use for the first version of a video or a large change.",
+        "Replace the video's timeline spec with a complete new one. It is validated, saved as a version, rendered and checked; the result lists any problems to fix. Use for the first version of a video or a large change.",
         { spec: { type: "object", description: "The complete timeline spec (version, kind, approach, meta, elements, tracks, narration)." } },
         ["spec"]
       ),
@@ -522,7 +522,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
     tools.mograph_generate_images = {
       definition: def(
         "mograph_generate_images",
-        `Make pictures with the art generator the user has set up in Cascade, and add them to the project's assets: photos, backgrounds, illustrations, textures, characters, objects. For scenes only: never software, an interface, a screenshot or a logo. Up to ${IMAGES_AT_ONCE} per call, made side by side in up to a few minutes, and ${MAX_IMAGES} per request. Every image costs the user credits. Still images only: it cannot make video.`,
+        `Make pictures with the art generator the user has set up in Cascade, and add them to the video's assets: photos, backgrounds, illustrations, textures, characters, objects. For scenes only: never software, an interface, a screenshot or a logo. Up to ${IMAGES_AT_ONCE} per call, made side by side in up to a few minutes, and ${MAX_IMAGES} per request. Every image costs the user credits. Still images only: it cannot make video.`,
         {
           images: {
             type: "array",
@@ -571,7 +571,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
         const assets = host.listAssets();
         const references = [...new Set(requests.flatMap((r) => r.references))];
         const missing = references.filter((rel) => !assets.some((a) => a.rel === rel));
-        if (missing.length) return `Nothing was made: ${missing.join(", ")} is not in this project. Assets:\n${assetList(assets)}`;
+        if (missing.length) return `Nothing was made: ${missing.join(", ")} is not in this video. Assets:\n${assetList(assets)}`;
         const own = references.filter((rel) => !assets.find((a) => a.rel === rel)?.prompt);
         if (own.length && !(await host.mayShare?.(own))) return `Nothing was made: the user did not agree to send ${own.join(", ")} to the art generator. Describe the picture in words instead.`;
 
@@ -613,7 +613,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
     tools.mograph_capture_url = {
       definition: def(
         "mograph_capture_url",
-        "Take a real screenshot of a web page and add it to the project's assets, for a demo video built from real pixels. Opens the page in a private window that keeps no logins. Returns the asset path and pixel size.",
+        "Take a real screenshot of a web page and add it to the video's assets, for a demo video built from real pixels. Opens the page in a private window that keeps no logins. Returns the asset path and pixel size.",
         {
           url: { type: "string", description: "The http(s) address to capture." },
           width: { type: "number", description: "Browser width in pixels (default 1440)." },
@@ -625,7 +625,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
         ["url"]
       ),
       requiresApproval: true,
-      describe: (args) => ({ tool: "mograph_capture_url", summary: `Open ${String(args.url)} and save a screenshot to this project`, detail: `URL: ${String(args.url)}\nSize: ${Number(args.width) || 1440} x ${Number(args.height) || 900}${args.fullPage ? " (full page)" : ""}` }),
+      describe: (args) => ({ tool: "mograph_capture_url", summary: `Open ${String(args.url)} and save a screenshot to this video`, detail: `URL: ${String(args.url)}\nSize: ${Number(args.width) || 1440} x ${Number(args.height) || 900}${args.fullPage ? " (full page)" : ""}` }),
       run: async (args) => {
         const url = String(args.url ?? "");
         let parsed: URL;
@@ -645,9 +645,9 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
   if (host.captureScreen) {
     const capture = host.captureScreen;
     tools.mograph_capture_screen = {
-      definition: def("mograph_capture_screen", "Take a screenshot of the user's primary display (for a desktop app demo) and add it to the project's assets. Ask the user to put the app in view first.", { name: { type: "string", description: 'File name for the asset, e.g. "editor-window.png".' } }),
+      definition: def("mograph_capture_screen", "Take a screenshot of the user's primary display (for a desktop app demo) and add it to the video's assets. Ask the user to put the app in view first.", { name: { type: "string", description: 'File name for the asset, e.g. "editor-window.png".' } }),
       requiresApproval: true,
-      describe: () => ({ tool: "mograph_capture_screen", summary: "Take a screenshot of your screen and save it to this project", detail: "Captures the primary display as it is right now." }),
+      describe: () => ({ tool: "mograph_capture_screen", summary: "Take a screenshot of your screen and save it to this video", detail: "Captures the primary display as it is right now." }),
       run: async (args) => {
         const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : "screen.png";
         const asset = await capture(/\.png$/i.test(name) ? name : `${name}.png`);
@@ -660,7 +660,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
     tools.mograph_import_file = {
       definition: def(
         "mograph_import_file",
-        "Add a file that another program (one of the user's MCP servers, such as Blender) saved in the project's working folder to the project's assets, so the video can use it: a picture, a video, a 3D model (.glb, or .gltf with its files) or a Lottie animation (.json). It is checked and converted as a file the user drags in. Only files in the working folder can be added.",
+        "Add a file that another program (one of the user's MCP servers, such as Blender) saved in the video's working folder to the video's assets, so the video can use it: a picture, a video, a 3D model (.glb, or .gltf with its files) or a Lottie animation (.json). It is checked and converted as a file the user drags in. Only files in the working folder can be added.",
         { path: { type: "string", description: 'The file\'s path in the working folder, e.g. "logo.glb" or "renders/title.png". An absolute path inside the folder works too.' } },
         ["path"]
       ),
@@ -689,16 +689,16 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
     tools.model3d_make = {
       definition: def(
         "model3d_make",
-        "Ask Cascade's 3D Assistant (the 3D tab) to make a 3D model, or to change one of its gallery (texture, rig or animate it). It builds with Forma (exact shapes to size, made locally) or Tripo Studio (models from words or a picture, textures, rigging, animation; spends the user's Tripo Studio credits). Each of its steps asks the user; it takes minutes. The finished .glb is added to this project's assets, and stays in the 3D tab's gallery.",
+        "Ask Cascade's 3D Suite to make a 3D model, or to change one of its gallery (texture, rig or animate it). It builds with Forma (exact shapes to size, made locally) or Tripo Studio (models from words or a picture, textures, rigging, animation; spends the user's Tripo Studio credits). Each of its steps asks the user; it takes minutes. The finished .glb is added to this video's assets, and stays in 3D Suite's gallery.",
         {
           brief: { type: "string", description: "Everything it needs, as it cannot ask you: the object, its look and style, its real size in metres, any animation, and how the video uses it (seen from where, how close)." },
           name: { type: "string", description: 'The gallery name for it: short, lowercase, hyphens ("treasure-chest"). To change a gallery model, name that model in the brief.' },
-          engine: { type: "string", enum: ["forma", "tripo"], description: "Who builds it. Leave it out unless the user named Forma or Tripo: the 3D tab's toggle decides." },
-          pictures: { type: "array", items: { type: "string" }, description: 'PNG, JPEG or WebP image assets of this project to model from or match, by asset path ("assets/logo.png").' },
+          engine: { type: "string", enum: ["forma", "tripo"], description: "Who builds it. Leave it out unless the user named Forma or Tripo: 3D Suite's toggle decides." },
+          pictures: { type: "array", items: { type: "string" }, description: 'PNG, JPEG or WebP image assets of this video to model from or match, by asset path ("assets/logo.png").' },
         },
         ["brief"]
       ),
-      // The 3D Assistant's own steps ask the user (a Forma call, a Tripo job), as on the 3D tab.
+      // 3D Suite's own steps ask the user (a Forma call, a Tripo job), as in the suite itself.
       requiresApproval: false,
       run: async (args) => {
         const brief = String(args.brief ?? "").trim();
@@ -706,19 +706,19 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
         const name = stemOf(args.name) || undefined;
         if (name && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) return `Not asked: the name "${name}" must be short, lowercase letters, digits and hyphens ("treasure-chest").`;
         const engine = args.engine === "forma" || args.engine === "tripo" ? args.engine : undefined;
-        if (args.engine !== undefined && !engine) return 'Not asked: engine is "forma" or "tripo", or left out (the 3D tab\'s toggle decides).';
+        if (args.engine !== undefined && !engine) return 'Not asked: engine is "forma" or "tripo", or left out (3D Suite\'s toggle decides).';
         const pictures = Array.isArray(args.pictures) ? args.pictures.map((p) => String(p)) : [];
         const images = new Set(host.listAssets().filter((a) => a.kind === "image").map((a) => a.rel));
         const unknown = pictures.filter((p) => !images.has(p));
-        if (unknown.length) return `Not asked: ${unknown.join(", ")} ${unknown.length === 1 ? "is not an image asset" : "are not image assets"} of this project. Image assets: ${[...images].join(", ") || "none"}.`;
+        if (unknown.length) return `Not asked: ${unknown.join(", ")} ${unknown.length === 1 ? "is not an image asset" : "are not image assets"} of this video. Image assets: ${[...images].join(", ") || "none"}.`;
         const untaken = pictures.filter((p) => !MODEL3D_PICTURES[/\.([^./]+)$/.exec(p)?.[1].toLowerCase() ?? ""]);
-        if (untaken.length) return `Not asked: the 3D Assistant takes PNG, JPEG or WebP pictures, not ${untaken.join(", ")}.`;
+        if (untaken.length) return `Not asked: 3D Suite takes PNG, JPEG or WebP pictures, not ${untaken.join(", ")}.`;
         const r = await m3.make({ brief, ...(name ? { name } : {}), ...(engine ? { engine } : {}), ...(pictures.length ? { pictures } : {}) });
         // The models whose .glb this request wrote (a gallery model only given a new picture is not one), newest first.
         const made = r.models.filter((m) => m.files.some((f) => f.ext === "glb" && r.fresh.includes(f.name))).sort((a, b) => b.mtimeMs - a.mtimeMs);
-        const lines = [r.ok ? `The 3D Assistant answered: ${r.text}` : `The 3D Assistant did not finish: ${r.text}`];
+        const lines = [r.ok ? `3D Suite answered: ${r.text}` : `3D Suite did not finish: ${r.text}`];
         if (!r.ok) {
-          // Stopped, or it failed: what it saved stays in the gallery, and the project is not changed.
+          // Stopped, or it failed: what it saved stays in the gallery, and the video is not changed.
           if (made.length) lines.push("It did not finish, so nothing was added to the assets (mograph_add_model adds a model of the gallery).");
         } else if (made.length) {
           // The newest is what the request ended with (a textured, rigged or animated copy comes after its model).
@@ -732,14 +732,14 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
         } else {
           lines.push(r.models.length ? "It wrote no .glb, so nothing was added to the assets." : "Nothing new is in the 3D gallery, so nothing was added to the assets.");
         }
-        if (r.models.length) lines.push(`In the 3D tab's gallery: ${r.models.map((m) => m.stem).join(", ")}.`);
+        if (r.models.length) lines.push(`In 3D Suite's gallery: ${r.models.map((m) => m.stem).join(", ")}.`);
         return lines.join("\n");
       },
     };
     tools.mograph_add_model = {
       definition: def(
         "mograph_add_model",
-        "Add a model of the 3D tab's gallery (its .glb) to this project's assets, as the 3D tab's \"Add to Mograph project\" does. The project state lists the gallery's newest models.",
+        "Add a model of 3D Suite's gallery (its .glb) to this video's assets, as 3D Suite's \"Add to Mograph video\" does. The state with each message lists the gallery's newest models.",
         { model: { type: "string", description: 'The model\'s name in the gallery, e.g. "treasure-chest".' } },
         ["model"]
       ),
@@ -747,7 +747,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
       run: async (args) => {
         const stem = stemOf(args.model);
         const found = stem ? m3.gallery().find((m) => m.stem === stem && hasGlb(m)) : undefined;
-        if (!found) return `Nothing was added: there is no model "${stem}" with a .glb in the 3D tab's gallery. Its models: ${galleryWords()}.`;
+        if (!found) return `Nothing was added: there is no model "${stem}" with a .glb in 3D Suite's gallery. Its models: ${galleryWords()}.`;
         try {
           return `Added to the assets:\n${assetList([await m3.add(found.stem)])}\nUse the asset path as a model element's src.`;
         } catch (e) {

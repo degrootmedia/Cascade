@@ -1,5 +1,5 @@
 /**
- * The 3D Assistant (beta): the surface for 3D modeling tools (Forma first). Types the main process, the preload and
+ * 3D Suite (beta): the surface for 3D modeling tools (Forma first). Types the main process, the preload and
  * the page share, and the pure helpers behind the gallery and the cost line.
  *
  * Every file a 3D tool writes lands in one working folder (`<userData>/model3d/work/`). The gallery shows that
@@ -25,24 +25,24 @@ export interface Model3dMade {
   by: "forma" | "tripo";
   /** Tripo's operation: "text_to_model", "texture_model"... */
   op?: string;
-  /** Asked for by the Mograph Assistant for this project (its name when it asked). Absent: in the 3D tab. */
+  /** Asked for by Mograph Suite for this video (its name when it asked). Absent: in 3D Suite itself. */
   for?: Model3dOrigin;
   /** When (ISO); absent for a model read as Forma's by its script. */
   at?: string;
 }
 
-/** A Mograph project that asked the 3D Assistant for a model. */
+/** A Mograph video that asked 3D Suite for a model. */
 export interface Model3dOrigin {
   projectId: string;
   projectName: string;
 }
 
-/** Where a request came from, as the gallery and the tab's bar say it: "Mograph · Product launch". */
+/** Where a request came from, as the gallery and the suite's bar say it: "Mograph Suite · Product launch". */
 export function originWords(o: Model3dOrigin): string {
-  return `Mograph · ${o.projectName}`;
+  return `Mograph Suite · ${o.projectName}`;
 }
 
-/** The pictures another surface may hand the 3D Assistant (what Tripo's uploads take), by extension, with their type. */
+/** The pictures another surface may hand 3D Suite (what Tripo's uploads take), by extension, with their type. */
 export const MODEL3D_PICTURES: Readonly<Record<string, string>> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" };
 
 /** The production whose request holds the 3D Suite (one request at a time, for every production). */
@@ -51,9 +51,9 @@ export interface Model3dOwner {
   productionName: string;
 }
 
-/** A request of another surface the 3D Assistant is working on (the tab shows a bar for it, with Stop). */
+/** A request of another surface that 3D Suite is working on (the suite shows a bar for it, with Stop). */
 export interface Model3dExternal {
-  /** "Mograph · Product launch". */
+  /** "Mograph Suite · Product launch". */
   from: string;
   mode: Model3dMode;
   /** What it is doing now: "Tripo: text to model job running". */
@@ -102,7 +102,7 @@ export interface Model3dCost {
   tripoJobs?: number;
 }
 
-/** A server the user lets the 3D Assistant use (Settings > MCP servers > "3D"), as it is right now. */
+/** A server the user lets 3D Suite use (Settings > MCP servers > "3D Suite"), as it is right now. */
 export interface Model3dServer {
   name: string;
   connected: boolean;
@@ -119,7 +119,7 @@ export interface Model3dServer {
 export type Model3dMode = "forma" | "tripo";
 export const MODEL3D_MODES: readonly Model3dMode[] = ["forma", "tripo"];
 
-/** The 3D tab's Tripo Studio connection, for the page. */
+/** 3D Suite's Tripo Studio connection, for the page. */
 export type Model3dTripo =
   | { state: "signed-out"; message?: string }
   | { state: "signed-in" }
@@ -140,7 +140,7 @@ export interface Model3dView {
   servers: Model3dServer[];
   mode: Model3dMode;
   tripo: Model3dTripo;
-  /** A Mograph request the 3D Assistant is working on now, or null. */
+  /** A Mograph Suite request that 3D Suite is working on now, or null. */
   external: Model3dExternal | null;
   /** The production whose request holds the 3D Suite now, or null: another production's means this one waits. */
   owner: Model3dOwner | null;
@@ -149,7 +149,7 @@ export interface Model3dView {
 export type Model3dEvent =
   /** Tripo signed in or out, connected, or failed. */
   | { type: "tripo"; tripo: Model3dTripo }
-  /** A request of the Mograph Assistant started, moved on, or ended (null). */
+  /** A request of Mograph Suite started, moved on, or ended (null). */
   | { type: "external"; external: Model3dExternal | null }
   /** Of one production's chat (its suite alone shows it). */
   | { type: "agent"; productionId: string; event: AgentEventIpc }
@@ -250,7 +250,7 @@ export function fileSize(bytes: number): string {
 
 const n = (v: number): string => v.toLocaleString("en-US");
 
-/** The Tripo jobs of a request, as every cost line says them (the 3D tab's and the Mograph Assistant's): "2 Tripo jobs (Tripo Studio credits)". */
+/** The Tripo jobs of a request, as every cost line says them (3D Suite's and Mograph Suite's): "2 Tripo jobs (Tripo Studio credits)". */
 export function tripoJobsWords(jobs: number): string {
   return `${n(jobs)} Tripo job${jobs === 1 ? "" : "s"} (Tripo Studio credits)`;
 }

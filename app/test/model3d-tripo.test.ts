@@ -903,7 +903,7 @@ describe("the Mograph Assistant asks the 3D Assistant (runFor)", () => {
     expect(requests[0].messages.map((m) => m.role)).toEqual(["system", "user"]);
     expect(systemOf(0)).toBe(`${tripoIntro(t.work)}\n\nTRIPO SKILL`);
     const asked = lastUserText(requests[0]);
-    expect(asked).toContain('This request comes from the Mograph Assistant, for the motion-graphics project "Cave": the user is not in this chat and cannot answer, so ask nothing');
+    expect(asked).toContain('This request comes from Mograph Suite, for the motion-graphics video "Cave": the user is not in this chat and cannot answer, so ask nothing');
     expect(asked).toContain('Make it with Tripo Studio. Save it in the gallery as "treasure-chest".');
     expect(asked).toContain("Request: A treasure chest for the cave scene.");
     // The same approval as the tab's.
@@ -918,7 +918,7 @@ describe("the Mograph Assistant asks the 3D Assistant (runFor)", () => {
     expect(t.events.some((e) => e.type === "agent" || e.type === "cost")).toBe(false);
     // The tab's bar: who asked and what it does, then gone; busy meanwhile.
     const bars = t.events.flatMap((e) => (e.type === "external" ? [e.external] : []));
-    expect(bars[0]).toMatchObject({ from: "Mograph · Cave", mode: "tripo", line: "Starting" });
+    expect(bars[0]).toMatchObject({ from: "Mograph Suite · Cave", mode: "tripo", line: "Starting" });
     expect(bars.map((b) => b?.line)).toContain("Tripo: text to model");
     expect(bars.at(-1)).toBeNull();
     expect(after.external).toBeNull();
@@ -1076,7 +1076,7 @@ describe("a run and the tab's own requests", () => {
     const run = session.runFor({ productionId: P, brief: "A chest.", from: { projectId: "p", projectName: "Cave" }, signal: ac.signal });
     await sleep(10);
     ac.abort();
-    expect(await run).toMatchObject({ ok: false, text: "Stopped before the 3D Assistant started.", toolCalls: 0 });
+    expect(await run).toMatchObject({ ok: false, text: "Stopped before 3D Suite started.", toolCalls: 0 });
     open();
     await own;
     expect(requests).toHaveLength(2);
@@ -1093,7 +1093,7 @@ describe("a run and the tab's own requests", () => {
       const ac = new AbortController();
       const run = session.runFor({ productionId: P, brief: "A chest.", from: { projectId: "p", projectName: "Cave" }, signal: ac.signal });
       await entered;
-      expect(session.external()).toMatchObject({ from: "Mograph · Cave", line: "Tripo: gate job running" });
+      expect(session.external()).toMatchObject({ from: "Mograph Suite · Cave", line: "Tripo: gate job running" });
       if (how === "tab") session.stop();
       else ac.abort();
       const r = await run;
@@ -1201,17 +1201,17 @@ describe("the Mograph Assistant's model3d_make and mograph_add_model", () => {
     // The Mograph Assistant has the tools, and is told who builds and what the gallery holds.
     expect(toolNames(0)).toEqual(expect.arrayContaining(["model3d_make", "mograph_add_model"]));
     expect(lastUserText(requests[0])).toContain(
-      '3D Assistant (model3d_make): the 3D tab\'s toggle is on Forma, so Forma builds new shapes; Tripo Studio is signed in (textures, rigging, animation, or a model the user asks Tripo for). 3D gallery (mograph_add_model), newest first: empty.'
+      '3D Suite (model3d_make): 3D Suite\'s toggle is on Forma, so Forma builds new shapes; Tripo Studio is signed in (textures, rigging, animation, or a model the user asks Tripo for). 3D gallery (mograph_add_model), newest first: empty.'
     );
     // The 3D Assistant's own context, for this project.
     expect(requests[1].messages.map((m) => m.role)).toEqual(["system", "user"]);
     expect(systemOf(1)).toBe(`${tripoIntro(t.work)}\n\nTRIPO SKILL`);
-    expect(lastUserText(requests[1])).toContain('for the motion-graphics project "Cave"');
+    expect(lastUserText(requests[1])).toContain('for the motion-graphics video "Cave"');
     // What the Mograph Assistant hears back.
     const result = toolResults(3)[0];
-    expect(result).toContain("The 3D Assistant answered: Made treasure-chest with Tripo, about one unit across.");
+    expect(result).toContain("3D Suite answered: Made treasure-chest with Tripo, about one unit across.");
     expect(result).toContain("Added to the assets:\nassets/treasure-chest.glb");
-    expect(result).toContain("In the 3D tab's gallery: treasure-chest.");
+    expect(result).toContain("In 3D Suite's gallery: treasure-chest.");
     noSecrets(result);
     // In the project's assets, and in the gallery as made for the project.
     expect(mgStore.listAssets(project.id).map((a) => [a.rel, a.kind])).toEqual([["assets/treasure-chest.glb", "model"]]);
@@ -1219,7 +1219,7 @@ describe("the Mograph Assistant's model3d_make and mograph_add_model", () => {
     expect(t.host.models(P).find((m) => m.stem === "treasure-chest")!.made).toMatchObject({ by: "tripo", op: "text_to_model", for: { projectId: project.id, projectName: "Cave" } });
     // The status row followed the 3D Assistant, then cleared.
     const lines = events.flatMap((e) => (e.type === "progress" ? [e.text] : []));
-    expect(lines).toEqual(["3D Assistant · Starting", "3D Assistant · Tripo: text to model", "3D Assistant · Tripo: text to model job running", null]);
+    expect(lines).toEqual(["3D Suite · Starting", "3D Suite · Tripo: text to model", "3D Suite · Tripo: text to model job running", null]);
     // A project opened meanwhile reads the same line (2026-12-06, found by review: reopened, it had none).
     expect(held).toEqual(lines);
     // One cost line: both models' calls, and the Tripo job in the 3D tab's words.
@@ -1244,9 +1244,9 @@ describe("the Mograph Assistant's model3d_make and mograph_add_model", () => {
     expect(lastUserText(requests[0])).toContain("3D gallery (mograph_add_model), newest first: crate.");
     const [added, unknown, badName, badPicture] = toolResults(1);
     expect(added).toBe("Added to the assets:\nassets/crate.glb  (3D model)\nUse the asset path as a model element's src.");
-    expect(unknown).toBe('Nothing was added: there is no model "lamp" with a .glb in the 3D tab\'s gallery. Its models: crate.');
+    expect(unknown).toBe('Nothing was added: there is no model "lamp" with a .glb in 3D Suite\'s gallery. Its models: crate.');
     expect(badName).toBe('Not asked: the name "Brass Lamp" must be short, lowercase letters, digits and hyphens ("treasure-chest").');
-    expect(badPicture).toBe("Not asked: assets/none.png is not an image asset of this project. Image assets: none.");
+    expect(badPicture).toBe("Not asked: assets/none.png is not an image asset of this video. Image assets: none.");
     // Only the two Mograph calls: the 3D Assistant never ran.
     expect(requests).toHaveLength(2);
   }, 30_000);

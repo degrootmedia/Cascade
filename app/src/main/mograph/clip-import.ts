@@ -1,5 +1,5 @@
 /**
- * Adding a video file to a Mograph project. Every file is converted to one kind
+ * Adding a video file to a Mograph video. Every file is converted to one kind
  * of MP4, whatever it was: a phone's HEVC, a ProRes master and a screen
  * recording with an uneven frame rate all play in the stage, at an even frame
  * rate, with keyframes close together so that scrubbing and recording can jump

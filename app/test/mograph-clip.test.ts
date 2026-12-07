@@ -141,7 +141,7 @@ describe("what a spec may say about a clip", () => {
   it("accepts a clip, and names the path of what is wrong in a bad one", () => {
     expect(errors(withClip({ speed: 1.5, volume: 0.3 }))).toEqual([]);
     const bad = (over: Record<string, unknown>): string => errors(withClip(over as Partial<MographElement>)).join(" ");
-    expect(bad({ src: "https://example.com/a.mp4" })).toMatch(/\.src must be a video in this project/);
+    expect(bad({ src: "https://example.com/a.mp4" })).toMatch(/\.src must be a video clip in this video's assets/);
     expect(bad({ src: "assets/../../secret.mp4" })).toMatch(/\.src must be/);
     expect(bad({ length: undefined })).toMatch(/\.length must be/);
     expect(bad({ start: 4000 })).toMatch(/\.start must be/);

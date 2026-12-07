@@ -93,11 +93,11 @@ describe("validateSpec", () => {
   it("images come from project assets, never from the web", () => {
     const s = base();
     s.elements.push({ id: "shot", type: "image", src: "https://example.com/shot.png" });
-    expect(errorsOf(s)[0]).toMatch(/elements\[2\]\.src must be a project asset path/);
+    expect(errorsOf(s)[0]).toMatch(/elements\[2\]\.src must be an asset path of this video/);
     s.elements[2].src = "assets/shot.png";
     expect(errorsOf(s)).toEqual([]);
     s.elements[2].src = "assets/../../secret.png";
-    expect(errorsOf(s)[0]).toMatch(/project asset path/);
+    expect(errorsOf(s)[0]).toMatch(/an asset path of this video/);
   });
 
   it("an html part track must name a data-part that exists", () => {

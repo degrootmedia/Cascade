@@ -602,10 +602,10 @@ export interface CascadeApi {
   /** Server names whose tools attach only on user request (leaner default payload). */
   getMcpOnDemand(): Promise<string[]>;
   setMcpOnDemand(names: string[]): Promise<void>;
-  /** Server names the Mograph Assistant may use too (none by default). */
+  /** Server names Mograph Suite may use too (none by default). */
   getMcpMograph(): Promise<string[]>;
   setMcpMograph(names: string[]): Promise<void>;
-  /** Server names the 3D Assistant (beta) may use (none by default). */
+  /** Server names 3D Suite (beta) may use (none by default). */
   getMcpModel3d(): Promise<string[]>;
   setMcpModel3d(names: string[]): Promise<void>;
   /** Generation vendors (OpenArt/Higgsfield) with their connection state. */
@@ -1359,7 +1359,7 @@ export interface CascadeApi {
    *  references + the saved production. */
   cutoutCameraGrid(req: CameraGridCutoutRequest): Promise<CameraGridCutoutResult>;
 
-  /* Mograph Assistant: its own projects, agent and events (nothing here
+  /* Mograph Suite: its own videos, agent and events (nothing here
    * touches chats, sessions or productions). */
   /** The videos of a production, newest first. */
   listMographs(productionId: string): Promise<MographMeta[]>;

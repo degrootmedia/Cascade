@@ -85,7 +85,7 @@ function checkNoNul(v: unknown, depth = 0): void {
   }
 }
 
-/** A Mograph project or version id: the document store's `<time>-<random>` form, never a path. */
+/** A Mograph video or version id: the document store's `<time>-<random>` form, never a path. */
 function checkMographId(v: unknown, what = "mograph id"): void {
   if (!isString(v) || !/^[a-z0-9]{1,24}-[a-z0-9]{1,24}$/.test(v)) throw new Error(`IPC validation: ${what} is not valid`);
 }

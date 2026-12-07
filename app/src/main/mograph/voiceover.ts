@@ -94,7 +94,7 @@ export interface VoiceoverResult {
 /** Speak every cue and write the mixed track to `outAbs` (.m4a). */
 export async function generateVoiceover(spec: MographSpec, voiceId: string, outAbs: string, deps: VoiceoverDeps): Promise<VoiceoverResult> {
   const cues = narrationCues(spec);
-  if (cues.length === 0) throw new Error("This video has no narration yet. Ask the Mograph Assistant to write narration, then generate the voiceover.");
+  if (cues.length === 0) throw new Error("This video has no narration yet. Ask the assistant to write narration, then generate the voiceover.");
   const characters = cues.reduce((n, c) => n + c.text.length, 0);
   if (characters > MAX_NARRATION_CHARS) throw new Error(`The narration is ${characters} characters; the limit for one voiceover is ${MAX_NARRATION_CHARS}.`);
   const dir = await fs.promises.mkdtemp(path.join(deps.tempRoot ?? os.tmpdir(), "cascade-mograph-vo-"));

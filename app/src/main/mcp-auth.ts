@@ -40,7 +40,7 @@ interface AuthState {
 export interface McpOAuthOptions {
   /**
    * Whether this connection may open the browser for a sign-in now. Absent: always (Chat's servers, as before). An
-   * app-owned connection that must never open a tab by itself (the 3D tab's Tripo) answers false except while its
+   * app-owned connection that must never open a tab by itself (3D Suite's Tripo) answers false except while its
    * "Sign in" button runs; a sign-in the server then asks for is only recorded (`blockedRedirect`).
    */
   interactive?: () => boolean;

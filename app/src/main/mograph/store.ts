@@ -9,7 +9,7 @@
  *   <production>/out/mograph/                   exported videos and frames
  *
  * The folder takes the video's name (`syncFolder`, only while nothing uses it). The production's folder comes from
- * `setProductions` (main wires productions.ts in; a test, a folder of its own). The Mograph Assistant's projects of
+ * `setProductions` (main wires productions.ts in; a test, a folder of its own). Mograph Suite's projects of
  * before (userData/mographs/) are left as they are and not listed.
  *
  * Nothing here knows about sessions or the node graph.
@@ -152,13 +152,13 @@ export const isMographId = (id: unknown): id is string => typeof id === "string"
 
 function must(id: string): MographProject {
   const p = isMographId(id) ? store.load(id) : null;
-  if (!p) throw new Error("That Mograph project no longer exists.");
+  if (!p) throw new Error("That Mograph video no longer exists.");
   return p;
 }
 
 /** The video's folder: `<production>/mograph/<Video name>`. */
 export function projectDir(id: string): string {
-  if (!isMographId(id)) throw new Error("Invalid Mograph project id.");
+  if (!isMographId(id)) throw new Error("Invalid Mograph video id.");
   const p = must(id);
   return path.join(productionRoot(p.productionId), "mograph", p.folder);
 }

@@ -1,5 +1,5 @@
 /**
- * Pictures the user attaches to a 3D Assistant message, as references for the model: photos of the real object,
+ * Pictures the user attaches to a 3D Suite message, as references for the model: photos of the real object,
  * sketches, a mood frame. Each is shrunk to MODEL3D_PICTURE_EDGE pixels on its long side before it is sent (larger
  * gains a vision model nothing, and costs tokens on every later request of the conversation).
  */

@@ -172,7 +172,7 @@ Name a curve in `eases`, then use the name in `ease` or `defaults.ease`: letters
 
 | Field | Meaning |
 |---|---|
-| `src` | A built-in animation: `lottie:loader`, `lottie:checkmark`, `lottie:sparkle`, `lottie:arrow`, `lottie:underline`. Or a file of this project from `mograph_list_assets`, like `assets/confetti.lottie.json`. Never a web address. |
+| `src` | A built-in animation: `lottie:loader`, `lottie:checkmark`, `lottie:sparkle`, `lottie:arrow`, `lottie:underline`. Or a file of this video from `mograph_list_assets`, like `assets/confetti.lottie.json`. Never a web address. |
 | `start` | When it appears and begins to play, in ms. Default 0. |
 | `length` | How long it is on screen, in ms. Left out: until the end of the video. |
 | `speed` | 0.25 to 4. Default 1. |

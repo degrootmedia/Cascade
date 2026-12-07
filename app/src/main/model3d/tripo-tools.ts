@@ -1,5 +1,5 @@
 /**
- * The 3D Assistant's Tripo tools (beta, 2026-12-06): every tool of Tripo Studio's hosted MCP server, offered to the
+ * 3D Suite's Tripo tools (beta, 2026-12-06): every tool of Tripo Studio's hosted MCP server, offered to the
  * agent under Tripo's own name, with Tripo's own options, in the gallery's words.
  *
  * Tripo's server is written for a client that does the plumbing: upload a file through a grant and a signed PUT, keep

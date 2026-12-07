@@ -345,8 +345,8 @@ export function McpSection() {
         <>
           Connect Model Context Protocol tool servers to give the agent extra capabilities. Each connected tool still
           asks for your approval before it runs — unless a server is marked “on demand”, which attaches its tools only
-          when you name them. Tick “Mograph” to let the Mograph Assistant use a server too, and “3D” for the 3D
-          Assistant (beta), which always has those tools.
+          when you name them. Tick “Mograph Suite” to let Mograph Suite use a server too, and “3D Suite” for 3D Suite
+          (beta), which always has those tools.
         </>
       }
     >
@@ -423,7 +423,7 @@ export function McpSection() {
                   </label>
                   <label
                     className="mcp-mograph"
-                    title="Let the Mograph Assistant use this server's tools too (each call still asks you first)"
+                    title="Let Mograph Suite use this server's tools too (each call still asks you first)"
                   >
                     <input
                       type="checkbox"
@@ -431,11 +431,11 @@ export function McpSection() {
                       disabled={busy}
                       onChange={(e) => void toggleMograph(name, e.target.checked)}
                     />
-                    Mograph
+                    Mograph Suite
                   </label>
                   <label
                     className="mcp-model3d"
-                    title="Let the 3D Assistant (beta) use this server's tools (always attached there; each call still asks you first)"
+                    title="Let 3D Suite (beta) use this server's tools (always attached there; each call still asks you first)"
                   >
                     <input
                       type="checkbox"
@@ -443,7 +443,7 @@ export function McpSection() {
                       disabled={busy}
                       onChange={(e) => void toggle3d(name, e.target.checked)}
                     />
-                    3D
+                    3D Suite
                   </label>
                 </div>
               )}

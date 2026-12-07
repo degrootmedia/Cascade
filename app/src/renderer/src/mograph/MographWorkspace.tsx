@@ -1,5 +1,5 @@
 /**
- * Mograph Assistant: the third assistant surface. Prompt on the right, the
+ * Mograph Suite: a suite inside the Production Assistant. Prompt on the right, the
  * live video in the middle, the timeline under it. Everything shown is drawn
  * from one timeline spec; the assistant writes it and the artist edits it here.
  *

@@ -1,6 +1,6 @@
 # Notices for the motion skills
 
-The motion skills in this folder are written for Cascade's Mograph Assistant. Five of them are adapted from skills published under the MIT licence; each licence text is below exactly as it ships with its source. The sixth is written in Cascade's own words after the ideas of another skill, which states no licence; no file in this folder copies that skill's text.
+The motion skills in this folder are written for Cascade's Mograph Suite. Five of them are adapted from skills published under the MIT licence; each licence text is below exactly as it ships with its source. The sixth is written in Cascade's own words after the ideas of another skill, which states no licence; no file in this folder copies that skill's text.
 
 The skills loader skips names that start with "_", so the agent never sees this file. It ships with the app, inside `surface-skills/`.
 

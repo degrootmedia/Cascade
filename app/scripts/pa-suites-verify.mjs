@@ -22,7 +22,9 @@
  *       makes a new line, Enter sends, and the transcript shows the tag as the reference's chip;
  *   6b. its gallery is the production's 3d folder, served from the production's media host;
  *   7. reopening the app lands on the production and the tool it was left on;
- *   8. no renderer or main errors.
+ *   8. no renderer or main errors;
+ *   9. Image Suite: its tabs, no second quote line, History grouped, "Starting from"; "Use as frame for shot…" puts a
+ *       result on a shot; Edit starts from the image shown and its picker is grouped and searchable.
  * Output: <out>/<timestamp>-pa-suites/*.png and report.json. Exit 1 on any failed check or logged error.
  */
 import { spawn } from "node:child_process";
@@ -360,6 +362,103 @@ try {
   await sleep(200);
   await shot(page, "04f-mograph-export-placed");
   check("5e", "the Production Assistant took the change: picking again, the shot has a clip", JSON.stringify(refreshed) === JSON.stringify(["Shot 0100Has a clipThe city at night."]), refreshed.join(" | "));
+
+  /* 9. Image Suite: a history of two images (one made from the other), as its document and files */
+  const suitePng = await page.evaluate(() => {
+    const c = document.createElement("canvas");
+    c.width = 64;
+    c.height = 36;
+    const g = c.getContext("2d");
+    g.fillStyle = "#7a1f2b";
+    g.fillRect(0, 0, 64, 36);
+    g.fillStyle = "#f2c14e";
+    g.fillRect(20, 10, 24, 14);
+    return c.toDataURL("image/png").split(",")[1];
+  });
+  fs.mkdirSync(path.join(prodFolder, "out", "suite"), { recursive: true });
+  for (const f of ["gondola-dusk.png", "gondola-night.png"]) fs.writeFileSync(path.join(prodFolder, "out", "suite", f), Buffer.from(suitePng, "base64"));
+  const suiteEntry = (id, parentId, prompt, file, n) => ({ id, parentId, kind: "generate", createdAt: `2026-12-07T10:00:0${n}.000Z`, model: "openart:x", resolution: "1k", prompt, promptRefs: [], outputPath: `out/suite/${file}`, refIds: [] });
+  fs.mkdirSync(path.join(userData, "suites"), { recursive: true });
+  fs.writeFileSync(
+    path.join(userData, "suites", `${prodId}.json`),
+    JSON.stringify({
+      productionId: prodId,
+      session: {
+        version: 1,
+        entries: [suiteEntry("e1", null, "A red gondola at dusk", "gondola-dusk.png", 1), suiteEntry("e2", "e1", "A red gondola at night", "gondola-night.png", 2)],
+        selectedId: "e2",
+        draft: { mode: "generate", prompt: "A red gondola at night", model: "openart:x", resolution: "1k", refIds: [] },
+      },
+    }),
+  );
+  await page.locator('nav.prod-steps button[data-panel="image"]').click();
+  await page.locator(".suite").waitFor({ timeout: 10_000 });
+  await page.locator(".suite-rail-list .suite-rail-row").first().waitFor({ timeout: 10_000 }).catch(() => {});
+  await sleep(400);
+  const imageSuite = await page.evaluate(() => ({
+    tabs: [...document.querySelectorAll(".suite-prompt-tab")].map((t) => t.textContent),
+    quote: /Last quote/.test(document.querySelector(".suite-prompt")?.textContent ?? ""),
+    rail: [...document.querySelectorAll(".suite-rail-list .suite-rail-row")].map((r) => `${r.classList.contains("variation") ? "  " : ""}${r.querySelector(".suite-rail-prompt")?.textContent}`),
+    banner: document.querySelector('[data-testid="suite-starting-from"] .suite-branch-words')?.textContent ?? null,
+    bannerImg: !!document.querySelector('[data-testid="suite-starting-from"] img'),
+    actions: [...document.querySelectorAll(".suite-canvas-actions button")].map((b) => b.textContent),
+  }));
+  check(
+    "9",
+    "Image Suite: tabs Generate · Edit · Upscale, no quote line; History puts the image made from another under it; Starting from [image] · Start fresh",
+    JSON.stringify(imageSuite.tabs) === JSON.stringify(["Generate", "Edit", "Upscale"]) &&
+      !imageSuite.quote &&
+      JSON.stringify(imageSuite.rail) === JSON.stringify(["A red gondola at dusk", "  A red gondola at night"]) &&
+      imageSuite.banner === "Starting from “A red gondola at night”" &&
+      imageSuite.bannerImg &&
+      JSON.stringify(imageSuite.actions) === JSON.stringify(["Use as frame for shot…", "Save as reference", "Delete"]),
+    JSON.stringify(imageSuite),
+  );
+  await shot(page, "07-image-suite");
+  /* Use as frame for shot…: the shot that plays the Mograph clip (5e) gets the image as its frame */
+  await page.locator('[data-testid="suite-use-as-frame"]').click();
+  await page.locator('[data-testid="shot-picker"] button.shot-pick-tile[data-shot="shot-0100"]').click();
+  await page.locator('[data-testid="suite-canvas-status"]').waitFor({ timeout: 10_000 }).catch(() => {});
+  const framed = {
+    status: await page.locator('[data-testid="suite-canvas-status"]').textContent().catch(() => null),
+    pickerOpen: await page.locator('[data-testid="shot-picker"]').count(),
+    shot: await page.evaluate(async (id) => {
+      const s = (await window.cascade.loadProduction(id)).scenes[0].shots[0];
+      return { source: s.graphOutputSource, take: s.graphImageGens?.[s.graphImageGenIndex ?? 0] ?? null };
+    }, prodId),
+  };
+  check(
+    "9",
+    "Use as frame for shot… puts the image on the picked shot as its frame (a new take, piped to the output, over the clip it played) and says so",
+    framed.status === "Shot 0100 shows this image now, on the storyboard and in the animatic." &&
+      framed.pickerOpen === 0 &&
+      framed.shot.source === "imagegen" &&
+      framed.shot.take?.prompt === "A red gondola at night" &&
+      /^boards\/0100\/shot-0100-\w+\.jpg$/.test(framed.shot.take?.path ?? "") &&
+      fs.existsSync(path.join(prodFolder, framed.shot.take?.path ?? "-")),
+    JSON.stringify(framed),
+  );
+  await shot(page, "07b-image-suite-frame");
+  /* Edit starts from the image on the canvas; Change… opens the grouped, searchable picker */
+  await page.locator(".suite-prompt-tab", { hasText: "Edit" }).click();
+  const editFrom = await page.locator('[data-testid="suite-source"] .suite-source-name').textContent().catch(() => null);
+  await page.locator('[data-testid="suite-source"] button', { hasText: "Change…" }).click();
+  const srcPicker = page.locator('[data-testid="suite-source-picker"]');
+  await srcPicker.waitFor({ timeout: 5_000 }).catch(() => {});
+  await sleep(300);
+  const srcGroups = (await srcPicker.locator(".suite-src-group h4").allTextContents()).map((t) => t.trim());
+  await shot(page, "07c-image-suite-source-picker");
+  await srcPicker.locator('input[type="search"]').fill("logo");
+  await page.keyboard.press("Enter");
+  await sleep(200);
+  const picked = await page.locator('[data-testid="suite-source"] .suite-source-name').textContent().catch(() => null);
+  check(
+    "9",
+    "Edit starts from the image on the canvas; Change… groups recent results, storyboard frames and references, and a search plus Enter picks one",
+    editFrom === "A red gondola at night" && JSON.stringify(srcGroups) === JSON.stringify(["Recent results 2", "Storyboard frames 1", "Uncategorized 1"]) && picked === "Logo",
+    JSON.stringify({ editFrom, srcGroups, picked }),
+  );
+  await page.locator(".suite-prompt-tab", { hasText: "Generate" }).click();
 
   /* a model in the production's 3d folder before 3D Suite opens: a small tetrahedron (named "triangle"), and its preview */
   fs.mkdirSync(path.join(prodFolder, "3d"), { recursive: true });

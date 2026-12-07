@@ -24,7 +24,7 @@ import type { HistoryCommitMeta } from "../shared/production-history.js";
 import { nextNumberedRefName, sanitizeReferenceName, suggestSuiteRefName } from "../shared/ref-names.js";
 import { parseStylePreset, STYLE_PRESET_SEEDS, type StylePreset } from "../shared/style-presets.js";
 import * as shotter from "./shotter.js";
-import { ingestScript, refineStylePrompt, refineCharacterDescription, generateStyleSet, stylePromptFromImage, assetPath, scriptMarkdown, generateBoards, planAnimatic, exportBoardPrompts, importBoards, importBoardDataUrl, importBoardVideo, pipeVideoFileToShot, deleteReference, renameReference, assignReferenceAlias, dismissCitedRefName, describeReference, applyMagicRefDecision, deleteGeneration, saveGenerationAsReference, saveVideoStillAsReference, validReferenceCategoryId, newRefId, uniqueReferenceName, scanBoardImportFolder, effectivePrompt, shotReferences, refArtworkDataUrl, refMediaDataUrl, recordBoardArtwork, recordGraphImageGen, recordGraphVideoGen, completeImageGeneration, completePendingImageGeneration, completePendingVideoNode, ensureEditNode, newClassicEditNode, generateTagged, generateTaggedVideo, applyJobShotChanges, completeVideoGeneration, completeEditGeneration, completeUpscaleGeneration, replaceVideoGenTake, recordGraphEditGen, hookImageGenToOutput, hookVideoGenToOutput, writeBoardFrame, writeStyleFrame, brandPrompt, archiveAsset, generateMagicPrompts, composeVideoPrompt, stripMagicLeakage, originalForJpegRel, regenerateBoardJpeg, relocateBoardsForRenumber, refreshBoardLinks, refreshShotVideos, restoreOutdatedShot, removeOutdatedShot, deleteShotBoards, scanBoardRelinks, applyBoardRelinks, rehomeJobFilesAfterRenumber, characterSheetPrompt, upsertCharacterSheetRef, recordTweenBlockGen, tweenSelectedClips, tweenClampGap, syncTweenBlocks, buildTweenConcatList, unstitchTween, removeShotSequence, removeShotsFromSequences, relocateClipToSequence, deleteSequenceTake, effectiveShotStyle, styleFrameDataUrl } from "./pipeline.js";
+import { ingestScript, refineStylePrompt, refineCharacterDescription, generateStyleSet, stylePromptFromImage, assetPath, scriptMarkdown, generateBoards, planAnimatic, exportBoardPrompts, importBoards, importBoardDataUrl, importBoardVideo, pipeVideoFileToShot, pipeImageFileToShot, deleteReference, renameReference, assignReferenceAlias, dismissCitedRefName, describeReference, applyMagicRefDecision, deleteGeneration, saveGenerationAsReference, saveVideoStillAsReference, validReferenceCategoryId, newRefId, uniqueReferenceName, scanBoardImportFolder, effectivePrompt, shotReferences, refArtworkDataUrl, refMediaDataUrl, recordBoardArtwork, recordGraphImageGen, recordGraphVideoGen, completeImageGeneration, completePendingImageGeneration, completePendingVideoNode, ensureEditNode, newClassicEditNode, generateTagged, generateTaggedVideo, applyJobShotChanges, completeVideoGeneration, completeEditGeneration, completeUpscaleGeneration, replaceVideoGenTake, recordGraphEditGen, hookImageGenToOutput, hookVideoGenToOutput, writeBoardFrame, writeStyleFrame, brandPrompt, archiveAsset, generateMagicPrompts, composeVideoPrompt, stripMagicLeakage, originalForJpegRel, regenerateBoardJpeg, relocateBoardsForRenumber, refreshBoardLinks, refreshShotVideos, restoreOutdatedShot, removeOutdatedShot, deleteShotBoards, scanBoardRelinks, applyBoardRelinks, rehomeJobFilesAfterRenumber, characterSheetPrompt, upsertCharacterSheetRef, recordTweenBlockGen, tweenSelectedClips, tweenClampGap, syncTweenBlocks, buildTweenConcatList, unstitchTween, removeShotSequence, removeShotsFromSequences, relocateClipToSequence, deleteSequenceTake, effectiveShotStyle, styleFrameDataUrl } from "./pipeline.js";
 import { create720pReference, undoTrashDir } from "./pipeline.js";
 import { productionBrandOf, styleFramePrompt, withLookClause, styleFrameForShot } from "../shared/look.js";
 import { resolvePromptTemplate, renderPromptTemplate, cameraGridPromptVars } from "../shared/prompt-templates.js";
@@ -83,7 +83,7 @@ import { loadSuiteSession, saveSuiteSession, removeSuiteEntry, upsertSuiteEntry,
 import { cutoutCameraGrid } from "./camera-grid.js";
 import { shrinkImageToJpeg, imageDataUrlToBuffer } from "./image-downsample.js";
 import { IMAGE_IMPORT_LIMIT_BYTES, OVERSIZE_IMAGE_MESSAGE, OVERSIZE_IMAGE_CONVERT_LABEL } from "../shared/image-import.js";
-import { emptySuiteSession, normalizeSuiteSession, type SuiteSession, type SuiteGenerateRequest, type SuiteEntry, type SuiteExportTarget, type SuiteExportResult } from "../shared/ipc.js";
+import { emptySuiteSession, imageAspectRatio, normalizeSuiteSession, type SuiteSession, type SuiteGenerateRequest, type SuiteEntry, type SuiteExportTarget, type SuiteExportResult, type SuiteFrameResult } from "../shared/ipc.js";
 import type { AgentEventIpc, ApprovalDecisionIpc, VerificationDecisionIpc, VerifyCommandIpc, SandboxModeIpc, Production, ProductionEvent, ReferencesExternalUpdate, ProductionShot, ShotSequence, VideoGenOptions, VideoModelOptions, ImageModelOptions, GenerationCostRequest, GenParams, CliModelSchema, ModelParamExposure, ModelParamDefaultValue, ModelProbeResult, HiggsfieldCliStatus, OpenArtCliStatus, ReferenceImageGenOptions, CustomRef, ReferenceSaveOptions, CharacterSheetGenOptions, CharacterSheetView, CharacterSheetBuilder, LedgerView, ExpensePriceRule, MediaModelLadder, CanvasBusySnapshot, DetachedCanvasContext, CameraGridCutoutRequest, CameraGridCutoutResult, CameraGridGenOptions, CameraGridImportResult, ImageGenAspectRatio, WorkspaceState, ActiveProductionInfo, GraphGenItem, GraphLayoutPatch, JobSnapshot, PendingImageGen, PendingImageTarget, PendingVideoGen, PendingVideoTarget } from "../shared/ipc.js";
 import type { SelectGraphTakeRequest } from "../shared/selected-output.js";
 import type { McpStatusIpc } from "../shared/ipc.js";
@@ -4401,22 +4401,19 @@ function registerIpc() {
   handle("suite:exportEntry", (_e, id: string, entryId: string, target: SuiteExportTarget, name?: string, categoryId?: string): SuiteExportResult => {
     const p = productions.loadProduction(id);
     if (!p) throw new Error("Production not found.");
+    if (target !== "references") throw new Error("A suite picture can only be exported to the production's references.");
     const entry = loadSuiteSession(id).entries.find((e) => e.id === entryId);
     if (!entry) throw new Error("That suite entry wasn't found.");
     const src = assetPath(p, entry.outputPath);
     if (!fs.existsSync(src)) throw new Error("The suite entry's file is missing on disk.");
     const ext = (path.extname(entry.outputPath) || ".png").replace(/^\./, "");
-    const suggested = suggestSuiteRefName(entry.prompt);
     const asked = typeof name === "string" ? sanitizeReferenceName(name) : "";
     const refId = `ref-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-    const base = target === "references"
-      ? (asked ? uniqueReferenceName(p, refId, asked) : nextNumberedRefName((p.references ?? []).map((r) => r.name), "Image Suite Gen"))
-      : suggested;
-    const dir = target === "boards" ? p.assets.boardsDir : p.assets.referencesDir;
+    const base = asked ? uniqueReferenceName(p, refId, asked) : nextNumberedRefName((p.references ?? []).map((r) => r.name), "Image Suite Gen");
+    const dir = p.assets.referencesDir;
     fs.mkdirSync(assetPath(p, dir), { recursive: true });
     const rel = uniqueSuiteRel(dir, base, ext, (r) => fs.existsSync(assetPath(p, r)));
     fs.copyFileSync(src, assetPath(p, rel));
-    if (target === "boards") return { path: rel, ref: null, production: p };
     const validCategoryId = validReferenceCategoryId(p, categoryId);
     const ref: CustomRef = {
       id: refId,
@@ -4429,6 +4426,18 @@ function registerIpc() {
     productions.saveProduction(p);
     productionEmit(id, `Saved suite entry to references → ${rel}.`, "done");
     return { path: rel, ref, production: p };
+  });
+
+  // "Use as frame for shot": the picture becomes the shot's frame (pipeline `pipeImageFileToShot`), saved and
+  // broadcast so every window showing the production re-reads it.
+  handle("suite:useAsFrame", (_e, id: string, entryId: string, shotId: string): SuiteFrameResult => {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    const entry = loadSuiteSession(id).entries.find((e) => e.id === entryId);
+    if (!entry?.outputPath) throw new Error("That picture is no longer in Image Suite.");
+    const { shotNumber } = pipeImageFileToShot(p, shotId, assetPath(p, entry.outputPath), { prompt: entry.prompt, model: entry.model }, (m, l) => productionEmit(id, m, l));
+    saveJobResult(p);
+    return { shotNumber, production: p };
   });
 
   // Run one suite generation/edit through the active MediaProvider. The
@@ -4448,8 +4457,8 @@ function registerIpc() {
     }
     const modelId = typeof req?.model === "string" && req.model.trim() && req.model !== "auto" ? req.model.trim() : undefined;
     const resolution = typeof req?.resolution === "string" && req.resolution.trim() ? req.resolution.trim() : undefined;
-    const aspectRatio: ReferenceImageGenOptions["aspectRatio"] =
-      req?.aspectRatio === "1:1" || req?.aspectRatio === "4:3" ? req.aspectRatio : "16:9";
+    // Any ratio an image can be asked for; the provider sends it only when the model lists it.
+    const aspectRatio: ReferenceImageGenOptions["aspectRatio"] = imageAspectRatio(req?.aspectRatio) ?? "16:9";
     const provider = mediaFor(modelId);
     // Provider notices (submission diagnostics, project fallbacks) go to the
     // production log — discarding them made failed suite downloads
@@ -4556,7 +4565,7 @@ function registerIpc() {
       createdAt,
       model: typeof req?.model === "string" ? req.model : "",
       resolution: resolution ?? req?.resolution ?? "1k",
-      ...(req?.aspectRatio === "1:1" || req?.aspectRatio === "4:3" ? { aspectRatio: req.aspectRatio } : {}),
+      ...(aspectRatio !== "16:9" ? { aspectRatio } : {}),
       prompt: text,
       promptRefs: refTagNames(text),
       outputPath,
@@ -6480,7 +6489,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       if (!text) throw new Error('Describe what to generate or edit first (e.g. "a red gondola interior, moody light").');
       const modelId = typeof opts?.model === "string" && opts.model.trim() && opts.model !== "auto" ? opts.model.trim() : undefined;
       const resolution = typeof opts?.resolution === "string" && opts.resolution.trim() ? opts.resolution.trim() : undefined;
-      const aspectRatio: ReferenceImageGenOptions["aspectRatio"] = opts?.aspectRatio === "1:1" || opts?.aspectRatio === "4:3" ? opts.aspectRatio : "16:9";
+      const aspectRatio: ReferenceImageGenOptions["aspectRatio"] = imageAspectRatio(opts?.aspectRatio) ?? "16:9";
       const refMedia = mediaFor(modelId);
       const gen = refMedia.imageGenFn(p, modelId, resolution, (m) => emit(m, "info"), aspectRatio);
       if (!gen) throw new Error(`${refMedia.displayName} MCP isn't connected (no image-generation tool found), so references can't be generated in-app.`);

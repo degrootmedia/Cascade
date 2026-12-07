@@ -545,8 +545,25 @@ export function sortByModelOrder<T>(items: T[], order: string[], id: (t: T) => s
   return [...items].sort((a, b) => (rank.get(id(a)) ?? Infinity) - (rank.get(id(b)) ?? Infinity));
 }
 
-/** Aspect ratios offered when generating reference images (Design, Step 2); the upright ones are for Mograph's vertical videos. */
-export type ImageGenAspectRatio = "1:1" | "4:3" | "16:9" | "3:4" | "9:16";
+/** Aspect ratios an image can be asked for (Design's references, Image Suite, Mograph's pictures). */
+export type ImageGenAspectRatio = "1:1" | "4:3" | "16:9" | "4:5" | "3:4" | "9:16";
+
+/** Every aspect ratio an image form can offer, in the order it lists them: the three every model is offered, then the upright ones. */
+export const IMAGE_ASPECT_RATIOS: readonly ImageGenAspectRatio[] = ["1:1", "4:3", "16:9", "4:5", "3:4", "9:16"];
+const UPRIGHT: readonly ImageGenAspectRatio[] = ["4:5", "3:4", "9:16"];
+
+/**
+ * The aspect ratios to offer for a model: 1:1, 4:3 and 16:9 always (a model without them gets its own shape), and the
+ * upright ones only when the model lists them (`listed`, from its options; unknown lists none).
+ */
+export function offeredAspectRatios(listed?: readonly string[] | null): ImageGenAspectRatio[] {
+  return IMAGE_ASPECT_RATIOS.filter((a) => !UPRIGHT.includes(a) || !!listed?.includes(a));
+}
+
+/** An untrusted value as an aspect ratio an image can be asked for, or undefined. */
+export function imageAspectRatio(v: unknown): ImageGenAspectRatio | undefined {
+  return typeof v === "string" && (IMAGE_ASPECT_RATIOS as readonly string[]).includes(v) ? (v as ImageGenAspectRatio) : undefined;
+}
 
 /** Choices made in the reference-image generation/edit modal (Step 2). */
 export interface ReferenceImageGenOptions {

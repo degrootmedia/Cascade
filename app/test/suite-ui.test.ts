@@ -1,6 +1,7 @@
 /**
  * Image Suite UI regressions:
- *  - the history rail is a straight list (no branch indentation / tree),
+ *  - the history rail groups an image's variations one level under it (never a
+ *    staircase, however long the run of tries),
  *  - the generate flow always exposes a Style dropdown (populated from the
  *    production's Design styles) that mirrors the pick into the draft prompt.
  */
@@ -47,7 +48,7 @@ function entry(id: string, parentId: string | null): SuiteEntry {
 }
 
 describe("SuiteHistoryRail", () => {
-  it("renders a flat newest-first list with no branch markers", async () => {
+  it("puts a run of tries one level under the image it started from, newest first, never deeper", async () => {
     const entries = [entry("1", null), entry("2", "1"), entry("3", "2")];
     await act(async () => {
       root!.render(createElement(SuiteHistoryRail, {
@@ -58,14 +59,12 @@ describe("SuiteHistoryRail", () => {
         onDelete: () => {},
       }));
     });
-    const rows = Array.from(document.querySelectorAll(".suite-rail-row"));
-    // Newest first: 3, 2, 1.
-    expect(rows.map((r) => r.querySelector(".suite-rail-prompt")?.textContent)).toEqual([
-      "prompt 3", "prompt 2", "prompt 1",
+    const rows = Array.from(document.querySelectorAll(".suite-rail-list .suite-rail-row"));
+    expect(rows.map((r) => [r.querySelector(".suite-rail-prompt")?.textContent, r.classList.contains("variation")])).toEqual([
+      ["prompt 1", false], ["prompt 3", true], ["prompt 2", true],
     ]);
-    // No tree affordances.
-    expect(document.querySelector(".suite-rail-branch")).toBeNull();
-    expect(rows.some((r) => (r as HTMLElement).style.paddingLeft)).toBe(false);
+    // No staircase: depth is never written per row.
+    expect(rows.some((r) => (r as HTMLElement).style.paddingLeft || (r as HTMLElement).style.marginLeft)).toBe(false);
   });
 });
 
@@ -85,7 +84,7 @@ describe("pending suite entries", () => {
         compare: null,
         before: null,
         busy: false,
-        onExport: () => {},
+        onSaveAsReference: () => {},
         onDelete: () => {},
         onRecheck,
         rechecking: false,
@@ -143,9 +142,9 @@ async function renderPanel(draft: SuiteDraft, onDraftChange: (p: Partial<SuiteDr
       error: null,
       providerName: "OpenArt",
       providerAvailable: true,
+      entries: [],
       branchParent: null,
-      onRunAsRoot: () => {},
-      quotedCredits: null,
+      onStartFresh: () => {},
       onSubmit: () => {},
     }));
   });
@@ -216,7 +215,7 @@ describe("SuitePromptPanel edit mode never carries a style (Item 2)", () => {
       { mode: "generate", prompt: "Style: soft-3D look\n\na gondola", model: "openart:x", resolution: "1k", refIds: [], styleId: "st1" },
       (p) => { patched = p; }
     );
-    const editTab = Array.from(document.querySelectorAll(".suite-prompt-tab")).find((b) => b.textContent === "Edit image") as HTMLButtonElement;
+    const editTab = Array.from(document.querySelectorAll(".suite-prompt-tab")).find((b) => b.textContent === "Edit") as HTMLButtonElement;
     expect(editTab).toBeTruthy();
     await act(async () => { editTab.click(); });
     expect(patched!.mode).toBe("edit");
@@ -251,9 +250,9 @@ describe("SuitePromptPanel queued generations", () => {
         error: null,
         providerName: "OpenArt",
         providerAvailable: true,
+        entries: [],
         branchParent: null,
-        onRunAsRoot: () => {},
-        quotedCredits: null,
+        onStartFresh: () => {},
         onSubmit,
       }));
     });

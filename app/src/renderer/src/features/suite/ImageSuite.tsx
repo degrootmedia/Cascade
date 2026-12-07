@@ -38,6 +38,7 @@ import { resolveSuiteModel, resolveSuiteSurfacePool } from "./suite-models.js";
 import { applySuiteSeed, openImageSuite } from "./suite-handoff.js";
 import { reconcileSuiteDraftStyle, stripSuiteStyle, suiteDraftForMode } from "./suite-style.js";
 import { genQueue, genKeys, useGenStatus } from "../../components/production/gen-queue.js";
+import { ShotPicker, pickableShots } from "../../components/production/ShotPicker.js";
 
 /** Debounce before persisting the session document to disk. */
 const SAVE_DEBOUNCE_MS = 400;
@@ -76,6 +77,10 @@ export function ImageSuite({
   const [notice, setNotice] = useState<string | null>(null);
   const [branchParentId, setBranchParentId] = useState<string | null>(null);
   const [rechecking, setRechecking] = useState(false);
+  /** The shot picker of "Use as frame for shot…" is open. */
+  const [framing, setFraming] = useState(false);
+  /** What the canvas's last action did, shown under its toolbar until another image is shown. */
+  const [canvasStatus, setCanvasStatus] = useState<string | null>(null);
   /** True once the on-disk session for the current production has loaded —
    *  persistence stays off until then so a handoff can't clobber stored
    *  entries with the pre-load draft. */
@@ -196,6 +201,8 @@ export function ImageSuite({
 
   const entries = session.entries;
   const selected = useMemo(() => entries.find((e) => e.id === session.selectedId) ?? null, [entries, session.selectedId]);
+  useEffect(() => setCanvasStatus(null), [session.selectedId]);
+  const shots = useMemo(() => pickableShots(prod), [prod]);
   const branchParent = useMemo(() => entries.find((e) => e.id === branchParentId) ?? null, [entries, branchParentId]);
   const promptRefs = useMemo(() => allPromptRefs(prod), [prod]);
   const media = useCallback((rel: string) => cascadeMedia(prodId, rel), [prodId]);
@@ -382,33 +389,28 @@ export function ImageSuite({
   const pendingEntity = draft.pendingEntity
     ?? Object.values(prod.magicRefDecisions ?? {}).find((d) => d?.pendingCreate && !(d.refIds?.length))?.entityName;
 
-  const exportEntry = useCallback(async (target: "references" | "boards") => {
+  const saveAsReference = useCallback(async () => {
     if (!selected) return;
     // Saving into references creates a named, taggable reference: ask for the
     // name + category up front (defaulting to "Image Suite Gen_001" and
-    // Uncategorized). Boards exports stay one-click.
-    let name: string | undefined;
-    let categoryId: string | undefined;
-    if (target === "references") {
-      const choice = await askReferenceSave({
-        title: pendingEntity ? `Save as reference for ${pendingEntity}` : "Save as reference",
-        label: pendingEntity
-          ? `This will depict “${pendingEntity}” in Magic Prompts. The name is how prompts cite it (@[name]).`
-          : "This name is how prompts cite the reference (@[name]).",
-        initialName: pendingEntity ?? nextNumberedRefName((prod.references ?? []).map((r) => r.name), "Image Suite Gen"),
-        confirmLabel: "Save reference",
-        categories: prod.referenceCategories ?? [],
-      });
-      if (choice === null) return;
-      name = choice.name;
-      categoryId = choice.categoryId;
-    }
+    // Uncategorized).
+    const choice = await askReferenceSave({
+      title: pendingEntity ? `Save as reference for ${pendingEntity}` : "Save as reference",
+      label: pendingEntity
+        ? `This will depict “${pendingEntity}” in Magic Prompts. The name is how prompts cite it (@[name]).`
+        : "This name is how prompts cite the reference (@[name]).",
+      initialName: pendingEntity ?? nextNumberedRefName((prod.references ?? []).map((r) => r.name), "Image Suite Gen"),
+      confirmLabel: "Save reference",
+      categories: prod.referenceCategories ?? [],
+    });
+    if (choice === null) return;
+    const { name, categoryId } = choice;
     try {
       const beforeIds = new Set((prod.references ?? []).map((r) => r.id));
-      const res = await window.cascade.exportSuiteEntry(prodId, selected.id, target, name, categoryId);
+      const res = await window.cascade.exportSuiteEntry(prodId, selected.id, "references", name, categoryId);
       if (res.production) {
         let next = res.production;
-        if (target === "references" && pendingEntity) {
+        if (pendingEntity) {
           const created = (next.references ?? []).find((r) => !beforeIds.has(r.id))
             ?? (next.references ?? []).find((r) => r.name === name);
           if (created) {
@@ -420,11 +422,21 @@ export function ImageSuite({
           }
         }
         onProdChange(next);
+        setCanvasStatus(`Saved as the reference @[${res.ref?.name ?? name}]: prompts can tag it.`);
       }
     } catch (e) {
       setError(String(e).replace(/^Error:\s*/, ""));
     }
   }, [prodId, prod, selected, onProdChange, pendingEntity]);
+
+  /** "Use as frame for shot…", the shot picked: the picker stays open (showing any error) until the shot has it. */
+  const frameShot = useCallback(async (shotId: string) => {
+    if (!selected) return;
+    const res = await window.cascade.useSuiteEntryAsFrame(prodId, selected.id, shotId);
+    onProdChange(res.production);
+    setFraming(false);
+    setCanvasStatus(`Shot ${res.shotNumber} shows this image now, on the storyboard and in the animatic.`);
+  }, [prodId, selected, onProdChange]);
 
   return (
     <div className="suite">
@@ -443,7 +455,10 @@ export function ImageSuite({
         compare={compare}
         before={before}
         busy={busy}
-        onExport={(t) => void exportEntry(t)}
+        onUseAsFrame={() => setFraming(true)}
+        frameBlocked={shots.length ? null : "This production has no shots yet: they come from the script."}
+        status={canvasStatus}
+        onSaveAsReference={() => void saveAsReference()}
         onDelete={() => selected && void deleteEntry(selected.id)}
         onEditInSuite={editInSuite}
         onRecheck={() => selected && void recheckEntry(selected.id)}
@@ -464,11 +479,21 @@ export function ImageSuite({
         providerName={providerName}
         providerAvailable={providerAvailable}
         upscaleUnavailable={upscaleUnavailable}
+        entries={entries}
+        shown={selected}
         branchParent={branchParent}
-        onRunAsRoot={() => setBranchParentId(null)}
-        quotedCredits={quotedCredits}
+        onStartFresh={() => setBranchParentId(null)}
         onSubmit={() => void submit()}
       />
+      {framing && selected && (
+        <ShotPicker
+          title="Use as frame for shot"
+          note="The image becomes the shot's frame. What the shot showed before stays in its node graph."
+          shots={shots}
+          onPick={(shot) => frameShot(shot.id)}
+          onCancel={() => setFraming(false)}
+        />
+      )}
     </div>
   );
 }

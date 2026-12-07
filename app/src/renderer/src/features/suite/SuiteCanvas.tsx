@@ -1,7 +1,8 @@
 /**
  * Suite canvas: the result viewer (full-res via `cascade-media://`), the A/B
  * compare surface, and the "Before edit" reveal shown right after a handoff
- * seeds an edit source.
+ * seeds an edit source. Its result goes on to a shot ("Use as frame for
+ * shot…") or into the references, from the toolbar or a right-click.
  */
 import { SuiteCompare } from "./SuiteCompare.js";
 import type { SuiteFrame } from "./suite-compare.js";
@@ -15,7 +16,10 @@ export function SuiteCanvas({
   compare,
   before,
   busy,
-  onExport,
+  onUseAsFrame,
+  frameBlocked,
+  status,
+  onSaveAsReference,
   onDelete,
   onEditInSuite,
   onRecheck,
@@ -27,7 +31,13 @@ export function SuiteCanvas({
   /** The source "Before edit" frame when no comparison is active yet. */
   before: SuiteFrame | null;
   busy?: boolean;
-  onExport: (target: "references" | "boards") => void;
+  /** "Use as frame for shot…": opens the shot picker. */
+  onUseAsFrame?: () => void;
+  /** Why a result can't become a frame now (no shots yet), or null. */
+  frameBlocked?: string | null;
+  /** What the last action did ("Shot 0100 shows this image now…"). */
+  status?: string | null;
+  onSaveAsReference: () => void;
   onDelete: () => void;
   /** Right-click a result → seed it as a new edit source in the suite. */
   onEditInSuite?: (rel: string) => void;
@@ -44,6 +54,7 @@ export function SuiteCanvas({
     genMenu.open(e, frame.rel, { src: frame.url, media: "image" });
   };
   const menuTargetsEntry = !!entry && genMenu.menu?.rel === entry.outputPath;
+  const finished = !!entry && !entry.pending && !entry.error && !!entry.outputPath;
   return (
     <section className="suite-canvas" aria-label="Suite canvas">
       <div className="suite-canvas-toolbar">
@@ -51,10 +62,26 @@ export function SuiteCanvas({
           {compare ? "Compare" : before ? before.label : entry ? (entry.kind === "edit" ? "Edit result" : entry.kind === "upscale" ? "Upscale result" : "Generation result") : "Nothing selected"}
         </span>
         <div className="suite-canvas-actions">
-          <button className="prod-btn ghost" disabled={!entry || !!entry.pending} onClick={() => onExport("references")} title="Copy this result into the production's references">Save as reference</button>
+          {onUseAsFrame && (
+            <button
+              className="prod-btn ghost"
+              data-testid="suite-use-as-frame"
+              disabled={!finished || !!frameBlocked}
+              onClick={onUseAsFrame}
+              title={frameBlocked ?? "Make this image a shot's frame on the storyboard"}
+            >
+              Use as frame for shot…
+            </button>
+          )}
+          <button className="prod-btn ghost" disabled={!finished} onClick={onSaveAsReference} title="Copy this result into the production's references">Save as reference</button>
           <button className="prod-btn ghost danger" disabled={!entry} onClick={onDelete}>Delete</button>
         </div>
       </div>
+      {status && (
+        <p className="suite-canvas-status" role="status" data-testid="suite-canvas-status">
+          {status}
+        </p>
+      )}
 
       <div className="suite-canvas-body">
         {busy && (
@@ -104,7 +131,17 @@ export function SuiteCanvas({
       <GenerationMenu
         menu={genMenu.menu}
         onClose={genMenu.close}
-        onSaveAsReference={menuTargetsEntry ? () => onExport("references") : undefined}
+        extra={
+          menuTargetsEntry && finished && onUseAsFrame && !frameBlocked ? (
+            <>
+              <button className="ctx-item" onClick={() => { genMenu.close(); onUseAsFrame(); }}>
+                Use as frame for shot…
+              </button>
+              <div className="ctx-sep" />
+            </>
+          ) : undefined
+        }
+        onSaveAsReference={menuTargetsEntry ? onSaveAsReference : undefined}
         onDelete={menuTargetsEntry ? onDelete : undefined}
         onEditInSuite={menuTargetsEntry ? onEditInSuite : undefined}
       />

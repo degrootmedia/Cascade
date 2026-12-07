@@ -5568,6 +5568,26 @@ export function pipeVideoFileToShot(p: Production, shotId: string, src: string, 
   return { shotNumber: shot.number, refName: ref.name };
 }
 
+/**
+ * Image Suite's "Use as frame for shot": a picture becomes the shot's frame the way a generated frame does (a new take
+ * of the frame generator, with the prompt and model that made it, in the shot's boards folder), and the shot shows it:
+ * the output is piped from the frame generator, even when the shot showed a clip or a reference before (they stay in
+ * its node graph).
+ */
+export function pipeImageFileToShot(p: Production, shotId: string, src: string, made: { prompt: string; model: string }, emit: EmitFn): { shotNumber: string } {
+  const shot = p.scenes.flatMap((s) => s.shots).find((s) => s.id === shotId);
+  if (!shot) throw new Error("That shot is no longer in the production.");
+  const ext = path.extname(src).toLowerCase();
+  if (!IMAGE_EXTS.has(ext)) throw new Error("Only a PNG, JPG or WebP picture can be a shot's frame.");
+  if (!fs.statSync(src, { throwIfNoEntry: false })?.isFile()) throw new Error("The picture's file is gone from the production folder.");
+  const { jpegRel } = writeBoardFrame(p, shot, fs.readFileSync(src), ext.slice(1));
+  recordGraphImageGen(shot, jpegRel, made.prompt, made.model);
+  setShotSelectedOutput(shot, { kind: "imagegen" });
+  markBoardsStatus(p);
+  emit(`Shot ${shot.number}: a picture from Image Suite is its frame now.`);
+  return { shotNumber: shot.number };
+}
+
 /** A free path for `base` in the production's References folder ("name (2).mp4" when taken); the folder is made. */
 function freeReferencePath(p: Production, base: string): string {
   const parsed = path.parse(base);

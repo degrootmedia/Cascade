@@ -273,15 +273,31 @@ B3 3D Suite
         turns it, Reset view gives the same image as before (screenshots 05e/05f).
 
 B4 Image Suite
-- [ ] (first pass) The cost shows once, on the button ("Last quote" goes).
-- [ ] (first pass) Mode tabs: "Generate · Edit · Upscale". "Edit image" is the odd one out.
-- [ ] (first pass) "Use as frame for shot...". Main already exports to `boards/`, but no button calls it
-      (`SuiteCanvas.tsx:54`).
-- [ ] (first pass) The edit-source picker gets a search box and category groups, plus "Recent results" and
-      storyboard frames. Today it is a 220 px scroll of every reference.
-- [ ] Variations made from a result are grouped under it in the history rail. Today the rail is flat, though
+- [x] (first pass) The cost shows once, on the button ("Last quote" goes).
+- [x] (first pass) Mode tabs: "Generate · Edit · Upscale". "Edit image" is the odd one out.
+- [x] (first pass) "Use as frame for shot...". Main already exports to `boards/`, but no button calls it
+      (`SuiteCanvas.tsx:54`). Done: on the canvas toolbar and the result's right-click menu; it opens ShotPicker
+      (off, with the reason, when the production has no shots). The image becomes the shot's frame as a new take of
+      its frame generator (prompt and model kept, in `boards/<shot>/`) piped to the output, over a clip or reference
+      it showed (they stay in its node graph): pipeline `pipeImageFileToShot`, IPC `suite:useAsFrame`, saved through
+      `saveJobResult`. A status line under the toolbar says what happened. The unused `boards` export target went.
+      ShotPicker's "Has a clip" now reads what the shot shows (`resolveShotDisplay`), not the old `videoPath` mirror.
+- [x] (first pass) The edit-source picker gets a search box and category groups, plus "Recent results" and
+      storyboard frames. Today it is a 220 px scroll of every reference. Done: the panel shows the chosen image
+      (click for full size) and "Change…"; the picker (SuiteSourcePicker) groups Recent results (12), Storyboard
+      frames, then references by category ("Uncategorized" first), with search (name, shot description, prompt),
+      arrows, Enter, Escape. Switching to Edit or Upscale with nothing chosen takes the image on the canvas.
+- [x] Variations made from a result are grouped under it in the history rail. Today the rail is flat, though
       branching is saved. "Branching from ... / Run as new root" becomes "Starting from [thumb] · Start fresh".
-- [ ] Portrait sizes (9:16, 3:4, 4:5) where the model supports them. Today it offers 1:1, 4:3 and 16:9.
+      Done: one level only (`suite-history.ts`: a run of tries sits under the image it started from, never a
+      staircase, which is why the old tree was flattened), groups newest first, a group folds from its head.
+- [x] Portrait sizes (9:16, 3:4, 4:5) where the model supports them. Today it offers 1:1, 4:3 and 16:9. Done in the
+      shared ImageGenForm (so Design's reference generator gets them too): 1:1, 4:3, 16:9 always, the upright ones
+      when the model's options list them; a size the new model lacks goes back to 16:9. Main accepts them for the
+      suite and for reference generation (`imageAspectRatio`); the providers send a ratio only when the model lists it.
+- Proof (B4): suite-b4-ui (15), suite-frame (7), the suite tests updated (suite-ui, suite-open-workspace,
+  suite-prompt-display); full suite green (340 files); pa-suites-verify 36/36 with step 9 in the built app (tabs,
+  grouped History, Starting from, Use as frame on a shot that played a clip, the grouped and searchable picker).
 
 B5 PA shell
 - [x] (first pass) Steps on the left, with no numbers (the user: people go back and forth during a production).

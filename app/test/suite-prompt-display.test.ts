@@ -267,8 +267,9 @@ describe("ImageSuite prompt display (Item 1)", () => {
     await flush();
     // The clicked frame is the edit source (its tile is selected and the
     // canvas reveals it as the Before frame) — not the stale reference.
-    const selectedSource = document.querySelector(".suite-edit-source.selected .suite-edit-source-name")?.textContent ?? "";
-    expect(selectedSource).toContain("boards/0100/frame.png");
+    const source = document.querySelector('[data-testid="suite-source"]');
+    expect(decodeURIComponent(source?.querySelector("img")?.getAttribute("src") ?? "")).toContain("boards/0100/frame.png");
+    expect(source?.querySelector(".suite-source-name")?.textContent).toBe("frame.png");
     const beforeImg = document.querySelector<HTMLImageElement>(".suite-canvas-before");
     expect(beforeImg).toBeTruthy();
     expect(beforeImg!.src).toContain("boards");

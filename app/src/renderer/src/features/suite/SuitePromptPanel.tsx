@@ -1,12 +1,13 @@
 /**
- * Suite prompt/controls panel: the mode toggle (generate/edit), the edit
- * source picker, and the shared `ImageGenForm` (model, resolution, aspect,
- * advanced options, prompt). Submits through the suite's vendor-blind IPC and
- * shows a live credit quote for quotable models.
+ * Suite prompt/controls panel: the mode tabs (Generate · Edit · Upscale), the
+ * image to edit or upscale (chosen in SuiteSourcePicker), and the shared
+ * `ImageGenForm` (model, resolution, aspect, advanced options, prompt).
+ * Submits through the suite's vendor-blind IPC; the cost shows once, on the
+ * button.
  */
 import { useMemo, useState } from "react";
 
-import type { CliModelSchema, CustomRef, OpenArtModelChoice, Production } from "../../../../shared/ipc.js";
+import type { CliModelSchema, OpenArtModelChoice, Production } from "../../../../shared/ipc.js";
 import { DEFAULT_ASPECT_RATIO, UPSCALE_UNAVAILABLE_HINT, resolveAspectRatio } from "../../../../shared/ipc.js";
 import { SUITE_CUSTOM_STYLE_VALUE, stripSuiteStyle, suiteStyleSelectValue, withSuiteStyle } from "./suite-style.js";
 import { ImageGenForm } from "../../components/production/ImageGenForm.js";
@@ -14,15 +15,16 @@ import type { PromptReference } from "../../components/production/references.js"
 import { rememberMediaDefault } from "../../components/production/media-defaults.js";
 import { cascadeMedia } from "../../components/production/animatic.js";
 import { refThumbUrl } from "../../components/production/thumb-url.js";
-import { MagnifyIcon } from "../../components/icons.js";
 import { SnippetsButton } from "../../components/snippets/SnippetsShelf.js";
 import { MediaLightbox } from "../../components/common/MediaLightbox.js";
 import { GenerationCostSuffix } from "../../components/production/generation-cost-label.js";
 import { costAspect, isQuotableCostModel } from "../../components/production/generation-cost.js";
 import { resolveSuiteModel, resolveSuiteSurfacePool } from "./suite-models.js";
 import type { SuiteDraft, SuiteEntry, SuiteMode } from "./suite-types.js";
+import { chosenSource, resultName, suiteSources } from "./suite-sources.js";
+import { SuiteSourcePicker } from "./SuiteSourcePicker.js";
 
-const MODE_LABEL: Record<SuiteMode, string> = { generate: "Generate", edit: "Edit image", upscale: "Upscale" };
+const MODE_LABEL: Record<SuiteMode, string> = { generate: "Generate", edit: "Edit", upscale: "Upscale" };
 
 export function SuitePromptPanel({
   prod,
@@ -39,9 +41,10 @@ export function SuitePromptPanel({
   providerName,
   providerAvailable,
   upscaleUnavailable = false,
+  entries,
+  shown,
   branchParent,
-  onRunAsRoot,
-  quotedCredits,
+  onStartFresh,
   productionQuality,
   onSubmit,
 }: {
@@ -64,16 +67,16 @@ export function SuitePromptPanel({
   /** The active provider has no upscale path (OpenArt MCP) — Upscale mode is
    *  disabled with an explanatory hint. */
   upscaleUnavailable?: boolean;
+  /** The suite's history: its results can be edited or upscaled. */
+  entries: SuiteEntry[];
+  /** The result on the canvas now: switching to Edit or Upscale with no image chosen takes it. */
+  shown?: SuiteEntry | null;
+  /** The result the next one starts from (it goes under it in History). */
   branchParent: SuiteEntry | null;
-  onRunAsRoot: () => void;
-  quotedCredits: number | null;
+  onStartFresh: () => void;
   productionQuality?: string;
   onSubmit: () => void;
 }) {
-  const editable: CustomRef[] = useMemo(
-    () => (prod.references ?? []).filter((r) => r.imagePath || r.artwork),
-    [prod.references]
-  );
   // The production's Design styles — the suite's generate flow applies one per
   // submit (its prompt text as the Style paragraph; its look frame + LOOK
   // clause at generation time). Picking a style mirrors it into the prompt so
@@ -84,12 +87,13 @@ export function SuitePromptPanel({
     const style = styles.find((s) => s.id === styleId);
     onDraftChange({ styleId: styleId || undefined, prompt: withSuiteStyle(draft.prompt, style) });
   };
-  /** Full-res viewer for an edit-source thumbnail's magnifier. */
+  /** Full-res viewer for the chosen image. */
   const [zoom, setZoom] = useState<{ url: string; name: string } | null>(null);
-  const artworkUrl = (r: { imagePath?: string; artwork?: string }) =>
-    r.imagePath ? cascadeMedia(prod.meta.id, r.imagePath) : (r.artwork ?? "");
-  const frameUrl = draft.sourcePath ? cascadeMedia(prod.meta.id, draft.sourcePath) : "";
-  const frameName = draft.sourcePath ? `Frame: ${draft.sourcePath}` : "";
+  const [picking, setPicking] = useState(false);
+  const media = (rel: string) => cascadeMedia(prod.meta.id, rel);
+  const sources = useMemo(() => suiteSources(prod, entries, (rel) => cascadeMedia(prod.meta.id, rel)), [prod, entries]);
+  const chosen = chosenSource(draft, prod, entries, media);
+  const sourceWord = draft.mode === "upscale" ? "Image to upscale" : "Image to edit";
   // Generate and Edit draw from their own surface pools (see ModelSurface);
   // Upscale draws from the capability list (live probe ∪ `image:upscale`
   // assignments) — the suite consumes them, it never invents a pool.
@@ -134,8 +138,10 @@ export function SuitePromptPanel({
               onClick={() => {
                 // Edit prompts never carry a style: entering Edit removes any Style paragraph carried over from Generate and clears the pick.
                 onDraftChange({ mode: m, ...(m === "edit" ? { prompt: stripSuiteStyle(draft.prompt), styleId: undefined } : {}) });
-                if (m !== "generate" && !draft.sourceRefId && !draft.sourcePath && editable[0]) {
-                  onDraftChange({ mode: m, sourceRefId: editable[0].id });
+                // With no image chosen yet, Edit and Upscale take the result on the canvas, else the first image offered.
+                if (m !== "generate" && !draft.sourceRefId && !draft.sourcePath) {
+                  const pick = shown?.outputPath && !shown.pending && !shown.error ? { sourcePath: shown.outputPath } : sources[0]?.sources[0]?.pick;
+                  if (pick) onDraftChange({ mode: m, ...pick });
                 }
               }}
             >
@@ -146,50 +152,53 @@ export function SuitePromptPanel({
       </div>
 
       {branchParent && (
-        <div className="suite-branch-banner">
-          <span>Branching from “{branchParent.prompt.slice(0, 48) || branchParent.kind}”</span>
-          <button className="prod-btn ghost" onClick={onRunAsRoot}>Run as new root</button>
+        <div className="suite-branch-banner" data-testid="suite-starting-from">
+          {branchParent.outputPath && !branchParent.pending && (
+            <img src={refThumbUrl(media(branchParent.outputPath))} alt="" loading="lazy" decoding="async" />
+          )}
+          <span className="suite-branch-words" title={branchParent.prompt || undefined}>
+            Starting from “{resultName(branchParent)}”
+          </span>
+          <button
+            className="prod-btn ghost"
+            title="The next image starts a group of its own in History. What you typed stays."
+            onClick={onStartFresh}
+          >
+            Start fresh
+          </button>
         </div>
       )}
 
       {needsSource && (
         <>
-          <div className="prod-label">{draft.mode === "upscale" ? "Image to upscale" : "Image to edit"}</div>
-          <div className="suite-edit-sources" role="radiogroup" aria-label={draft.mode === "upscale" ? "Image to upscale" : "Image to edit"}>
-            {draft.sourcePath && !draft.sourceRefId && (
-              <div className="suite-edit-source selected">
-                <span className="suite-edit-source-pick" aria-current="true">
-                  <img className="suite-edit-source-thumb" src={refThumbUrl(frameUrl)} alt="" loading="lazy" decoding="async" />
-                  <span className="suite-edit-source-name">{frameName}</span>
-                </span>
-                <button className="suite-edit-source-zoom" title="View full size" onClick={() => setZoom({ url: frameUrl, name: frameName })}>
-                  <MagnifyIcon size={12} />
+          <div className="prod-label">{sourceWord}</div>
+          <div className="suite-source" data-testid="suite-source">
+            {chosen ? (
+              <>
+                <button className="suite-source-thumb" title="View full size" onClick={() => setZoom({ url: chosen.url, name: chosen.name })}>
+                  <img src={refThumbUrl(chosen.url)} alt={`${sourceWord}: ${chosen.name}`} loading="lazy" decoding="async" />
                 </button>
-              </div>
+                <span className="suite-source-name" title={chosen.detail || chosen.name}>{chosen.name}</span>
+              </>
+            ) : (
+              <span className="suite-source-name hint">{sources.length ? "No image chosen yet." : "Nothing to pick yet: generate an image, or add a reference on the Design page."}</span>
             )}
-            {editable.map((r) => {
-              const url = artworkUrl(r);
-              const selected = draft.sourceRefId === r.id;
-              return (
-                <div key={r.id} className={"suite-edit-source" + (selected ? " selected" : "")}>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    className="suite-edit-source-pick"
-                    onClick={() => onDraftChange({ sourceRefId: r.id, sourcePath: undefined })}
-                  >
-                    <img className="suite-edit-source-thumb" src={refThumbUrl(url)} alt="" loading="lazy" decoding="async" />
-                    <span className="suite-edit-source-name">{r.name}</span>
-                  </button>
-                  <button className="suite-edit-source-zoom" title="View full size" onClick={() => setZoom({ url, name: r.name })}>
-                    <MagnifyIcon size={12} />
-                  </button>
-                </div>
-              );
-            })}
-            {!editable.length && !draft.sourcePath && <p className="hint">No references with images.</p>}
+            <button className="prod-btn ghost" disabled={!sources.length} onClick={() => setPicking(true)}>
+              {chosen ? "Change…" : "Choose…"}
+            </button>
           </div>
+          {picking && (
+            <SuiteSourcePicker
+              title={sourceWord}
+              groups={sources}
+              chosenKey={chosen?.key}
+              onPick={(s) => {
+                onDraftChange({ sourceRefId: undefined, sourcePath: undefined, ...s.pick });
+                setPicking(false);
+              }}
+              onCancel={() => setPicking(false)}
+            />
+          )}
         </>
       )}
 
@@ -256,13 +265,12 @@ export function SuitePromptPanel({
           ? (queued ? `Generating… (${queued} queued)` : "Generating…")
           : <>{draft.mode === "edit" ? "Edit" : draft.mode === "upscale" ? "Upscale" : "Generate"}<GenerationCostSuffix req={costReq} /></>}
       </button>
-      {quotedCredits != null && <p className="hint">Last quote: {quotedCredits} credits</p>}
       <p className="hint">
         {draft.mode === "edit"
-          ? "The source reference's current image is uploaded; the result is saved to the suite (the reference is untouched). Ctrl+Enter to submit."
+          ? "The image is sent with your words; the result is a new image here (the original is untouched). Ctrl+Enter to submit."
           : draft.mode === "upscale"
-            ? "The source image is uploaded and enhanced by an upscale model; the result is saved to the suite (the source is untouched). Ctrl+Enter to submit."
-            : "The result is saved to the suite's own folder — no reference is created. Ctrl+Enter to submit."}
+            ? "The image is sent to an upscale model; the result is a new image here (the original is untouched). Ctrl+Enter to submit."
+            : "The result is saved here, in the production's folder: no reference is made until you save one. Ctrl+Enter to submit."}
       </p>
       {zoom && (
         <MediaLightbox name={zoom.name} src={zoom.url} kind="image" onClose={() => setZoom(null)} />

@@ -2,10 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Production } from "../../../../shared/ipc.js";
 import { shotThumbUrl } from "./outdated.js";
+import { resolveShotDisplay } from "../../../../shared/selected-output.js";
 
 /**
  * Choose one of the production's shots, for a suite's result that goes on the storyboard (Mograph Suite's "Use in
- * storyboard"). Shots are listed as the storyboard shows them: number, picture and what we see, under their scene when
+ * storyboard", Image Suite's "Use as frame for shot"). Shots are listed as the storyboard shows them: number, picture and what we see, under their scene when
  * there is more than one. Typing filters; arrows move, Enter picks, Escape cancels. The pick runs while the picker
  * stays open: an error shows in it, and the caller closes it when the pick is done.
  */
@@ -16,14 +17,14 @@ export interface PickableShot {
   scene: string;
   /** Its frame (or its clip's poster) as a small picture; null before it has one. */
   thumb: string | null;
-  /** It plays a clip now (a new one takes its place on the storyboard). */
+  /** It plays a clip now (what it shows, whichever node feeds it). */
   hasClip: boolean;
 }
 
 /** The production's shots, in storyboard order. */
 export function pickableShots(prod: Production): PickableShot[] {
-  return prod.scenes.flatMap((sc) =>
-    sc.shots.map((s) => ({ id: s.id, number: s.number, visual: (s.visual ?? "").trim(), scene: (sc.title ?? "").trim(), thumb: shotThumbUrl(prod, s), hasClip: !!s.videoPath }))
+  return (prod.scenes ?? []).flatMap((sc) =>
+    sc.shots.map((s) => ({ id: s.id, number: s.number, visual: (s.visual ?? "").trim(), scene: (sc.title ?? "").trim(), thumb: shotThumbUrl(prod, s), hasClip: resolveShotDisplay(s).media === "clip" }))
   );
 }
 

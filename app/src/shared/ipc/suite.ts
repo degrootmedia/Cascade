@@ -11,7 +11,7 @@
  */
 import { stripStyleParagraph } from "../prompt-grammar.js";
 import type { GenParams, PendingImageGen } from "./graph.js";
-import type { CustomRef, ImageGenAspectRatio, Production } from "./production.js";
+import { imageAspectRatio, type CustomRef, type ImageGenAspectRatio, type Production } from "./production.js";
 
 /** The suite's three modes: generate from a prompt, edit an image with a
  *  prompt, or upscale an image (no prompt — an upscale-capable model). */
@@ -89,9 +89,9 @@ export interface SuiteSession {
   draft: SuiteDraft;
 }
 
-/** Where a suite entry's output is exported to. `boards` copies the file into
- *  the production's boards folder; `references` adds a citable reference. */
-export type SuiteExportTarget = "references" | "boards";
+/** Where a suite entry's output is exported to: the production's references
+ *  (a citable reference). A shot's frame goes through `useSuiteEntryAsFrame`. */
+export type SuiteExportTarget = "references";
 
 /** One suite submit. The suite is vendor-blind — `model` is a namespaced id
  *  the active `MediaProvider` resolves (or "auto"/empty for the house
@@ -121,11 +121,17 @@ export interface SuiteGenerateRequest {
   quotedCredits?: number;
 }
 
-/** Result of a suite export: the created reference (null for `boards`), the
- *  production-relative path of the exported file, and the updated production. */
+/** Result of a suite export: the created reference, the production-relative
+ *  path of the exported file, and the updated production. */
 export interface SuiteExportResult {
   path: string;
   ref: CustomRef | null;
+  production: Production;
+}
+
+/** Result of "Use as frame for shot": the shot's number and the production it was saved in. */
+export interface SuiteFrameResult {
+  shotNumber: string;
   production: Production;
 }
 
@@ -166,12 +172,6 @@ export function emptySuiteSession(): SuiteSession {
   return { version: 1, entries: [], selectedId: null, draft: emptySuiteDraft() };
 }
 
-const ASPECTS: ImageGenAspectRatio[] = ["1:1", "4:3", "16:9"];
-
-function normalizeAspect(v: unknown): ImageGenAspectRatio | undefined {
-  return typeof v === "string" && (ASPECTS as string[]).includes(v) ? (v as ImageGenAspectRatio) : undefined;
-}
-
 function stringList(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
 }
@@ -201,7 +201,7 @@ function normalizeDraft(raw: unknown): SuiteDraft {
     resolution: typeof d.resolution === "string" && d.resolution ? d.resolution : "1k",
     refIds: stringList(d.refIds),
   };
-  const aspect = normalizeAspect(d.aspectRatio);
+  const aspect = imageAspectRatio(d.aspectRatio);
   if (aspect) draft.aspectRatio = aspect;
   if (typeof d.sourceRefId === "string" && d.sourceRefId) draft.sourceRefId = d.sourceRefId;
   if (typeof d.sourcePath === "string" && d.sourcePath && isProductionRelative(d.sourcePath)) draft.sourcePath = d.sourcePath;
@@ -259,7 +259,7 @@ function normalizeEntry(raw: unknown): SuiteEntry | null {
     ...(pending ? { pending } : {}),
     refIds: stringList(e.refIds),
   };
-  const aspect = normalizeAspect(e.aspectRatio);
+  const aspect = imageAspectRatio(e.aspectRatio);
   if (aspect) entry.aspectRatio = aspect;
   if (typeof e.sourceRefId === "string" && e.sourceRefId) entry.sourceRefId = e.sourceRefId;
   if (typeof e.sourcePath === "string" && e.sourcePath && isProductionRelative(e.sourcePath)) entry.sourcePath = e.sourcePath;

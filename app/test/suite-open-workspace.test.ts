@@ -141,8 +141,8 @@ describe("Edit in Suite from the node graph (Item 4)", () => {
     // The graph is gone and the suite editor is up, on the handed-off frame.
     expect(host.querySelector(".prod-graph-composer")).toBeNull();
     expect(host.querySelector(".suite")).toBeTruthy();
-    const selectedSource = host.querySelector(".suite-edit-source.selected .suite-edit-source-name")?.textContent ?? "";
-    expect(selectedSource).toContain("boards/0001.jpg");
+    // The image to edit is the handed-off frame.
+    expect(decodeURIComponent(host.querySelector('[data-testid="suite-source"] img')?.getAttribute("src") ?? "")).toContain("boards/0001.jpg");
     expect(host.querySelector(".suite-canvas-before")).toBeTruthy();
 
     // Leaving the suite (back to the storyboard step) must not resurrect

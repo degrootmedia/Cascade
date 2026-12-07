@@ -10,7 +10,7 @@
  * renders + reports changes; `onRemember` lets a caller persist a dropdown
  * choice to its remembered media default.
  */
-import type { KeyboardEvent, ReactNode } from "react";
+import { useEffect, type KeyboardEvent, type ReactNode } from "react";
 import type {
   CliModelSchema,
   GenParams,
@@ -18,7 +18,7 @@ import type {
   MediaDefaultChoice,
   OpenArtModelChoice,
 } from "../../../../shared/ipc.js";
-import { isImageModel } from "../../../../shared/ipc.js";
+import { DEFAULT_ASPECT_RATIO, isImageModel, offeredAspectRatios } from "../../../../shared/ipc.js";
 import { ModelOptionsForm, type ModelOptionValues } from "../ModelOptionsForm.js";
 import { ReferencePromptEditor } from "./prompt-panel.js";
 import type { PromptReference } from "./references.js";
@@ -96,6 +96,13 @@ export function ImageGenForm({
   const effModel = imageModels.some((m) => m.id === model) ? model : (imageModels[0]?.id ?? "");
   const showControls = render !== "prompt";
   const showPrompt = render !== "controls";
+  // 1:1, 4:3 and 16:9 for every model; the upright ones (4:5, 3:4, 9:16) when the model lists them. A pick the newly
+  // chosen model does not offer goes back to 16:9 once its options are known.
+  const aspects = offeredAspectRatios(schema?.aspectRatios);
+  const aspectOffered = aspects.includes(aspectRatio);
+  useEffect(() => {
+    if (schema && !aspectOffered) onAspectRatioChange(DEFAULT_ASPECT_RATIO);
+  }, [schema, aspectOffered]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <>
@@ -143,9 +150,9 @@ export function ImageGenForm({
                   onRemember?.({ aspectRatio: a });
                 }}
               >
-                <option value="1:1">1:1</option>
-                <option value="4:3">4:3</option>
-                <option value="16:9">16:9</option>
+                {(aspectOffered ? aspects : [...aspects, aspectRatio]).map((a) => (
+                  <option key={a} value={a}>{a}</option>
+                ))}
               </select>
             </label>
           </div>

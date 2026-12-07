@@ -47,6 +47,7 @@ import type {
   SuiteEntry,
   SuiteExportTarget,
   SuiteExportResult,
+  SuiteFrameResult,
 } from "./ipc/suite.js";
 import type { CanvasBusySnapshot, DetachedCanvasContext, DetachedCanvasState } from "./ipc/window.js";
 import type {
@@ -1313,8 +1314,11 @@ export interface CascadeApi {
   saveSuiteSession(productionId: string, session: SuiteSession): Promise<void>;
   /** Delete one suite entry (and its output file). Returns the session. */
   deleteSuiteEntry(productionId: string, entryId: string): Promise<SuiteSession>;
-  /** Copy one entry's output into the production as a reference or board file. */
+  /** Copy one entry's output into the production as a reference. */
   exportSuiteEntry(productionId: string, entryId: string, target: SuiteExportTarget, name?: string, categoryId?: string): Promise<SuiteExportResult>;
+  /** "Use as frame for shot": one entry's picture becomes the shot's frame (a new take of its frame generator, piped
+   *  to the output). Saved, and broadcast as `production:changed`. */
+  useSuiteEntryAsFrame(productionId: string, entryId: string, shotId: string): Promise<SuiteFrameResult>;
   /** Run one suite generation/edit through the active `MediaProvider`, writing
    *  the output into the production's suite folder. Vendor-blind. */
   generateSuiteImage(productionId: string, req: SuiteGenerateRequest): Promise<SuiteEntry>;

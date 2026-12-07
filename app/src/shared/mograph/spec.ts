@@ -24,6 +24,15 @@ export const MOGRAPH_SPEC_VERSION = 1;
 export type MographKind = "2d" | "3d" | "explainer";
 export type ApproachId = "recreate-html" | "screenshots" | "capture" | "pictures" | "three" | "explainer";
 export const APPROACH_IDS: ApproachId[] = ["recreate-html", "screenshots", "capture", "pictures", "three", "explainer"];
+/** Each approach as Mograph Suite's header names it. */
+export const APPROACH_WORDS: Record<ApproachId, string> = {
+  "recreate-html": "Interface mock-up",
+  screenshots: "Demo from screenshots",
+  capture: "Demo from a capture",
+  pictures: "Animated pictures",
+  three: "3D scene",
+  explainer: "Explainer",
+};
 
 export type ElementType = "text" | "shape" | "image" | "video" | "lottie" | "particles" | "html" | "group" | "cursor" | "highlight" | "icon" | "mesh" | "model" | "light" | "camera";
 

@@ -386,7 +386,9 @@ describe("what the panel keeps, and what it says (review 2026-12-05)", () => {
       openBoard();
       await click(cardOf("route").querySelector('[data-testid="mograph-storyboard-up"]'));
       typeInto(testId<HTMLTextAreaElement>("mograph-storyboard-changes")!, "longer logo");
-      const pick = [...host.querySelectorAll<HTMLButtonElement>(".mg-project")].find((b) => b.textContent!.includes("Other"));
+      // Another video, from the header's video menu.
+      await click(testId("mograph-video-menu"));
+      const pick = [...host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((b) => b.textContent!.includes("Other"));
       await click(pick!);
       await vi.waitFor(() => expect(testId<HTMLElement>("mograph-root")!.dataset.projectId).toBe("p2"));
       openBoard();

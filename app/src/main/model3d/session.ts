@@ -715,9 +715,8 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
         // Tripo's jobs are paid in the person's Studio credits: counted beside the model's price, never added to it.
         const cost = base && tripoJobs > 0 ? { ...base, tripoJobs } : base;
         if (cost) {
+          // Shown once, in the status line under the composer (not in the conversation too).
           store.addCost(p, cost);
-          // An ordinary message, not a notice: notices read as errors.
-          p.display = [...p.display, { kind: "assistant", text: `Generation cost: ${model3dCostLine(cost)}` }];
           deps.log?.(`[model3d] request cost: ${model3dCostLine(cost)}`);
         }
         store.save(p);

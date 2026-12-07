@@ -161,8 +161,9 @@ export function useMographProject(productionId: string) {
     [applyView, flush]
   );
 
+  /** A new video, named by the person, opened. */
   const create = useCallback(
-    async (title?: string): Promise<void> => {
+    async (title: string): Promise<void> => {
       await flush();
       const p = await window.cascade.createMograph(productionId, title);
       applyView(p);
@@ -171,7 +172,37 @@ export function useMographProject(productionId: string) {
     [applyView, flush, productionId]
   );
 
-  // First load: the last project that was open, or the newest, or a fresh one.
+  /** No video open (the production's last one was deleted): the suite shows its start card. */
+  const close = useCallback(() => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = null;
+    idRef.current = null;
+    specRef.current = null;
+    dirtyRef.current = false;
+    setMeta(null);
+    setHistory(null);
+    setBusy(false);
+    setDisplay([]);
+    setCosts([]);
+    setVersions([]);
+    setAssets([]);
+    setImporting(null);
+    setProgress(null);
+    setExports([]);
+    setStoryboard(null);
+    setStoryboardNeeded(false);
+    setCheck(null);
+    setExportState(null);
+    setNotice(null);
+    try {
+      localStorage.removeItem(lastVideoKey(productionId));
+    } catch {
+      /* storage unavailable */
+    }
+  }, [productionId]);
+
+  // First load: the last video that was open, or the newest. A production with none opens none: the person names
+  // the first one (no "My first video" appears on its own).
   useEffect(() => {
     let alive = true;
     void (async () => {
@@ -185,10 +216,9 @@ export function useMographProject(productionId: string) {
         wanted = null;
       }
       const pick = metas.find((m) => m.id === wanted) ?? metas[0];
-      const p = pick ? await window.cascade.openMograph(pick.id) : await window.cascade.createMograph(productionId, "My first video");
+      const p = pick ? await window.cascade.openMograph(pick.id) : null;
       if (!alive) return;
       if (p) applyView(p);
-      if (!pick) setList(await window.cascade.listMographs(productionId));
       setLoading(false);
     })();
     return () => {
@@ -416,6 +446,7 @@ export function useMographProject(productionId: string) {
     requestStoryboardChanges,
     open,
     create,
+    close,
     edit,
     seal,
     cancelEdit,

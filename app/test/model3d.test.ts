@@ -39,7 +39,7 @@ import type { Model3dView } from "../src/shared/model3d.js";
 /** A second production, for the tests of what each production keeps to itself. */
 const P2 = "mt0002-otherfilm";
 import { registerModel3d } from "../src/main/model3d/register.js";
-import { MODEL3D_MAX_PICTURES, groupModels, madeByWords, model3dCostLine, validPictures, type Model3dEvent, type Model3dFile } from "../src/shared/model3d.js";
+import { MODEL3D_MAX_PICTURES, groupModels, madeByWords, validPictures, type Model3dEvent, type Model3dFile } from "../src/shared/model3d.js";
 import { createSceneScript, scriptText } from "../src/main/model3d/script.js";
 import { createModel3dServers } from "../src/main/model3d/servers.js";
 import { fitWithin } from "../src/renderer/src/model3d/pictures.js";
@@ -362,14 +362,14 @@ describe("modeling: files, approvals, the gallery and the cost", () => {
     expect(fs.existsSync(path.join(work, "bad.glb"))).toBe(false);
   });
 
-  it("each request ends with its cost: in the chat, in the saved costs and as an event; the next message lists the gallery", async () => {
+  it("each request ends with its cost: in the saved costs and as an event (the status line shows it, not the chat); the next message lists the gallery", async () => {
     const { session, store, events } = harness();
     script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1,1,1)", out: ["crate.glb", "crate.png"] } }] }, { text: "A crate." }, { text: "It is 1 m." }];
     await session.send(P, "Model a crate.");
     const saved = store.load();
     expect(saved.costs).toHaveLength(1);
     expect(saved.costs[0]).toMatchObject({ modelCalls: 2, inputTokens: 2400, outputTokens: 160, toolCalls: 1, estimated: true });
-    expect(saved.display.at(-1)).toEqual({ kind: "assistant", text: `Generation cost: ${model3dCostLine(saved.costs[0])}` });
+    expect(saved.display.at(-1)).toEqual({ kind: "assistant", text: "A crate." });
     expect(events.filter((e) => e.type === "cost")).toHaveLength(1);
     expect(events.at(-1)).toEqual({ type: "busy", busy: false, owner: null });
     await session.send(P, "How big is it?");
@@ -443,7 +443,7 @@ describe("review fixes (2026-12-06)", () => {
     expect(history.filter((m) => m.role === "tool")).toHaveLength(1);
     await session.send(P, "And now?");
     expect(requests).toHaveLength(3);
-    expect(store.load().display.at(-2)).toEqual({ kind: "assistant", text: "Still here." });
+    expect(store.load().display.at(-1)).toEqual({ kind: "assistant", text: "Still here." });
   });
 
   it("Stop denies the approval its request waits on, through the request's own signal (2026-12-06: no longer every surface's); closing the window stops a running request and leaves an idle one alone", async () => {

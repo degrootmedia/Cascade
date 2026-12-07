@@ -25,7 +25,7 @@ import { BOARD_BUSY, createMographSessions } from "../src/main/mograph/session.j
 import { starterSpec, validateSpec, type MographSpec } from "../src/shared/mograph/spec.js";
 import { BOARD_SKILLS, approvalMessage, currentRevision, loadStoryboard, storyboardStatusLabel, type StoryboardDraft } from "../src/shared/mograph/storyboard.js";
 import { makeReadSkillTool } from "../src/main/skills.js";
-import type { MographEvent } from "../src/shared/mograph/types.js";
+import { formatCost, type MographEvent } from "../src/shared/mograph/types.js";
 import type { RenderReport } from "../src/shared/mograph/check.js";
 
 /** The production the videos belong to (their files go in its folder). */
@@ -202,9 +202,9 @@ describe("a GPT-style model over the OpenRouter wire produces a valid spec", () 
     expect(saved.costs).toHaveLength(1);
     expect(saved.costs[0]).toMatchObject({ provider: "openrouter", model: "openai/gpt-test", modelCalls: 4, inputTokens: 25300, outputTokens: 1380, cachedTokens: 11000, costUsd: 0.0617, fixPasses: 1, issuesLeft: 0 });
     expect(saved.costs[0].estimated).toBeUndefined();
-    const lastItem = saved.display[saved.display.length - 1] as { kind: string; text: string };
-    expect(lastItem.kind).toBe("assistant");
-    expect(lastItem.text).toBe("Generation cost: $0.06 · 25,300 tokens in (11,000 from cache), 1,380 out · 4 model calls · 1 of 3 fix passes · openai/gpt-test");
+    expect(formatCost(saved.costs[0])).toBe("$0.06 · 25,300 tokens in (11,000 from cache), 1,380 out · 4 model calls · 1 of 3 fix passes · openai/gpt-test");
+    // The cost shows once, in the status line under the composer: not in the conversation too.
+    expect(saved.display.some((d) => "text" in d && /cost/i.test(d.text))).toBe(false);
     expect(saved.display.some((d) => d.kind === "assistant" && /\*\*Approach:\*\* explainer/.test((d as { text: string }).text))).toBe(true);
 
     // The saved history carries no screenshots and can be resumed.

@@ -164,6 +164,16 @@ export interface TtsVoice {
 
 export const MAX_FIX_PASSES = 3;
 
+/** What a request cost, in full: the money, the tokens, the model calls and fix passes, the model. */
+export function formatCost(c: GenerationCost): string {
+  const n = (v: number) => v.toLocaleString("en-US");
+  const usd = c.costUsd !== undefined ? `$${c.costUsd < 0.01 ? c.costUsd.toFixed(4) : c.costUsd.toFixed(2)}` : null;
+  const money = usd ? (c.estimated ? `about ${usd} (estimated from list prices)` : usd) : c.credits ? `${n(c.credits)} credits` : "price not reported by this provider";
+  const fromCache = [c.cachedTokens ? `${n(c.cachedTokens)} from cache` : "", c.cacheWriteTokens ? `${n(c.cacheWriteTokens)} written to cache` : ""].filter(Boolean);
+  const cached = fromCache.length ? ` (${fromCache.join(", ")})` : "";
+  return `${money}${imageCost(c)}${tripoCost(c)} · ${n(c.inputTokens)} tokens in${cached}, ${n(c.outputTokens)} out · ${c.modelCalls} model call${c.modelCalls === 1 ? "" : "s"} · ${c.fixPasses} of ${MAX_FIX_PASSES} fix passes · ${c.model}`;
+}
+
 /** The answer to an artist's save: accepted, or refused with the spec that is current. */
 export type MographSaveResult = { ok: true; rev: number } | { ok: false; error: string; rev: number; spec: MographSpec };
 

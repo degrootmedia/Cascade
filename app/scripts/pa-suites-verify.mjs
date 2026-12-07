@@ -10,9 +10,11 @@
  *   2. the start page says the suites are inside a production;
  *   3. the nav: the pages, then Moodboard, Image Suite, Mograph Suite (beta), 3D Suite (beta), Expenses; no numbers;
  *   4. the nav stays on one row at 1280 px and every tool stays reachable at 900 px;
- *   5. Mograph Suite opens inside the production and fills the body; a page visit keeps it mounted (same editor);
+ *   5. Mograph Suite opens inside the production; with no video it shows the start card and makes none on its own;
+ *       "Start empty" asks for a name; the editor fills the body, with the videos as a menu in its header (no rail);
+ *       a page visit keeps it mounted (same editor);
  *   5b. its video's document is in app data, tagged with the production; the video's files are in the production's
- *       folder (mograph/<title>), and a rename renames that folder;
+ *       folder (mograph/<title>), and a rename from the header's menu renames that folder;
  *   6. 3D Suite opens inside the production; the header's Undo is off there;
  *   5c/6c. each suite's composer: @ tags a production reference as a chip, Enter picks it from the menu, Shift+Enter
  *       makes a new line, Enter sends, and the transcript shows the tag as the reference's chip;
@@ -84,8 +86,9 @@ async function launch() {
   page.on("console", (m) => m.type() === "error" && problems.push(`console.error: ${m.text()}`));
   await page.waitForLoadState("domcontentloaded");
   await sleep(1500);
-  // A fresh profile has no API key, so Settings opens on its own; hide it for navigation.
-  await page.addStyleTag({ content: ".modal-backdrop{display:none !important}" });
+  // A fresh profile has no API key, so Settings opens on its own; hide it for navigation. (Not the name and confirm
+  // prompts the checks answer: they are on a layer of their own.)
+  await page.addStyleTag({ content: ".modal-backdrop:not(.confirm-layer){display:none !important}" });
   return { child, browser, page };
 }
 
@@ -186,8 +189,26 @@ try {
 
   /* 5. Mograph Suite */
   await page.locator('nav.prod-steps button[data-panel="mograph"]').click();
+  await page.locator('[data-testid="mograph-start"]').waitFor({ timeout: 15_000 });
+  const startCard = await page.evaluate(async () => {
+    const card = document.querySelector('[data-testid="mograph-start"]');
+    const prod = (await window.cascade.listProductions()).find((p) => p.name === "Bright Future");
+    return {
+      composer: !!card.querySelector('[role="textbox"][aria-label="Message to Mograph Suite"]'),
+      examples: card.querySelectorAll(".mg-example").length,
+      empty: card.querySelector('[data-testid="mograph-start-empty"]')?.textContent ?? null,
+      videos: prod ? (await window.cascade.listMographs(prod.id)).length : -1,
+    };
+  });
+  check("5", "a production with no video shows one card (composer, three examples, Start empty) and makes no video on its own", startCard.composer && startCard.examples === 3 && startCard.empty === "Start empty" && startCard.videos === 0, JSON.stringify(startCard));
+  await shot(page, "04a-mograph-start");
+  await page.locator('[data-testid="mograph-start-empty"]').click();
+  await page.locator('form.modal[aria-label="Name the new video"] input.name-prompt-input').fill("Opening");
+  await page.locator('form.modal[aria-label="Name the new video"] button[type="submit"]').click();
   await page.locator('[data-testid="mograph-root"]').waitFor({ timeout: 15_000 });
   await sleep(1200);
+  const head = await page.evaluate(() => ({ menu: document.querySelector('[data-testid="mograph-video-menu"]')?.textContent ?? null, rail: !!document.querySelector(".mg-projects"), newVideo: !!document.querySelector('[data-testid="mograph-new-video"]') }));
+  check("5", "Start empty asks for a name; the editor's header has the video menu and New video, and there is no left rail", head.menu === "Opening▾" && !head.rail && head.newVideo, JSON.stringify(head));
   const fill = await page.evaluate(() => {
     const body = document.querySelector(".prod-body").getBoundingClientRect();
     const root = document.querySelector('[data-testid="mograph-root"]').getBoundingClientRect();
@@ -222,10 +243,16 @@ try {
     `videos: ${videos.length}, doc: ${!!doc}, production: ${doc?.productionId === prodId}, folder: ${videoDir}`,
   );
   if (video) {
-    await page.evaluate(async (id) => window.cascade.renameMograph(id, "Opening titles"), video.id);
-    await sleep(400);
+    await page.locator('[data-testid="mograph-video-menu"]').click();
+    const listed = (await page.locator('.mg-video-list [role="menuitemradio"]').allTextContents()).map((t) => t.trim());
+    await shot(page, "04c-mograph-video-menu");
+    await page.locator(".mg-video-list button", { hasText: "Rename this video…" }).click();
+    await page.locator('form.modal[aria-label="Rename video"] input.name-prompt-input').fill("Opening titles");
+    await page.locator('form.modal[aria-label="Rename video"] button[type="submit"]').click();
+    await sleep(600);
     const after = fs.readdirSync(path.join(prodFolder, "mograph"));
-    check("5b", "renaming the video renames its folder in the production", JSON.stringify(after) === JSON.stringify(["Opening titles"]), after.join(" | "));
+    const shown = await page.locator('[data-testid="mograph-video-menu"]').textContent();
+    check("5b", "the header's menu lists the video; Rename this video… renames it and its folder in the production", JSON.stringify(listed) === JSON.stringify(["Opening"]) && JSON.stringify(after) === JSON.stringify(["Opening titles"]) && shown === "Opening titles▾", `listed: ${listed.join(" | ")}, folders: ${after.join(" | ")}, header: ${shown}`);
   }
 
   /* 5c. Mograph Suite's composer: @ tags a reference, Enter picks it, Enter sends; the transcript shows a chip */

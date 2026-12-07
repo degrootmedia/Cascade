@@ -24,19 +24,33 @@
 .mg-btn.mg-danger { color: var(--danger); }
 .mg-link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; }
 
-/* ---- project list ---- */
-.mg-projects { width: clamp(140px, 15vw, 190px); flex-shrink: 0; border-right: 1px solid var(--border); background: var(--bg-panel); display: flex; flex-direction: column; padding: 10px; gap: 10px; min-height: 0; }
-.mg-projects ul { list-style: none; margin: 0; padding: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
-.mg-projects li { display: flex; align-items: center; border-radius: 6px; }
-.mg-projects li.active { background: var(--bg-raised); box-shadow: inset 2px 0 0 var(--accent); }
-.mg-projects li:hover { background: var(--bg-hover); }
-.mg-project { flex: 1; min-width: 0; text-align: left; background: none; border: none; color: var(--text); padding: 7px 8px; font: inherit; font-size: 0.9rem; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mg-new { width: 100%; }
+/* ---- a production with no video: one card to start it ---- */
+.mg-start { align-items: flex-start; justify-content: center; overflow-y: auto; padding: 48px 20px; }
+.mg-start-card { width: min(640px, 100%); display: flex; flex-direction: column; gap: 10px; }
+.mg-start-card h2 { margin: 0; font-size: 1.15rem; font-weight: 600; }
+.mg-start-card p { margin: 0; font-size: 0.9rem; line-height: 1.5; }
+.mg-start-card .assistant-composer { border: 1px solid var(--border); border-radius: 10px; background: var(--bg-panel); margin-top: 6px; }
+.mg-start-card .assistant-composer .composer { padding: 10px 10px 4px; }
+.mg-start-card .assistant-status { padding: 0 10px 8px; }
+.mg-start-card .mg-examples { margin-top: 4px; }
+.mg-start-empty { display: flex; align-items: center; gap: 10px; margin-top: 6px; font-size: 0.85rem; }
 
 /* ---- center: stage + timeline ---- */
 .mg-center { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.mg-head { display: flex; align-items: baseline; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--border); }
-.mg-head h2 { margin: 0; font-size: 1rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The header row: the production's videos as a menu, the output, New video. Above the stage, so its menu is too. */
+.mg-head { position: relative; z-index: 5; display: flex; align-items: center; gap: 12px; padding: 5px 14px; border-bottom: 1px solid var(--border); min-width: 0; }
+.mg-head-facts { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.82rem; }
+.mg-video-menu { position: relative; min-width: 0; flex-shrink: 1; }
+.mg-video-btn { display: flex; align-items: center; gap: 6px; max-width: 380px; min-width: 0; margin-left: -8px; padding: 4px 8px; background: none; border: 1px solid transparent; border-radius: 6px; color: var(--text); font: inherit; font-size: 1rem; font-weight: 600; cursor: pointer; }
+.mg-video-btn:hover, .mg-video-btn[aria-expanded="true"] { background: var(--bg-raised); border-color: var(--border); }
+.mg-video-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-caret { font-size: 0.65rem; opacity: 0.7; }
+.mg-video-list { position: absolute; top: calc(100% + 4px); left: -8px; min-width: 240px; max-width: 380px; max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; padding: 4px; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); }
+.mg-video-item { text-align: left; background: none; border: none; border-radius: 6px; color: var(--text); font: inherit; font-size: 0.88rem; padding: 7px 10px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0; }
+.mg-video-item:hover, .mg-video-item:focus-visible { background: var(--surface-hover); outline: none; }
+.mg-video-item.current { box-shadow: inset 2px 0 0 var(--accent); font-weight: 600; }
+.mg-video-item.mg-danger { color: var(--danger); }
+.mg-video-sep { height: 1px; flex-shrink: 0; background: var(--border); margin: 4px 2px; }
 .mg-stages { flex: 1 1 45%; min-height: 160px; min-width: 0; display: flex; }
 .mg-stage-col { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .mg-stages.compare .mg-stage-col + .mg-stage-col { border-left: 1px solid var(--border); }
@@ -285,11 +299,10 @@
 .mg-export h4 { margin: 0; font-size: 0.9rem; }
 .mg-bar { width: 100%; height: 6px; accent-color: var(--accent); }
 .mg-progress { font-size: 0.82rem; color: var(--text-dim); font-variant-numeric: tabular-nums; }
-.mg-exports, .mg-costs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 0.8rem; }
+.mg-exports { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 0.8rem; }
 .mg-exports li { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; }
 .mg-exports li span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mg-exports li .mg-btn { grid-row: 1 / span 2; grid-column: 2; }
-.mg-costs li { display: flex; flex-direction: column; gap: 1px; }
 .mg-version-list, .mg-changes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 0.82rem; }
 .mg-changes { gap: 4px; }
 .mg-version-list li { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 8px; }
@@ -347,7 +360,6 @@ button.mg-board-time { cursor: pointer; text-decoration: underline dotted var(--
   .mg-loop-hint { display: none; } /* The ruler's tooltip says it too. */
 }
 @media (max-width: 900px) {
-  .mg-projects { width: 104px; padding: 8px 6px; }
   .mg-side { width: 232px; }
   .mg-side-tab { padding: 9px 2px; font-size: 0.72rem; }
   .mg-props { width: 148px; }

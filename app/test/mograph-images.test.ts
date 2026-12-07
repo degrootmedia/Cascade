@@ -21,12 +21,12 @@ import { OpenArtClient } from "../src/main/providers/openart.js";
 import type { MediaProvider } from "../src/main/providers/types.js";
 import { createImageMaker } from "../src/main/mograph/image-maker.js";
 import { GenerationFailedError } from "../src/main/providers/job-outcome.js";
-import { costOf, formatCost } from "../src/main/mograph/session.js";
+import { costOf } from "../src/main/mograph/session.js";
 import { emptyTally } from "../src/shared/usage.js";
 import * as store from "../src/main/mograph/store.js";
 import { useTestProduction } from "./mograph-test-production.js";
 import { MAX_IMAGES, makeMographTools, newGenerationState, type ImageRequest, type MadeImage, type MographToolHost } from "../src/main/mograph/tools.js";
-import type { MographAsset } from "../src/shared/mograph/types.js";
+import { formatCost, type MographAsset } from "../src/shared/mograph/types.js";
 import { starterSpec } from "../src/shared/mograph/spec.js";
 
 /** The production the videos belong to (their files go in its folder). */

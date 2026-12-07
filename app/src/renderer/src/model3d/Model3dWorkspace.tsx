@@ -200,7 +200,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, referenc
           case "busy":
             setBusy(event.busy);
             setOwner(event.owner);
-            // The saved conversation is the whole truth once a request ends (its cost line is added there).
+            // The saved conversation is the whole truth once a request ends.
             if (!event.busy) void reload();
             break;
           case "models":

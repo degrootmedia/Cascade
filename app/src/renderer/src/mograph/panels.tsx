@@ -11,7 +11,7 @@ import { outputSize } from "../../../shared/mograph/output.js";
 import type { RenderQuality } from "../../../shared/mograph/post.js";
 import type { MographSpec } from "../../../shared/mograph/spec.js";
 import { currentRevision } from "../../../shared/mograph/storyboard.js";
-import { imageCost, tripoCost, type GenerationCost, type MographAsset, type TtsStatus, type TtsVoice } from "../../../shared/mograph/types.js";
+import { formatCost, imageCost, tripoCost, type GenerationCost, type MographAsset, type TtsStatus, type TtsVoice } from "../../../shared/mograph/types.js";
 import { dragAsset } from "./asset-drag.js";
 import type { AssetImport } from "./useAssetImport.js";
 import type { MographController } from "./useMographProject.js";
@@ -26,15 +26,86 @@ const n = (v: number): string => v.toLocaleString("en-US");
 /** How long an export took, as a person says it: "8.4 s", "2 min 05 s". */
 export const renderTime = (ms: number): string => (ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} min ${String(Math.round((ms % 60_000) / 1000)).padStart(2, "0")} s`);
 
-/** What a request cost, short: "$0.04 · 2 images (OpenArt)". */
+/** What a request cost, short: "$0.04 · 2 images billed by OpenArt". */
 export function costMoney(c: GenerationCost): string {
   const usd = c.costUsd !== undefined ? `$${c.costUsd < 0.01 ? c.costUsd.toFixed(4) : c.costUsd.toFixed(2)}` : null;
   const money = usd ? (c.estimated ? `about ${usd} (estimate)` : usd) : c.credits ? `${n(c.credits)} credits` : "price not reported";
   return `${money}${imageCost(c)}${tripoCost(c)}`;
 }
 
-export function costLine(c: GenerationCost): string {
-  return `${costMoney(c)} · ${n(c.inputTokens)} tokens in, ${n(c.outputTokens)} out · ${c.fixPasses} fix pass${c.fixPasses === 1 ? "" : "es"}`;
+/** A name for a new video from its first message: its first sentence (tags as their names), cut at a word near 40 characters. */
+export function titleFrom(text: string): string {
+  const first = text.replace(/@\[([^\]]+)\]/g, "$1").split(/[.!?:;](?:\s|$)|\n/)[0].replace(/\s+/g, " ").trim();
+  if (first.length <= 40) return first;
+  const cut = first.slice(0, 41);
+  const space = cut.lastIndexOf(" ");
+  return (space > 12 ? cut.slice(0, space) : cut.slice(0, 40)).trim();
+}
+
+/**
+ * A production with no video: one card to start the first, by describing it (the message goes to the assistant once
+ * the video has its name) or empty. `onStart` resolves false when the person cancelled the name.
+ */
+export function StartCard({ model, references, notice, onStart }: { model: string; references: PromptReference[]; /** Why the last start failed. */ notice: string | null; onStart(text: string | null): Promise<boolean> }) {
+  const [text, setText] = useState("");
+  const boxRef = useRef<PromptContentHandle>(null);
+  const starting = useRef(false);
+  const start = async (message: string | null): Promise<void> => {
+    if (starting.current) return;
+    starting.current = true;
+    try {
+      // Started, the editor takes the card's place; cancelled, what was typed stays.
+      await onStart(message);
+    } finally {
+      starting.current = false;
+    }
+  };
+  return (
+    <div className="mg-root mg-start" data-testid="mograph-start">
+      <div className="mg-start-card">
+        <h2>Make a video for this production</h2>
+        <p>Describe it and the assistant answers with a storyboard first: the shots, their timing, and what each one shows and says. Once you approve it, the assistant writes the video. You can then fine-tune it by hand and export an MP4.</p>
+        <p className="mg-dim">Type @ to tag one of the production's references: its picture or video goes into the video's assets.</p>
+        <AssistantComposer
+          className="mg-composer"
+          value={text}
+          onChange={setText}
+          references={references}
+          contentRef={boxRef}
+          placeholder="Describe the video. @ tags a reference."
+          ariaLabel="Message to Mograph Suite"
+          busy={false}
+          onSend={() => {
+            const t = text.trim();
+            if (t) void start(t);
+          }}
+          onStop={() => undefined}
+          model={model}
+        />
+        <div className="mg-examples">
+          {EXAMPLES.map((ex) => (
+            <button
+              key={ex}
+              className="mg-example"
+              onClick={() => {
+                setText(ex);
+                boxRef.current?.focus();
+              }}
+            >
+              {ex}
+            </button>
+          ))}
+        </div>
+        <div className="mg-start-empty">
+          <button className="mg-btn" data-testid="mograph-start-empty" onClick={() => void start(null)}>
+            Start empty
+          </button>
+          <span className="mg-dim">A blank video, to build by hand or describe later.</span>
+        </div>
+        {notice && <p className="mg-warn">{notice}</p>}
+      </div>
+    </div>
+  );
 }
 
 export function ChatPanel({ ctl, model, references, onAttach, onReviewStoryboard }: { ctl: MographController; model: string; /** The production's references, for @ tags. */ references: PromptReference[]; /** Add files to the video's assets. */ onAttach(): void; onReviewStoryboard(): void }) {
@@ -50,7 +121,7 @@ export function ChatPanel({ ctl, model, references, onAttach, onReviewStoryboard
     void ctl.send(t);
   };
   const cost: ComposerCost | null =
-    last && !ctl.busy ? { line: costMoney(last), detail: `${costLine(last)} · ${last.model} via ${last.provider}, ${last.modelCalls} model calls${last.cachedTokens ? `, ${n(last.cachedTokens)} tokens read from cache` : ""}` } : null;
+    last && !ctl.busy ? { line: costMoney(last), detail: `${formatCost(last)} via ${last.provider}` } : null;
   return (
     <div
       className="mg-chat"
@@ -485,20 +556,6 @@ export function ExportPanel({ ctl, spec, clock }: { ctl: MographController; spec
         )}
       </section>
 
-      {ctl.costs.length > 0 && (
-        <section>
-          <h4>Generation costs</h4>
-          <ul className="mg-costs">
-            {[...ctl.costs].reverse().map((c) => (
-              <li key={c.at}>
-                <span className="mg-dim">{new Date(c.at).toLocaleString()}</span>
-                <span>{costLine(c)}</span>
-                <span className="mg-dim">{c.model}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
     </div>
   );
 }

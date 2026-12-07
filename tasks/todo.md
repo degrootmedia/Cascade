@@ -105,7 +105,7 @@ Storage (the PA way: working documents in app data, every file in the production
         (Chromium draws no line for a trailing newline). Fixed in `PromptContentEditor` with a trailing <br> the text
         never sees.
       - Left for B2: the "Generation cost" message in Mograph's transcript and the Export tab's cost list (the
-        status line under the composer has the cost now).
+        status line under the composer has the cost now). Done in B2's first pass.
       - Proof: suite-reference-tags (7), assistant-composer (8), prompt-content-editor (+2), mograph-session and
         model3d-tripo tag tests; pa-suites-verify 21/21 (both composers: @ menu, Enter picks, Shift+Enter, Enter sends,
         chips with the reference's picture in the transcript).
@@ -203,21 +203,33 @@ B1 Across all three suites
       (`NodeGraphModal.tsx:184,195,205,1027,1856,2016`).
 
 B2 Mograph Suite
-- [ ] (first pass) The left project rail becomes a video menu in a header row. A production has a few videos, and
+- [x] (first pass) The left project rail becomes a video menu in a header row. A production has a few videos, and
       the editor gets about 230 px back. Inside the PA it has about 150 px less height than today.
-- [ ] (first pass) "New video" asks for a name. No "My first video" or "Untitled" appears on its own. A production
+      - `VideoMenu.tsx`: "<title> ▾" lists the production's videos (the open one ticked), then "Rename this
+        video…" and "Delete this video…". Arrow keys move, Escape closes. "New video" sits at the right of the row.
+- [x] (first pass) "New video" asks for a name. No "My first video" or "Untitled" appears on its own. A production
       with no video shows one card: the composer, three examples, and "Start empty".
-- [ ] (first pass) The cost shows once, in the status line under the composer:
-      - the "Generation cost" message in the transcript goes;
+      - The hook opens nothing when there is no video (`close()` when the last one is deleted). A message sent from
+        the card asks for the name first (offered from the message's first sentence, `titleFrom`), then goes to the
+        assistant. Cancelled, nothing is made and the message stays.
+- [x] (first pass) The cost shows once, in the status line under the composer:
+      - the "Generation cost" message in the transcript goes (3D Suite's too: its status line had the cost since A4);
       - the Export tab's cost list goes, since spend now lives in Expenses;
       - Export keeps voiceover and export.
+      - Mograph's full cost line (`formatCost`) moved to shared, like 3D's `model3dCostLine`: the status line's
+        tooltip uses it.
 - [ ] The production's brand (colors, font) and Design styles are offered to the agent. A "Use production brand"
       switch is on by default. Title cards then match the film with no extra words.
 - [ ] Assets tab, "From this production": references, 3D models and Image Suite results, which drag straight onto
       the stage or timeline.
 - [ ] One place to talk to the agent: the Storyboard tab's "Request changes" box becomes the same composer, with a
       context chip "about the storyboard".
-- [ ] Header: "approach: explainer" becomes plain words ("Explainer"), or goes.
+- [x] Header: "approach: explainer" becomes plain words ("Explainer"), or goes.
+      - `APPROACH_WORDS` ("Demo from screenshots", "3D scene", ...), with the reason on hover. A new video's starter
+        card names none.
+      - Proof (first pass): mograph-videos-ui (12), updated cost tests (mograph-session, model3d, model3d-tripo,
+        mograph-model3d-ui), pa-suites-verify 23/23 (start card, Start empty asks a name, header menu, rename from
+        the menu renames the folder).
 - [ ] Later: "Use in storyboard": a finished render becomes a shot's video take, so it reaches Animatic and Assembly.
       The Assembly timeline imports only audio today.
 

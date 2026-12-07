@@ -16,7 +16,7 @@ import { FRAME_RATES, outputSize, resolutionChoices, setFps, setResolution } fro
 import { advance, formatTime, type LoopRegion } from "../../../shared/mograph/playback.js";
 import { ASSET_DRAG, CHAT_DRAG, isAssetDrag, isChatDrag, isFileDrag, useDropTarget } from "./asset-drag.js";
 import { createClock } from "./clock.js";
-import { is3dElement, type MographSpec } from "../../../shared/mograph/spec.js";
+import { APPROACH_WORDS, is3dElement, type MographSpec } from "../../../shared/mograph/spec.js";
 import { currentRevision, needsStoryboard, storyboardState } from "../../../shared/mograph/storyboard.js";
 import type { MographAsset, MographVersion } from "../../../shared/mograph/types.js";
 import type { Keep } from "../../../shared/mograph/parenting.js";
@@ -25,7 +25,7 @@ import { Gizmo } from "./Gizmo.js";
 import { KeyframeInspector } from "./KeyframeInspector.js";
 import { LayerInspector } from "./LayerInspector.js";
 import { Object3dInspector } from "./Object3dInspector.js";
-import { AssetsPanel, ChatPanel, ExportPanel } from "./panels.js";
+import { AssetsPanel, ChatPanel, ExportPanel, StartCard, titleFrom } from "./panels.js";
 import { ParentPicker } from "./ParentPicker.js";
 import { movesOf, reparentEdit, type Reparent } from "./reparent.js";
 import type { StageClient } from "./stage-client.js";
@@ -39,6 +39,7 @@ import { useAssetImport } from "./useAssetImport.js";
 import { forgetClosedRows } from "./useClosedRows.js";
 import { useMographProject } from "./useMographProject.js";
 import { VersionsPanel } from "./VersionsPanel.js";
+import { VideoMenu } from "./VideoMenu.js";
 import type { PromptReference } from "../components/production/references.js";
 
 type SideTab = "chat" | "storyboard" | "assets" | "versions" | "export";
@@ -386,8 +387,23 @@ export function MographWorkspace({ productionId, active, model, references = NO_
 
   const assetsKey = useMemo(() => ctl.assets.map((a) => `${a.rel}:${a.bytes}`).join("|"), [ctl.assets]);
 
+  const named = (v: string): string | null => (v.trim() ? null : "Enter a name.");
+  /** A new video, named first; `message` (from the start card) goes to the assistant once it is made. False: no name was given. */
+  const newVideo = async (message: string | null = null): Promise<boolean> => {
+    const title = await askName({ title: "Name the new video", initial: message ? titleFrom(message) : "", confirmLabel: "Create", validate: named });
+    if (!title) return false;
+    try {
+      await ctl.create(title.trim());
+    } catch (e) {
+      ctl.setNotice(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(e));
+      return false;
+    }
+    setSide("chat");
+    if (message) await ctl.send(message);
+    return true;
+  };
   const rename = async (id: string, current: string): Promise<void> => {
-    const title = await askName({ title: "Rename video", initial: current, confirmLabel: "Rename", validate: (v) => (v.trim() ? null : "Enter a name.") });
+    const title = await askName({ title: "Rename video", initial: current, confirmLabel: "Rename", validate: named });
     if (!title) return;
     ctl.setList(await window.cascade.renameMograph(id, title.trim()));
     if (id === projectId) ctl.setMeta((m) => (m ? { ...m, title: title.trim() } : m));
@@ -400,8 +416,9 @@ export function MographWorkspace({ productionId, active, model, references = NO_
       forgetClosedRows(id);
       ctl.setList(metas);
       if (id === projectId) {
+        // The last one gone: the start card, not a video nobody named.
         if (metas[0]) await ctl.open(metas[0].id);
-        else await ctl.create("Untitled");
+        else ctl.close();
       }
     } catch (e) {
       ctl.setNotice(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(e));
@@ -421,7 +438,9 @@ export function MographWorkspace({ productionId, active, model, references = NO_
   };
   const stageDrop = useDropTarget((dt) => !readOnly && isAssetDrag(dt), insertDropped);
 
-  if (ctl.loading || !spec || !ctl.meta) return <div className="mg-root mg-loading">Loading…</div>;
+  if (ctl.loading) return <div className="mg-root mg-loading">Loading…</div>;
+  if (!spec || !ctl.meta) return <StartCard model={model} references={references} notice={ctl.notice} onStart={newVideo} />;
+  const meta = ctl.meta;
 
   /** Put something new in the video at the playhead and select it. */
   const place = (name: string, add: (s: MographSpec, id: string, atMs: number) => MographSpec): void => {
@@ -445,30 +464,17 @@ export function MographWorkspace({ productionId, active, model, references = NO_
 
   return (
     <div className="mg-root" data-testid="mograph-root" data-storyboard={storyboardState(ctl.storyboard, ctl.storyboardNeeded)} data-project-id={ctl.meta.id}>
-      <aside className="mg-projects" aria-label="Mograph videos">
-        <button className="mg-btn primary mg-new" onClick={() => void ctl.create("Untitled")}>
-          New video
-        </button>
-        <ul>
-          {ctl.list.map((m) => (
-            <li key={m.id} className={m.id === projectId ? "active" : ""}>
-              <button className="mg-project" onClick={() => void ctl.open(m.id)} onDoubleClick={() => void rename(m.id, m.title)} title="Double-click to rename">
-                {m.title}
-              </button>
-              <button className="mg-tl-x" aria-label={`Delete ${m.title}`} title="Delete this video" onClick={() => void remove(m.id, m.title)}>
-                ×
-              </button>
-            </li>
-          ))}
-        </ul>
-      </aside>
-
       <section className="mg-center">
         <header className="mg-head">
-          <h2 title={spec.approach.reason}>{ctl.meta.title}</h2>
-          <span className="mg-dim">
-            {outputSize(spec).width} × {outputSize(spec).height} · {spec.meta.fps} fps · approach: {spec.approach.id}
+          <VideoMenu list={ctl.list} currentId={meta.id} title={meta.title} onOpen={(id) => void ctl.open(id)} onRename={() => void rename(meta.id, meta.title)} onDelete={() => void remove(meta.id, meta.title)} />
+          {/* The approach, once the assistant has written the video (the starter card has none worth naming). */}
+          <span className="mg-dim mg-head-facts" title={hasVideo ? spec.approach.reason : undefined} data-testid="mograph-facts">
+            {outputSize(spec).width} × {outputSize(spec).height} · {spec.meta.fps} fps{hasVideo ? ` · ${APPROACH_WORDS[spec.approach.id]}` : ""}
           </span>
+          <span className="mg-spacer" />
+          <button className="mg-btn" onClick={() => void newVideo()} data-testid="mograph-new-video" title="Start another video in this production">
+            New video
+          </button>
         </header>
         <div className={"mg-stages" + (compare ? " compare" : "") + (stageDrop.over ? " mg-drop" : "")} {...stageDrop.on}>
           {compare && <StageView key="compare" spec={compare.spec} assetBase={ctl.meta.assetBase} clock={clock} assetsKey={assetsKey} onWarnings={noWarnings} caption={`Version: ${compare.label}`} quality={quality} testId="mograph-stage-compare" />}

@@ -4,7 +4,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { addUsage, emptyTally, formatTokens, inputText, moneyText, promptTokens, sumTallies, type UsageReport } from "../src/shared/usage.js";
-import { costOf, formatCost } from "../src/main/mograph/session.js";
+import { costOf } from "../src/main/mograph/session.js";
+import { formatCost } from "../src/shared/mograph/types.js";
 import { newGenerationState } from "../src/main/mograph/tools.js";
 
 /** Three Anthropic calls as `toUsage` reports them: prompt_tokens is fresh input + cache reads + cache writes. */

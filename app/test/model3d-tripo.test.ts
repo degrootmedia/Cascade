@@ -46,11 +46,11 @@ import { TRIPO_DEFAULT_FACES, TRIPO_JOBS, TRIPO_MODEL, TRIPO_PLUMBING, TRIPO_REA
 import { createTripoConnection } from "../src/main/model3d/tripo-connection.js";
 import { glbBounds, isMeshoptGlb } from "../src/main/model3d/glb-plain.js";
 import { loadModelFile, readGlb } from "../src/main/mograph/model-import.js";
-import type { Model3dEvent, Model3dMode, Model3dView } from "../src/shared/model3d.js";
+import { model3dCostLine, type Model3dEvent, type Model3dMode, type Model3dView } from "../src/shared/model3d.js";
 import { createMographSessions } from "../src/main/mograph/session.js";
 import * as mgStore from "../src/main/mograph/store.js";
 import { useTestProduction } from "./mograph-test-production.js";
-import type { MographEvent } from "../src/shared/mograph/types.js";
+import { formatCost, type MographEvent } from "../src/shared/mograph/types.js";
 // @ts-expect-error a plain .mjs fixture
 import { startTripoStandin } from "./fixtures/tripo-standin.mjs";
 // @ts-expect-error a plain .mjs fixture
@@ -273,7 +273,10 @@ describe("Tripo mode: a textured model from words", () => {
     // The cost line counts the Tripo job beside the model's tokens.
     const cost = t.events.find((e) => e.type === "cost");
     expect(cost && cost.type === "cost" && cost.cost.tripoJobs).toBe(1);
-    expect(view.display.at(-1)).toMatchObject({ kind: "assistant", text: expect.stringContaining(" · 1 Tripo job (Tripo Studio credits) · openai/gpt-test") });
+    expect(model3dCostLine(view.costs.at(-1)!)).toContain(" · 1 Tripo job (Tripo Studio credits) · openai/gpt-test");
+    // Shown once, under the composer: not in the chat too.
+    expect(view.display.at(-1)).toMatchObject({ kind: "assistant" });
+    expect(view.display.some((d) => "text" in d && /cost/i.test(d.text))).toBe(false);
   });
 
   it("from an attached picture: the picture is kept, uploaded through Tripo's grant, and modelled (image to 3D)", async () => {
@@ -832,7 +835,7 @@ describe("the cost line's Tripo jobs (2026-12-06, found by review)", () => {
       missingKeyMessage: () => "No key.",
       friendlyError: (e) => (e instanceof Error ? e.message : String(e)),
     });
-    const line = (): string => String((store.load().display.at(-1) as { text?: string }).text);
+    const line = (): string => model3dCostLine(store.load().costs.at(-1)!);
     script = [{ calls: [{ name: "tripo_jobs", args: { tasks: ["t1", "t1", "t2"] } }] }, { text: "Done." }];
     await session.send(P, "Two jobs, one picked up again.");
     expect(line()).toContain(" · 2 Tripo jobs (Tripo Studio credits)");
@@ -1225,7 +1228,7 @@ describe("the Mograph Assistant's model3d_make and mograph_add_model", () => {
     // One cost line: both models' calls, and the Tripo job in the 3D tab's words.
     const cost = events.find((e) => e.type === "cost");
     expect(cost && cost.type === "cost" && cost.cost).toMatchObject({ modelCalls: 4, tripoJobs: 1 });
-    expect(String((mgStore.loadProject(project.id).display.at(-1) as { text?: string }).text)).toContain(" · 1 Tripo job (Tripo Studio credits) · ");
+    expect(formatCost(mgStore.loadProject(project.id).costs.at(-1)!)).toContain(" · 1 Tripo job (Tripo Studio credits) · ");
     // The 3D tab's chat is untouched.
     expect(((await t.call("model3d:open", P)) as Model3dView).display).toEqual([]);
   }, 30_000);

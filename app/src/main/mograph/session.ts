@@ -13,7 +13,7 @@ import { applyEvent, clearStreaming } from "../../shared/chat-events.js";
 import type { RenderReport } from "../../shared/mograph/check.js";
 import { describeSpec, type MographSpec } from "../../shared/mograph/spec.js";
 import { approvalMessage, approvalScope, boardToBuild, describeStoryboard, needsStoryboard, shotPrints, skillsReadIn, type MographStoryboard, type StoryboardApproval } from "../../shared/mograph/storyboard.js";
-import { MAX_FIX_PASSES, imageCost, tripoCost, type GenerationCost, type MographAsset, type MographEvent } from "../../shared/mograph/types.js";
+import { MAX_FIX_PASSES, type GenerationCost, type MographAsset, type MographEvent } from "../../shared/mograph/types.js";
 import { madeByWords, type Model3dMode, type Model3dModel } from "../../shared/model3d.js";
 import { addUsage as addToTally, emptyTally, estimateUsd, promptTokens, sumTallies, type UsageTally } from "../../shared/usage.js";
 import { lazyGroupNotes, mcpGroups, type McpToolSet } from "../mcp-tools.js";
@@ -196,16 +196,6 @@ export function costOf(total: UsageTally, gen: GenerationState, provider: string
     fixPasses: fixPassesUsed(gen),
     issuesLeft: gen.lastIssues.length,
   };
-}
-
-/** One line a person can read: what the request cost. */
-export function formatCost(c: GenerationCost): string {
-  const n = (v: number) => v.toLocaleString("en-US");
-  const usd = c.costUsd !== undefined ? `$${c.costUsd < 0.01 ? c.costUsd.toFixed(4) : c.costUsd.toFixed(2)}` : null;
-  const money = usd ? (c.estimated ? `about ${usd} (estimated from list prices)` : usd) : c.credits ? `${n(c.credits)} credits` : "price not reported by this provider";
-  const fromCache = [c.cachedTokens ? `${n(c.cachedTokens)} from cache` : "", c.cacheWriteTokens ? `${n(c.cacheWriteTokens)} written to cache` : ""].filter(Boolean);
-  const cached = fromCache.length ? ` (${fromCache.join(", ")})` : "";
-  return `${money}${imageCost(c)}${tripoCost(c)} · ${n(c.inputTokens)} tokens in${cached}, ${n(c.outputTokens)} out · ${c.modelCalls} model call${c.modelCalls === 1 ? "" : "s"} · ${c.fixPasses} of ${MAX_FIX_PASSES} fix passes · ${c.model}`;
 }
 
 export function createMographSessions(deps: MographSessionDeps) {
@@ -457,9 +447,8 @@ export function createMographSessions(deps: MographSessionDeps) {
         p.display = clearStreaming(p.display);
         if (e.usage.calls > 0) {
           const cost = costOf(e.usage, e.gen, prov.id, prov.model, deps.modelRates?.(prov.model), deps.art?.status().name);
+          // Shown once, in the status line under the composer (not in the conversation too).
           store.addCost(p, cost);
-          // An ordinary message, not a notice: notices are styled as errors.
-          p.display = [...p.display, { kind: "assistant", text: `Generation cost: ${formatCost(cost)}` }];
           store.saveProject(p);
           deps.emit(projectId, { type: "cost", cost });
         } else {

@@ -7,11 +7,11 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { costOf, formatCost, model3dState } from "../src/main/mograph/session.js";
+import { costOf, model3dState } from "../src/main/mograph/session.js";
 import type { Model3dModel } from "../src/shared/model3d.js";
 import { makeMographTools, newGenerationState, type Model3dToolHost, type MographToolHost } from "../src/main/mograph/tools.js";
 import { starterSpec } from "../src/shared/mograph/spec.js";
-import type { GenerationCost, MographAsset, MographEvent, MographEventIpc, MographProjectView } from "../src/shared/mograph/types.js";
+import { formatCost, type GenerationCost, type MographAsset, type MographEvent, type MographEventIpc, type MographProjectView } from "../src/shared/mograph/types.js";
 import { emptyTally } from "../src/shared/usage.js";
 import { MographWorkspace } from "../src/renderer/src/mograph/MographWorkspace.js";
 
@@ -101,7 +101,7 @@ describe("the 3D Assistant working for a Mograph request", () => {
     // Short in the status line under the composer; the whole line on hover.
     const line = host.querySelector('[data-testid="mograph-cost"]')!;
     expect(line.textContent).toBe("Last request: $0.12 · 2 Tripo jobs (Tripo Studio credits)");
-    expect(line.getAttribute("title")).toMatch(/^\$0\.12 · 2 Tripo jobs \(Tripo Studio credits\) · 4,000 tokens in, 400 out · 0 fix passes · /);
+    expect(line.getAttribute("title")).toBe("$0.12 · 2 Tripo jobs (Tripo Studio credits) · 4,000 tokens in, 400 out · 4 model calls · 0 of 3 fix passes · m via openrouter");
   });
 });
 

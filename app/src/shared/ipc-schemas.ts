@@ -134,6 +134,10 @@ const validators: Record<string, (args: unknown[]) => void> = {
     checkMographId(args[0]);
     checkText(args[1], "mograph title", 120, 1);
   },
+  "mograph:setUseBrand": (args) => {
+    checkMographId(args[0]);
+    if (typeof args[1] !== "boolean") throw new Error("IPC validation: use brand must be true or false");
+  },
   "mograph:send": (args) => {
     checkMographId(args[0]);
     checkText(args[1], "mograph message", 100_000, 1);

@@ -48,6 +48,8 @@ export interface MographProject {
   unreadableSpec?: unknown;
   /** The shot list the user approves before the agent writes a spec. Never part of the spec. */
   storyboard?: MographStoryboard;
+  /** "Use production brand" turned off for this video (on by default). */
+  brandOff?: true;
 }
 
 const MAX_VERSIONS = 40;
@@ -84,6 +86,7 @@ function normalize(p: MographProject): MographProject {
     exports: Array.isArray(p.exports) ? p.exports : [],
     imageJobs: Array.isArray(p.imageJobs) ? p.imageJobs : [],
     ...(storyboard ? { storyboard } : {}),
+    ...(p.brandOff === true ? { brandOff: true as const } : {}),
   };
 }
 
@@ -243,6 +246,15 @@ export function renameProject(id: string, title: string): MographProject {
   p.spec = { ...p.spec, meta: { ...p.spec.meta, title: name } };
   p.rev += 1;
   return saveProject(p);
+}
+
+/** Mograph Suite's "Use production brand" for one video. (Not a change to the video: its place in the list stays.) */
+export function setUseBrand(id: string, on: boolean): MographProject {
+  const p = must(id);
+  if (on) delete p.brandOff;
+  else p.brandOff = true;
+  store.save(p);
+  return p;
 }
 
 /** Whether a folder is named after a title: the title itself, or the title with a number ("Title (2)"). */

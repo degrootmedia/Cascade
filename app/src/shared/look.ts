@@ -62,16 +62,38 @@ export function buildLookClause(lookClause: string = LOOK_CLAUSE): string {
  *  pipeline.brandPrompt and the renderer's brandClause delegate here so every
  *  surface renders byte-identical brand text. */
 export function brandClauseText(brand?: { colors?: string[]; font?: string }): string {
-  const colors = (brand?.colors ?? [])
-    .map((c) => String(c).trim().replace(/^#/, ""))
-    .filter((c) => /^[0-9a-fA-F]{3,6}$/.test(c))
-    .slice(0, 5)
-    .map((c) => `#${c.toLowerCase()}`);
+  const colors = brandColors(brand);
   const font = (brand?.font ?? "").trim();
   const parts: string[] = [];
   if (colors.length) parts.push(`Color palette: ${colors.join(", ")}.`);
   if (font) parts.push(`Font: ${font}.`);
   return parts.join(" ");
+}
+
+/** The brand's palette as hex colors ("#a371f7"), at most five; anything else is left out. */
+function brandColors(brand?: { colors?: string[] }): string[] {
+  return (brand?.colors ?? [])
+    .map((c) => String(c).trim().replace(/^#/, ""))
+    .filter((c) => /^[0-9a-fA-F]{3,6}$/.test(c))
+    .slice(0, 5)
+    .map((c) => `#${c.toLowerCase()}`);
+}
+
+/** A production's brand as the suites offer it: Design's palette and font, and its styles (the first is the master). */
+export interface ProductionBrand {
+  colors: string[];
+  font: string | null;
+  styles: Array<{ name: string; prompt: string }>;
+}
+
+/** The brand of a production, or null when Design has set none of it. */
+export function productionBrandOf(p: Pick<Production, "brand" | "styles" | "visualStyle">): ProductionBrand | null {
+  const colors = brandColors(p.brand);
+  const font = (p.brand?.font ?? "").trim() || null;
+  // An older production keeps its master style in visualStyle only.
+  const set = p.styles?.length ? p.styles : p.visualStyle?.trim() ? [{ name: "", prompt: p.visualStyle }] : [];
+  const styles = set.flatMap((s) => (s.prompt?.trim() ? [{ name: s.name?.trim() || "Master style", prompt: s.prompt.trim() }] : []));
+  return colors.length || font || styles.length ? { colors, font, styles } : null;
 }
 
 /** True when the prompt already carries the LOOK clause (idempotency guard). */

@@ -129,6 +129,8 @@ export interface MographProjectView {
   storyboard: MographStoryboard | null;
   /** The agent may write no spec or picture until a storyboard is approved (a new project; see needsStoryboard). */
   storyboardNeeded: boolean;
+  /** "Use production brand": the agent is told the production's palette, font and styles (on by default). */
+  useBrand: boolean;
 }
 
 export type MographEvent =

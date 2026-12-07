@@ -5,7 +5,8 @@
  *   - "New video" asks for a name, and no video is made on its own ("My first video", "Untitled");
  *   - a production with no video shows one card: the composer, three examples and "Start empty";
  *   - the header names the approach in plain words once the assistant has written the video;
- *   - the cost shows once, under the composer (the Export tab has no cost list).
+ *   - the cost shows once, under the composer (the Export tab has no cost list);
+ *   - "Use production brand", in the header when the production has a brand: on by default, kept per video.
  * The workspace with its real project hook and panels; main and the name and confirm dialogs are stand-ins.
  */
 import { act, createElement } from "react";
@@ -37,7 +38,7 @@ if (!HTMLElement.prototype.scrollIntoView) HTMLElement.prototype.scrollIntoView 
 const { Range: DomRange } = window as unknown as { Range: typeof globalThis.Range };
 if (!DomRange.prototype.getBoundingClientRect) DomRange.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
 
-const view = (id: string, title: string, over: Partial<MographProjectView> = {}): MographProjectView => ({ id, title, updatedAt: "", rev: 1, spec: starterSpec(title), versions: [], display: [], costs: [], exports: [], assets: [], assetBase: `asset://${id}/`, busy: false, storyboard: null, storyboardNeeded: false, ...over });
+const view = (id: string, title: string, over: Partial<MographProjectView> = {}): MographProjectView => ({ id, title, updatedAt: "", rev: 1, spec: starterSpec(title), versions: [], display: [], costs: [], exports: [], assets: [], assetBase: `asset://${id}/`, busy: false, storyboard: null, storyboardNeeded: false, useBrand: true, ...over });
 
 let host: HTMLElement;
 let root: Root;
@@ -76,6 +77,11 @@ beforeEach(() => {
       return metas();
     },
     sendMograph: async (id: string, text: string) => void calls.push(["send", id, text]),
+    setMographUseBrand: async (id: string, on: boolean) => {
+      calls.push(["brand", id, on]);
+      videos = videos.map((v) => (v.id === id ? { ...v, useBrand: on } : v));
+      return on;
+    },
     onMographEvent: () => () => undefined,
     stopMograph: () => undefined,
   };
@@ -95,8 +101,8 @@ const click = (el: Element | null): Promise<void> =>
 const buttonNamed = (text: string): HTMLButtonElement | null => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === text) ?? null;
 const menuItems = (): string[] => [...host.querySelectorAll('[role="menu"] button')].map((b) => `${b.textContent}${b.getAttribute("aria-checked") === "true" ? " ✓" : ""}`);
 
-async function mount(): Promise<void> {
-  await act(async () => root.render(createElement(MographWorkspace, { productionId: "prod-1", active: true, model: "test-model" })));
+async function mount(props: Partial<Parameters<typeof MographWorkspace>[0]> = {}): Promise<void> {
+  await act(async () => root.render(createElement(MographWorkspace, { productionId: "prod-1", active: true, model: "test-model", ...props })));
   await vi.waitFor(() => expect($('[data-testid="mograph-root"], [data-testid="mograph-start"]')).not.toBeNull());
 }
 
@@ -233,6 +239,37 @@ describe("the header and the Export tab", () => {
     await click(buttonNamed("Export"));
     expect(host.textContent).not.toContain("Generation costs");
     expect($(".mg-costs")).toBeNull();
+  });
+});
+
+describe("Use production brand", () => {
+  const brand = { colors: ["#0d1117", "#a371f7"], font: "Inter", styles: [{ name: "Heroic 3D", prompt: "A glossy 3D look." }] };
+  const box = (): HTMLInputElement => testId<HTMLElement>("mograph-brand")!.querySelector("input")!;
+
+  it("is not shown when the production has no brand", async () => {
+    videos = [view("a", "Metro")];
+    await mount();
+    expect(testId("mograph-brand")).toBeNull();
+  });
+
+  it("shows the palette, is on by default, and is kept per video", async () => {
+    videos = [view("a", "Metro"), view("b", "Teaser", { useBrand: false })];
+    await mount({ brand });
+    const label = testId<HTMLElement>("mograph-brand")!;
+    expect(label.textContent).toBe("Use production brand");
+    expect([...label.querySelectorAll<HTMLElement>(".mg-swatches span")].map((s) => s.style.background)).toEqual(["rgb(13, 17, 23)", "rgb(163, 113, 247)"]);
+    expect(label.title).toBe("On: the assistant uses the production's colors (#0d1117, #a371f7), font (Inter) and Design styles (Heroic 3D), set in Design. Off: it chooses its own.");
+    expect(box().checked).toBe(true);
+    await click(box());
+    expect(calls).toContainEqual(["brand", "a", false]);
+    expect(box().checked).toBe(false);
+    await click(testId("mograph-video-menu"));
+    await click([...host.querySelectorAll('[role="menuitemradio"]')][1]);
+    await vi.waitFor(() => expect(testId<HTMLElement>("mograph-root")!.dataset.projectId).toBe("b"));
+    expect(box().checked).toBe(false);
+    await click(box());
+    expect(calls).toContainEqual(["brand", "b", true]);
+    expect(box().checked).toBe(true);
   });
 });
 

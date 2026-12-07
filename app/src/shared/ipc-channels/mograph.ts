@@ -4,6 +4,7 @@ export const mographChannels = {
   "mograph:create": { method: "createMograph", kind: "invoke" },
   "mograph:open": { method: "openMograph", kind: "invoke" },
   "mograph:rename": { method: "renameMograph", kind: "invoke" },
+  "mograph:setUseBrand": { method: "setMographUseBrand", kind: "invoke" },
   "mograph:delete": { method: "deleteMograph", kind: "invoke" },
   "mograph:send": { method: "sendMograph", kind: "invoke" },
   "mograph:stop": { method: "stopMograph", kind: "send" },

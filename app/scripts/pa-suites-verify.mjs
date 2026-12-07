@@ -11,7 +11,8 @@
  *   3. the nav: the pages, then Moodboard, Image Suite, Mograph Suite (beta), 3D Suite (beta), Expenses; no numbers;
  *   4. the nav stays on one row at 1280 px and every tool stays reachable at 900 px;
  *   5. Mograph Suite opens inside the production; with no video it shows the start card and makes none on its own;
- *       "Start empty" asks for a name; the editor fills the body, with the videos as a menu in its header (no rail);
+ *       "Start empty" asks for a name; the editor fills the body, with the videos as a menu in its header (no rail)
+ *       and "Use production brand" (on, with the production's palette, kept with the video);
  *       a page visit keeps it mounted (same editor);
  *   5b. its video's document is in app data, tagged with the production; the video's files are in the production's
  *       folder (mograph/<title>), and a rename from the header's menu renames that folder;
@@ -146,6 +147,11 @@ try {
   fs.mkdirSync(path.join(created.folder, created.refs), { recursive: true });
   fs.writeFileSync(path.join(created.folder, created.refs, "Logo.png"), Buffer.from(red, "base64"));
   await page.evaluate(async (id) => window.cascade.scanReferencesFolder(id), created.id);
+  /* a brand, as Design sets it: Mograph Suite's "Use production brand" offers it */
+  await page.evaluate(async (id) => {
+    const p = await window.cascade.loadProduction(id);
+    await window.cascade.saveProduction({ ...p, brand: { colors: ["#0d1117", "#a371f7", "#2ea043"], font: "Inter" } });
+  }, created.id);
 
   /* 2. start page */
   await page.getByRole("tab", { name: "Production Assistant" }).click();
@@ -209,6 +215,18 @@ try {
   await sleep(1200);
   const head = await page.evaluate(() => ({ menu: document.querySelector('[data-testid="mograph-video-menu"]')?.textContent ?? null, rail: !!document.querySelector(".mg-projects"), newVideo: !!document.querySelector('[data-testid="mograph-new-video"]') }));
   check("5", "Start empty asks for a name; the editor's header has the video menu and New video, and there is no left rail", head.menu === "Opening▾" && !head.rail && head.newVideo, JSON.stringify(head));
+  const brandBox = page.locator('[data-testid="mograph-brand"] input');
+  const brandOn = await brandBox.isChecked().catch(() => null);
+  await brandBox.click().catch(() => {});
+  await sleep(300);
+  const kept = await page.evaluate(async () => {
+    const id = document.querySelector('[data-testid="mograph-root"]').dataset.projectId;
+    return (await window.cascade.openMograph(id))?.useBrand;
+  });
+  await brandBox.click().catch(() => {});
+  await sleep(300);
+  const swatches = await page.locator('[data-testid="mograph-brand"] .mg-swatches span').count();
+  check("5", "the header's Use production brand is on by default, shows the palette, and is kept with the video", brandOn === true && kept === false && swatches === 3 && (await brandBox.isChecked()), `on: ${brandOn}, saved after turning off: ${kept}, swatches: ${swatches}`);
   const fill = await page.evaluate(() => {
     const body = document.querySelector(".prod-body").getBoundingClientRect();
     const root = document.querySelector('[data-testid="mograph-root"]').getBoundingClientRect();

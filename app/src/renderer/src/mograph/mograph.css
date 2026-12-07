@@ -51,6 +51,10 @@
 .mg-video-item.current { box-shadow: inset 2px 0 0 var(--accent); font-weight: 600; }
 .mg-video-item.mg-danger { color: var(--danger); }
 .mg-video-sep { height: 1px; flex-shrink: 0; background: var(--border); margin: 4px 2px; }
+/* "Use production brand", with the palette it hands the assistant. */
+.mg-brand { white-space: nowrap; }
+.mg-swatches { display: inline-flex; gap: 2px; margin-left: 2px; }
+.mg-swatches span { width: 10px; height: 10px; border-radius: 2px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18); }
 .mg-stages { flex: 1 1 45%; min-height: 160px; min-width: 0; display: flex; }
 .mg-stage-col { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .mg-stages.compare .mg-stage-col + .mg-stage-col { border-left: 1px solid var(--border); }

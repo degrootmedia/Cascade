@@ -218,8 +218,15 @@ B2 Mograph Suite
       - Export keeps voiceover and export.
       - Mograph's full cost line (`formatCost`) moved to shared, like 3D's `model3dCostLine`: the status line's
         tooltip uses it.
-- [ ] The production's brand (colors, font) and Design styles are offered to the agent. A "Use production brand"
+- [x] The production's brand (colors, font) and Design styles are offered to the agent. A "Use production brand"
       switch is on by default. Title cards then match the film with no extra words.
+      - The switch is in the header row, with the palette's swatches; its tooltip says what it hands over. It shows
+        only when Design has set a palette, a font or a style. Kept per video (`brandOff` in the video's document;
+        a toggle does not move the video in the list).
+      - Each message's state (`mograph/brand.ts`): the colors and the font (as a `fontFamily`), then each Design
+        style for the pictures it makes, the master first. Off, the agent is told so: its history may still speak
+        of the brand.
+      - Proof: mograph-brand (7), mograph-session (+2), mograph-videos-ui (+2), pa-suites-verify 24/24.
 - [ ] Assets tab, "From this production": references, 3D models and Image Suite results, which drag straight onto
       the stage or timeline.
 - [ ] One place to talk to the agent: the Storyboard tab's "Request changes" box becomes the same composer, with a

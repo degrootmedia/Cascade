@@ -1366,6 +1366,8 @@ export interface CascadeApi {
   createMograph(productionId: string, title?: string): Promise<MographProjectView>;
   openMograph(id: string): Promise<MographProjectView | null>;
   renameMograph(id: string, title: string): Promise<MographMeta[]>;
+  /** "Use production brand" for one video: whether the agent is told the production's palette, font and styles. */
+  setMographUseBrand(id: string, on: boolean): Promise<boolean>;
   deleteMograph(id: string): Promise<MographMeta[]>;
   /** Start a request to the Mograph agent. Progress and the result arrive as Mograph events. */
   sendMograph(id: string, text: string): Promise<boolean>;

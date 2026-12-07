@@ -15,10 +15,12 @@ import { describeSpec, type MographSpec } from "../../shared/mograph/spec.js";
 import { approvalMessage, approvalScope, boardToBuild, describeStoryboard, needsStoryboard, shotPrints, skillsReadIn, type MographStoryboard, type StoryboardApproval } from "../../shared/mograph/storyboard.js";
 import { MAX_FIX_PASSES, type GenerationCost, type MographAsset, type MographEvent } from "../../shared/mograph/types.js";
 import { madeByWords, type Model3dMode, type Model3dModel } from "../../shared/model3d.js";
+import type { ProductionBrand } from "../../shared/look.js";
 import { addUsage as addToTally, emptyTally, estimateUsd, promptTokens, sumTallies, type UsageTally } from "../../shared/usage.js";
 import { lazyGroupNotes, mcpGroups, type McpToolSet } from "../mcp-tools.js";
 import type { Model3dRunRequest, Model3dRunResult } from "../model3d/session.js";
 import * as store from "./store.js";
+import { brandState } from "./brand.js";
 import { fixPassesUsed, makeMographTools, newGenerationState, type GenerationState, type ImageRequest, type MadeImage, type Model3dToolHost, type MographToolHost } from "./tools.js";
 
 export interface MographSessionDeps {
@@ -36,6 +38,8 @@ export interface MographSessionDeps {
    * the pictures a seeing model is shown. Never throws.
    */
   tagged?(projectId: string, text: string, vision: boolean): Promise<{ note: string; pictures: Attachment[] }>;
+  /** The production's brand (Design's palette, font and styles), told with each message while the video uses it. */
+  brand?(productionId: string): ProductionBrand | null;
   emit(projectId: string, event: MographEvent): void;
   /** The mograph skill: its instructions, how it is listed, and the tool that loads its reference files. */
   skill(): { instructions: string; metas: SkillMeta[]; readTool: AgentTool | null };
@@ -388,6 +392,7 @@ export function createMographSessions(deps: MographSessionDeps) {
       `Current spec: ${describeSpec(p.spec).replace(/\n/g, "; ")}`,
       p.versions.length === 0 ? "No version of this video has been generated yet (the spec is a starter title card)." : edited ? "The artist has edited the spec since your last version: call mograph_get_spec before changing it, and keep their edits." : "The spec is your last version, unchanged.",
       ...describeStoryboard(p.storyboard ?? null, needsStoryboard(p)),
+      ...brandState(deps.brand?.(p.productionId) ?? null, !p.brandOff),
       assets.length ? `Image assets: ${assets.map((a) => `${a.rel}${a.width ? ` ${a.width}x${a.height}` : ""}`).join(", ")}` : "Image assets: none.",
       ...(clips.length ? [`Video assets: ${clips.map((a) => `${a.rel}${a.width ? ` ${a.width}x${a.height}` : ""}${a.durationMs ? ` ${a.durationMs} ms` : ""}`).join(", ")}`] : []),
       ...(models.length ? [`3D model assets: ${models.map((a) => a.rel).join(", ")}`] : []),

@@ -1023,3 +1023,46 @@ describe("a message's @ tags (2026-12-07, A4)", () => {
     expect(kept).toContain("1 tagged picture shown earlier, not kept");
   });
 });
+
+describe("Use production brand (2026-12-07, B2)", () => {
+  const brand = { colors: ["#0d1117", "#a371f7"], font: "Inter", styles: [{ name: "Heroic 3D", prompt: "A glossy 3D look." }] };
+  const stateSent = (i: number): string => {
+    const content = requests[i].body.messages.at(-1)!.content as string | Array<{ type: string; text?: string }>;
+    return typeof content === "string" ? content : (content.find((p) => p.type === "text")?.text ?? "");
+  };
+
+  it("on by default: each message's state tells the agent the production's palette, font and styles; off, it says so", async () => {
+    const project = store.createProject(PROD, "Branded");
+    const asked: string[] = [];
+    const { sessions } = harness([], {
+      brand: (productionId) => {
+        asked.push(productionId);
+        return brand;
+      },
+    });
+    script = [{ text: "A storyboard.", usage: { prompt_tokens: 10, completion_tokens: 10 } }];
+    await sessions.send(project.id, "A title card.");
+    expect(asked).toEqual([PROD]);
+    expect(stateSent(0)).toContain('Production brand, on for this video: use its colors #0d1117, #a371f7 (backgrounds, text, accents) and its font "Inter"');
+    expect(stateSent(0)).toContain('The master, "Heroic 3D": A glossy 3D look.');
+
+    store.setUseBrand(project.id, false);
+    script = [{ text: "Fine.", usage: { prompt_tokens: 10, completion_tokens: 10 } }];
+    await sessions.send(project.id, "Any colors you like.");
+    expect(stateSent(1)).toContain("Production brand: off for this video (the user's choice)");
+    expect(stateSent(1)).not.toContain("#a371f7");
+  });
+
+  it("the setting is kept with the video, and turning it does not move the video in the production's list", () => {
+    const older = store.createProject(PROD, "Older");
+    const newer = store.createProject(PROD, "Newer");
+    const order = (): string[] => store.listProjects(PROD).filter((m) => m.id === older.id || m.id === newer.id).map((m) => m.title);
+    const before = order();
+    expect(store.loadProject(older.id).brandOff).toBeUndefined();
+    store.setUseBrand(older.id, false);
+    expect(store.loadProject(older.id).brandOff).toBe(true);
+    expect(order()).toEqual(before);
+    store.setUseBrand(older.id, true);
+    expect(store.loadProject(older.id).brandOff).toBeUndefined();
+  });
+});

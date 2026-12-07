@@ -56,7 +56,7 @@ const unbuilt = (rev = 1): MographStoryboard => ({ status: "approved", revisions
 const changed = (): MographStoryboard => ({ status: "changed", revisions: [revision(1), revision(2, SWAPPED, "artist")], approved: revision(1), built: revision(1) });
 
 function view(over: Partial<MographProjectView> = {}): MographProjectView {
-  return { id: "p1", title: "Metro", updatedAt: "", rev: 1, spec: starterSpec("Metro"), versions: [], display: [], costs: [], exports: [], assets: [], assetBase: "asset://p1/", busy: false, storyboard: null, storyboardNeeded: true, ...over };
+  return { id: "p1", title: "Metro", updatedAt: "", rev: 1, spec: starterSpec("Metro"), versions: [], display: [], costs: [], exports: [], assets: [], assetBase: "asset://p1/", busy: false, storyboard: null, storyboardNeeded: true, useBrand: true, ...over };
 }
 /** A project whose video the assistant has built (7 s, like the board). */
 function built(storyboard: MographStoryboard): MographProjectView {

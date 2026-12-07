@@ -26,7 +26,7 @@ import { parseStylePreset, STYLE_PRESET_SEEDS, type StylePreset } from "../share
 import * as shotter from "./shotter.js";
 import { ingestScript, refineStylePrompt, refineCharacterDescription, generateStyleSet, stylePromptFromImage, assetPath, scriptMarkdown, generateBoards, planAnimatic, exportBoardPrompts, importBoards, importBoardDataUrl, importBoardVideo, deleteReference, renameReference, assignReferenceAlias, dismissCitedRefName, describeReference, applyMagicRefDecision, deleteGeneration, saveGenerationAsReference, saveVideoStillAsReference, validReferenceCategoryId, newRefId, uniqueReferenceName, scanBoardImportFolder, effectivePrompt, shotReferences, refArtworkDataUrl, refMediaDataUrl, recordBoardArtwork, recordGraphImageGen, recordGraphVideoGen, completeImageGeneration, completePendingImageGeneration, completePendingVideoNode, ensureEditNode, newClassicEditNode, generateTagged, generateTaggedVideo, applyJobShotChanges, completeVideoGeneration, completeEditGeneration, completeUpscaleGeneration, replaceVideoGenTake, recordGraphEditGen, hookImageGenToOutput, hookVideoGenToOutput, writeBoardFrame, writeStyleFrame, brandPrompt, archiveAsset, generateMagicPrompts, composeVideoPrompt, stripMagicLeakage, originalForJpegRel, regenerateBoardJpeg, relocateBoardsForRenumber, refreshBoardLinks, refreshShotVideos, restoreOutdatedShot, removeOutdatedShot, deleteShotBoards, scanBoardRelinks, applyBoardRelinks, rehomeJobFilesAfterRenumber, characterSheetPrompt, upsertCharacterSheetRef, recordTweenBlockGen, tweenSelectedClips, tweenClampGap, syncTweenBlocks, buildTweenConcatList, unstitchTween, removeShotSequence, removeShotsFromSequences, relocateClipToSequence, deleteSequenceTake, effectiveShotStyle, styleFrameDataUrl } from "./pipeline.js";
 import { create720pReference, undoTrashDir } from "./pipeline.js";
-import { styleFramePrompt, withLookClause, styleFrameForShot } from "../shared/look.js";
+import { productionBrandOf, styleFramePrompt, withLookClause, styleFrameForShot } from "../shared/look.js";
 import { resolvePromptTemplate, renderPromptTemplate, cameraGridPromptVars } from "../shared/prompt-templates.js";
 import { McpManager } from "./mcp.js";
 import { lazyGroupNotes, splitMcpTools } from "./mcp-tools.js";
@@ -7151,6 +7151,10 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       return meta ? { name: meta.name, folder: meta.folder } : null;
     },
     references: suiteReferences,
+    brand: (productionId) => {
+      const p = productions.loadProduction(productionId);
+      return p ? productionBrandOf(p) : null;
+    },
     send: safeSend,
     mainWindow: () => win,
     provider: () => ({

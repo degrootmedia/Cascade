@@ -55,6 +55,8 @@ export function useMographProject(productionId: string) {
   const [storyboard, setStoryboard] = useState<MographStoryboard | null>(null);
   /** The assistant may write nothing until a storyboard is approved (a new video). */
   const [storyboardNeeded, setStoryboardNeeded] = useState(false);
+  /** "Use production brand" for this video. */
+  const [useBrand, setUseBrandState] = useState(true);
 
   const idRef = useRef<string | null>(null);
   const specRef = useRef<MographSpec | null>(null);
@@ -140,6 +142,7 @@ export function useMographProject(productionId: string) {
       setExports(p.exports);
       setStoryboard(p.storyboard);
       setStoryboardNeeded(p.storyboardNeeded);
+      setUseBrandState(p.useBrand);
       setCheck(null);
       setExportState(null);
       setNotice(null);
@@ -172,6 +175,21 @@ export function useMographProject(productionId: string) {
     [applyView, flush, productionId]
   );
 
+  /** Turn "Use production brand" on or off for the open video: the next message tells the assistant. */
+  const setUseBrand = useCallback(async (on: boolean): Promise<void> => {
+    const id = idRef.current;
+    if (!id) return;
+    setUseBrandState(on);
+    try {
+      const now = await window.cascade.setMographUseBrand(id, on);
+      if (idRef.current === id) setUseBrandState(now);
+    } catch (e) {
+      if (idRef.current !== id) return;
+      setUseBrandState(!on);
+      setNotice(`The brand setting could not be saved: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }, []);
+
   /** No video open (the production's last one was deleted): the suite shows its start card. */
   const close = useCallback(() => {
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
@@ -191,6 +209,7 @@ export function useMographProject(productionId: string) {
     setExports([]);
     setStoryboard(null);
     setStoryboardNeeded(false);
+    setUseBrandState(true);
     setCheck(null);
     setExportState(null);
     setNotice(null);
@@ -447,6 +466,8 @@ export function useMographProject(productionId: string) {
     open,
     create,
     close,
+    useBrand,
+    setUseBrand,
     edit,
     seal,
     cancelEdit,

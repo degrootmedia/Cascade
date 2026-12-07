@@ -26,7 +26,7 @@ class ROStub {
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 if (!HTMLElement.prototype.scrollIntoView) HTMLElement.prototype.scrollIntoView = () => undefined;
 
-const view = (over: Partial<MographProjectView> = {}): MographProjectView => ({ id: "p1", title: "Cave", updatedAt: "", rev: 1, spec: starterSpec("Cave"), versions: [], display: [], costs: [], exports: [], assets: [], assetBase: "asset://p1/", busy: false, storyboard: null, storyboardNeeded: false, ...over });
+const view = (over: Partial<MographProjectView> = {}): MographProjectView => ({ id: "p1", title: "Cave", updatedAt: "", rev: 1, spec: starterSpec("Cave"), versions: [], display: [], costs: [], exports: [], assets: [], assetBase: "asset://p1/", busy: false, storyboard: null, storyboardNeeded: false, useBrand: true, ...over });
 
 let host: HTMLElement;
 let root: Root;

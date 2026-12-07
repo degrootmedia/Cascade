@@ -41,6 +41,7 @@ import { useMographProject } from "./useMographProject.js";
 import { VersionsPanel } from "./VersionsPanel.js";
 import { VideoMenu } from "./VideoMenu.js";
 import type { PromptReference } from "../components/production/references.js";
+import type { ProductionBrand } from "../../../shared/look.js";
 
 type SideTab = "chat" | "storyboard" | "assets" | "versions" | "export";
 const noWarnings = (): void => undefined;
@@ -77,6 +78,13 @@ function TimeReadout({ clock, durationMs, fps }: { clock: ReturnType<typeof crea
   return <span className="mg-time" ref={ref} data-testid="mograph-time" />;
 }
 
+/** What "Use production brand" hands the assistant, in a sentence (the switch's tooltip). */
+export function brandWords(brand: ProductionBrand): string {
+  const parts = [brand.colors.length ? `colors (${brand.colors.join(", ")})` : "", brand.font ? `font (${brand.font})` : "", brand.styles.length ? `Design styles (${brand.styles.map((s) => s.name).join(", ")})` : ""].filter(Boolean);
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0];
+  return `On: the assistant uses the production's ${list}, set in Design. Off: it chooses its own.`;
+}
+
 /** Undo/Redo of the video, for the host's header buttons (the Production Assistant's Undo/Redo act on the video while
  *  Mograph Suite is in front). */
 export interface PanelUndo {
@@ -86,7 +94,7 @@ export interface PanelUndo {
   redo(): void;
 }
 
-export function MographWorkspace({ productionId, active, model, references = NO_REFERENCES, onUndo }: { /** The production whose videos these are. */ productionId: string; active: boolean; model: string; /** The production's references, for the chat's @ tags. */ references?: PromptReference[]; /** Told the video's Undo/Redo as they change, and null on unmount. */ onUndo?: (u: PanelUndo | null) => void }) {
+export function MographWorkspace({ productionId, active, model, references = NO_REFERENCES, brand = null, onUndo }: { /** The production whose videos these are. */ productionId: string; active: boolean; model: string; /** The production's references, for the chat's @ tags. */ references?: PromptReference[]; /** The production's brand (Design), for "Use production brand"; null: it has none, and the switch is not shown. */ brand?: ProductionBrand | null; /** Told the video's Undo/Redo as they change, and null on unmount. */ onUndo?: (u: PanelUndo | null) => void }) {
   const ctl = useMographProject(productionId);
   const { spec } = ctl;
   const clock = useMemo(() => createClock(), []);
@@ -472,6 +480,19 @@ export function MographWorkspace({ productionId, active, model, references = NO_
             {outputSize(spec).width} × {outputSize(spec).height} · {spec.meta.fps} fps{hasVideo ? ` · ${APPROACH_WORDS[spec.approach.id]}` : ""}
           </span>
           <span className="mg-spacer" />
+          {brand && (
+            <label className="mg-check-inline mg-brand" title={brandWords(brand)} data-testid="mograph-brand">
+              <input type="checkbox" checked={ctl.useBrand} onChange={(e) => void ctl.setUseBrand(e.target.checked)} />
+              Use production brand
+              {brand.colors.length > 0 && (
+                <span className="mg-swatches" aria-hidden="true">
+                  {brand.colors.map((c) => (
+                    <span key={c} style={{ background: c }} />
+                  ))}
+                </span>
+              )}
+            </label>
+          )}
           <button className="mg-btn" onClick={() => void newVideo()} data-testid="mograph-new-video" title="Start another video in this production">
             New video
           </button>

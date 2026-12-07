@@ -7,6 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, u
 import { clipboardText } from "../clipboard.js";
 import { TWEEN_KEY_IMGGEN, TWEEN_KEY_EDITGEN, TWEEN_KEY_EDITGEN_PREFIX, isImageModel, isVideoModel, modelOnSurface, styleFrameOverride, providerSupportsUpscale, unusableRefsMessage, providerSupportsVideoEdit, providerSupportsGenjutsu, isVideoEditFamilyMode, providerSupportsDraftUpgrade, createShotSequence, sequenceOverlapReason, sequenceOutputMedia, sequenceSelectedTake, effectiveTimeline, reconcileTimelineShotMedia, type ProductionTimeline, type MediaProviderId, type Production, type ProductionMeta, type ProductionShot, type ShotColorTag, type OpenArtModelChoice, type SuggestedReference, type ReferenceCategory, type CustomRef, type VideoGenOptions, type RefSwap, type Retry720pAction, type VideoModelOptions, type CliModelSchema, type GenerationCostRequest, type GraphLayout, type GraphLayoutPatch, type GraphEditNode, type GraphVideoNode, type ReferenceImageGenOptions, type CharacterSheetGenOptions, type DetachedCanvasContext, type CanvasBusySnapshot, type CameraGridGenOptions, type CameraGridCutoutRequest, type CameraGridImportResult, type GraphSource, type ShotSequence, type HistoryCommitMeta, type ProductionHistoryState } from "../../../shared/ipc.js";
 import { addRefTag, composePromptBoxes, parsePromptBoxes, refTagNames } from "../../../shared/prompt-grammar.js";
+import { productionBrandOf } from "../../../shared/look.js";
 import { applySavedRevision, isForCurrentProduction, isFresh, isStaleRevisionError, revOf, sameSnapshotExceptRev } from "../../../shared/snapshot-freshness.js";
 import { findGeneration, generationInUse, generationInUseMessage } from "../../../shared/generations.js";
 import { formatReferenceUsage, referenceUsage } from "../../../shared/reference-usage.js";
@@ -751,6 +752,8 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   const refUsage = useMemo(() => (prod ? referenceUsage(prod) : undefined), [prod]);
   /** What the suites' @ menus offer (Mograph Suite, 3D Suite): the production's references, as every prompt's. */
   const suiteRefs = useMemo(() => (prod ? allPromptRefs(prod) : []), [prod]);
+  // Design's palette, font and styles, for Mograph Suite's "Use production brand".
+  const suiteBrand = useMemo(() => (prod ? productionBrandOf(prod) : null), [prod]);
   const seqMemberIds = useMemo(() => {
     const set = new Set<string>();
     for (const s of prod?.shotSequences ?? []) for (const id of s.shotIds) set.add(id);
@@ -5623,7 +5626,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
             visit to a page keeps their undo, playhead and running request. */}
         {!detached && mountedSuites.includes("mograph") && (
           <div className="prod-suite-host" hidden={panel !== "mograph"} style={panel !== "mograph" ? { display: "none" } : undefined}>
-            <MographWorkspace productionId={prod.meta.id} active={active && panel === "mograph"} model={model} references={suiteRefs} onUndo={onPanelUndo} />
+            <MographWorkspace productionId={prod.meta.id} active={active && panel === "mograph"} model={model} references={suiteRefs} brand={suiteBrand} onUndo={onPanelUndo} />
           </div>
         )}
         {!detached && mountedSuites.includes("model3d") && (

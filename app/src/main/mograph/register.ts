@@ -24,6 +24,7 @@ import { needsStoryboard, type MographStoryboard, type StoryboardApproval } from
 import type { MographAsset, MographEvent, MographExport, MographMeta, MographProjectView, MographSaveResult, TtsStatus, VoiceoverOutcome } from "../../shared/mograph/types.js";
 import type { McpToolSet } from "../mcp-tools.js";
 import type { TaggableRef } from "../reference-tags.js";
+import type { ProductionBrand } from "../../shared/look.js";
 import { imagePixelSize } from "../providers/image-size.js";
 import { buildStillArgs, convertClip, isVideoFile, VIDEO_EXTENSIONS } from "./clip-import.js";
 import { createImageMaker, type ArtHost } from "./image-maker.js";
@@ -74,6 +75,8 @@ export interface MographHostDeps {
   model3d?(): Model3dLink | null;
   /** A production's references, for the `@[Name]` tags of a message (none when the production is gone). */
   references?(productionId: string): TaggableRef[];
+  /** A production's brand (Design's palette, font and styles), for "Use production brand"; null when it has none. */
+  brand?(productionId: string): ProductionBrand | null;
 }
 
 const MAX_ASSET_BYTES = 30 * 1024 * 1024;
@@ -315,6 +318,7 @@ export function registerMograph(deps: MographHostDeps): MographHost {
     progress: sessions.progress(p.id),
     storyboard: p.storyboard ?? null,
     storyboardNeeded: needsStoryboard(p),
+    useBrand: !p.brandOff,
   });
 
   /** An edit that makes the project a video of the artist's own (or a revert) means it no longer needs a storyboard: say so. */
@@ -418,6 +422,7 @@ export function registerMograph(deps: MographHostDeps): MographHost {
     mcpTools: deps.mcpTools,
     importFile: importWorkFile,
     tagged: bringTagged,
+    brand: deps.brand,
     emit,
     skill: () => surfaceSkill(deps.skillDir(), deps),
     listAssets: assetsOf,
@@ -486,6 +491,7 @@ export function registerMograph(deps: MographHostDeps): MographHost {
     tidyFolder(id);
     return metasOf(id);
   });
+  handle("mograph:setUseBrand", (_e, id: string, on: boolean) => !store.setUseBrand(id, on).brandOff);
   handle("mograph:delete", (_e, id: string) => {
     if (sessions.isBusy(id) || exporting.has(id)) throw new Error("This video is busy. Stop the assistant or the export first.");
     if (importing.has(id)) throw new Error("A clip is still being added to this video. Delete it when that is done.");

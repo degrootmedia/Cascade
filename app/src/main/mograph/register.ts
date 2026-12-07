@@ -21,7 +21,7 @@ import { usesAsset } from "../../shared/mograph/ops.js";
 import type { RenderQuality } from "../../shared/mograph/post.js";
 import { validateSpec, type MographSpec } from "../../shared/mograph/spec.js";
 import { needsStoryboard, type MographStoryboard, type StoryboardApproval } from "../../shared/mograph/storyboard.js";
-import type { MographAsset, MographEvent, MographExport, MographMeta, MographProjectView, MographSaveResult, TtsStatus, VoiceoverOutcome } from "../../shared/mograph/types.js";
+import type { MographAsset, MographAssetSource, MographEvent, MographExport, MographMeta, MographProjectView, MographSaveResult, ProductionMediaItem, TtsStatus, VoiceoverOutcome } from "../../shared/mograph/types.js";
 import type { McpToolSet } from "../mcp-tools.js";
 import type { TaggableRef } from "../reference-tags.js";
 import type { ProductionBrand } from "../../shared/look.js";
@@ -35,6 +35,7 @@ import { createStageWindow } from "./stage-window.js";
 import * as store from "./store.js";
 import { svgSize } from "./svg-size.js";
 import { createTaggedImport } from "./tagged.js";
+import { createBringFile, listProductionFiles, type ImageResult } from "./production-files.js";
 import { generateVoiceover, listVoices } from "./voiceover.js";
 
 type Handle = (channel: string, listener: (event: unknown, ...args: any[]) => unknown) => void;
@@ -77,6 +78,8 @@ export interface MographHostDeps {
   references?(productionId: string): TaggableRef[];
   /** A production's brand (Design's palette, font and styles), for "Use production brand"; null when it has none. */
   brand?(productionId: string): ProductionBrand | null;
+  /** Image Suite's results in a production, newest first, for the Assets tab's "From this production". */
+  imageResults?(productionId: string): ImageResult[];
 }
 
 const MAX_ASSET_BYTES = 30 * 1024 * 1024;
@@ -200,9 +203,9 @@ export function registerMograph(deps: MographHostDeps): MographHost {
     }
   }
 
-  async function addModel(id: string, file: string): Promise<void> {
+  async function addModel(id: string, file: string, fromRef?: MographAssetSource): Promise<string> {
     const { glb, info } = await loadModelFile(file);
-    const rel = await store.addImported(id, path.basename(file), ".glb", { bytes: glb }, info);
+    const rel = await store.addImported(id, fromRef ? fromRef.name : path.basename(file), ".glb", { bytes: glb }, fromRef ? { ...info, fromRef } : info);
     try {
       store.writeThumb(id, rel, await portraitOf(id, assetsOf(id).find((a) => a.rel === rel)!));
     } catch (e) {
@@ -210,6 +213,7 @@ export function registerMograph(deps: MographHostDeps): MographHost {
       store.deleteAsset(id, rel);
       throw e;
     }
+    return rel;
   }
 
   /** Copy images into the project, and convert videos and 3D models for it, one after the other. */
@@ -278,26 +282,57 @@ export function registerMograph(deps: MographHostDeps): MographHost {
     return assetsOf(id).filter((a) => !before.has(a.rel));
   }
 
-  /** The production references a message tags, brought into the video's assets before the agent hears of them. */
-  const bringTagged = createTaggedImport({
-    references: (productionId) => deps.references?.(productionId) ?? [],
+  /**
+   * A production's file in a video's assets, once per file (production-files.ts): a reference a message tags, or a
+   * file dragged in from the Assets tab's "From this production". A video is converted and a model imported as a drop
+   * does it, with the "importing" line showing meanwhile.
+   */
+  const bringFile = createBringFile({
     assets: assetsOf,
-    importVideo: async (id, ref, file, fromRef) => {
-      emit(id, { type: "importing", name: ref.name });
+    importVideo: async (id, name, file, fromRef) => {
+      emit(id, { type: "importing", name });
       try {
         const bin = await ffmpegOr("the video cannot be added");
         return await inTempDir(async (dir) => {
           const out = path.join(dir, "clip.mp4");
           const info = await convertClip(bin, file, out, () => closing);
-          return store.addImported(id, ref.name, ".mp4", { abs: out }, { ...info, fromRef });
+          return store.addImported(id, name, ".mp4", { abs: out }, { ...info, fromRef });
         });
       } finally {
         emit(id, { type: "importing", name: null });
       }
     },
+    importModel: async (id, name, file, fromRef) => {
+      emit(id, { type: "importing", name });
+      try {
+        return await addModel(id, file, fromRef);
+      } finally {
+        emit(id, { type: "importing", name: null });
+      }
+    },
+  });
+
+  /** The production references a message tags, brought into the video's assets before the agent hears of them. */
+  const bringTagged = createTaggedImport({
+    references: (productionId) => deps.references?.(productionId) ?? [],
+    assets: assetsOf,
+    bringFile,
     emit,
     log: deps.log,
   });
+
+  /** The production's files a video can use: its references, 3D Suite's models, Image Suite's pictures. */
+  const productionFiles = (productionId: string) =>
+    listProductionFiles(
+      {
+        folder: (pid) => deps.productions(pid)?.folder ?? null,
+        references: (pid) => deps.references?.(pid) ?? [],
+        models: (pid) => deps.model3d?.()?.models(pid) ?? [],
+        modelFile: (pid, name) => deps.model3d?.()?.fileInWork(pid, name) ?? null,
+        imageResults: (pid) => deps.imageResults?.(pid) ?? [],
+      },
+      productionId
+    );
 
   // Frame folders from an export that was cut short by a quit or a crash.
   void sweepStaleExportDirs().catch(() => undefined);
@@ -571,6 +606,20 @@ export function registerMograph(deps: MographHostDeps): MographHost {
   });
   // Dropped files arrive by path: a video is too big to send through the page, and a .gltf needs the files beside it.
   handle("mograph:addAssetFiles", (_e, id: string, files: string[]) => addFiles(id, files));
+  handle("mograph:productionMedia", (_e, id: string): ProductionMediaItem[] => productionFiles(store.loadProject(id).productionId).map(({ source: _source, ...item }) => item));
+  handle("mograph:addFromProduction", async (_e, id: string, key: string): Promise<MographAsset> => {
+    const item = productionFiles(store.loadProject(id).productionId).find((f) => f.key === key);
+    if (!item) throw new Error("That file is no longer in the production.");
+    if (importing.has(id)) throw new Error("A clip is still being added to this video. Try again when it is done.");
+    importing.add(id);
+    try {
+      const { asset, made } = await bringFile(id, item.source);
+      if (made) emit(id, { type: "assets", assets: assetsOf(id) });
+      return asset;
+    } finally {
+      importing.delete(id);
+    }
+  });
   handle("mograph:addAssetData", (_e, id: string, name: string, dataUrl: string) => {
     store.loadProject(id);
     const m = /^data:image\/(png|jpeg|webp|gif);base64,(.+)$/.exec(dataUrl);

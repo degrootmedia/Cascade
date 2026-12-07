@@ -29,7 +29,7 @@ import { dropTarget, folderKey, foldersOf, listedFolder, moments, objectKey, row
 import { blockOf, liveSpans } from "../../../shared/mograph/span.js";
 import { COLOR_TAGS, LIMITS, own, type ColorTag, type MographElement, type MographSpec } from "../../../shared/mograph/spec.js";
 import type { MographAsset } from "../../../shared/mograph/types.js";
-import { isAssetDrag, useDropTarget } from "./asset-drag.js";
+import { isVideoDrag, useDropTarget } from "./asset-drag.js";
 import type { Clock } from "./clock.js";
 import { GraphEditor } from "./GraphEditor.js";
 import { adds, followPointer, has, pressed, without } from "./pointer.js";
@@ -172,7 +172,7 @@ export function Timeline({ projectId, spec, assets, clock, readOnly, selected, o
   };
 
   // An asset dragged over the timeline takes the playhead along: it goes in there.
-  const drop = useDropTarget((dt) => !readOnly && isAssetDrag(dt), onDropAsset, (e) => rulerRef.current && onScrub(snapToFrame(spec, msAt(e.clientX, rulerRef.current))));
+  const drop = useDropTarget((dt) => !readOnly && isVideoDrag(dt), onDropAsset, (e) => rulerRef.current && onScrub(snapToFrame(spec, msAt(e.clientX, rulerRef.current))));
 
   // The playhead follows the clock without re-rendering the rows. (Placed in the same commit as a new lane width and
   // the scroll a wheel zoom sets with it, so no frame shows it anywhere else.)

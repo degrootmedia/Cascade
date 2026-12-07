@@ -19,7 +19,7 @@ import { mographChannels } from "./ipc-channels/mograph.js";
 import { model3dChannels } from "./ipc-channels/model3d.js";
 import type { Model3dEvent, Model3dMode, Model3dTripo, Model3dView } from "./model3d.js";
 import type { MographSpec } from "./mograph/spec.js";
-import type { MographAsset, MographEventIpc, MographExport, MographMeta, MographProjectView, MographSaveResult, MographVersion, MographVersionMeta, TtsStatus, TtsVoice, VoiceoverOutcome } from "./mograph/types.js";
+import type { MographAsset, MographEventIpc, MographExport, MographMeta, MographProjectView, MographSaveResult, MographVersion, MographVersionMeta, ProductionMediaItem, TtsStatus, TtsVoice, VoiceoverOutcome } from "./mograph/types.js";
 import type { MographStoryboard, StoryboardApproval } from "./mograph/storyboard.js";
 import { updateChannels } from "./ipc-channels/updates.js";
 import type { VoiceStatusIpc, VoiceProgressIpc, WhisperModel } from "./voice.js";
@@ -1390,6 +1390,10 @@ export interface CascadeApi {
   addMographAssetData(id: string, name: string, dataUrl: string): Promise<MographAsset[]>;
   /** Add dropped files that are on disk (videos). The preload turns each File into its path. */
   addMographAssetFiles(id: string, files: File[]): Promise<MographAsset[]>;
+  /** The production's files a video can use: its references' pictures and videos, 3D Suite's models, Image Suite's pictures. */
+  listMographProductionMedia(id: string): Promise<ProductionMediaItem[]>;
+  /** One of those in the video's assets (a copy made before, of the same file, is used again): the asset. */
+  addMographFromProduction(id: string, key: string): Promise<MographAsset>;
   deleteMographAsset(id: string, rel: string): Promise<MographAsset[]>;
   /** Record the video and write an MP4. Progress arrives as Mograph "export" events. */
   exportMograph(id: string, quality?: "final" | "draft"): Promise<MographExport>;

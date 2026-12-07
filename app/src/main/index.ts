@@ -7155,6 +7155,15 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       const p = productions.loadProduction(productionId);
       return p ? productionBrandOf(p) : null;
     },
+    // Image Suite's pictures, newest first (its session keeps them oldest first).
+    imageResults: (productionId) => {
+      const p = productions.loadProduction(productionId);
+      if (!p) return [];
+      return loadSuiteSession(productionId)
+        .entries.filter((e) => e.outputPath && !e.pending)
+        .reverse()
+        .map((e) => ({ id: e.id, prompt: e.prompt, file: assetPath(p, e.outputPath) }));
+    },
     send: safeSend,
     mainWindow: () => win,
     provider: () => ({

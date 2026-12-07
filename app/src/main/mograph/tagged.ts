@@ -4,37 +4,29 @@
  * the file's hash, is used again; its sidecar says which reference it came from), so the timeline can use it. A style
  * reference, an audio reference and a reference without a file stay names.
  */
-import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Attachment } from "@core";
 import { refTagMatches } from "../../shared/prompt-grammar.js";
-import type { MographAsset, MographAssetSource, MographEvent } from "../../shared/mograph/types.js";
+import type { MographAsset, MographEvent } from "../../shared/mograph/types.js";
 import { tagsIn, type TaggableRef } from "../reference-tags.js";
+import type { ProductionFile } from "./production-files.js";
 import * as store from "./store.js";
-import { sizedSvg } from "./svg-size.js";
 
 export interface TaggedImportDeps {
   /** A production's references (none when it is gone). */
   references(productionId: string): TaggableRef[];
   /** A video's assets as the Assets tab lists them (with their pictures' sizes). */
   assets(id: string): MographAsset[];
-  /** Convert a video file into the video's assets as a drop on the Assets tab does (an .mp4), `fromRef` beside it: its path. */
-  importVideo(id: string, ref: TaggableRef, file: string, fromRef: MographAssetSource): Promise<string>;
+  /** A production file in the video's assets: the copy made before (same content), or a new one (production-files.ts). */
+  bringFile(id: string, f: ProductionFile): Promise<{ asset: MographAsset; made: boolean }>;
   emit(id: string, event: MographEvent): void;
   log(line: string): void;
 }
 
-const MAX_ASSET_BYTES = 30 * 1024 * 1024;
 /** A tagged picture larger than this is still copied and named to the model, not shown to it. */
 const MAX_SHOWN_BYTES = 3.5 * 1024 * 1024;
 const SHOWN_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
-
-async function fileHash(abs: string): Promise<string> {
-  const h = createHash("sha256");
-  for await (const chunk of fs.createReadStream(abs)) h.update(chunk as Buffer);
-  return h.digest("hex");
-}
 
 /** How the agent is told of an asset a tag brought: "assets/Logo.png (a picture, 1200 x 800)". */
 function assetWords(a: MographAsset): string {
@@ -42,8 +34,6 @@ function assetWords(a: MographAsset): string {
   const length = a.durationMs ? `, ${(a.durationMs / 1000).toFixed(1)} s${a.hasAudio ? " with sound" : ""}` : "";
   return `${a.rel} (${a.kind === "video" ? "a video" : "a picture"}${size}${length})`;
 }
-
-const IMAGE_FILE = /\.(png|jpe?g|webp|gif|svg)$/i;
 
 /**
  * The tag import of a message: `(video, text, vision) => what the agent is told of each tag, and the pictures a seeing
@@ -87,7 +77,7 @@ export function createTaggedImport(deps: TaggedImportDeps): (id: string, text: s
         continue;
       }
       try {
-        const { asset, made } = await assetFromRef(id, ref, file);
+        const { asset, made } = await deps.bringFile(id, { id: ref.id, name: ref.name, kind: ref.kind === "video" ? "video" : "image", file });
         added ||= made;
         lines.push(`${tag}${named} is ${assetWords(asset)}, from the production's references.`);
         const mime = SHOWN_TYPES[path.extname(file).toLowerCase()];
@@ -102,24 +92,4 @@ export function createTaggedImport(deps: TaggedImportDeps): (id: string, text: s
     if (added) deps.emit(id, { type: "assets", assets: deps.assets(id) });
     return { note: `The production references this message tags:\n${lines.map((l) => `- ${l}`).join("\n")}`, pictures };
   };
-
-  /** A reference's file in the video's assets: the copy made before (same content), or a new one under its name. */
-  async function assetFromRef(id: string, ref: TaggableRef, file: string): Promise<{ asset: MographAsset; made: boolean }> {
-    const hash = await fileHash(file);
-    const have = deps.assets(id).find((a) => a.fromRef?.hash === hash);
-    if (have) return { asset: have, made: false };
-    const fromRef = { id: ref.id, name: ref.name, hash };
-    let rel: string;
-    if (ref.kind === "video") {
-      rel = await deps.importVideo(id, ref, file, fromRef);
-    } else {
-      if (!IMAGE_FILE.test(file)) throw new Error("only png, jpg, webp, gif and svg pictures can be added");
-      if (fs.statSync(file).size > MAX_ASSET_BYTES) throw new Error("the picture is larger than 30 MB");
-      const bytes = fs.readFileSync(file);
-      rel = store.writeAsset(id, `${ref.name}${path.extname(file).toLowerCase()}`, /\.svg$/i.test(file) ? sizedSvg(bytes) : bytes, { fromRef });
-    }
-    const asset = deps.assets(id).find((a) => a.rel === rel);
-    if (!asset) throw new Error("the copy was not found afterwards");
-    return { asset, made: true };
-  }
 }

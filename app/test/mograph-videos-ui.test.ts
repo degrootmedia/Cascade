@@ -6,16 +6,18 @@
  *   - a production with no video shows one card: the composer, three examples and "Start empty";
  *   - the header names the approach in plain words once the assistant has written the video;
  *   - the cost shows once, under the composer (the Export tab has no cost list);
- *   - "Use production brand", in the header when the production has a brand: on by default, kept per video.
+ *   - "Use production brand", in the header when the production has a brand: on by default, kept per video;
+ *   - the Assets tab's "From this production": its files, grouped, put in by "Add to video" or by a drop on the preview.
  * The workspace with its real project hook and panels; main and the name and confirm dialogs are stand-ins.
  */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { starterSpec } from "../src/shared/mograph/spec.js";
+import { starterSpec, type MographSpec } from "../src/shared/mograph/spec.js";
+import { PRODUCTION_DRAG } from "../src/renderer/src/mograph/asset-drag.js";
 import type { MographMeta, MographProjectView } from "../src/shared/mograph/types.js";
 import { MographWorkspace } from "../src/renderer/src/mograph/MographWorkspace.js";
-import { titleFrom } from "../src/renderer/src/mograph/panels.js";
+import { titleFrom } from "../src/shared/mograph/title.js";
 
 vi.mock("../src/renderer/src/mograph/StageView.js", () => ({ StageView: () => null }));
 const dialogs = vi.hoisted(() => ({ names: [] as Array<{ title: string; initial: string }>, answer: null as string | null, confirm: true }));
@@ -45,11 +47,14 @@ let root: Root;
 /** The production's videos, as main keeps them. */
 let videos: MographProjectView[];
 let calls: Array<[string, ...unknown[]]>;
+/** Specs the editor saved. */
+let saved: MographSpec[];
 const metas = (): MographMeta[] => videos.map((v) => ({ id: v.id, title: v.title, updatedAt: "" }));
 
 beforeEach(() => {
   videos = [];
   calls = [];
+  saved = [];
   dialogs.names = [];
   dialogs.answer = null;
   dialogs.confirm = true;
@@ -77,6 +82,19 @@ beforeEach(() => {
       return metas();
     },
     sendMograph: async (id: string, text: string) => void calls.push(["send", id, text]),
+    saveMographSpec: async (_id: string, rev: number, spec: MographSpec) => {
+      saved.push(spec);
+      return { ok: true, rev: rev + 1 };
+    },
+    listMographProductionMedia: async () => [
+      { key: "ref:r1", group: "references", name: "Logo", kind: "image", thumb: "cascade-media://prod-1/references%2FLogo.png" },
+      { key: "model:chest", group: "models", name: "chest", kind: "model", thumb: null },
+      { key: "image:e2", group: "images", name: "A sunset", kind: "image", thumb: "cascade-media://prod-1/suite%2Fsunset.png" },
+    ],
+    addMographFromProduction: async (id: string, key: string) => {
+      calls.push(["fromProduction", id, key]);
+      return { rel: "assets/Logo.png", name: "Logo.png", bytes: 1, kind: "image", width: 8, height: 8 };
+    },
     setMographUseBrand: async (id: string, on: boolean) => {
       calls.push(["brand", id, on]);
       videos = videos.map((v) => (v.id === id ? { ...v, useBrand: on } : v));
@@ -270,6 +288,34 @@ describe("Use production brand", () => {
     await click(box());
     expect(calls).toContainEqual(["brand", "b", true]);
     expect(box().checked).toBe(true);
+  });
+});
+
+describe("From this production, in the Assets tab", () => {
+  const inVideo = (): string[] => (saved.at(-1)?.elements ?? []).flatMap((e) => ("src" in e && e.src ? [String(e.src)] : []));
+
+  it("lists the production's files by group; Add to video copies one in and puts it in the video", async () => {
+    videos = [view("a", "Metro")];
+    await mount();
+    await click([...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent?.startsWith("Assets"))!);
+    await vi.waitFor(() => expect(testId("mograph-from-production")).not.toBeNull());
+    const section = testId<HTMLElement>("mograph-from-production")!;
+    expect([...section.querySelectorAll("h5")].map((h) => h.textContent)).toEqual(["References", "3D models", "Image Suite"]);
+    expect([...section.querySelectorAll(".mg-from-tile figcaption")].map((f) => f.textContent)).toEqual(["Logo", "chest", "A sunset"]);
+    expect(section.querySelector('[data-key="model:chest"] .mg-from-kind')!.textContent).toBe("3D");
+    await click(section.querySelector('[data-key="ref:r1"] button'));
+    expect(calls).toContainEqual(["fromProduction", "a", "ref:r1"]);
+    await vi.waitFor(() => expect(inVideo()).toEqual(["assets/Logo.png"]));
+  });
+
+  it("dropped on the preview, a production's file is copied in and put in the video", async () => {
+    videos = [view("a", "Metro")];
+    await mount();
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", { value: { types: [PRODUCTION_DRAG], getData: (t: string) => (t === PRODUCTION_DRAG ? "image:e2" : ""), dropEffect: "" } });
+    await act(async () => void $(".mg-stages")!.dispatchEvent(drop));
+    expect(calls).toContainEqual(["fromProduction", "a", "image:e2"]);
+    await vi.waitFor(() => expect(inVideo()).toEqual(["assets/Logo.png"]));
   });
 });
 

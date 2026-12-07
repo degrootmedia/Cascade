@@ -18,6 +18,8 @@ export const mographChannels = {
   "mograph:addAssets": { method: "addMographAssets", kind: "invoke" },
   "mograph:addAssetData": { method: "addMographAssetData", kind: "invoke" },
   "mograph:addAssetFiles": { method: "addMographAssetFiles", kind: "invoke" },
+  "mograph:productionMedia": { method: "listMographProductionMedia", kind: "invoke" },
+  "mograph:addFromProduction": { method: "addMographFromProduction", kind: "invoke" },
   "mograph:deleteAsset": { method: "deleteMographAsset", kind: "invoke" },
   "mograph:export": { method: "exportMograph", kind: "invoke" },
   "mograph:exportFrame": { method: "exportMographFrame", kind: "invoke" },

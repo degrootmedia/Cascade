@@ -20,6 +20,7 @@ import type { MographAssetSource, MographEvent } from "../src/shared/mograph/typ
 import { referencePictureNamed, taggableRefs, tagsIn, type TaggableRef } from "../src/main/reference-tags.js";
 import * as store from "../src/main/mograph/store.js";
 import { createTaggedImport } from "../src/main/mograph/tagged.js";
+import { createBringFile } from "../src/main/mograph/production-files.js";
 import { useTestProduction } from "./mograph-test-production.js";
 
 afterAll(() => fs.rmSync(dataDir, { recursive: true, force: true }));
@@ -126,16 +127,23 @@ describe("Mograph Suite brings tagged references into the video", () => {
     const events: MographEvent[] = [];
     const videos: Array<{ id: string; file: string; fromRef: MographAssetSource }> = [];
     let asked = 0;
+    const assets = (id: string) => store.listAssets(id, () => ({ width: 8, height: 8 }));
     const bring = createTaggedImport({
       references: (productionId) => {
         asked += 1;
         return productionId === PROD ? refs : [];
       },
-      assets: (id) => store.listAssets(id, () => ({ width: 8, height: 8 })),
-      importVideo: async (id, ref, file, fromRef) => {
-        videos.push({ id, file, fromRef });
-        return store.addImported(id, ref.name, ".mp4", { abs: file }, { width: 1280, height: 720, durationMs: 2500, hasAudio: false, fromRef });
-      },
+      assets,
+      bringFile: createBringFile({
+        assets,
+        importVideo: async (id, name, file, fromRef) => {
+          videos.push({ id, file, fromRef });
+          return store.addImported(id, name, ".mp4", { abs: file }, { width: 1280, height: 720, durationMs: 2500, hasAudio: false, fromRef });
+        },
+        importModel: async () => {
+          throw new Error("no models here");
+        },
+      }),
       emit: (_id, e) => events.push(e),
       log: () => {},
     });

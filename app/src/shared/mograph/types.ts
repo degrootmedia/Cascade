@@ -63,6 +63,17 @@ export function tripoCost({ tripoJobs }: GenerationCost): string {
   return tripoJobs ? ` · ${tripoJobsWords(tripoJobs)}` : "";
 }
 
+/** A file of the production a video can use, as the Assets tab's "From this production" lists it. */
+export interface ProductionMediaItem {
+  /** What asks for it ("ref:<id>", "model:<stem>", "image:<entry id>"). */
+  key: string;
+  group: "references" | "models" | "images";
+  name: string;
+  kind: "image" | "video" | "model";
+  /** Its picture, as the production's media host serves it (null: none). */
+  thumb: string | null;
+}
+
 export interface MographAsset {
   /** Path as a spec refers to it, e.g. "assets/dashboard.png". */
   rel: string;
@@ -80,15 +91,16 @@ export interface MographAsset {
   animations?: string[];
   /** Images the art generator made: what was asked for. */
   prompt?: string;
-  /** A copy of a production reference a message tagged: which one, and its file's content hash (one copy per file). */
+  /** A copy of a production's file (a reference a message tagged, or one dragged in from the Assets tab): which one,
+   *  and its content hash (one copy per file). */
   fromRef?: MographAssetSource;
 }
 
 export interface MographAssetSource {
-  /** The reference's id and name in the production. */
+  /** Where it came from in the production: a reference's id ("r1"), "model:<stem>" or "image:<entry id>", and its name. */
   id: string;
   name: string;
-  /** SHA-256 of the reference's file, hex. */
+  /** SHA-256 of the file, hex. */
   hash: string;
 }
 

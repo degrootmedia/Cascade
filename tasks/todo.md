@@ -227,8 +227,16 @@ B2 Mograph Suite
         style for the pictures it makes, the master first. Off, the agent is told so: its history may still speak
         of the brand.
       - Proof: mograph-brand (7), mograph-session (+2), mograph-videos-ui (+2), pa-suites-verify 24/24.
-- [ ] Assets tab, "From this production": references, 3D models and Image Suite results, which drag straight onto
+- [x] Assets tab, "From this production": references, 3D models and Image Suite results, which drag straight onto
       the stage or timeline.
+      - Grouped tiles under the video's own files (References, 3D models, Image Suite); each drags onto the preview
+        or the timeline, or "Add to video" puts it in at the playhead. Dropped on the assets list, it only joins the
+        assets.
+      - Main: `mograph/production-files.ts` lists what a video can use (a reference's picture or video, a gallery
+        model with a .glb, Image Suite's newest 60 pictures named from their prompts) and copies one in once per
+        file, by hash, with its source in the sidecar. `@` tags use the same copy step now.
+      - Proof: mograph-production-files (4), mograph-videos-ui (+2), suite-reference-tags still green,
+        pa-suites-verify 25/25 (5d: the reference dragged onto the preview lands in the video, copied once).
 - [ ] One place to talk to the agent: the Storyboard tab's "Request changes" box becomes the same composer, with a
       context chip "about the storyboard".
 - [x] Header: "approach: explainer" becomes plain words ("Explainer"), or goes.

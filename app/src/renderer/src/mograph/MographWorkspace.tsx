@@ -14,7 +14,7 @@ import { addAsset, addBuiltIn, newElementId } from "../../../shared/mograph/elem
 import { followKeyframes, removeKeyframes, setDuration, type KeyframeRef } from "../../../shared/mograph/ops.js";
 import { FRAME_RATES, outputSize, resolutionChoices, setFps, setResolution } from "../../../shared/mograph/output.js";
 import { advance, formatTime, type LoopRegion } from "../../../shared/mograph/playback.js";
-import { ASSET_DRAG, CHAT_DRAG, isAssetDrag, isChatDrag, isFileDrag, useDropTarget } from "./asset-drag.js";
+import { ASSET_DRAG, CHAT_DRAG, PRODUCTION_DRAG, isChatDrag, isFileDrag, isProductionDrag, isVideoDrag, useDropTarget } from "./asset-drag.js";
 import { createClock } from "./clock.js";
 import { APPROACH_WORDS, is3dElement, type MographSpec } from "../../../shared/mograph/spec.js";
 import { currentRevision, needsStoryboard, storyboardState } from "../../../shared/mograph/storyboard.js";
@@ -25,7 +25,8 @@ import { Gizmo } from "./Gizmo.js";
 import { KeyframeInspector } from "./KeyframeInspector.js";
 import { LayerInspector } from "./LayerInspector.js";
 import { Object3dInspector } from "./Object3dInspector.js";
-import { AssetsPanel, ChatPanel, ExportPanel, StartCard, titleFrom } from "./panels.js";
+import { AssetsPanel, ChatPanel, ExportPanel, StartCard } from "./panels.js";
+import { titleFrom } from "../../../shared/mograph/title.js";
 import { ParentPicker } from "./ParentPicker.js";
 import { movesOf, reparentEdit, type Reparent } from "./reparent.js";
 import type { StageClient } from "./stage-client.js";
@@ -46,6 +47,9 @@ import type { ProductionBrand } from "../../../shared/look.js";
 type SideTab = "chat" | "storyboard" | "assets" | "versions" | "export";
 const noWarnings = (): void => undefined;
 const NO_REFERENCES: PromptReference[] = [];
+
+/** What main said went wrong, without Electron's wrapping. */
+const ipcError = (e: unknown): string => (e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(e));
 
 const isTyping = (t: EventTarget | null): boolean => {
   const el = t as HTMLElement | null;
@@ -403,7 +407,7 @@ export function MographWorkspace({ productionId, active, model, references = NO_
     try {
       await ctl.create(title.trim());
     } catch (e) {
-      ctl.setNotice(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(e));
+      ctl.setNotice(ipcError(e));
       return false;
     }
     setSide("chat");
@@ -429,22 +433,47 @@ export function MographWorkspace({ productionId, active, model, references = NO_
         else ctl.close();
       }
     } catch (e) {
-      ctl.setNotice(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(e));
+      ctl.setNotice(ipcError(e));
     }
   };
 
   const files = useAssetImport(ctl);
-  // The whole side panel takes files, whichever tab is open: the Assets tab opens to show where they go.
+  /** A file of the production in the video's assets (a copy made before, of the same file, is used again); null: it failed, and the notice says why. */
+  const fromProduction = async (key: string): Promise<MographAsset | null> => {
+    if (!projectId) return null;
+    try {
+      return await window.cascade.addMographFromProduction(projectId, key);
+    } catch (e) {
+      ctl.setNotice(ipcError(e));
+      return null;
+    }
+  };
+  /** A file of the production into the video at the playhead, as an asset goes in (unless another video was opened, or the assistant started, meanwhile). */
+  const insertFromProduction = async (key: string): Promise<void> => {
+    const project = projectId;
+    const asset = await fromProduction(key);
+    if (asset && latest.current.projectId === project && !latest.current.readOnly) insert(asset);
+  };
+  // The whole side panel takes files, whichever tab is open: the Assets tab opens to show where they go. (A file of
+  // the production dropped there joins the assets.)
   const sideDrop = useDropTarget(
-    (dt) => isFileDrag(dt) || (side === "assets" && isChatDrag(dt)),
-    (dt) => (isChatDrag(dt) ? files.setFound(dt.getData(CHAT_DRAG)) : files.addFiles(dt.files)),
+    (dt) => isFileDrag(dt) || (side === "assets" && (isChatDrag(dt) || isProductionDrag(dt))),
+    (dt) => {
+      if (isProductionDrag(dt)) void fromProduction(dt.getData(PRODUCTION_DRAG)).then((a) => a && files.setFound(a.rel));
+      else if (isChatDrag(dt)) files.setFound(dt.getData(CHAT_DRAG));
+      else files.addFiles(dt.files);
+    },
     () => setSide("assets")
   );
   const insertDropped = (dt: DataTransfer): void => {
+    if (isProductionDrag(dt)) {
+      void insertFromProduction(dt.getData(PRODUCTION_DRAG));
+      return;
+    }
     const asset = ctl.assets.find((a) => a.rel === dt.getData(ASSET_DRAG));
     if (asset) insert(asset);
   };
-  const stageDrop = useDropTarget((dt) => !readOnly && isAssetDrag(dt), insertDropped);
+  const stageDrop = useDropTarget((dt) => !readOnly && isVideoDrag(dt), insertDropped);
 
   if (ctl.loading) return <div className="mg-root mg-loading">Loading…</div>;
   if (!spec || !ctl.meta) return <StartCard model={model} references={references} notice={ctl.notice} onStart={newVideo} />;
@@ -724,7 +753,7 @@ export function MographWorkspace({ productionId, active, model, references = NO_
         </div>
         {side === "assets" && (
           <div className="mg-side-body">
-            <AssetsPanel ctl={ctl} files={files} onInsert={insert} onInsertBuiltIn={insertBuiltIn} />
+            <AssetsPanel ctl={ctl} files={files} onInsert={insert} onInsertBuiltIn={insertBuiltIn} onInsertFromProduction={(key) => void insertFromProduction(key)} />
           </div>
         )}
         {side === "versions" && (

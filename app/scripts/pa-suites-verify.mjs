@@ -17,6 +17,7 @@
  *   5b. its video's document is in app data, tagged with the production; the video's files are in the production's
  *       folder (mograph/<title>), and a rename from the header's menu renames that folder;
  *   6. 3D Suite opens inside the production; the header's Undo is off there;
+ *   5d. the Assets tab's "From this production" lists the reference; dragged onto the preview it goes into the video;
  *   5c/6c. each suite's composer: @ tags a production reference as a chip, Enter picks it from the menu, Shift+Enter
  *       makes a new line, Enter sends, and the transcript shows the tag as the reference's chip;
  *   6b. its gallery is the production's 3d folder, served from the production's media host;
@@ -300,6 +301,21 @@ try {
   const mgStatus = (await page.locator(".mg-chat .assistant-status").textContent().catch(() => "")) ?? "";
   check("5c", "Mograph Suite: one status line under the composer names the model", mgStatus.length > 0, mgStatus);
   await shot(page, "04b-mograph-composer");
+
+  /* 5d. The Assets tab's "From this production": the reference drags onto the preview and goes into the video */
+  await page.locator(".mg-side-tab", { hasText: "Assets" }).click();
+  const fromTile = page.locator('.mg-from-tile[data-key^="ref:"]', { hasText: "Logo" });
+  await fromTile.waitFor({ timeout: 10_000 }).catch(() => {});
+  const groups = (await page.locator('[data-testid="mograph-from-production"] h5').allTextContents()).map((t) => t.trim());
+  await shot(page, "04d-mograph-from-production");
+  await fromTile.locator(".mg-from-pic").dragTo(page.locator(".mg-stages"));
+  await sleep(1500);
+  const placed = await page.evaluate(async () => {
+    const id = document.querySelector('[data-testid="mograph-root"]').dataset.projectId;
+    const v = await window.cascade.openMograph(id);
+    return { srcs: v.spec.elements.flatMap((e) => (e.src ? [e.src] : [])), assets: v.assets.map((a) => a.rel) };
+  });
+  check("5d", "From this production lists the reference; dragged onto the preview, it is copied into the video's assets (once) and put in the video", groups.includes("References") && placed.srcs.includes("assets/Logo.png") && placed.assets.filter((a) => /Logo/.test(a)).length === 1, JSON.stringify({ groups, ...placed }));
 
   /* a model in the production's 3d folder before 3D Suite opens: a triangle, and its preview */
   fs.mkdirSync(path.join(prodFolder, "3d"), { recursive: true });

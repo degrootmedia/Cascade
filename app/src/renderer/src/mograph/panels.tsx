@@ -11,8 +11,8 @@ import { outputSize } from "../../../shared/mograph/output.js";
 import type { RenderQuality } from "../../../shared/mograph/post.js";
 import type { MographSpec } from "../../../shared/mograph/spec.js";
 import { currentRevision } from "../../../shared/mograph/storyboard.js";
-import { formatCost, imageCost, tripoCost, type GenerationCost, type MographAsset, type TtsStatus, type TtsVoice } from "../../../shared/mograph/types.js";
-import { dragAsset } from "./asset-drag.js";
+import { formatCost, imageCost, tripoCost, type GenerationCost, type MographAsset, type ProductionMediaItem, type TtsStatus, type TtsVoice } from "../../../shared/mograph/types.js";
+import { dragAsset, dragProductionFile } from "./asset-drag.js";
 import type { AssetImport } from "./useAssetImport.js";
 import type { MographController } from "./useMographProject.js";
 
@@ -31,15 +31,6 @@ export function costMoney(c: GenerationCost): string {
   const usd = c.costUsd !== undefined ? `$${c.costUsd < 0.01 ? c.costUsd.toFixed(4) : c.costUsd.toFixed(2)}` : null;
   const money = usd ? (c.estimated ? `about ${usd} (estimate)` : usd) : c.credits ? `${n(c.credits)} credits` : "price not reported";
   return `${money}${imageCost(c)}${tripoCost(c)}`;
-}
-
-/** A name for a new video from its first message: its first sentence (tags as their names), cut at a word near 40 characters. */
-export function titleFrom(text: string): string {
-  const first = text.replace(/@\[([^\]]+)\]/g, "$1").split(/[.!?:;](?:\s|$)|\n/)[0].replace(/\s+/g, " ").trim();
-  if (first.length <= 40) return first;
-  const cut = first.slice(0, 41);
-  const space = cut.lastIndexOf(" ");
-  return (space > 12 ? cut.slice(0, space) : cut.slice(0, 40)).trim();
 }
 
 /**
@@ -205,7 +196,65 @@ const hasThumb = (a: MographAsset): boolean => a.kind === "model" || a.kind === 
 /** An asset's picture is its handle. (Not the whole tile: its file name can be selected.) */
 const dragOf = (a: MographAsset) => ({ draggable: true, title: "Drag onto the timeline or the preview to put it in the video", onDragStart: (e: DragEvent) => dragAsset(e.dataTransfer, a.rel, "assets") });
 
-export function AssetsPanel({ ctl, files, onInsert, onInsertBuiltIn }: { ctl: MographController; files: AssetImport; onInsert(asset: MographAsset): void; onInsertBuiltIn(kind: "lottie" | "particles", name: string): void }) {
+const FROM_GROUPS: Array<[ProductionMediaItem["group"], string]> = [
+  ["references", "References"],
+  ["models", "3D models"],
+  ["images", "Image Suite"],
+];
+
+/**
+ * The production's own files the video can use: its references' pictures and videos, 3D Suite's models, Image
+ * Suite's pictures. Each drags onto the timeline or the preview (or "Add to video" puts it in at the playhead); it
+ * is copied into the video's assets first, once per file.
+ */
+function FromProduction({ id, busy, onInsert }: { id: string; busy: boolean; onInsert(key: string): void }) {
+  const [items, setItems] = useState<ProductionMediaItem[] | null>(null);
+  useEffect(() => {
+    let alive = true;
+    window.cascade
+      .listMographProductionMedia(id)
+      .then((v) => alive && setItems(v))
+      .catch(() => alive && setItems([]));
+    return () => {
+      alive = false;
+    };
+  }, [id]);
+  if (!items) return null;
+  return (
+    <section className="mg-from" data-testid="mograph-from-production">
+      <h4>From this production</h4>
+      {items.length === 0 ? (
+        <p className="mg-dim">Nothing yet. The production's references, 3D Suite's models and Image Suite's pictures show here, ready to drag into the video.</p>
+      ) : (
+        FROM_GROUPS.map(([group, label]) => {
+          const list = items.filter((i) => i.group === group);
+          if (!list.length) return null;
+          return (
+            <div key={group} className="mg-from-group">
+              <h5>{label}</h5>
+              <div className="mg-from-grid">
+                {list.map((i) => (
+                  <figure key={i.key} className="mg-from-tile" data-key={i.key}>
+                    <div className="mg-from-pic" draggable title={`Drag ${i.name} onto the timeline or the preview to put it in the video`} onDragStart={(e) => dragProductionFile(e.dataTransfer, i.key)}>
+                      {i.thumb ? <img src={i.thumb} alt={i.name} loading="lazy" draggable={false} /> : <span className="mg-from-glyph">{i.kind === "model" ? "3D" : i.kind === "video" ? "Video" : "Picture"}</span>}
+                      {i.kind !== "image" && <span className="mg-from-kind">{i.kind === "model" ? "3D" : "Video"}</span>}
+                    </div>
+                    <figcaption title={i.name}>{i.name}</figcaption>
+                    <button className="mg-btn mg-asset-add" disabled={busy} title={i.kind === "video" ? "Put this video in at the playhead" : "Put this in the video, in the middle of the frame"} onClick={() => onInsert(i.key)}>
+                      Add to video
+                    </button>
+                  </figure>
+                ))}
+              </div>
+            </div>
+          );
+        })
+      )}
+    </section>
+  );
+}
+
+export function AssetsPanel({ ctl, files, onInsert, onInsertBuiltIn, onInsertFromProduction }: { ctl: MographController; files: AssetImport; onInsert(asset: MographAsset): void; onInsertBuiltIn(kind: "lottie" | "particles", name: string): void; /** A file of the production into the video (copied into its assets first). */ onInsertFromProduction(key: string): void }) {
   const gridRef = useRef<HTMLDivElement>(null);
   const { error, run, show, addFiles, found, setFound } = files;
   const id = ctl.meta?.id;
@@ -304,6 +353,7 @@ export function AssetsPanel({ ctl, files, onInsert, onInsertBuiltIn }: { ctl: Mo
           </figure>
         ))}
       </div>
+      <FromProduction id={id} busy={ctl.busy} onInsert={onInsertFromProduction} />
     </div>
   );
 }

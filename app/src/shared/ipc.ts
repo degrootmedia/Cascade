@@ -1403,25 +1403,26 @@ export interface CascadeApi {
   removeMographVoiceover(id: string): Promise<MographProjectView>;
   onMographEvent(cb: (e: MographEventIpc) => void): () => void;
 
-  /* 3D Assistant (beta): one conversation with its own agent, and the models its 3D tools write. */
-  openModel3d(): Promise<Model3dView>;
-  /** Start a request. Progress and the result arrive as 3D events; false when a request is already running. */
-  /** Send a message, with pictures for reference (images only, at most MODEL3D_MAX_PICTURES). False when refused. */
-  sendModel3d(text: string, attachments?: ChatAttachment[]): Promise<boolean>;
+  /* 3D Suite (beta): each production's conversation and gallery (<production>/3d); one request at a time for all. */
+  openModel3d(productionId: string): Promise<Model3dView>;
+  /** Send a message, with pictures for reference (images only, at most MODEL3D_MAX_PICTURES). Progress and the result
+   *  arrive as 3D events. False when refused (a request is already running, for this production or another). */
+  sendModel3d(productionId: string, text: string, attachments?: ChatAttachment[]): Promise<boolean>;
+  /** Stop the request that is running, whichever production's it is. */
   stopModel3d(): void;
   /** Start a new conversation; the models stay in the gallery. */
-  clearModel3d(): Promise<Model3dView>;
-  /** Show a file of the working folder in Explorer. */
-  revealModel3dFile(name: string): Promise<boolean>;
-  openModel3dFolder(): Promise<boolean>;
-  /** Forma or Tripo; the agent of the next message follows it. */
-  setModel3dMode(mode: Model3dMode): Promise<Model3dView>;
+  clearModel3d(productionId: string): Promise<Model3dView>;
+  /** Show a file of the production's gallery in Explorer. */
+  revealModel3dFile(productionId: string, name: string): Promise<boolean>;
+  openModel3dFolder(productionId: string): Promise<boolean>;
+  /** Forma or Tripo (one switch for every production); the agent of the next message follows it. */
+  setModel3dMode(productionId: string, mode: Model3dMode): Promise<Model3dView>;
   /** Open the browser on Tripo's sign-in page; resolves when signed in (or with the reason it did not). */
   signInTripo(): Promise<Model3dTripo>;
   cancelTripoSignIn(): void;
   signOutTripo(): Promise<Model3dTripo>;
-  /** Add a model of the gallery (its .glb, by file name) to a Mograph project's assets. */
-  addModel3dToMograph(projectId: string, fileName: string): Promise<{ ok: true; rel: string } | { ok: false; error: string }>;
+  /** Add a model of the production's gallery (its .glb, by file name) to one of the production's Mograph videos. */
+  addModel3dToMograph(productionId: string, projectId: string, fileName: string): Promise<{ ok: true; rel: string } | { ok: false; error: string }>;
   onModel3dEvent(cb: (e: Model3dEvent) => void): () => void;
 }
 

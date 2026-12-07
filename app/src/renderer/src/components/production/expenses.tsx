@@ -130,7 +130,7 @@ export function ExpensesPanel({ productionId }: { productionId: string }) {
           {entries.map((e) => (
             <tr key={e.id} className={e.kind === "manual" ? "manual" : ""}>
               <td className="nowrap">{new Date(e.at).toLocaleString()}</td>
-              <td>{e.kind === "manual" ? "purchase" : e.kind}</td>
+              <td>{e.kind === "manual" ? "purchase" : e.kind === "3d" ? "3D" : e.kind}</td>
               <td>{e.model}</td>
               <td>
                 {e.resolution}
@@ -138,7 +138,10 @@ export function ExpensesPanel({ productionId }: { productionId: string }) {
               </td>
               <td>{e.kind === "video" && e.durationSec ? `${e.durationSec}s` : ""}</td>
               <td>{e.label ?? ""}</td>
-              <td className="num"><RowPrice credits={e.credits} price={e.price} rate={rate} /></td>
+              <td className="num">
+                {/* Tripo does not report what a job cost: the row counts it, and says where it was paid. */}
+                {e.kind === "3d" ? <span className="prod-expenses-credits" title="Paid in your Tripo Studio credits; Tripo does not report the amount">Tripo credits</span> : <RowPrice credits={e.credits} price={e.price} rate={rate} />}
+              </td>
               <td>
                 <button className="prod-btn inline" onClick={() => void remove(e.id)} title="Remove row" disabled={busy}>
                   <TrashIcon size={12} />

@@ -9,8 +9,9 @@
 export interface LedgerEntry {
   /** Stable identity. */
   id: string;
-  /** What was generated: image / video, or "manual" for custom purchased-asset rows. */
-  kind: "image" | "video" | "manual";
+  /** What was generated: image / video, "3d" for a Tripo Studio job (paid in the user's Tripo credits, which Tripo
+   *  does not report: priced $0, never by the rules), or "manual" for custom purchased-asset rows. */
+  kind: "image" | "video" | "3d" | "manual";
   /** Resolved OpenArt model id (empty for manual rows). */
   model: string;
   /** Resolution label: "1k"/"2k"/"4k" bucket for images, e.g. "1080p" for video. */

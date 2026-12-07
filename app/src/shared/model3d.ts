@@ -45,6 +45,12 @@ export function originWords(o: Model3dOrigin): string {
 /** The pictures another surface may hand the 3D Assistant (what Tripo's uploads take), by extension, with their type. */
 export const MODEL3D_PICTURES: Readonly<Record<string, string>> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" };
 
+/** The production whose request holds the 3D Suite (one request at a time, for every production). */
+export interface Model3dOwner {
+  productionId: string;
+  productionName: string;
+}
+
 /** A request of another surface the 3D Assistant is working on (the tab shows a bar for it, with Stop). */
 export interface Model3dExternal {
   /** "Mograph · Product launch". */
@@ -136,6 +142,8 @@ export interface Model3dView {
   tripo: Model3dTripo;
   /** A Mograph request the 3D Assistant is working on now, or null. */
   external: Model3dExternal | null;
+  /** The production whose request holds the 3D Suite now, or null: another production's means this one waits. */
+  owner: Model3dOwner | null;
 }
 
 export type Model3dEvent =
@@ -143,11 +151,14 @@ export type Model3dEvent =
   | { type: "tripo"; tripo: Model3dTripo }
   /** A request of the Mograph Assistant started, moved on, or ended (null). */
   | { type: "external"; external: Model3dExternal | null }
-  | { type: "agent"; event: AgentEventIpc }
-  | { type: "busy"; busy: boolean }
-  | { type: "models"; models: Model3dModel[] }
-  | { type: "cost"; cost: Model3dCost }
-  | { type: "notice"; text: string }
+  /** Of one production's chat (its suite alone shows it). */
+  | { type: "agent"; productionId: string; event: AgentEventIpc }
+  /** The 3D Suite was taken by a production's request (`owner`), or is free again. */
+  | { type: "busy"; busy: boolean; owner: Model3dOwner | null }
+  /** One production's gallery changed. */
+  | { type: "models"; productionId: string; models: Model3dModel[] }
+  | { type: "cost"; productionId: string; cost: Model3dCost }
+  | { type: "notice"; productionId: string; text: string }
   /** The 3D servers connected, failed, or the switch changed. */
   | { type: "servers"; servers: Model3dServer[] };
 

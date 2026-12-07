@@ -315,7 +315,7 @@ function validCredits(v: unknown): number | undefined {
 
 function normalizeEntry(e: LedgerEntry): LedgerEntry | null {
   if (!e || typeof e !== "object" || typeof e.id !== "string") return null;
-  const kind = e.kind === "video" ? "video" : e.kind === "manual" ? "manual" : "image";
+  const kind = e.kind === "video" ? "video" : e.kind === "manual" ? "manual" : e.kind === "3d" ? "3d" : "image";
   const credits = typeof e.credits === "number" && Number.isFinite(e.credits) && e.credits >= 0 ? e.credits : undefined;
   return {
     id: e.id,
@@ -450,6 +450,28 @@ export function recordGeneration(meta: LedgerGenMeta, creditUsd?: number | null)
   saveProject(f);
 }
 
+/**
+ * Record a Tripo Studio job (the 3D Suite's) against its production: `label` is the job ("text to model"). It is paid
+ * in the user's Tripo Studio credits, which Tripo does not report, so the row says so and is priced $0 (no rule
+ * applies, and repricing leaves it).
+ */
+export function recordModel3dJob(productionId: string, label: string): void {
+  if (!validProductionId(productionId)) return;
+  const f = loadProject(productionId);
+  f.entries.unshift({
+    id: newId(),
+    kind: "3d",
+    model: "Tripo Studio",
+    resolution: "",
+    price: 0,
+    at: Date.now(),
+    label: `Tripo: ${String(label ?? "").trim() || "job"} (paid in Tripo credits, amount not reported)`,
+    productionId,
+  });
+  f.updatedAt = new Date().toISOString();
+  saveProject(f);
+}
+
 /** Add a manual "purchased asset" row to one production's ledger. */
 export function addManualEntry(productionId: string, label: string, amount: number, creditUsd?: number | null): LedgerView {
   const f = loadProject(productionId);
@@ -506,7 +528,8 @@ export function repriceAll(creditUsd?: number | null): void {
   for (const f of loadAllProjects()) {
     let changed = false;
     for (const e of f.entries) {
-      if (e.kind === "manual") continue;
+      // Manual rows keep their amounts; Tripo jobs have none to price.
+      if (e.kind === "manual" || e.kind === "3d") continue;
       const price = priceFor(rules.priceRules, entryMeta(e), rate);
       if (price !== e.price) {
         e.price = price;

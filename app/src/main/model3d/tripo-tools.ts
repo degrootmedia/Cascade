@@ -34,6 +34,11 @@ import type { TripoConnection } from "./tripo-connection.js";
 
 export interface TripoToolsDeps extends Model3dTripoToolContext {
   conn: Pick<TripoConnection, "call" | "tools">;
+  /**
+   * The account's record of which file is which Tripo model (`tripo-models.json`, by the file's hash): one for every
+   * production, as the models are the account's. Absent: beside the gallery's folder.
+   */
+  modelRecord?: string;
   log?(line: string): void;
   /** How often a job is read while it runs (default 4 s), and how long it is waited for (default 30 minutes). */
   pollMs?: number;
@@ -233,7 +238,7 @@ export function createTripoTools(deps: TripoToolsDeps): Record<string, AgentTool
   const maxWaitMs = deps.maxWaitMs ?? 30 * 60_000;
   const log = (line: string): void => deps.log?.(`[tripo] ${line}`);
   /** Which Tripo model a file on disk is (by its bytes): a model Tripo has is never uploaded again. */
-  const ledgerFile = path.join(path.dirname(deps.work), "tripo-models.json");
+  const ledgerFile = deps.modelRecord ?? path.join(path.dirname(deps.work), "tripo-models.json");
   const ledger = (): Record<string, string> => {
     try {
       return JSON.parse(fs.readFileSync(ledgerFile, "utf8")) as Record<string, string>;
@@ -363,7 +368,7 @@ export function createTripoTools(deps: TripoToolsDeps): Record<string, AgentTool
     if (!task) throw new TripoSaid(`the ${label} job failed in Tripo ${MAX_KEYS} times in a row; try other words, another picture or other settings`);
     running.task = task.task_id;
     running.picture = picture;
-    deps.jobStarted(task.task_id);
+    deps.jobStarted(task.task_id, label);
     deps.progress?.(`Tripo: ${label} job running`);
     log(`${label}: task ${task.task_id} ${task.status}`);
     const done = TERMINAL.has(task.status) ? task : await wait(task.task_id, picture, signal);

@@ -120,8 +120,9 @@ describe("the media menu finds every file the media protocol serves", () => {
   };
 
   it("hosts other than productions are named in one place only", () => {
-    expect(main.match(/mediaFolderForHost\(/g)).toHaveLength(2); // mograph's and model3d's, both in appMediaFolder
-    expect(body("appMediaFolder")).toMatch(/mograph\?\.mediaFolderForHost\(host\) \?\? model3d\?\.mediaFolderForHost\(host\)/);
+    // Mograph Suite's documents are the only other host; 3D Suite's gallery is served from its production's folder.
+    expect(main.match(/mediaFolderForHost\(/g)).toHaveLength(1);
+    expect(body("appMediaFolder")).toMatch(/mograph\?\.mediaFolderForHost\(host\) \?\? null/);
   });
 
   it("the protocol and each of the menu's file items use that lookup", () => {

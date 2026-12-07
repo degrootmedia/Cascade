@@ -105,6 +105,17 @@ function checkArgCount(args: unknown[], n: number, what: string): void {
 const validators: Record<string, (args: unknown[]) => void> = {
   // A video belongs to a production (an id of the same store form).
   "mograph:list": (args) => checkMographId(args[0], "production id"),
+  // The 3D Suite's channels name the production whose suite asks (its gallery and chat).
+  "model3d:open": (args) => checkMographId(args[0], "production id"),
+  "model3d:send": (args) => checkMographId(args[0], "production id"),
+  "model3d:clear": (args) => checkMographId(args[0], "production id"),
+  "model3d:reveal": (args) => checkMographId(args[0], "production id"),
+  "model3d:openFolder": (args) => checkMographId(args[0], "production id"),
+  "model3d:setMode": (args) => checkMographId(args[0], "production id"),
+  "model3d:toMograph": (args) => {
+    checkMographId(args[0], "production id");
+    checkMographId(args[1]);
+  },
   "mograph:create": (args) => {
     checkMographId(args[0], "production id");
     if (args[1] !== undefined && args[1] !== null) checkText(args[1], "mograph title", 120);

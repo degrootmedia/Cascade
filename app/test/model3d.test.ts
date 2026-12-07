@@ -33,7 +33,11 @@ import { McpManager } from "../src/main/mcp.js";
 import { splitMcpTools, type McpToolSet } from "../src/main/mcp-tools.js";
 import { confineArgs, confinePath } from "../src/main/model3d/paths.js";
 import { NO_TOOLS, createModel3dSession, formaTripo, sessionState, surfaceIntro } from "../src/main/model3d/session.js";
-import { createModel3dStore } from "../src/main/model3d/store.js";
+import { P, galleryOf, storeAt } from "./model3d-test-gallery.js";
+import type { Model3dView } from "../src/shared/model3d.js";
+
+/** A second production, for the tests of what each production keeps to itself. */
+const P2 = "mt0002-otherfilm";
 import { registerModel3d } from "../src/main/model3d/register.js";
 import { MODEL3D_MAX_PICTURES, groupModels, madeByWords, model3dCostLine, validPictures, type Model3dEvent, type Model3dFile } from "../src/shared/model3d.js";
 import { createSceneScript, scriptText } from "../src/main/model3d/script.js";
@@ -113,12 +117,12 @@ const toolResults = (i: number): string[] => requests[i].messages.filter((m) => 
 let roots = 0;
 function harness(opts: { only?: string[]; onDemand?: string[]; vision?: boolean; decide?: (tool: string) => ApprovalDecision; tools?: () => McpToolSet; skill?: string | null } = {}) {
   const root = path.join(dataDir, `model3d-${++roots}`);
-  const store = createModel3dStore(root);
+  const store = storeAt(root);
   const asked: Array<{ tool: string; detail: string }> = [];
   const events: Model3dEvent[] = [];
   const logs: string[] = [];
   const session = createModel3dSession({
-    store,
+    gallery: galleryOf(store),
     provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model: "openai/gpt-test", baseUrl, helperModel: "openai/gpt-test", maxIterations: 20 }),
     modelHasVision: () => opts.vision === true,
     modelRates: () => ({ input: 3, output: 15 }),
@@ -154,6 +158,8 @@ function tab(opts: { config?: string; selected?: () => string[]; vision?: boolea
     on: (ch: string, fn: (...a: unknown[]) => unknown) => handlers.set(ch, fn),
     send: (_ch: string, payload: unknown) => events.push(payload as Model3dEvent),
     root,
+    // Two productions: "Test film" (most tests) and "Other film".
+    productions: (id: string) => (id === P ? { name: "Test film", folder: path.join(root, "film") } : id === P2 ? { name: "Other film", folder: path.join(root, "other") } : null),
     provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model: "openai/gpt-test", baseUrl, helperModel: "openai/gpt-test", maxIterations: 20 }),
     modelHasVision: () => opts.vision ?? false,
     modelRates: () => null,
@@ -174,13 +180,14 @@ function tab(opts: { config?: string; selected?: () => string[]; vision?: boolea
   const idle = async (): Promise<void> => {
     for (let i = 0; i < 500 && host.assistantBusy(); i++) await sleep(10);
   };
-  /** A message as the page sends it; resolves when its request has ended. */
-  const send = async (text: unknown, pictures?: unknown): Promise<unknown> => {
-    const started = await call("model3d:send", text, pictures);
+  /** A message as a production's page sends it (Test film's by default); resolves when its request has ended. */
+  const sendFor = async (productionId: string, text: unknown, pictures?: unknown): Promise<unknown> => {
+    const started = await call("model3d:send", productionId, text, pictures);
     if (started) await idle();
     return started;
   };
-  return { host, events, root, work: path.join(root, "work"), call, send, idle };
+  const send = (text: unknown, pictures?: unknown): Promise<unknown> => sendFor(P, text, pictures);
+  return { host, events, root, work: path.join(root, "film", "3d"), call, send, sendFor, idle };
 }
 
 describe("paths a 3D tool writes: inside the working folder only", () => {
@@ -275,18 +282,19 @@ describe("the saved view", () => {
 describe("which tools the 3D Assistant has", () => {
   it("with no server ticked 3D: no model call, and the chat says how to set Forma up", async () => {
     const { session, store, events } = harness({ only: [] });
-    await session.send("Model a valve.");
+    await session.send(P, "Model a valve.");
     expect(requests).toHaveLength(0);
     expect(store.load().display.at(-1)).toEqual({ kind: "notice", text: NO_TOOLS });
     // Busy at once (the tab's servers may still be starting), then the notice.
-    expect(events).toEqual([{ type: "busy", busy: true }, { type: "notice", text: NO_TOOLS }, { type: "busy", busy: false }]);
+    // Busy for this production (every production's suite hears whose request it is), then free.
+    expect(events).toEqual([{ type: "busy", busy: true, owner: { productionId: P, productionName: "Test film" } }, { type: "notice", productionId: P, text: NO_TOOLS }, { type: "busy", busy: false, owner: null }]);
   });
 
   it("only the servers ticked 3D, in its first request; 'On demand' does not hold them back here", async () => {
     // As if "forma" were marked On demand in Chat: main still passes it, and the session attaches both halves.
     const { session, work } = harness({ tools: () => splitMcpTools(mcp.getTools(), ["forma"], ["forma"]) });
     script = [{ text: "Hello." }];
-    await session.send("Model a valve.");
+    await session.send(P, "Model a valve.");
     // The app's own read-only tool for the saved scripts comes with them.
     expect(toolNames(0).sort()).toEqual(["forma__eval", "forma__export", "forma__inspect", "forma__tx", "model3d_read_script"]);
     // Not signed in to Tripo here: the instructions say texturing needs the sign-in (Forma mode, 2026-12-06 Tripo batch).
@@ -297,7 +305,7 @@ describe("which tools the 3D Assistant has", () => {
 
   it("without the skill file it stops with a sentence, not with a half-instructed agent", async () => {
     const { session, store } = harness({ skill: null });
-    await session.send("Model a valve.");
+    await session.send(P, "Model a valve.");
     expect(requests).toHaveLength(0);
     expect(store.load().display.at(-1)).toMatchObject({ kind: "notice", text: "The 3D skill file for Forma is missing from this installation." });
   });
@@ -307,7 +315,7 @@ describe("modeling: files, approvals, the gallery and the cost", () => {
   it("a model written by bare names lands in the working folder, the user approves the real paths, the gallery and the model see the result", async () => {
     const { session, work, asked, events, store } = harness({ vision: true });
     script = [{ calls: [{ name: "forma__eval", args: { code: "valve = cyl(0.2, 0.05)", out: ["metro-valve.glb", "metro-valve.png"], scene: true } }] }, { text: "A valve, 0.4 m across." }];
-    await session.send("Model a metro valve.");
+    await session.send(P, "Model a metro valve.");
     const [call] = formaCalls();
     expect(call.args.out).toEqual([path.join(work, "metro-valve.glb"), path.join(work, "metro-valve.png")]);
     expect(fs.existsSync(path.join(work, "metro-valve.glb"))).toBe(true);
@@ -329,7 +337,7 @@ describe("modeling: files, approvals, the gallery and the cost", () => {
     const { session, asked } = harness();
     const outside = path.join(dataDir, "outside.glb");
     script = [{ calls: [{ name: "forma__export", args: { path: outside } }, { name: "forma__eval", args: { code: "a = box(1,1,1)", out: ["fine.png", "../escape.glb"] } }] }, { text: "Could not." }];
-    await session.send("Save it to my desktop.");
+    await session.send(P, "Save it to my desktop.");
     expect(asked).toEqual([]);
     expect(formaCalls()).toEqual([]);
     expect(fs.existsSync(outside)).toBe(false);
@@ -342,14 +350,14 @@ describe("modeling: files, approvals, the gallery and the cost", () => {
   it("a call the user denies never reaches the server", async () => {
     const { session } = harness({ decide: () => "deny" });
     script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1,1,1)", out: ["a.glb"] } }] }, { text: "Stopped." }];
-    await session.send("Model a cube.");
+    await session.send(P, "Model a cube.");
     expect(formaCalls()).toEqual([]);
   });
 
   it("a strict eval the tool rolls back reaches the model as an error, and nothing is written", async () => {
     const { session, work } = harness();
     script = [{ calls: [{ name: "forma__eval", args: { code: "EMPTY", out: ["bad.glb"] } }] }, { text: "The cut removed everything." }];
-    await session.send("Cut the cube away entirely.");
+    await session.send(P, "Cut the cube away entirely.");
     expect(toolResults(1)[0]).toContain("invariant violation");
     expect(fs.existsSync(path.join(work, "bad.glb"))).toBe(false);
   });
@@ -357,35 +365,35 @@ describe("modeling: files, approvals, the gallery and the cost", () => {
   it("each request ends with its cost: in the chat, in the saved costs and as an event; the next message lists the gallery", async () => {
     const { session, store, events } = harness();
     script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1,1,1)", out: ["crate.glb", "crate.png"] } }] }, { text: "A crate." }, { text: "It is 1 m." }];
-    await session.send("Model a crate.");
+    await session.send(P, "Model a crate.");
     const saved = store.load();
     expect(saved.costs).toHaveLength(1);
     expect(saved.costs[0]).toMatchObject({ modelCalls: 2, inputTokens: 2400, outputTokens: 160, toolCalls: 1, estimated: true });
     expect(saved.display.at(-1)).toEqual({ kind: "assistant", text: `Generation cost: ${model3dCostLine(saved.costs[0])}` });
     expect(events.filter((e) => e.type === "cost")).toHaveLength(1);
-    expect(events.at(-1)).toEqual({ type: "busy", busy: false });
-    await session.send("How big is it?");
+    expect(events.at(-1)).toEqual({ type: "busy", busy: false, owner: null });
+    await session.send(P, "How big is it?");
     expect(lastUserText(2)).toContain("Models in the gallery, newest first: crate (glb, png, forma).");
   });
 
   it("a new chat empties the conversation and keeps the models; the next request starts without the old history", async () => {
     const { session, store, work } = harness();
     script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1,1,1)", out: ["box.glb"] } }] }, { text: "Done." }, { text: "Fresh." }];
-    await session.send("Model a box.");
-    session.clear();
+    await session.send(P, "Model a box.");
+    session.clear(P);
     expect(store.load().display).toEqual([]);
     expect(store.load().history).toEqual([]);
     expect(fs.existsSync(path.join(work, "box.glb"))).toBe(true);
-    await session.send("Hello again.");
+    await session.send(P, "Hello again.");
     expect(requests[2].messages.filter((m) => m.role === "user")).toHaveLength(1);
   });
 
   it("the conversation survives a restart: a new session on the same folder picks up the history", async () => {
     const first = harness();
     script = [{ text: "Noted: a valve." }, { text: "Yes, the valve." }];
-    await first.session.send("Remember: a valve.");
+    await first.session.send(P, "Remember: a valve.");
     const again = createModel3dSession({
-      store: createModel3dStore(first.root),
+      gallery: galleryOf(storeAt(first.root)),
       provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model: "openai/gpt-test", baseUrl, helperModel: "openai/gpt-test", maxIterations: 20 }),
       modelHasVision: () => false,
       requestApproval: async () => "allow",
@@ -395,7 +403,7 @@ describe("modeling: files, approvals, the gallery and the cost", () => {
       missingKeyMessage: () => "No key.",
       friendlyError: (e) => String(e),
     });
-    await again.send("What was it?");
+    await again.send(P, "What was it?");
     expect(JSON.stringify(requests[1].messages)).toContain("Remember: a valve.");
   });
 });
@@ -406,7 +414,7 @@ describe("review fixes (2026-12-06)", () => {
     const code = `units("mm")\n${Array.from({ length: 120 }, (_, i) => `r${i} = cyl(5, 4, at=(${i * 20}, 0, 0))`).join("\n")}`;
     expect(code.length).toBeGreaterThan(2500);
     script = [{ calls: [{ name: "forma__eval", args: { code, out: ["long-door.glb", "long-door.png"], scene: true } }] }, { text: "Done." }];
-    await session.send("Model a door with many rivets.");
+    await session.send(P, "Model a door with many rivets.");
     expect(asked).toHaveLength(1);
     expect(asked[0].detail.length).toBeLessThanOrEqual(2000);
     expect(asked[0].detail).toContain(JSON.stringify(path.join(work, "long-door.glb")).slice(1, -1));
@@ -428,12 +436,12 @@ describe("review fixes (2026-12-06)", () => {
       save(next);
     };
     script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1,1,1)", out: ["locked.glb"] } }] }, { text: "Saved." }, { text: "Still here." }];
-    await session.send("Model a box.");
+    await session.send(P, "Model a box.");
     expect(failures).toBeGreaterThan(0);
     expect(fs.existsSync(path.join(work, "locked.glb"))).toBe(true);
     const history = store.load().history as Array<{ role: string }>;
     expect(history.filter((m) => m.role === "tool")).toHaveLength(1);
-    await session.send("And now?");
+    await session.send(P, "And now?");
     expect(requests).toHaveLength(3);
     expect(store.load().display.at(-2)).toEqual({ kind: "assistant", text: "Still here." });
   });
@@ -463,7 +471,7 @@ describe("review fixes (2026-12-06)", () => {
     };
     t.host.dispose();
     script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1,1,1)", out: ["held.glb"] } }] }, { text: "Stopped." }];
-    expect(await t.call("model3d:send", "Model a box.")).toBe(true);
+    expect(await t.call("model3d:send", P, "Model a box.")).toBe(true);
     await approvalWaits();
     expect(signals[0]?.aborted).toBe(false);
     t.call("model3d:stop");
@@ -473,7 +481,7 @@ describe("review fixes (2026-12-06)", () => {
     expect(formaCalls().filter((c) => c.name === "eval"), "the call the user never approved did not run").toEqual([]);
     // Closing the window while a call waits for approval: the same, and the request ends.
     script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1,1,1)", out: ["held2.glb"] } }] }, { text: "Stopped." }];
-    expect(await t.call("model3d:send", "Model another box.")).toBe(true);
+    expect(await t.call("model3d:send", P, "Model another box.")).toBe(true);
     await approvalWaits();
     expect(signals[1]).not.toBe(signals[0]);
     t.host.dispose();
@@ -486,12 +494,95 @@ describe("review fixes (2026-12-06)", () => {
   it("Stop while the tab's servers are still starting ends the request when they are up, without a model call", async () => {
     const t = tab();
     script = [{ text: "Should not be asked." }];
-    expect(await t.call("model3d:send", "Model a box.")).toBe(true);
+    expect(await t.call("model3d:send", P, "Model a box.")).toBe(true);
     expect(t.host.assistantBusy(), "busy at once, while the servers start").toBe(true);
     t.call("model3d:stop");
     await t.idle();
     expect(requests).toHaveLength(0);
-    expect(t.events.filter((e) => e.type === "notice")).toEqual([{ type: "notice", text: "Stopped." }]);
+    expect(t.events.filter((e) => e.type === "notice")).toEqual([{ type: "notice", productionId: P, text: "Stopped." }]);
+  }, 30_000);
+});
+
+describe("each production's 3D Suite (2026-12-07)", () => {
+  const open = async (t: ReturnType<typeof tab>, productionId: string): Promise<Model3dView> => (await t.call("model3d:open", productionId)) as Model3dView;
+  const said = (v: Model3dView): string[] => v.display.flatMap((d) => (d.kind === "user" ? [d.text] : []));
+
+  it("has its own gallery in the production's folder, served by the production's host, and its own chat in app data", async () => {
+    const t = tab();
+    script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1, 1, 1)", out: ["crate.glb", "crate.png"], scene: true } }] }, { text: "A crate." }];
+    await t.send("Model a crate.");
+    const film = await open(t, P);
+    expect(film.work).toBe(path.join(t.root, "film", "3d"));
+    expect(film.mediaBase).toBe(`cascade-media://${P}/3d/`);
+    expect(fs.existsSync(path.join(t.root, "film", "3d", "crate.glb"))).toBe(true);
+    expect(film.models.map((m) => m.stem)).toEqual(["crate"]);
+    // The chat is in app data, beside Tripo's sign-in: nothing of it in the production's folder.
+    expect(fs.existsSync(path.join(t.root, `${P}.json`))).toBe(true);
+    expect(fs.readdirSync(path.join(t.root, "film", "3d")).sort()).toEqual(["crate.forma", "crate.glb", "crate.png"]);
+    // The other production sees none of it.
+    const other = await open(t, P2);
+    expect(other.work).toBe(path.join(t.root, "other", "3d"));
+    expect(other.models).toEqual([]);
+    expect(other.display).toEqual([]);
+    // A production that is gone has no 3D Suite.
+    await expect(async () => t.call("model3d:open", "mt0009-gone")).rejects.toThrow(/production is gone/);
+  }, 30_000);
+
+  it("a message of another production starts from that production's history, on an emptied scene", async () => {
+    const t = tab();
+    script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1, 1, 1)" } }] }, { text: "One box." }];
+    await t.send("Test film: a box.");
+    const resets = (): number => formaCalls().filter((c) => c.name === "tx" && c.args.action === "reset").length;
+    const before = resets();
+    script = [{ text: "Hello, Other film." }];
+    await t.sendFor(P2, "Other film: hello.");
+    // Its own history only, and the scene Test film built was emptied first, so this chat is told it is empty.
+    const users = requests[2].messages.filter((m) => m.role === "user").map((m) => JSON.stringify(m.content));
+    expect(users).toHaveLength(1);
+    expect(users[0]).toContain("Other film: hello.");
+    expect(resets()).toBe(before + 1);
+    expect(lastUserText(2)).toContain("The 3D scene of forma is empty");
+    expect(said(await open(t, P))).toEqual(["Test film: a box."]);
+    expect(said(await open(t, P2))).toEqual(["Other film: hello."]);
+    // Back to Test film: its own history again (its scene is gone, and the message says so).
+    script = [{ text: "Back." }];
+    await t.send("Test film again.");
+    expect(JSON.stringify(requests[3].messages)).toContain("Test film: a box.");
+    expect(JSON.stringify(requests[3].messages)).not.toContain("Other film: hello.");
+  }, 30_000);
+
+  it("runs one request at a time for every production: the other suites hear whose it is, cannot send, and can stop it", async () => {
+    let release: ((d: ApprovalDecision) => void) | null = null;
+    const t = tab({ requestApproval: () => new Promise<ApprovalDecision>((r) => (release = r)) });
+    script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1, 1, 1)", out: ["held.glb"] } }] }, { text: "Stopped." }];
+    expect(await t.call("model3d:send", P, "Model a box.")).toBe(true);
+    for (let i = 0; i < 500 && !release; i++) await sleep(10);
+    expect(t.events.find((e) => e.type === "busy" && e.busy)).toEqual({ type: "busy", busy: true, owner: { productionId: P, productionName: "Test film" } });
+    const other = await open(t, P2);
+    expect(other.busy).toBe(true);
+    expect(other.owner).toEqual({ productionId: P, productionName: "Test film" });
+    expect(await t.call("model3d:send", P2, "Me too.")).toBe(false);
+    // Every agent event names its production: the other suite leaves them out.
+    expect(t.events.filter((e) => e.type === "agent").every((e) => (e as { productionId: string }).productionId === P)).toBe(true);
+    t.call("model3d:stop");
+    release!("deny");
+    await t.idle();
+    expect((await open(t, P2)).owner).toBeNull();
+  }, 30_000);
+
+  it("a production archived or deleted takes its chat along; its folder stays", async () => {
+    const t = tab();
+    script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1, 1, 1)", out: ["kept.glb"], scene: true } }] }, { text: "Kept." }];
+    await t.send("Model a box.");
+    script = [{ text: "Hi." }];
+    await t.sendFor(P2, "Hi.");
+    t.host.productionRemoved(P, "archive");
+    expect(fs.existsSync(path.join(t.root, `${P}.json`))).toBe(false);
+    expect(fs.existsSync(path.join(t.root, "archive", `${P}.json`))).toBe(true);
+    expect(fs.existsSync(path.join(t.root, "film", "3d", "kept.glb"))).toBe(true);
+    t.host.productionRemoved(P2, "delete");
+    expect(fs.existsSync(path.join(t.root, `${P2}.json`))).toBe(false);
+    expect(fs.existsSync(path.join(t.root, "archive", `${P2}.json`))).toBe(false);
   }, 30_000);
 });
 
@@ -596,7 +687,7 @@ describe("each model's script beside it (2026-12-06)", () => {
       { calls: [{ name: "forma__export", args: { path: "crate-lid.glb", part: "lid" } }] },
       { text: "A crate." },
     ];
-    await session.send("Model a crate.");
+    await session.send(P, "Model a crate.");
     const built = ['units("mm")\nbody = box(100, 100, 50)', "lid = box(100, 100, 5, z0=50)", "knob = cyl(5, 10, z0=55)"];
     expect(blocksIn(path.join(work, "crate.forma"))).toEqual(built);
     expect(fs.readFileSync(path.join(work, "crate.forma"), "utf8")).toMatch(/^#: crate: the Forma-Pipe script of crate\.glb, crate\.png, saved by/);
@@ -614,7 +705,7 @@ describe("each model's script beside it (2026-12-06)", () => {
   it("no script for a model whose scene the app did not see being built: it would be wrong, so the log says why instead", async () => {
     const { session, work, logs } = harness();
     script = [{ calls: [{ name: "forma__export", args: { path: "found.glb", scene: true } }] }, { text: "Exported what was there." }];
-    await session.send("Export the scene.");
+    await session.send(P, "Export the scene.");
     expect(fs.existsSync(path.join(work, "found.glb"))).toBe(true);
     expect(fs.existsSync(path.join(work, "found.forma"))).toBe(false);
     expect(logs.join("\n")).toContain("no script for found.glb: the app did not see how this scene was built");
@@ -627,7 +718,7 @@ describe("each model's script beside it (2026-12-06)", () => {
       { calls: [{ name: "forma__eval", args: { code: "b = box(2, 2, 2)", out: ["second.glb"], scene: true } }] },
       { text: "Done." },
     ];
-    await session.send("Two boxes.");
+    await session.send(P, "Two boxes.");
     expect(fs.existsSync(path.join(work, "first.forma"))).toBe(false);
     expect(blocksIn(path.join(work, "second.forma"))).toEqual(["a = box(1, 1, 1) # NOWRITE", "b = box(2, 2, 2)"]);
     expect(fs.readFileSync(path.join(work, "second.forma"), "utf8")).toContain("#: Note: a call failed in a way the app could not follow");
@@ -636,18 +727,18 @@ describe("each model's script beside it (2026-12-06)", () => {
   it("the script follows the scene, not the conversation: clearing the chat alone keeps it; a scene said to be empty starts it again (the tab's servers say so, below)", async () => {
     const { session, work } = harness();
     script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1, 1, 1)" } }] }, { text: "One." }];
-    await session.send("A box.");
-    session.clear();
+    await session.send(P, "A box.");
+    session.clear(P);
     script = [{ calls: [{ name: "forma__eval", args: { code: "b = box(2, 2, 2)", out: ["two.glb"], scene: true } }] }, { text: "Two." }];
-    await session.send("Another.");
+    await session.send(P, "Another.");
     expect(blocksIn(path.join(work, "two.forma"))).toEqual(["a = box(1, 1, 1)", "b = box(2, 2, 2)"]);
     session.forgetScenes(["other"]);
     script = [{ calls: [{ name: "forma__eval", args: { code: "b2 = box(2, 2, 2)", out: ["two-b.glb"], scene: true } }] }, { text: "Still." }];
-    await session.send("And one more.");
+    await session.send(P, "And one more.");
     expect(blocksIn(path.join(work, "two-b.forma")), "another server's scene: forma's script stays").toHaveLength(3);
     session.forgetScenes(["forma"]);
     script = [{ calls: [{ name: "forma__eval", args: { code: "c = box(3, 3, 3)", out: ["three.glb"], scene: true } }] }, { text: "Three." }];
-    await session.send("A third.");
+    await session.send(P, "A third.");
     expect(blocksIn(path.join(work, "three.forma"))).toEqual(["c = box(3, 3, 3)"]);
   });
 
@@ -658,7 +749,7 @@ describe("each model's script beside it (2026-12-06)", () => {
     fs.writeFileSync(path.join(root, "secret.forma"), "not for the model");
     const read = (name: string) => ({ name: "model3d_read_script", args: { name } });
     script = [{ calls: [read("valve"), read("valve.glb"), read("valve.forma"), read("lamp"), read("../secret"), read(path.join(root, "secret"))] }, { text: "Read." }];
-    await session.send("Change the valve.");
+    await session.send(P, "Change the valve.");
     expect(asked).toEqual([]);
     const results = toolResults(1);
     expect(results.slice(0, 3)).toEqual(Array(3).fill("#: valve\na = box(1, 1, 1)\n"));
@@ -676,8 +767,8 @@ describe("each model's script beside it (2026-12-06)", () => {
       { calls: [{ name: "forma__eval", args: { code: "stem = cyl(10, 110, z0=55)", out: ["valve.glb", "valve.png"], scene: true } }] },
       { text: "A valve." },
     ];
-    await session.send("Model a valve.");
-    session.clear();
+    await session.send(P, "Model a valve.");
+    session.clear(P);
     // What the skill tells the agent to do in a new chat: read, reset, evaluate the script as it is, change, export.
     const saved = fs.readFileSync(path.join(work, "valve.forma"), "utf8");
     script = [
@@ -687,7 +778,7 @@ describe("each model's script beside it (2026-12-06)", () => {
       { calls: [{ name: "forma__eval", args: { code: "stem = cyl(10, 140, z0=55)", out: ["valve-v2.glb", "valve-v2.png"], scene: true } }] },
       { text: "A taller stem." },
     ];
-    await session.send("Make the stem taller, as a variant.");
+    await session.send(P, "Make the stem taller, as a variant.");
     const v2 = path.join(work, "valve-v2.forma");
     expect(blocksIn(v2)).toEqual(['units("mm")\nwheel = torus(110, 12)\n\nstem = cyl(10, 110, z0=55)', "stem = cyl(10, 140, z0=55)"]);
     expect(fs.readFileSync(v2, "utf8").match(/^#: \S+: the Forma-Pipe script/gm), "one header, the new model's").toEqual(["#: valve-v2: the Forma-Pipe script"]);
@@ -709,7 +800,7 @@ describe("pictures for reference (2026-12-06)", () => {
   it("reach the model in the user's message and show in the chat; they stay in the saved history for later requests, the tools' previews do not", async () => {
     const { session, store } = harness({ vision: true });
     script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1, 1, 1)", out: ["ref.glb", "ref.png"], scene: true } }] }, { text: "Like the photo." }, { text: "Still like it." }];
-    await session.send("Model this.", [photo]);
+    await session.send(P, "Model this.", [photo]);
     const parts = userParts(0);
     expect(parts[0].text).toMatch(/^Model this\.\n\n\[Project state, added by the app\]/);
     expect(parts.slice(1)).toEqual([{ type: "image_url", image_url: { url: PHOTO } }]);
@@ -717,7 +808,7 @@ describe("pictures for reference (2026-12-06)", () => {
     const history = JSON.stringify(store.load().history);
     expect(history).toContain(PHOTO);
     expect(history).not.toContain(PREVIEW_BYTES);
-    await session.send("Is it right?");
+    await session.send(P, "Is it right?");
     expect(JSON.stringify(requests[2].messages), "the next request still has the reference").toContain(PHOTO);
   });
 
@@ -774,7 +865,7 @@ describe("the 3D tab's own Forma process (2026-12-06)", () => {
     await sleep(300);
     expect(t.events.filter((e) => e.type === "servers").at(-1)).toEqual({ type: "servers", servers: [{ name: "forma", connected: false, toolCount: 0 }] });
     // Opening the tab starts them; the page hears when they are up.
-    t.call("model3d:open");
+    t.call("model3d:open", P);
     for (let i = 0; i < 300 && !t.events.some((e) => e.type === "servers" && e.servers[0]?.connected); i++) await sleep(10);
     expect(t.events.filter((e) => e.type === "servers").at(-1)).toEqual({ type: "servers", servers: [{ name: "forma", connected: true, toolCount: 4 }] });
     // A call from Chat and one from the tab land in two different processes of the same server.
@@ -797,7 +888,7 @@ describe("the 3D tab's own Forma process (2026-12-06)", () => {
     await t.send("Is it there?");
     expect(lastUserText(2)).toContain("The 3D scene of forma holds what 1 evaluation in this chat built.");
     const [tabPid] = evalPids();
-    await t.call("model3d:clear");
+    await t.call("model3d:clear", P);
     expect(formaCalls().filter((c) => c.name === "tx")).toEqual([{ name: "tx", args: { action: "reset" }, pid: tabPid }]);
     script = [{ calls: [{ name: "forma__eval", args: { code: "b = box(2, 2, 2)", out: ["two.glb"], scene: true } }] }, { text: "Two." }];
     await t.send("Another.");

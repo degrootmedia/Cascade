@@ -27,6 +27,7 @@ import {
   parsePriceRulesCsv,
   priceRulesToCsv,
   recordGeneration,
+  recordModel3dJob,
   removeEntry,
   removeProject,
   repriceAll,
@@ -213,6 +214,22 @@ describe("ledger records", () => {
     const after = removeEntry(P1, v.entries[0].id);
     expect(after.entries).toHaveLength(0);
     expect(after.total).toBe(0);
+  });
+
+  it("records a 3D Suite Tripo job as a 3d row: paid in Tripo credits (no amount), never priced by the rules", () => {
+    setPriceRules([rangeRule({ id: "r1", model: "", minPrice: 0.5, maxPrice: 0.5 })]);
+    recordModel3dJob(P1, "text to model");
+    const row = view(P1).entries[0];
+    expect(row).toMatchObject({ kind: "3d", model: "Tripo Studio", price: 0, label: "Tripo: text to model (paid in Tripo credits, amount not reported)", productionId: P1 });
+    expect(view(P2).entries).toEqual([]);
+    // A rule change and a full reprice leave it at $0; it survives a reload as a 3d row.
+    setPriceRules([rangeRule({ id: "r1", model: "", minPrice: 0.9, maxPrice: 0.9 })]);
+    repriceAll();
+    setLedgerUserDataDir(dataDir);
+    expect(view(P1).entries[0]).toMatchObject({ kind: "3d", price: 0 });
+    expect(view(P1).total).toBe(0);
+    // Not an image or a video.
+    expect(view(P1)).toMatchObject({ imageCount: 0, videoCount: 0 });
   });
 
   it("scopes manual rows to their production", () => {

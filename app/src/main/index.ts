@@ -385,15 +385,16 @@ function installCsp(ses: Electron.Session = session.defaultSession): void {
 }
 
 /**
- * The folder behind a `cascade-media` host that is not a production's: a Mograph project's files (`mograph-<id>`) or
- * the 3D Assistant's working folder (`model3d`). The protocol serves from it and the media menu's file items (Open
- * file folder, Edit externally, Copy image) read from it, so every picture the page can show, the menu can find.
+ * The folder behind a `cascade-media` host that is not a production's: a Mograph video's files (`mograph-<id>`, inside
+ * its production's folder). The protocol serves from it and the media menu's file items (Open file folder, Edit
+ * externally, Copy image) read from it, so every picture the page can show, the menu can find. (The 3D Suite's gallery
+ * is served by its production's own host: `<productionId>/3d/...`.)
  */
 function appMediaFolder(host: string): string | null {
-  return mograph?.mediaFolderForHost(host) ?? model3d?.mediaFolderForHost(host) ?? null;
+  return mograph?.mediaFolderForHost(host) ?? null;
 }
 
-/** A media target's file on disk when it is a Mograph project's or the 3D tab's (confined to that folder), or null. */
+/** A media target's file on disk when it is a Mograph video's (confined to that folder), or null. */
 function appMediaFile(file: { productionId: string; relPath: string }): string | null {
   const folder = appMediaFolder(file.productionId);
   return folder ? assetPathInFolder(folder, file.relPath) : null;
@@ -416,7 +417,7 @@ function registerMediaProtocol(ses: Electron.Session = session.defaultSession): 
       const url = new URL(req.url);
       // Folder-only resolution: one media request must not load, clone,
       // or media-bootstrap the whole production document.
-      // A Mograph project's files live under their own host (mograph-<id>), the 3D Assistant's under "model3d".
+      // A Mograph video's files live under their own host (mograph-<id>); the 3D Suite's under its production's.
       const folder = appMediaFolder(url.hostname) ?? productions.productionFolder(url.hostname);
       if (!folder) return new Response("Unknown production", { status: 404 });
       const rel = decodeURIComponent(url.pathname).replace(/^\/+/, "");
@@ -2716,8 +2717,9 @@ function registerIpc() {
     if (ok) {
       if (mode === "archive") ledger.archiveProject(id);
       else ledger.removeProject(id);
-      // So do its Mograph videos' documents (their files are in its folder, which is never touched).
+      // So do its Mograph videos' documents and its 3D chat (their files are in its folder, which is never touched).
       mograph?.productionRemoved(id, mode === "archive" ? "archive" : "delete");
+      model3d?.productionRemoved(id, mode === "archive" ? "archive" : "delete");
       // A hard-deleted active production stops being a valid chat workspace.
       if (mode === "delete" && settings.getActiveProductionId() === id) setActiveProduction(null);
     }
@@ -7204,6 +7206,14 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     on,
     send: safeSend,
     root: path.join(app.getPath("userData"), "model3d"),
+    // Each production's gallery is <its folder>/3d.
+    productions: (id) => {
+      const meta = productions.getProductionMeta(id);
+      return meta ? { name: meta.name, folder: meta.folder } : null;
+    },
+    // A Tripo job spends the user's Tripo Studio credits: a row in the production's expenses (Tripo reports no amount).
+    tripoJob: (productionId, label) => ledger.recordModel3dJob(productionId, label),
+    mographProduction: (projectId) => mograph?.productionOf(projectId) ?? null,
     provider: () => ({
       id: settings.getProviderId(),
       apiKey: settings.getApiKey(),

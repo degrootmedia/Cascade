@@ -11,7 +11,10 @@
  *   3. the nav: the pages, then Moodboard, Image Suite, Mograph Suite (beta), 3D Suite (beta), Expenses; no numbers;
  *   4. the nav stays on one row at 1280 px and every tool stays reachable at 900 px;
  *   5. Mograph Suite opens inside the production and fills the body; a page visit keeps it mounted (same editor);
+ *   5b. its video's document is in app data, tagged with the production; the video's files are in the production's
+ *       folder (mograph/<title>), and a rename renames that folder;
  *   6. 3D Suite opens inside the production; the header's Undo is off there;
+ *   6b. its gallery is the production's 3d folder, served from the production's media host;
  *   7. reopening the app lands on the production and the tool it was left on;
  *   8. no renderer or main errors.
  * Output: <out>/<timestamp>-pa-suites/*.png and report.json. Exit 1 on any failed check or logged error.
@@ -121,10 +124,10 @@ try {
   check("1", "the top bar has two tabs, Chat and Production Assistant", JSON.stringify(tabs) === JSON.stringify(["Chat", "Production Assistant"]), tabs.join(" | "));
 
   /* make a production before the Production Assistant first mounts (its picker reads the list on mount) */
-  const folder = path.join(prodParent, "Bright Future");
+  const parent = path.join(prodParent, "Bright Future"); // the production is made in a folder of its own inside this one
   await page.evaluate(async (f) => {
     await window.cascade.createProduction("Bright Future", f);
-  }, folder);
+  }, parent);
 
   /* 2. start page */
   await page.getByRole("tab", { name: "Production Assistant" }).click();
@@ -188,12 +191,62 @@ try {
   const owner = await page.locator(".prod-history-btns").getAttribute("data-undo-owner");
   check("5", "in Mograph Suite the header's Undo acts on the video", owner === "panel", owner);
 
+  /* 5b. Mograph storage */
+  const meta = await page.evaluate(async () => (await window.cascade.listProductions()).find((p) => p.name === "Bright Future") ?? null);
+  const prodId = meta?.id ?? null;
+  const prodFolder = meta?.folder ?? ""; // the production's own folder, made inside the one it was given
+  const videos = await page.evaluate(async (id) => window.cascade.listMographs(id), prodId);
+  const video = videos[0];
+  const docFile = video ? path.join(userData, "mograph-videos", `${video.id}.json`) : "";
+  const doc = docFile && fs.existsSync(docFile) ? JSON.parse(fs.readFileSync(docFile, "utf8")) : null;
+  const videoDir = doc ? path.join(prodFolder, "mograph", doc.folder) : "";
+  check(
+    "5b",
+    "the video's document is in app data, tagged with its production; its files are in the production's folder",
+    videos.length === 1 && doc?.productionId === prodId && fs.existsSync(path.join(videoDir, "assets")) && !fs.existsSync(path.join(userData, "mographs")),
+    `videos: ${videos.length}, doc: ${!!doc}, production: ${doc?.productionId === prodId}, folder: ${videoDir}`,
+  );
+  if (video) {
+    await page.evaluate(async (id) => window.cascade.renameMograph(id, "Opening titles"), video.id);
+    await sleep(400);
+    const after = fs.readdirSync(path.join(prodFolder, "mograph"));
+    check("5b", "renaming the video renames its folder in the production", JSON.stringify(after) === JSON.stringify(["Opening titles"]), after.join(" | "));
+  }
+
+  /* a model in the production's 3d folder before 3D Suite opens: a triangle, and its preview */
+  fs.mkdirSync(path.join(prodFolder, "3d"), { recursive: true });
+  fs.writeFileSync(path.join(prodFolder, "3d", "triangle.obj"), ["v 0 0 0", "v 1 0 0", "v 0 1 0", "f 1 2 3", ""].join("\n"));
+  const png = await page.evaluate(() => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 8;
+    c.getContext("2d").fillRect(0, 0, 8, 8);
+    return c.toDataURL("image/png").split(",")[1];
+  });
+  fs.writeFileSync(path.join(prodFolder, "3d", "triangle.png"), Buffer.from(png, "base64"));
+
   /* 6. 3D Suite */
   await page.locator('nav.prod-steps button[data-panel="model3d"]').click();
   await page.locator('[data-testid="model3d-workspace"]').waitFor({ timeout: 15_000 });
   await sleep(800);
   const undoOff = await page.locator('[data-testid="prod-undo"]').isDisabled();
   check("6", "3D Suite opens inside the production; the header's Undo is off there", undoOff);
+
+  /* 6b. 3D storage */
+  const card = page.locator('[data-testid="model3d-grid"] .m3-card[data-stem="triangle"]');
+  await card.waitFor({ timeout: 10_000 }).catch(() => {});
+  const shown = await card
+    .locator("img")
+    .evaluate(async (img) => {
+      if (!img.complete) await new Promise((r) => img.addEventListener("load", r, { once: true }));
+      return { src: img.getAttribute("src"), width: img.naturalWidth };
+    })
+    .catch(() => null);
+  check(
+    "6b",
+    "the gallery lists the model in the production's 3d folder; its preview is served from the production's host",
+    !!shown && shown.width === 8 && shown.src.startsWith(`cascade-media://${prodId}/3d/triangle.png`),
+    JSON.stringify(shown),
+  );
   await shot(page, "05-3d-suite");
 
   /* 7. reopen */

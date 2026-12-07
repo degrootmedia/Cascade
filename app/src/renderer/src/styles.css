@@ -494,6 +494,8 @@ body {
 .prod-expenses-table th { font-weight: 600; color: var(--text-dim); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
 .prod-expenses-table tr:last-child td { border-bottom: none; }
 .prod-expenses-table tr.manual td { color: var(--text-dim); }
+/* A Tripo job: paid in Tripo credits, amount not reported. */
+.prod-expenses-table .prod-expenses-credits { color: var(--text-dim); }
 .prod-expenses-table .num { text-align: right; white-space: nowrap; }
 .prod-expenses-table .nowrap { white-space: nowrap; }
 .prod-expenses-table tfoot td { font-weight: 600; border-top: 2px solid var(--border); }

@@ -14,15 +14,25 @@ import * as path from "node:path";
 import { APP_CONTEXT_MARK, Agent, TOOL_IMAGES_TEXT, restoreUserMessages, stopMessages, type AgentEvent, type AgentTool, type ApprovalDecision, type ApprovalRequest, type Attachment, type ChatMessage } from "@core";
 import type { AgentEventIpc, DisplayItem } from "../../shared/ipc.js";
 import { applyEvent, clearStreaming } from "../../shared/chat-events.js";
-import { MODEL3D_PICTURES, model3dCostLine, originWords, type Model3dCost, type Model3dEvent, type Model3dExternal, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dOrigin } from "../../shared/model3d.js";
+import { MODEL3D_PICTURES, model3dCostLine, originWords, type Model3dCost, type Model3dEvent, type Model3dExternal, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dOrigin, type Model3dOwner } from "../../shared/model3d.js";
 import { addUsage, emptyTally, estimateUsd, promptTokens, type ListRates, type UsageTally } from "../../shared/usage.js";
 import { mcpGroups, type McpToolSet } from "../mcp-tools.js";
 import { PATH_KEYS, confineArgs } from "./paths.js";
 import { createSceneScript, formaServers, scriptText, type SceneScript } from "./script.js";
 import type { Model3dStore } from "./store.js";
 
-export interface Model3dSessionDeps {
+/** One production's 3D gallery and conversation, with the production's name (for the bar other productions show). */
+export interface Model3dGallery {
+  productionId: string;
+  name: string;
   store: Model3dStore;
+}
+
+export interface Model3dSessionDeps {
+  /** A production's gallery (made once per production by the caller). Throws, with a sentence, when it is gone. */
+  gallery(productionId: string): Model3dGallery;
+  /** A Tripo job was started for a production (it spends the user's Tripo Studio credits): its expenses row. */
+  tripoJob?(productionId: string, label: string): void;
   provider(): { id: string; apiKey: string | null; model: string; baseUrl: string; helperModel: string; maxIterations: number; promptCache?: { ttl: "1h" | "5m" } | false; compactAtTokens?: number };
   modelHasVision(model: string): boolean;
   modelRates?(model: string): ListRates | null;
@@ -64,7 +74,7 @@ export interface Model3dTripoToolContext {
    * A Tripo job was started (it spends the person's Studio credits): counted on the request's cost line, once per task
    * (a job picked up again with the same idempotency key is the same task, and is not counted again).
    */
-  jobStarted(taskId: string): void;
+  jobStarted(taskId: string, label?: string): void;
   /**
    * The running request's Stop: aborted when the person presses Stop, so a tool waiting for a Tripo job stops waiting.
    * A function, not a signal: the agent keeps its tools from one request to the next, and each request has its own.
@@ -78,6 +88,8 @@ export interface Model3dTripoToolContext {
 
 /** A request of another surface for the 3D Assistant (the Mograph Assistant's model3d_make). */
 export interface Model3dRunRequest {
+  /** The production the asker belongs to: the run works on its gallery. */
+  productionId: string;
   /** What to make or change, in the asker's words. */
   brief: string;
   /** The gallery name to save it under ("treasure-chest"). */
@@ -358,8 +370,13 @@ export function sessionState(models: readonly Model3dModel[], scenes: ReadonlyAr
 }
 
 export function createModel3dSession(deps: Model3dSessionDeps) {
-  const { store } = deps;
+  /** The chat agent, for the production it was built for (its history is that production's conversation). */
   let agent: Agent | null = null;
+  let agentFor: string | null = null;
+  /** The production whose request holds the 3D Suite now (its chat or a run for its Mograph video), or null. */
+  let owner: Model3dGallery | null = null;
+  /** The production whose chat built what the Forma scenes hold now (null: nobody's, or they are empty). */
+  let sceneOf: string | null = null;
   let busy = false;
   /** Settings changed while a request was running: build a new agent once it has finished. */
   let stale = false;
@@ -375,8 +392,6 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
   /** The mode the live agent was built for: a message in another mode builds a new one. */
   let agentMode: Model3dMode = "forma";
   const modeNow = (): Model3dMode => deps.mode?.() ?? "forma";
-  /** Pictures the person attached, kept for the Tripo tools (by name), beside the working folder. */
-  const references = path.join(store.root, "references");
   /** Each Forma server's scene script. It outlives the agent (the server keeps its scene); a server restart clears it. */
   const scripts = new Map<string, SceneScript>();
   const scriptOf = (server: string): SceneScript => scripts.get(server) ?? scripts.set(server, createSceneScript()).get(server)!;
@@ -391,13 +406,14 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
   async function emptyScenes(): Promise<void> {
     try {
       forgetScenes(await deps.resetScenes!());
+      sceneOf = null;
     } catch (e) {
       deps.log?.(`[model3d] could not empty the scenes: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
-  const models = (): Model3dModel[] => store.models();
-  const emitModels = (): void => deps.emit({ type: "models", models: models() });
+  const models = (g: Model3dGallery): Model3dModel[] => g.store.models();
+  const emitModels = (g: Model3dGallery): void => deps.emit({ type: "models", productionId: g.productionId, models: models(g) });
   /** A run for another surface (the Mograph Assistant), while it runs: the tab shows it, and it holds the tab. */
   let external: Model3dExternal | null = null;
   /** The agent of the request that is running (the tab's or a run's): what Stop stops. */
@@ -417,62 +433,69 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     }
     busy = false;
     running = null;
-    deps.emit({ type: "busy", busy: false });
+    owner = null;
+    deps.emit({ type: "busy", busy: false, owner: null });
     waiters.shift()?.();
   }
 
   /** The gallery's record of a model (who made it, where it was asked for). Never fails a tool. */
-  const note = (stem: string, made: Omit<Model3dMade, "at">): void => {
+  const note = (g: Model3dGallery, stem: string, made: Omit<Model3dMade, "at">): void => {
     try {
-      store.record(stem, made);
+      g.store.record(stem, made);
     } catch (e) {
       deps.log?.(`[model3d] could not keep the gallery's record of ${stem}: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
-  /** Tripo's tools for a request: its jobs counted once each, its Stop, its records (`origin`: a Mograph project). */
-  function tripoFor(origin?: Model3dOrigin, progress?: (line: string) => void): Record<string, AgentTool> {
+  /**
+   * Tripo's tools for a request on a production's gallery: its jobs counted once each (and in the production's
+   * expenses), its Stop, its records (`origin`: a Mograph video).
+   */
+  function tripoFor(g: Model3dGallery, origin?: Model3dOrigin, progress?: (line: string) => void): Record<string, AgentTool> {
     return (
       deps.tripoTools?.({
-        work: store.workDir(),
-        references,
-        emitModels,
-        jobStarted: (taskId) => {
+        work: g.store.workDir(),
+        references: g.store.pictures,
+        emitModels: () => emitModels(g),
+        jobStarted: (taskId, label) => {
           if (countedTasks.has(taskId)) return;
           countedTasks.add(taskId);
           tripoJobs += 1;
+          deps.tripoJob?.(g.productionId, label ?? "job");
         },
         signal: () => aborter.signal,
-        made: (stem, op) => note(stem, { by: "tripo", op, ...(origin ? { for: origin } : {}) }),
+        made: (stem, op) => note(g, stem, { by: "tripo", op, ...(origin ? { for: origin } : {}) }),
         ...(progress ? { progress } : {}),
       }) ?? {}
     );
   }
 
-  function ensureAgent(mode: Model3dMode, servers: string[], tools: Record<string, AgentTool>, tripo: Record<string, AgentTool>): Agent {
-    if (agent && agentMode === mode) return agent;
-    const next = buildAgent(mode, servers, tools, tripo, (ev, self) => {
+  /** The chat agent for a production's conversation: the live one when it was built for this production and mode. */
+  function ensureAgent(g: Model3dGallery, mode: Model3dMode, servers: string[], tools: Record<string, AgentTool>, tripo: Record<string, AgentTool>): Agent {
+    if (agent && agentMode === mode && agentFor === g.productionId) return agent;
+    const next = buildAgent(g, mode, servers, tools, tripo, (ev, self) => {
       if (agent !== self) return;
       if (ev.type === "turn-done" || ev.type === "usage") addUsage(usage, ev.usage);
       if (ev.type === "tool-start") toolCalls += 1;
-      const s = store.load();
+      const s = g.store.load();
       s.display = applyEvent(s.display, ev as AgentEventIpc);
       // Streaming text comes in many small pieces: write the file at the events that end a step. A failed write is
       // logged, not thrown: core is between a tool call and its result here, and the request saves again at its end.
       if (ev.type !== "text-delta") {
         try {
-          store.save(s);
+          g.store.save(s);
         } catch (e) {
           deps.log?.(`[model3d] could not save the conversation: ${e instanceof Error ? e.message : String(e)}`);
         }
       }
-      deps.emit({ type: "agent", event: ev as AgentEventIpc });
+      deps.emit({ type: "agent", productionId: g.productionId, event: ev as AgentEventIpc });
     });
-    const s = store.load();
+    const s = g.store.load();
     const said = s.display.flatMap((d) => (d.kind === "user" ? [d.text] : [])).slice(0, -1);
     next.loadHistory(restoreUserMessages(s.history as ChatMessage[], said));
     agent = next;
     agentMode = mode;
+    agentFor = g.productionId;
     return next;
   }
 
@@ -480,12 +503,12 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
    * An agent for a mode with these tools; `onEvent` hears it. `origin`: whose request (for the gallery's records).
    * `firstForma`: awaited before each Forma call runs (a run takes the scene for itself at its first one).
    */
-  function buildAgent(mode: Model3dMode, servers: string[], tools: Record<string, AgentTool>, tripo: Record<string, AgentTool>, onEvent: (ev: AgentEvent, self: Agent) => void, origin?: Model3dOrigin, firstForma?: () => Promise<void>): Agent {
+  function buildAgent(g: Model3dGallery, mode: Model3dMode, servers: string[], tools: Record<string, AgentTool>, tripo: Record<string, AgentTool>, onEvent: (ev: AgentEvent, self: Agent) => void, origin?: Model3dOrigin, firstForma?: () => Promise<void>): Agent {
     const prov = deps.provider();
     if (!prov.apiKey) throw new Error("NO_API_KEY");
     const skill = deps.skill(mode);
     if (!skill) throw new Error(`The 3D skill file for ${mode === "tripo" ? "Tripo" : "Forma"} is missing from this installation.`);
-    const work = store.workDir();
+    const work = g.store.workDir();
     const vision = deps.modelHasVision(prov.model);
     const log = (line: string): void => deps.log?.(line);
     const formas = formaServers(tools);
@@ -494,7 +517,7 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
         const [server, op] = [name.slice(0, name.indexOf("__")), name.slice(name.indexOf("__") + 2)];
         const forma = formas.includes(server);
         // Inner to outer: the script sees the rewritten paths; the gallery is told after the script is written.
-        const made = (stem: string): void => note(stem, { by: "forma", ...(origin ? { for: origin } : {}) });
+        const made = (stem: string): void => note(g, stem, { by: "forma", ...(origin ? { for: origin } : {}) });
         // Innermost: the scene is the run's (emptied, its script forgotten) before the call and its script entry.
         const own: AgentTool =
           forma && firstForma
@@ -506,10 +529,10 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
                 },
               }
             : tool;
-        return [name, seeing(confinedTool(forma ? scripted(own, op, scriptOf(server), log, made) : tool, work, emitModels))];
+        return [name, seeing(confinedTool(forma ? scripted(own, op, scriptOf(server), log, made) : tool, work, () => emitModels(g)))];
       })
     );
-    if (mode === "forma") extraTools.model3d_read_script = readScriptTool(store);
+    if (mode === "forma") extraTools.model3d_read_script = readScriptTool(g.store);
     // The app's own Tripo tools save into the gallery themselves; their previews reach a model that can see.
     for (const [name, tool] of Object.entries(tripo)) extraTools[name] = seeing(tool);
     const connected = Object.keys(tripo).length > 0;
@@ -526,8 +549,8 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       compactAtTokens: prov.compactAtTokens,
       visionEnabled: vision,
       surface: { systemPrompt: `${intro}\n\n${skill}${tripoSkill ? `\n\n${tripoSkill}` : ""}` },
-      // Where core saves the pictures a tool returns (cascade-images/): beside the working folder, not in it.
-      workspaceRoot: store.root,
+      // Where core saves the pictures a tool returns (cascade-images/): app data, not the production's folder.
+      workspaceRoot: g.store.scratch,
       extraTools,
       // With the running request's Stop (each request has its own): Stop denies the approval it waits on, and no other.
       requestApproval: (req) => deps.requestApproval(req, aborter.signal),
@@ -538,7 +561,8 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
   }
 
   /** The person's pictures of this message, saved where the Tripo tools read them: their names, in order. */
-  function keepReferences(attachments: Attachment[]): string[] {
+  function keepReferences(g: Model3dGallery, attachments: Attachment[]): string[] {
+    const references = g.store.pictures;
     const names: string[] = [];
     for (const [i, a] of attachments.entries()) {
       const m = /^data:image\/(png|jpeg|webp|gif);base64,(.*)$/s.exec(a.dataUrl);
@@ -555,18 +579,19 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     return names;
   }
 
-  /** Take the tab for a request: busy, not stopped, and told. */
-  function claim(): void {
+  /** Take the 3D Suite for a production's request: busy, not stopped, and told (every production's suite hears whose). */
+  function claim(g: Model3dGallery): void {
     busy = true;
     stopped = false;
-    deps.emit({ type: "busy", busy: true });
+    owner = g;
+    deps.emit({ type: "busy", busy: true, owner: { productionId: g.productionId, productionName: g.name } });
   }
 
   /**
    * Wait until the tab is free (the person's request or another run ends), then take it. False: `signal` stopped the
    * wait first; the tab is not taken.
    */
-  async function claimWhenFree(signal?: AbortSignal): Promise<boolean> {
+  async function claimWhenFree(g: Model3dGallery, signal?: AbortSignal): Promise<boolean> {
     while (busy && !signal?.aborted) {
       await new Promise<void>((resolve) => {
         const wake = (): void => {
@@ -587,14 +612,17 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       if (!busy) waiters.shift()?.();
       return false;
     }
-    claim();
+    claim(g);
     return true;
   }
 
-  async function send(text: string, attachments: Attachment[] = []): Promise<void> {
+  /** A message of a production's 3D Suite chat. */
+  async function send(productionId: string, text: string, attachments: Attachment[] = []): Promise<void> {
     if (busy) throw new Error(BUSY);
-    // Claimed before anything waits: the tab's servers may still be starting, and no second message may slip in.
-    claim();
+    const g = deps.gallery(productionId);
+    const store = g.store;
+    // Claimed before anything waits: the servers may still be starting, and no second message may slip in.
+    claim(g);
     const idle = release;
     let set: McpToolSet;
     const s = store.load();
@@ -610,6 +638,9 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       idle();
       throw e;
     }
+    // The Forma scenes hold what another production's chat built: they are emptied, so this production never builds
+    // on (or is told of) another one's scene.
+    if (mode === "forma" && sceneOf !== null && sceneOf !== productionId && deps.resetScenes) await emptyScenes();
     // The servers (or the settings) changed while this request waited for them: nothing has run on the agent yet, so
     // it is built again now, with the tools of the servers as they are.
     if (stale) {
@@ -619,7 +650,7 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     if (stopped) {
       s.display = [...s.display, { kind: "notice", text: "Stopped." }];
       store.save(s);
-      deps.emit({ type: "notice", text: "Stopped." });
+      deps.emit({ type: "notice", productionId, text: "Stopped." });
       idle();
       return;
     }
@@ -627,13 +658,13 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     const servers = mcpGroups({ tools, lazy: {} });
     // A new Stop for this request. The Tripo tools ask for the current one: a live agent keeps the tools it was built with.
     aborter = new AbortController();
-    const tripo = tripoFor();
+    const tripo = tripoFor(g);
     const nothing = mode === "tripo" ? (Object.keys(tripo).length ? null : NO_TRIPO) : servers.length ? null : NO_TOOLS;
     if (nothing) {
       // Nothing to model with: say so without spending a model call.
       s.display = [...s.display, { kind: "notice", text: nothing }];
       store.save(s);
-      deps.emit({ type: "notice", text: nothing });
+      deps.emit({ type: "notice", productionId, text: nothing });
       idle();
       return;
     }
@@ -643,13 +674,14 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     const prov = deps.provider();
     let used: Agent | null = null;
     try {
-      used = ensureAgent(mode, servers, tools, tripo);
+      used = ensureAgent(g, mode, servers, tools, tripo);
       running = used;
+      if (mode === "forma") sceneOf = productionId;
       const scenes = mode === "forma" ? formaServers(tools).map((server) => ({ server, evaluations: scriptOf(server).blocks().length })) : [];
       // The Tripo tools take the person's pictures by name (a picture to model from, a texture reference).
-      const kept = Object.keys(tripo).length && attachments.length ? keepReferences(attachments) : [];
+      const kept = Object.keys(tripo).length && attachments.length ? keepReferences(g, attachments) : [];
       const pictures = kept.length ? `\nThe pictures attached to this message are saved for the Tripo tools as: ${kept.join(", ")}.` : "";
-      const request = used.send(`${text}\n\n${sessionState(models(), scenes)}${pictures}`, attachments.length ? attachments : undefined);
+      const request = used.send(`${text}\n\n${sessionState(models(g), scenes)}${pictures}`, attachments.length ? attachments : undefined);
       // The message is in the history now: save it as unfinished, so it is not lost if the app closes meanwhile.
       const started = used.getHistory();
       const p = store.load();
@@ -661,7 +693,7 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       const p = store.load();
       p.display = [...clearStreaming(p.display), { kind: "notice", text: message }];
       store.save(p);
-      deps.emit({ type: "agent", event: { type: "error", message } });
+      deps.emit({ type: "agent", productionId, event: { type: "error", message } });
     } finally {
       try {
         const p = store.load();
@@ -678,8 +710,8 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
         }
         store.save(p);
         // Told after the save: the page reads the conversation again when the request ends.
-        if (cost) deps.emit({ type: "cost", cost });
-        emitModels();
+        if (cost) deps.emit({ type: "cost", productionId, cost });
+        emitModels(g);
       } finally {
         release();
       }
@@ -695,7 +727,8 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
   }
 
   /** The asker's pictures, copied where the Tripo tools read them; their names, and the ones a seeing model is shown. */
-  function keepPictures(files: readonly string[], vision: boolean): { names: string[]; attachments: Attachment[] } {
+  function keepPictures(g: Model3dGallery, files: readonly string[], vision: boolean): { names: string[]; attachments: Attachment[] } {
+    const references = g.store.pictures;
     const names: string[] = [];
     const attachments: Attachment[] = [];
     for (const [i, file] of files.entries()) {
@@ -729,8 +762,15 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     let calls = 0;
     let jobs = 0;
     const done = (ok: boolean, text: string, made: Model3dModel[] = [], fresh: string[] = []): Model3dRunResult => ({ ok, text, models: made, fresh, usage: tally, toolCalls: calls, tripoJobs: jobs, model: prov.model });
+    let g: Model3dGallery;
+    try {
+      g = deps.gallery(req.productionId);
+    } catch (e) {
+      return done(false, e instanceof Error ? e.message : String(e));
+    }
+    const store = g.store;
     if (busy) req.progress?.(WAITING);
-    if (!(await claimWhenFree(req.signal))) return done(false, "Stopped before the 3D Assistant started.");
+    if (!(await claimWhenFree(g, req.signal))) return done(false, "Stopped before the 3D Assistant started.");
     const mode = req.engine ?? modeNow();
     const from = originWords(req.from);
     const started = Date.now();
@@ -758,11 +798,12 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       const set = mode === "tripo" ? { tools: {}, lazy: {} } : deps.mcpTools();
       const tools = { ...set.tools, ...set.lazy };
       const servers = mcpGroups({ tools, lazy: {} });
-      const tripo = tripoFor(req.from, say);
+      const tripo = tripoFor(g, req.from, say);
       const signedIn = Object.keys(tripo).length > 0;
       const nothing = mode === "tripo" ? (signedIn ? null : NO_TRIPO_FOR) : servers.length ? null : NO_TOOLS;
       if (nothing) return done(false, nothing);
       const run = buildAgent(
+        g,
         mode,
         servers,
         tools,
@@ -782,9 +823,9 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       running = run;
       // The scene the run builds on: empty (it is emptied at the run's first Forma call), or the tab's when it cannot be.
       const scenes = mode === "forma" ? formaServers(tools).map((server) => ({ server, evaluations: takeScene ? 0 : scriptOf(server).blocks().length })) : [];
-      const kept = req.pictures?.length ? keepPictures(req.pictures, deps.modelHasVision(prov.model)) : { names: [], attachments: [] };
+      const kept = req.pictures?.length ? keepPictures(g, req.pictures, deps.modelHasVision(prov.model)) : { names: [], attachments: [] };
       const asked = runMessage(req, signedIn, kept.names);
-      await run.send(`${asked}\n\n${sessionState(models(), scenes)}`, kept.attachments.length ? kept.attachments : undefined);
+      await run.send(`${asked}\n\n${sessionState(models(g), scenes)}`, kept.attachments.length ? kept.attachments : undefined);
     } catch (e) {
       error = e instanceof Error && e.message === "NO_API_KEY" ? deps.missingKeyMessage() : deps.friendlyError(e);
     } finally {
@@ -796,30 +837,40 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
         await emptyScenes();
       }
       setExternal(null);
-      emitModels();
+      emitModels(g);
       release();
     }
     const fresh = new Set(store.files().flatMap((f) => (before.has(f.name) && before.get(f.name)! >= f.mtimeMs ? [] : [f.name])));
-    const made = models().filter((m) => m.files.some((f) => fresh.has(f.name)));
+    const made = models(g).filter((m) => m.files.some((f) => fresh.has(f.name)));
     if (error) return done(false, made.length ? `${error} (before it stopped, it saved ${made.map((m) => m.stem).join(", ")} in the gallery)` : error, made, [...fresh]);
     return done(true, finalText || "The 3D Assistant finished without a word.", made, [...fresh]);
   }
 
   return {
     isBusy: (): boolean => busy,
+    /** The production whose request holds the 3D Suite now, or null. */
+    owner: (): Model3dOwner | null => (owner ? { productionId: owner.productionId, productionName: owner.name } : null),
+    /** The production whose chat built what the Forma scenes hold, or null. */
+    sceneOf: (): string | null => sceneOf,
     send,
     runFor,
     /** The request of another surface running now, or null (for the page's first view). */
     external: (): Model3dExternal | null => external,
-    models,
+    /** A production's gallery, newest first. */
+    models: (productionId: string): Model3dModel[] => models(deps.gallery(productionId)),
     stop,
-    /** A new conversation. The files stay. */
-    clear(): void {
+    /** A new conversation for a production. The files stay. */
+    clear(productionId: string): void {
       if (busy) throw new Error(BUSY);
-      agent = null;
+      const { store } = deps.gallery(productionId);
+      if (agentFor === productionId) agent = null;
       store.save({ display: [], history: [], costs: store.load().costs });
     },
-    forgetScenes,
+    /** These servers' scenes are empty now (all when none are named): their scripts start again, and the scenes are nobody's. */
+    forgetScenes(servers?: readonly string[]): void {
+      forgetScenes(servers);
+      if (!servers) sceneOf = null;
+    },
     /** Forget the live agent (model, key, skills or the 3D servers changed). The conversation is on disk. */
     reset(): void {
       if (busy) stale = true;

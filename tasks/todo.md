@@ -69,25 +69,32 @@ Storage (the PA way: working documents in app data, every file in the production
       - Mograph Suite and 3D Suite stay mounted, hidden, while their production is open, so undo, playhead and
         scroll survive a visit to Storyboard. They unmount when the production closes.
       - Without a production open, the PA's start page says that Mograph and 3D live inside a production.
-- [ ] A2 Mograph storage (M)
+- [x] A2 Mograph storage (M) (86a7e01)
       - Videos belong to one production. The store keeps documents per production. Files go in
         `mograph/<Video name>/`, exports in `out/mograph/`.
       - Links keep their form (`cascade-media://mograph-<id>/...`); only the folder they resolve to changes. The stage,
         the recorder and the right-click menu need no change. Spec paths are already relative (`assets/x.png`).
       - Renaming a video renames its folder, only while nothing in it is running. If Windows refuses (file in use),
         the folder keeps its old name and nothing breaks.
-      - Production delete and archive take the video documents along (`sideFiles`), as they do for Image Suite.
+      - Production delete and archive take the video documents along, as they do for Image Suite. Built as
+        `removeProductionVideos`, called from `production:remove`: the documents live in `mograph-videos/`, one per
+        video, so `sideFiles` (one file per production) did not fit.
       - Image spend is billed to the production, so it shows in Expenses.
-- [ ] A3 3D storage (M)
+- [x] A3 3D storage (M)
       - Each production has its own gallery (`3d/`) and its own 3D chat.
       - The agent's work folder is `3d/`, but tool-result pictures (core's `cascade-images/`) stay in app data, so
         the folder holds only models and their pictures.
       - "Add to Mograph video" lists this production's videos. A Mograph video's `model3d_make` writes into the same
         production's gallery.
       - Still one 3D run at a time (one Forma scene). A run stays bound to the production that asked for it. Any other
-        production's 3D Suite says "3D is busy for <production>" and offers Stop.
+        production's 3D Suite says "3D Suite is working for <production>" and offers Stop. A chat that finds the
+        Forma scene built by another production's chat empties it first.
       - Tripo jobs go into Expenses as rows of a new `3d` kind ("Tripo Studio credits; Tripo doesn't report the
         amount").
+      - Proof: model3d and model3d-tripo tests (one gallery and chat per production, the lock and its owner,
+        archive/delete), the ledger's `3d` rows, and `scripts/pa-suites-verify.mjs` 16/16 on the built app (a video's
+        files in `<production>/mograph/<title>`, its folder renamed with it; the gallery read from `<production>/3d`
+        and served from the production's host).
 - [ ] A4 Reference tags (M)
       - One composer for both suites, `AssistantComposer`, built on `ReferencePromptEditor`:
         - @ menu and chips;

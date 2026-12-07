@@ -55,10 +55,10 @@ export interface MographSessionDeps {
 /** The 3D Assistant as the Mograph Assistant reaches it (main/model3d/register.ts). */
 export interface Model3dLink {
   runFor(req: Model3dRunRequest): Promise<Model3dRunResult>;
-  /** The gallery, newest first. */
-  models(): Model3dModel[];
-  /** A file of the gallery by its bare name, as an absolute path, or null. */
-  fileInWork(name: string): string | null;
+  /** A production's gallery, newest first. */
+  models(productionId: string): Model3dModel[];
+  /** A file of a production's gallery by its bare name, as an absolute path, or null. */
+  fileInWork(productionId: string, name: string): string | null;
   /** The 3D tab's toggle, and whether Tripo Studio is signed in there. */
   status(): { mode: Model3dMode; tripo: boolean };
 }
@@ -224,6 +224,8 @@ export function createMographSessions(deps: MographSessionDeps) {
         try {
           const r = await link().runFor({
             ...req,
+            // The video's production: the model lands in its gallery.
+            productionId: store.loadProject(projectId).productionId,
             pictures: req.pictures?.flatMap((rel) => store.assetAbs(projectId, rel) ?? []),
             from: { projectId, projectName: store.loadProject(projectId).title },
             signal: e.stop.signal,
@@ -236,10 +238,10 @@ export function createMographSessions(deps: MographSessionDeps) {
           say(null);
         }
       },
-      gallery: () => deps.model3d?.()?.models() ?? [],
+      gallery: () => deps.model3d?.()?.models(store.loadProject(projectId).productionId) ?? [],
       add: async (stem) => {
-        const abs = link().fileInWork(`${stem}.glb`);
-        if (!abs) throw new Error(`${stem}.glb is not in the 3D tab's gallery.`);
+        const abs = link().fileInWork(store.loadProject(projectId).productionId, `${stem}.glb`);
+        if (!abs) throw new Error(`${stem}.glb is not in this production's 3D Suite gallery.`);
         if (!deps.addModelFile) throw new Error("Models cannot be added to this project here.");
         const rel = await deps.addModelFile(projectId, abs);
         const asset = deps.listAssets(projectId).find((a) => a.rel === rel);
@@ -395,7 +397,7 @@ export function createMographSessions(deps: MographSessionDeps) {
       ...(live.get(projectId)?.work ? [`Working folder (for files from other programs, added with mograph_import_file): ${live.get(projectId)!.work}`] : []),
       ...(art ? [art.ready ? `Art generator: ${art.name}, ready to make images. Photos and other scene pictures that are missing: make them yourself, do not ask the user for them.` : `Art generator: ${art.name} is not connected, so no images can be generated.`] : []),
       ...(p.imageJobs.length ? [`Images still being made (they will appear in the assets by themselves): ${p.imageJobs.map((j) => j.name).join(", ")}`] : []),
-      ...(m3 ? [model3dState(m3.status(), m3.models(), projectId)] : []),
+      ...(m3 ? [model3dState(m3.status(), m3.models(p.productionId), projectId)] : []),
     ].join("\n");
   }
 

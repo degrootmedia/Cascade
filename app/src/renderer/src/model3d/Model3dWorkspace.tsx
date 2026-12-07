@@ -11,7 +11,7 @@ import { AttachFileIcon, XIcon } from "../components/icons.js";
 import { hasDraggedFiles } from "../drag-files.js";
 import { applyEvent, clearStreaming } from "../../../shared/chat-events.js";
 import type { ChatAttachment, DisplayItem } from "../../../shared/ipc.js";
-import { MODEL3D_MAX_PICTURES, fileSize, madeByWords, model3dCostLine, originWords, type Model3dCost, type Model3dExternal, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dServer, type Model3dTripo } from "../../../shared/model3d.js";
+import { MODEL3D_MAX_PICTURES, fileSize, madeByWords, model3dCostLine, originWords, type Model3dCost, type Model3dExternal, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dOwner, type Model3dServer, type Model3dTripo } from "../../../shared/model3d.js";
 import type { MographMeta } from "../../../shared/mograph/types.js";
 import { SegmentedToggle } from "../components/SegmentedToggle.js";
 import { isPictureType, toPicture } from "./pictures.js";
@@ -103,10 +103,10 @@ function ToMograph({ model, productionId }: { model: Model3dModel; productionId:
   const add = async (): Promise<void> => {
     setWorking(true);
     setResult(null);
-    const r = await window.cascade.addModel3dToMograph(target, file.name);
+    const r = await window.cascade.addModel3dToMograph(productionId, target, file.name);
     setWorking(false);
-    const title = projects?.find((p) => p.id === target)?.title ?? "the project";
-    setResult(r.ok ? { ok: true, text: `Added to “${title}” (${r.rel}). Place it from the Mograph tab's Assets.` } : { ok: false, text: r.error });
+    const title = projects?.find((p) => p.id === target)?.title ?? "the video";
+    setResult(r.ok ? { ok: true, text: `Added to “${title}” (${r.rel}). Place it from Mograph Suite's Assets.` } : { ok: false, text: r.error });
   };
   return (
     <div className="m3-to-mograph" data-testid="model3d-to-mograph">
@@ -150,12 +150,16 @@ export function Model3dWorkspace({ productionId, active, model, canSee, onOpenSe
   const [tripo, setTripo] = useState<Model3dTripo>({ state: "signed-out" });
   /** A Mograph Assistant request the 3D Assistant is working on (its own context: not in this chat). */
   const [external, setExternal] = useState<Model3dExternal | null>(null);
+  /** The production whose request holds the 3D Suite (one at a time, for every production), or null. */
+  const [owner, setOwner] = useState<Model3dOwner | null>(null);
+  /** Another production's request holds the 3D Suite: this one waits, and may stop it. */
+  const elsewhere = busy && owner !== null && owner.productionId !== productionId ? owner : null;
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const reload = useCallback(async () => {
     try {
-      const v = await window.cascade.openModel3d();
+      const v = await window.cascade.openModel3d(productionId);
       // During a request the transcript here is the live one, built from its events (the tab stays mounted when
       // hidden); the saved copy would end the reply being streamed and start the rest in a second bubble.
       setDisplay((prev) => (v.busy && prev.length > 0 ? prev : clearStreaming(v.display)));
@@ -168,11 +172,12 @@ export function Model3dWorkspace({ productionId, active, model, canSee, onOpenSe
       setMode(v.mode);
       setTripo(v.tripo);
       setExternal(v.external);
+      setOwner(v.owner);
       setLoaded(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [productionId]);
 
   // Read everything again whenever the tab is shown: servers connect in the background.
   useEffect(() => {
@@ -182,12 +187,15 @@ export function Model3dWorkspace({ productionId, active, model, canSee, onOpenSe
   useEffect(
     () =>
       window.cascade.onModel3dEvent((event) => {
+        // Another production's chat and gallery are not this suite's.
+        if ("productionId" in event && event.productionId !== productionId) return;
         switch (event.type) {
           case "agent":
             setDisplay((prev) => applyEvent(prev, event.event));
             break;
           case "busy":
             setBusy(event.busy);
+            setOwner(event.owner);
             // The saved conversation is the whole truth once a request ends (its cost line is added there).
             if (!event.busy) void reload();
             break;
@@ -211,7 +219,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, onOpenSe
             break;
         }
       }),
-    [reload]
+    [reload, productionId]
   );
 
   /** Add pictures for reference: only picture files, at most MODEL3D_MAX_PICTURES per message, each shrunk to send. */
@@ -245,7 +253,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, onOpenSe
     setError(null);
     // Shown at once; the saved conversation replaces it when the request ends.
     setDisplay((prev) => [...prev, { kind: "user", text: t || "Use the attached pictures as reference.", ...(sent.length ? { attachments: sent } : {}) }]);
-    void window.cascade.sendModel3d(t, sent).then((started) => {
+    void window.cascade.sendModel3d(productionId, t, sent).then((started) => {
       if (!started) void reload();
     });
   };
@@ -254,7 +262,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, onOpenSe
     const ok = await confirmDestructive({ title: "Start a new chat?", body: "The conversation is cleared. The models stay in the gallery and in the folder.", confirmLabel: "New chat", danger: false });
     if (!ok) return;
     try {
-      const v = await window.cascade.clearModel3d();
+      const v = await window.cascade.clearModel3d(productionId);
       setDisplay(v.display);
       setCosts(v.costs);
     } catch (e) {
@@ -266,7 +274,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, onOpenSe
     if (next === mode) return;
     setMode(next);
     try {
-      const v = await window.cascade.setModel3dMode(next);
+      const v = await window.cascade.setModel3dMode(productionId, next);
       setMode(v.mode);
       setTripo(v.tripo);
     } catch (e) {
@@ -318,7 +326,16 @@ export function Model3dWorkspace({ productionId, active, model, canSee, onOpenSe
             New chat
           </button>
         </header>
-        {external && (
+        {elsewhere && (
+          <div className="m3-external" data-testid="model3d-elsewhere" role="status">
+            <strong>3D Suite is working for {elsewhere.productionName}</strong>
+            <span className="m3-external-line">One request runs at a time. This chat can send when it is done.</span>
+            <button className="m3-link" onClick={() => window.cascade.stopModel3d()} title={`Stop the request of ${elsewhere.productionName}`}>
+              Stop
+            </button>
+          </div>
+        )}
+        {external && !elsewhere && (
           <div className="m3-external" data-testid="model3d-external" role="status">
             <strong>Working for {external.from}</strong>
             <span className="m3-external-line" title={`In ${external.mode === "tripo" ? "Tripo" : "Forma"} mode, in a context of its own: this chat does not show it.`}>
@@ -400,7 +417,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, onOpenSe
             ref={boxRef}
             value={text}
             maxHeight={220}
-            placeholder={external ? `The assistant is working for ${external.from}…` : busy ? "The assistant is working…" : "Describe a model, or a change to one"}
+            placeholder={elsewhere ? `3D Suite is working for ${elsewhere.productionName}…` : external ? `The assistant is working for ${external.from}…` : busy ? "The assistant is working…" : "Describe a model, or a change to one"}
             aria-label="Message to the 3D Assistant"
             onChange={(e) => setText(e.target.value)}
             onPaste={(e) => {
@@ -451,7 +468,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, onOpenSe
               Sign out of Tripo
             </button>
           )}
-          <button className="m3-link" onClick={() => void window.cascade.openModel3dFolder()} title={work}>
+          <button className="m3-link" onClick={() => void window.cascade.openModel3dFolder(productionId)} title={work}>
             Open folder
           </button>
         </header>
@@ -503,7 +520,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, onOpenSe
               <ul className="m3-files">
                 {chosen.files.map((f) => (
                   <li key={f.name}>
-                    <button className="m3-link" onClick={() => void window.cascade.revealModel3dFile(f.name)} title="Show in folder">
+                    <button className="m3-link" onClick={() => void window.cascade.revealModel3dFile(productionId, f.name)} title="Show in folder">
                       {f.name}
                     </button>
                     <span className="m3-dim">{fileSize(f.bytes)}</span>

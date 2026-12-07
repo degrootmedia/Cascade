@@ -19,7 +19,7 @@ let view: Model3dView;
 let listener: ((e: Model3dEvent) => void) | null;
 
 function viewOf(mode: Model3dMode, tripo: Model3dTripo, busy = false): Model3dView {
-  return { display: [], costs: [], busy, work: "C:\\w", mediaBase: "cascade-media://model3d/", models: [], servers: [{ name: "forma", connected: true, toolCount: 4 }], mode, tripo, external: null };
+  return { display: [], costs: [], busy, work: "C:\\w", mediaBase: "cascade-media://model3d/", models: [], servers: [{ name: "forma", connected: true, toolCount: 4 }], mode, tripo, external: null, owner: null };
 }
 
 beforeEach(() => {
@@ -28,7 +28,7 @@ beforeEach(() => {
   view = viewOf("forma", { state: "signed-out" });
   g.window.cascade = {
     openModel3d: async () => view,
-    setModel3dMode: async (mode: Model3dMode) => {
+    setModel3dMode: async (_productionId: string, mode: Model3dMode) => {
       calls.push(["setModel3dMode", mode]);
       view = { ...view, mode };
       return view;

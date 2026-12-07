@@ -41,7 +41,7 @@ vi.mock("electron", () => ({
 import type { AgentTool, ApprovalDecision, ApprovalRequest } from "@core";
 import { registerModel3d } from "../src/main/model3d/register.js";
 import { NO_TRIPO, NO_TRIPO_FOR, WAITING, createModel3dSession, formaTripo, tripoIntro, type Model3dTripoToolContext } from "../src/main/model3d/session.js";
-import { createModel3dStore } from "../src/main/model3d/store.js";
+import { P, galleryOf, storeAt } from "./model3d-test-gallery.js";
 import { TRIPO_DEFAULT_FACES, TRIPO_JOBS, TRIPO_MODEL, TRIPO_PLUMBING, TRIPO_READS, createTripoTools, scrub } from "../src/main/model3d/tripo-tools.js";
 import { createTripoConnection } from "../src/main/model3d/tripo-connection.js";
 import { glbBounds, isMeshoptGlb } from "../src/main/model3d/glb-plain.js";
@@ -164,6 +164,7 @@ async function tab(opts: { mode?: Model3dMode; approve?: (req: ApprovalRequest) 
     on: (ch: string, fn: (...a: unknown[]) => unknown) => handlers.set(ch, fn),
     send: (_ch: string, payload: unknown) => events.push(payload as Model3dEvent),
     root,
+    productions: (id: string) => (id === P ? { name: "Test film", folder: path.join(root, "film") } : null),
     provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model: "openai/gpt-test", baseUrl, helperModel: "openai/gpt-test", maxIterations: 20 }),
     modelHasVision: () => false,
     modelRates: () => null,
@@ -177,6 +178,8 @@ async function tab(opts: { mode?: Model3dMode; approve?: (req: ApprovalRequest) 
     mode: () => mode,
     setMode: (m) => (mode = m),
     tripo: { authDir: path.join(root, "tripo-auth"), url: standin.url, openUrl: (u: string) => void fetch(u, { redirect: "follow" }).catch(() => {}), callbackPort: await freePort() },
+    // "other-video" belongs to another production; every other video to this one.
+    mographProduction: (id: string) => (id === "other-video" ? "mt0002-otherfilm" : P),
     addToMograph:
       opts.addToMograph ??
       (async (id, abs) => {
@@ -192,11 +195,11 @@ async function tab(opts: { mode?: Model3dMode; approve?: (req: ApprovalRequest) 
     for (let i = 0; i < 1500 && host.assistantBusy(); i++) await sleep(10);
   };
   const send = async (text: unknown, pictures?: unknown): Promise<unknown> => {
-    const started = await call("model3d:send", text, pictures);
+    const started = await call("model3d:send", P, text, pictures);
     if (started) await idle();
     return started;
   };
-  const work = path.join(root, "work");
+  const work = path.join(root, "film", "3d");
   if (opts.signedIn) expect(await call("model3d:tripoSignIn")).toMatchObject({ state: "connected" });
   return { host, events, asked, root, work, call, send, idle, toMograph, mode: () => mode };
 }
@@ -218,10 +221,10 @@ const noSecrets = (s: string): void => {
 describe("the Forma/Tripo mode", () => {
   it("is saved through the toggle's channel; an unknown value changes nothing", async () => {
     const t = await tab();
-    expect(((await t.call("model3d:open")) as Model3dView).mode).toBe("forma");
-    expect(((await t.call("model3d:setMode", "tripo")) as Model3dView).mode).toBe("tripo");
+    expect(((await t.call("model3d:open", P)) as Model3dView).mode).toBe("forma");
+    expect(((await t.call("model3d:setMode", P, "tripo")) as Model3dView).mode).toBe("tripo");
     expect(t.mode()).toBe("tripo");
-    expect(((await t.call("model3d:setMode", "blender")) as Model3dView).mode).toBe("tripo");
+    expect(((await t.call("model3d:setMode", P, "blender")) as Model3dView).mode).toBe("tripo");
   });
 
   it("Tripo mode while signed out: one sentence, no model call, and no request to Tripo at all", async () => {
@@ -229,7 +232,7 @@ describe("the Forma/Tripo mode", () => {
     const before = { regs: standin.state.registrations.length, calls: standin.state.calls.length };
     await t.send("A treasure chest.");
     expect(requests).toHaveLength(0);
-    expect(t.events).toContainEqual({ type: "notice", text: NO_TRIPO });
+    expect(t.events).toContainEqual({ type: "notice", productionId: P, text: NO_TRIPO });
     expect(standin.state.registrations.length).toBe(before.regs);
     expect(standin.state.calls.length).toBe(before.calls);
   });
@@ -259,7 +262,7 @@ describe("Tripo mode: a textured model from words", () => {
     // The gallery: the model (Meshopt decoded, Mograph can load it) and the preview, byte for byte.
     await usable(path.join(t.work, "treasure-chest.glb"));
     expect(Buffer.compare(fs.readFileSync(path.join(t.work, "treasure-chest.webp")), TINY_WEBP)).toBe(0);
-    const view = (await t.call("model3d:open")) as Model3dView;
+    const view = (await t.call("model3d:open", P)) as Model3dView;
     expect(view.models.find((m) => m.stem === "treasure-chest")).toMatchObject({ preview: "treasure-chest.webp" });
     // The agent hears what was made, and nothing of Tripo's signed links.
     const result = toolResults(1)[0];
@@ -709,7 +712,7 @@ describe("Stop and the Tripo tools' waits", () => {
       },
     });
     const session = createModel3dSession({
-      store: createModel3dStore(root),
+      gallery: galleryOf(storeAt(root)),
       provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model: "openai/gpt-test", baseUrl, helperModel: "openai/gpt-test", maxIterations: 20 }),
       modelHasVision: () => false,
       requestApproval: async () => "allow",
@@ -729,14 +732,14 @@ describe("Stop and the Tripo tools' waits", () => {
     const { session, seen, toolStarted } = waiting();
     script = [{ calls: [{ name: "tripo_wait", args: {} }] }, { text: "Stopped waiting." }];
     const first = toolStarted();
-    const one = session.send("A chest.");
+    const one = session.send(P, "A chest.");
     await first;
     session.stop();
     await one;
     expect(seen).toEqual(["stopped"]);
     // The agent is kept between requests, and with it the tools it was built with.
     script = [{ calls: [{ name: "tripo_wait", args: {} }] }, { text: "Done." }];
-    await session.send("Again.");
+    await session.send(P, "Again.");
     expect(seen).toEqual(["stopped", "finished"]);
   });
 });
@@ -744,17 +747,19 @@ describe("Stop and the Tripo tools' waits", () => {
 describe("the cost line's Tripo jobs (2026-12-06, found by review)", () => {
   it("counts each Tripo task once: a job picked up again (same request or a later one) is not a second job", async () => {
     const root = path.join(dataDir, `count-${++roots}`);
-    const store = createModel3dStore(root);
+    const store = storeAt(root);
     const jobs = (ctx: Model3dTripoToolContext): AgentTool => ({
       definition: { type: "function", function: { name: "tripo_jobs", description: "Report Tripo tasks.", parameters: { type: "object", properties: { tasks: { type: "array", items: { type: "string" } } } } } },
       requiresApproval: false,
       run: async (args) => {
-        for (const t of args.tasks as string[]) ctx.jobStarted(t);
+        for (const t of args.tasks as string[]) ctx.jobStarted(t, "text to model");
         return "ok";
       },
     });
+    const expenses: Array<[string, string]> = [];
     const session = createModel3dSession({
-      store,
+      gallery: galleryOf(store),
+      tripoJob: (productionId, label) => expenses.push([productionId, label]),
       provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model: "openai/gpt-test", baseUrl, helperModel: "openai/gpt-test", maxIterations: 20 }),
       modelHasVision: () => false,
       requestApproval: async () => "allow",
@@ -768,11 +773,17 @@ describe("the cost line's Tripo jobs (2026-12-06, found by review)", () => {
     });
     const line = (): string => String((store.load().display.at(-1) as { text?: string }).text);
     script = [{ calls: [{ name: "tripo_jobs", args: { tasks: ["t1", "t1", "t2"] } }] }, { text: "Done." }];
-    await session.send("Two jobs, one picked up again.");
+    await session.send(P, "Two jobs, one picked up again.");
     expect(line()).toContain(" · 2 Tripo jobs (Tripo Studio credits)");
     script = [{ calls: [{ name: "tripo_jobs", args: { tasks: ["t2", "t3"] } }] }, { text: "Done." }];
-    await session.send("t2 picked up later, and a new one.");
+    await session.send(P, "t2 picked up later, and a new one.");
     expect(line()).toContain(" · 1 Tripo job (Tripo Studio credits)");
+    // Each new job is a row in the production's expenses, once.
+    expect(expenses).toEqual([
+      [P, "text to model"],
+      [P, "text to model"],
+      [P, "text to model"],
+    ]);
   });
 });
 
@@ -781,8 +792,11 @@ describe("Add to Mograph project", () => {
     const t = await tab();
     fs.mkdirSync(t.work, { recursive: true });
     fs.writeFileSync(path.join(t.work, "chest-textured.glb"), "glTF");
-    expect(await t.call("model3d:toMograph", "proj-1", "chest-textured.glb")).toEqual({ ok: true, rel: "assets/chest-textured.glb" });
+    expect(await t.call("model3d:toMograph", P, "proj-1", "chest-textured.glb")).toEqual({ ok: true, rel: "assets/chest-textured.glb" });
     expect(t.toMograph).toEqual([["proj-1", path.join(t.work, "chest-textured.glb")]]);
+    // Only to a video of the same production: its files stay in one production's folder.
+    expect(await t.call("model3d:toMograph", P, "other-video", "chest-textured.glb")).toEqual({ ok: false, error: "That video belongs to another production." });
+    expect(t.toMograph).toHaveLength(1);
   });
 
   it("refuses anything but a .glb or .gltf of the gallery, a path, and a missing project; says Mograph's own refusal", async () => {
@@ -794,11 +808,11 @@ describe("Add to Mograph project", () => {
     fs.mkdirSync(t.work, { recursive: true });
     fs.writeFileSync(path.join(t.work, "chest.png"), "png");
     fs.writeFileSync(path.join(t.work, "chest.glb"), "glTF");
-    expect(await t.call("model3d:toMograph", "p", "chest.png")).toMatchObject({ ok: false });
-    expect(await t.call("model3d:toMograph", "p", "../chest.glb")).toMatchObject({ ok: false });
-    expect(await t.call("model3d:toMograph", "p", "none.glb")).toMatchObject({ ok: false });
-    expect(await t.call("model3d:toMograph", "", "chest.glb")).toEqual({ ok: false, error: "Pick a Mograph project." });
-    expect(await t.call("model3d:toMograph", "p", "chest.glb")).toEqual({ ok: false, error: "chest.glb uses Draco compression, which Cascade cannot read. Export it again without compression." });
+    expect(await t.call("model3d:toMograph", P, "p", "chest.png")).toMatchObject({ ok: false });
+    expect(await t.call("model3d:toMograph", P, "p", "../chest.glb")).toMatchObject({ ok: false });
+    expect(await t.call("model3d:toMograph", P, "p", "none.glb")).toMatchObject({ ok: false });
+    expect(await t.call("model3d:toMograph", P, "", "chest.glb")).toEqual({ ok: false, error: "Pick a Mograph video." });
+    expect(await t.call("model3d:toMograph", P, "p", "chest.glb")).toEqual({ ok: false, error: "chest.glb uses Draco compression, which Cascade cannot read. Export it again without compression." });
   });
 });
 
@@ -814,12 +828,12 @@ describe("the Mograph Assistant asks the 3D Assistant (runFor)", () => {
     const t = await tab({ mode: "forma", signedIn: true });
     script = [{ text: "Hello." }];
     await t.send("Hi.");
-    const before = (await t.call("model3d:open")) as Model3dView;
+    const before = (await t.call("model3d:open", P)) as Model3dView;
     requests.length = 0;
     t.events.length = 0;
     const lines: string[] = [];
     script = [{ calls: [{ name: "tripo_text_to_model", args: { name: "treasure-chest", prompt_text: "A weathered wooden treasure chest." } }] }, { text: "Made treasure-chest with Tripo." }];
-    const r = await t.host.runFor({ brief: "A treasure chest for the cave scene.", name: "treasure-chest", engine: "tripo", from: cave, progress: (l) => lines.push(l) });
+    const r = await t.host.runFor({ productionId: P, brief: "A treasure chest for the cave scene.", name: "treasure-chest", engine: "tripo", from: cave, progress: (l) => lines.push(l) });
 
     expect(r).toMatchObject({ ok: true, text: "Made treasure-chest with Tripo.", toolCalls: 1, tripoJobs: 1, model: "openai/gpt-test" });
     expect(r.usage.calls).toBe(2);
@@ -835,7 +849,7 @@ describe("the Mograph Assistant asks the 3D Assistant (runFor)", () => {
     expect(t.asked.at(-1)!.summary).toBe("Tripo Studio: make treasure-chest.glb from words (spends your Tripo Studio credits)");
     // The gallery: the model, recorded as Tripo's for the project.
     await usable(path.join(t.work, "treasure-chest.glb"));
-    const after = (await t.call("model3d:open")) as Model3dView;
+    const after = (await t.call("model3d:open", P)) as Model3dView;
     expect(after.models.find((m) => m.stem === "treasure-chest")!.made).toMatchObject({ by: "tripo", op: "text_to_model", for: cave, at: expect.any(String) });
     // The tab's conversation and costs are as they were.
     expect(after.display).toEqual(before.display);
@@ -847,7 +861,8 @@ describe("the Mograph Assistant asks the 3D Assistant (runFor)", () => {
     expect(bars.map((b) => b?.line)).toContain("Tripo: text to model");
     expect(bars.at(-1)).toBeNull();
     expect(after.external).toBeNull();
-    expect(t.events.filter((e) => e.type === "busy")).toEqual([{ type: "busy", busy: true }, { type: "busy", busy: false }]);
+    // Busy for the video's production, then free.
+    expect(t.events.filter((e) => e.type === "busy")).toEqual([{ type: "busy", busy: true, owner: { productionId: P, productionName: "Test film" } }, { type: "busy", busy: false, owner: null }]);
     // The asker's status line follows it.
     expect(lines).toEqual(["Starting", "Tripo: text to model", "Tripo: text to model job running"]);
     // The tab's next message continues the tab's own chat.
@@ -860,14 +875,14 @@ describe("the Mograph Assistant asks the 3D Assistant (runFor)", () => {
   it("Forma builds it (the tab's toggle): recorded as Forma's for the project; the tab's own Forma models are recorded without one", async () => {
     const t = await tab({ mode: "forma" });
     script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1,1,1)", out: ["crate.glb", "crate.png"], scene: true } }] }, { text: "A crate, 1 m." }];
-    const r = await t.host.runFor({ brief: "A crate.", from: cave });
+    const r = await t.host.runFor({ productionId: P, brief: "A crate.", from: cave });
     expect(r).toMatchObject({ ok: true, text: "A crate, 1 m.", tripoJobs: 0 });
     expect(r.models.map((m) => m.stem)).toEqual(["crate"]);
     expect(systemOf(0)).toContain(formaTripo(false));
     expect(lastUserText(requests[0])).not.toContain("Make it with");
     script = [{ calls: [{ name: "forma__eval", args: { code: "b = box(2,1,1)", out: ["bench.glb"], scene: true } }] }, { text: "A bench." }];
     await t.send("A bench.");
-    const view = (await t.call("model3d:open")) as Model3dView;
+    const view = (await t.call("model3d:open", P)) as Model3dView;
     expect(view.models.find((m) => m.stem === "crate")!.made).toMatchObject({ by: "forma", for: cave });
     expect(view.models.find((m) => m.stem === "bench")!.made).toEqual({ by: "forma", at: expect.any(String) });
   }, 30_000);
@@ -879,7 +894,7 @@ describe("the Mograph Assistant asks the 3D Assistant (runFor)", () => {
     const bench = fs.readFileSync(path.join(t.work, "bench.forma"), "utf8");
     // A run that only asks Tripo leaves the tab's scene as it was.
     script = [{ calls: [{ name: "tripo_text_to_model", args: { name: "lamp", prompt_text: "A brass lamp." } }] }, { text: "Made lamp." }];
-    expect(await t.host.runFor({ brief: "A lamp.", engine: "forma", from: cave })).toMatchObject({ ok: true });
+    expect(await t.host.runFor({ productionId: P, brief: "A lamp.", engine: "forma", from: cave })).toMatchObject({ ok: true });
     requests.length = 0;
     script = [{ text: "Still the bench." }];
     await t.send("What is in the scene?");
@@ -887,7 +902,7 @@ describe("the Mograph Assistant asks the 3D Assistant (runFor)", () => {
     // A run that builds with Forma is told its scene is empty, and the script saved with its model is its own.
     requests.length = 0;
     script = [{ calls: [{ name: "forma__eval", args: { code: "c = box(1,1,1)", out: ["crate.glb"], scene: true } }] }, { text: "A crate." }];
-    expect(await t.host.runFor({ brief: "A crate.", from: cave })).toMatchObject({ ok: true });
+    expect(await t.host.runFor({ productionId: P, brief: "A crate.", from: cave })).toMatchObject({ ok: true });
     expect(lastUserText(requests[0])).toContain("The 3D scene of forma is empty");
     const crate = fs.readFileSync(path.join(t.work, "crate.forma"), "utf8");
     expect(crate).toContain("c = box(1,1,1)");
@@ -913,7 +928,7 @@ describe("the Mograph Assistant asks the 3D Assistant (runFor)", () => {
       },
       { text: "Made logo-3d from the picture." },
     ];
-    const r = await t.host.runFor({ brief: "The logo as a 3D object.", pictures: [file], from: cave });
+    const r = await t.host.runFor({ productionId: P, brief: "The logo as a 3D object.", pictures: [file], from: cave });
     expect(r).toMatchObject({ ok: true, text: "Made logo-3d from the picture." });
     expect(r.models.map((m) => m.stem)).toEqual(["logo-3d"]);
     expect(r.fresh).toEqual(expect.arrayContaining(["logo-3d.glb", "logo-3d.webp"]));
@@ -924,7 +939,7 @@ describe("the Mograph Assistant asks the 3D Assistant (runFor)", () => {
 
   it("Tripo asked for but not signed in: no model call, and the answer says where to sign in", async () => {
     const t = await tab({ mode: "forma" });
-    const r = await t.host.runFor({ brief: "A chest.", engine: "tripo", from: cave });
+    const r = await t.host.runFor({ productionId: P, brief: "A chest.", engine: "tripo", from: cave });
     expect(r).toMatchObject({ ok: false, text: NO_TRIPO_FOR, models: [], toolCalls: 0, tripoJobs: 0 });
     expect(requests).toHaveLength(0);
     expect(t.host.assistantBusy()).toBe(false);
@@ -952,7 +967,7 @@ describe("a run and the tab's own requests", () => {
       },
     });
     const session = createModel3dSession({
-      store: createModel3dStore(root),
+      gallery: galleryOf(storeAt(root)),
       provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model: "openai/gpt-test", baseUrl, helperModel: "openai/gpt-test", maxIterations: 20 }),
       modelHasVision: () => false,
       requestApproval: async () => "allow",
@@ -973,15 +988,15 @@ describe("a run and the tab's own requests", () => {
     const { session, inGate, open } = gated();
     script = [{ calls: [{ name: "tripo_gate", args: {} }] }, { text: "Tab done." }, { text: "Run done." }];
     const entered = inGate();
-    const own = session.send("The tab's request.");
+    const own = session.send(P, "The tab's request.");
     await entered;
     const lines: string[] = [];
-    const run = session.runFor({ brief: "A chest.", from: { projectId: "p", projectName: "Cave" }, progress: (l) => lines.push(l) });
+    const run = session.runFor({ productionId: P, brief: "A chest.", from: { projectId: "p", projectName: "Cave" }, progress: (l) => lines.push(l) });
     await sleep(30);
     expect(lines).toEqual([WAITING]);
     expect(requests).toHaveLength(1);
     // The tab's composer stays locked: a second message is refused while the run waits.
-    await expect(session.send("Another.")).rejects.toThrow();
+    await expect(session.send(P, "Another.")).rejects.toThrow();
     open();
     await own;
     const r = await run;
@@ -994,10 +1009,10 @@ describe("a run and the tab's own requests", () => {
     const { session, events, inGate, open } = gated();
     script = [{ calls: [{ name: "tripo_gate", args: {} }] }, { text: "Tab done." }];
     const entered = inGate();
-    const own = session.send("The tab's request.");
+    const own = session.send(P, "The tab's request.");
     await entered;
     const ac = new AbortController();
-    const run = session.runFor({ brief: "A chest.", from: { projectId: "p", projectName: "Cave" }, signal: ac.signal });
+    const run = session.runFor({ productionId: P, brief: "A chest.", from: { projectId: "p", projectName: "Cave" }, signal: ac.signal });
     await sleep(10);
     ac.abort();
     expect(await run).toMatchObject({ ok: false, text: "Stopped before the 3D Assistant started.", toolCalls: 0 });
@@ -1015,7 +1030,7 @@ describe("a run and the tab's own requests", () => {
       script = [{ calls: [{ name: "tripo_gate", args: {} }] }, { text: "Never." }];
       const entered = inGate();
       const ac = new AbortController();
-      const run = session.runFor({ brief: "A chest.", from: { projectId: "p", projectName: "Cave" }, signal: ac.signal });
+      const run = session.runFor({ productionId: P, brief: "A chest.", from: { projectId: "p", projectName: "Cave" }, signal: ac.signal });
       await entered;
       expect(session.external()).toMatchObject({ from: "Mograph · Cave", line: "Tripo: gate job running" });
       if (how === "tab") session.stop();
@@ -1025,7 +1040,7 @@ describe("a run and the tab's own requests", () => {
       expect(r.text).toBe("Stopped by user.");
       expect(requests).toHaveLength(1);
       expect(session.external()).toBeNull();
-      expect(events.at(-1)).toEqual({ type: "busy", busy: false });
+      expect(events.at(-1)).toEqual({ type: "busy", busy: false, owner: null });
     }
   });
 
@@ -1038,7 +1053,7 @@ describe("a run and the tab's own requests", () => {
       run: async () => "spent",
     };
     const session = createModel3dSession({
-      store: createModel3dStore(path.join(dataDir, `approve-${++roots}`)),
+      gallery: galleryOf(storeAt(path.join(dataDir, `approve-${++roots}`))),
       provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model: "openai/gpt-test", baseUrl, helperModel: "openai/gpt-test", maxIterations: 20 }),
       modelHasVision: () => false,
       // The app's approval: open until the user answers, or until the signal it was asked with stops it.
@@ -1060,7 +1075,7 @@ describe("a run and the tab's own requests", () => {
     script = [{ calls: [{ name: "tripo_paid", args: {} }] }, { text: "Never." }];
     let open = approvalAsked();
     const ac = new AbortController();
-    const run = session.runFor({ brief: "A chest.", from: { projectId: "p", projectName: "Cave" }, signal: ac.signal });
+    const run = session.runFor({ productionId: P, brief: "A chest.", from: { projectId: "p", projectName: "Cave" }, signal: ac.signal });
     await open;
     expect(signals[0]?.aborted).toBe(false);
     ac.abort();
@@ -1069,7 +1084,7 @@ describe("a run and the tab's own requests", () => {
     // The tab's next request asks with a Stop of its own: the stopped run's does not deny it.
     script = [{ calls: [{ name: "tripo_paid", args: {} }] }, { text: "Never." }];
     open = approvalAsked();
-    const own = session.send("Spend.");
+    const own = session.send(P, "Spend.");
     await open;
     expect(signals[1]).not.toBe(signals[0]);
     expect(signals[1]?.aborted).toBe(false);
@@ -1140,7 +1155,7 @@ describe("the Mograph Assistant's model3d_make and mograph_add_model", () => {
     // In the project's assets, and in the gallery as made for the project.
     expect(mgStore.listAssets(project.id).map((a) => [a.rel, a.kind])).toEqual([["assets/treasure-chest.glb", "model"]]);
     await usable(path.join(t.work, "treasure-chest.glb"));
-    expect(t.host.models().find((m) => m.stem === "treasure-chest")!.made).toMatchObject({ by: "tripo", op: "text_to_model", for: { projectId: project.id, projectName: "Cave" } });
+    expect(t.host.models(P).find((m) => m.stem === "treasure-chest")!.made).toMatchObject({ by: "tripo", op: "text_to_model", for: { projectId: project.id, projectName: "Cave" } });
     // The status row followed the 3D Assistant, then cleared.
     const lines = events.flatMap((e) => (e.type === "progress" ? [e.text] : []));
     expect(lines).toEqual(["3D Assistant · Starting", "3D Assistant · Tripo: text to model", "3D Assistant · Tripo: text to model job running", null]);
@@ -1151,7 +1166,7 @@ describe("the Mograph Assistant's model3d_make and mograph_add_model", () => {
     expect(cost && cost.type === "cost" && cost.cost).toMatchObject({ modelCalls: 4, tripoJobs: 1 });
     expect(String((mgStore.loadProject(project.id).display.at(-1) as { text?: string }).text)).toContain(" · 1 Tripo job (Tripo Studio credits) · ");
     // The 3D tab's chat is untouched.
-    expect(((await t.call("model3d:open")) as Model3dView).display).toEqual([]);
+    expect(((await t.call("model3d:open", P)) as Model3dView).display).toEqual([]);
   }, 30_000);
 
   it("mograph_add_model adds a gallery model by its name; an unknown name lists the gallery; model3d_make refuses a bad name or picture before anything runs", async () => {

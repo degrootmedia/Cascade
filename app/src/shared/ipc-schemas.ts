@@ -103,8 +103,11 @@ function checkArgCount(args: unknown[], n: number, what: string): void {
 }
 
 const validators: Record<string, (args: unknown[]) => void> = {
+  // A video belongs to a production (an id of the same store form).
+  "mograph:list": (args) => checkMographId(args[0], "production id"),
   "mograph:create": (args) => {
-    if (args[0] !== undefined && args[0] !== null) checkText(args[0], "mograph title", 120);
+    checkMographId(args[0], "production id");
+    if (args[1] !== undefined && args[1] !== null) checkText(args[1], "mograph title", 120);
   },
   "mograph:open": mographIdOnly,
   "mograph:delete": mographIdOnly,

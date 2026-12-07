@@ -53,7 +53,7 @@ afterEach(() => act(() => root.unmount()));
 
 async function mount(v: MographProjectView): Promise<void> {
   current = v;
-  await act(async () => root.render(createElement(MographWorkspace, { active: true, model: "test" })));
+  await act(async () => root.render(createElement(MographWorkspace, { productionId: "prod-1", active: true, model: "test" })));
   await vi.waitFor(() => expect(host.querySelector('[data-testid="mograph-root"]')).not.toBeNull());
 }
 const emit = (event: MographEvent): Promise<void> => act(async () => listeners.forEach((l) => l({ projectId: "p1", event })));

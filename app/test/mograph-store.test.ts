@@ -16,30 +16,40 @@ const { dataDir } = vi.hoisted(() => {
 vi.mock("electron", () => ({ app: { getPath: () => dataDir } }));
 
 import * as store from "../src/main/mograph/store.js";
+import { useTestProduction } from "./mograph-test-production.js";
 import { moveKeyframe } from "../src/shared/mograph/ops.js";
 import { starterSpec, validateSpec } from "../src/shared/mograph/spec.js";
 import { currentRevision, sameDraft, storyboardStatusLabel, type StoryboardDraft } from "../src/shared/mograph/storyboard.js";
 import { validateIpcArgs } from "../src/shared/ipc-schemas.js";
 import { ipcContract } from "../src/shared/ipc.js";
 
+/** The production the videos belong to; its folder is `<data>/Test film`. */
+const PROD = useTestProduction(dataDir);
+const film = (...parts: string[]): string => path.join(dataDir, "Test film", ...parts);
+const doc = (id: string): string => path.join(dataDir, "mograph-videos", `${id}.json`);
+
 beforeEach(() => {
   fs.rmSync(dataDir, { recursive: true, force: true });
+  useTestProduction(dataDir);
 });
 
 describe("mograph project store", () => {
-  it("creates a project that plays at once, in its own folder under userData/mographs", () => {
-    const p = store.createProject("Launch film");
+  it("creates a video that plays at once: its document in app data, its files in the production's folder under its name", () => {
+    const p = store.createProject(PROD, "Launch film");
     expect(store.isMographId(p.id)).toBe(true);
     expect(p.spec.meta.title).toBe("Launch film");
-    expect(fs.existsSync(path.join(dataDir, "mographs", `${p.id}.json`))).toBe(true);
-    expect(fs.existsSync(path.join(dataDir, "mographs", p.id, "assets"))).toBe(true);
-    expect(store.listProjects().map((m) => m.title)).toEqual(["Launch film"]);
-    // Nothing is written where chats or productions live.
-    expect(fs.readdirSync(dataDir)).toEqual(["mographs"]);
+    expect(p.productionId).toBe(PROD);
+    expect(fs.existsSync(doc(p.id))).toBe(true);
+    expect(store.projectDir(p.id)).toBe(film("mograph", "Launch film"));
+    expect(fs.existsSync(film("mograph", "Launch film", "assets"))).toBe(true);
+    expect(store.outDir(p.id)).toBe(film("out", "mograph"));
+    expect(store.listProjects(PROD).map((m) => m.title)).toEqual(["Launch film"]);
+    // Nothing else is written in app data (where chats live), and the old projects' folder is not made.
+    expect(fs.readdirSync(dataDir).sort()).toEqual(["Test film", "mograph-videos"]);
   });
 
   it("an agent write is a version, and the artist's unsaved-as-version edits are kept first", () => {
-    const p = store.createProject("V");
+    const p = store.createProject(PROD, "V");
     const artist = moveKeyframe(p.spec, 0, 1, 1200);
     store.commitSpec(store.loadProject(p.id), artist, "artist", "");
     expect(store.loadProject(p.id).versions).toHaveLength(0);
@@ -50,14 +60,14 @@ describe("mograph project store", () => {
     expect(after.spec.meta.title).toBe("From the agent");
     expect(after.rev).toBe(2);
     // The project takes the video's name, so the list and the header agree after a restart.
-    expect(store.listProjects().map((m) => m.title)).toEqual(["From the agent"]);
+    expect(store.listProjects(PROD).map((m) => m.title)).toEqual(["From the agent"]);
     // A second agent write with no artist edit in between adds one version, not two.
     const again = store.commitSpec(store.loadProject(p.id), { ...fromAgent, meta: { ...fromAgent.meta, title: "Again" } }, "agent", "Agent fix");
     expect(again.versions.map((v) => v.label)).toEqual(["Starting point", "Agent version", "Agent fix"]);
   });
 
   it("stores assets as plain file names only, never a path out of the project", () => {
-    const p = store.createProject("A");
+    const p = store.createProject(PROD, "A");
     expect(store.safeAssetName("..\\..\\secret.png")).toBe("secret.png");
     expect(store.safeAssetName("../../etc/passwd")).toBe("passwd");
     expect(store.safeAssetName("we<ird>:na|me?.png")).toBe("we_ird__na_me_.png");
@@ -65,7 +75,7 @@ describe("mograph project store", () => {
     expect(rel).toBe("assets/shot.png");
     expect(store.writeAsset(p.id, "shot.png", Buffer.from("png2"))).toBe("assets/shot (2).png");
     expect(store.listAssets(p.id).map((a) => a.rel)).toEqual(["assets/shot (2).png", "assets/shot.png"]);
-    expect(store.assetAbs(p.id, "assets/shot.png")).toBe(path.join(dataDir, "mographs", p.id, "assets", "shot.png"));
+    expect(store.assetAbs(p.id, "assets/shot.png")).toBe(film("mograph", "A", "assets", "shot.png"));
     expect(store.assetAbs(p.id, "assets/../../../settings.json")).toBeNull();
     expect(store.assetAbs(p.id, "out/x.mp4")).toBeNull();
     expect(() => store.importAssetFile(p.id, "C:/Windows/system.ini")).toThrow(/Only image files/);
@@ -74,7 +84,7 @@ describe("mograph project store", () => {
   });
 
   it("keeps a Lottie file under a name the spec accepts, lists it as an animation, and never as an image", async () => {
-    const p = store.createProject("L");
+    const p = store.createProject(PROD, "L");
     const info = { width: 200, height: 100, durationMs: 1500 };
     const rel = await store.addImported(p.id, "My Confetti.json", ".lottie.json", { bytes: Buffer.from("{}") }, info);
     expect(rel).toBe("assets/My Confetti.lottie.json");
@@ -93,9 +103,9 @@ describe("mograph project store", () => {
   });
 
   it("serves media only for its own host names", () => {
-    const p = store.createProject("M");
+    const p = store.createProject(PROD, "M");
     expect(store.assetBaseFor(p.id)).toBe(`cascade-media://mograph-${p.id}/`);
-    expect(store.mediaFolderForHost(`mograph-${p.id}`)).toBe(path.join(dataDir, "mographs", p.id));
+    expect(store.mediaFolderForHost(`mograph-${p.id}`)).toBe(film("mograph", "M"));
     expect(store.mediaFolderForHost(p.id)).toBeNull(); // a production id is not ours
     expect(store.mediaFolderForHost("mograph-..")).toBeNull();
     expect(store.mediaFolderForHost("mograph-abc-missing")).toBeNull();
@@ -103,8 +113,8 @@ describe("mograph project store", () => {
   });
 
   it("opens a project whose spec came from a newer app without destroying that spec", () => {
-    const p = store.createProject("Future");
-    const file = path.join(dataDir, "mographs", `${p.id}.json`);
+    const p = store.createProject(PROD, "Future");
+    const file = doc(p.id);
     const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
     const future = { version: 99, somethingNew: true };
     raw.spec = future;
@@ -118,18 +128,21 @@ describe("mograph project store", () => {
     expect((JSON.parse(fs.readFileSync(file, "utf8")) as { unreadableSpec: unknown }).unreadableSpec).toEqual(future);
   });
 
-  it("archives a deleted project with its files", () => {
-    const p = store.createProject("Gone");
+  it("archives a deleted video's document and leaves its files in the production's folder", () => {
+    const p = store.createProject(PROD, "Gone");
     store.writeAsset(p.id, "a.png", Buffer.from("x"));
     expect(store.removeProject(p.id)).toBe(true);
-    expect(store.listProjects()).toEqual([]);
-    expect(fs.existsSync(path.join(dataDir, "mographs", "archive", `${p.id}.json`))).toBe(true);
-    expect(fs.existsSync(path.join(dataDir, "mographs", "archive", p.id, "assets", "a.png"))).toBe(true);
+    expect(store.listProjects(PROD)).toEqual([]);
+    expect(fs.existsSync(path.join(dataDir, "mograph-videos", "archive", `${p.id}.json`))).toBe(true);
+    expect(fs.existsSync(film("mograph", "Gone", "assets", "a.png"))).toBe(true);
     expect(() => store.loadProject(p.id)).toThrow(/no longer exists/);
+    expect(store.mediaFolderForHost(`mograph-${p.id}`)).toBeNull();
+    // A new video of the same name does not mix its files with the old ones.
+    expect(store.projectDir(store.createProject(PROD, "Gone").id)).toBe(film("mograph", "Gone (2)"));
   });
 
-  it("archives a deleted project even when Windows briefly refuses to move its file or its folder", () => {
-    const p = store.createProject("Locked");
+  it("archives a deleted video's document even when Windows briefly refuses to move it", () => {
+    const p = store.createProject(PROD, "Locked");
     store.writeAsset(p.id, "a.png", Buffer.from("x"));
     const real = nodeFs.renameSync;
     const refused = new Map<string, number>();
@@ -147,14 +160,13 @@ describe("mograph project store", () => {
       nodeFs.renameSync = real;
       syncBuiltinESMExports();
     }
-    expect(store.listProjects()).toEqual([]);
-    expect(fs.existsSync(path.join(dataDir, "mographs", "archive", `${p.id}.json`))).toBe(true);
-    expect(fs.existsSync(path.join(dataDir, "mographs", "archive", p.id, "assets", "a.png"))).toBe(true);
-    expect(fs.existsSync(path.join(dataDir, "mographs", p.id))).toBe(false);
+    expect(store.listProjects(PROD)).toEqual([]);
+    expect(fs.existsSync(path.join(dataDir, "mograph-videos", "archive", `${p.id}.json`))).toBe(true);
+    expect(fs.existsSync(film("mograph", "Locked", "assets", "a.png"))).toBe(true);
   });
 
   it("names the version it keeps before going back to an older one", () => {
-    const p = store.createProject("Back");
+    const p = store.createProject(PROD, "Back");
     const first = starterSpec("Back");
     store.commitSpec(p, { ...first, meta: { ...first.meta, durationMs: 5000 } }, "agent", "Agent version");
     const edited = store.loadProject(p.id);
@@ -167,6 +179,108 @@ describe("mograph project store", () => {
       ["artist", "Before going back", 7000],
       ["revert", 'Back to "Agent version"', 5000],
     ]);
+  });
+});
+
+describe("Mograph Suite's videos live in their production's folder", () => {
+  const OTHER = "mt0002-otherfilm";
+  const both = (): void =>
+    store.setProductions((id) => (id === PROD ? { name: "Test film", folder: film() } : id === OTHER ? { name: "Other", folder: path.join(dataDir, "Other") } : null));
+
+  it("lists each production's own videos, and names each folder after its video, once per production", () => {
+    both();
+    const a = store.createProject(PROD, "Intro");
+    const b = store.createProject(PROD, "Intro");
+    const c = store.createProject(OTHER, "Intro");
+    expect(store.listProjects(PROD).map((m) => m.id).sort()).toEqual([a.id, b.id].sort());
+    expect(store.listProjects(OTHER).map((m) => m.id)).toEqual([c.id]);
+    expect(store.projectDir(a.id)).toBe(film("mograph", "Intro"));
+    expect(store.projectDir(b.id)).toBe(film("mograph", "Intro (2)"));
+    expect(store.projectDir(c.id)).toBe(path.join(dataDir, "Other", "mograph", "Intro"));
+    expect(store.productionFor(c.id)).toEqual({ id: OTHER, name: "Other", folder: path.join(dataDir, "Other") });
+  });
+
+  it("makes a folder name Windows accepts from any title, keeping accents", () => {
+    expect(store.folderName("Café: the <best> one?")).toBe("Café_ the _best_ one_");
+    expect(store.folderName("Before/After\\Now")).toBe("Before_After_Now");
+    expect(store.folderName("..")).toBe("Video");
+    expect(store.folderName(" trailing. ")).toBe("trailing");
+    expect(store.folderName("con")).toBe("con video");
+    expect(store.folderName("NUL.txt")).toBe("NUL.txt video");
+    expect(store.folderName("x".repeat(200))).toHaveLength(80);
+  });
+
+  it("a stored folder that is a path is never followed", () => {
+    const p = store.createProject(PROD, "Safe");
+    const raw = JSON.parse(fs.readFileSync(doc(p.id), "utf8")) as Record<string, unknown>;
+    raw.folder = "../../outside";
+    fs.writeFileSync(doc(p.id), JSON.stringify(raw));
+    fs.utimesSync(doc(p.id), new Date(), new Date(Date.now() + 5000));
+    expect(store.projectDir(p.id)).toBe(film("mograph", "Safe"));
+  });
+
+  it("a renamed video's folder takes the new name when synced, with its files", () => {
+    const p = store.createProject(PROD, "Draft");
+    store.writeAsset(p.id, "logo.png", Buffer.from("x"));
+    store.renameProject(p.id, "Launch teaser");
+    expect(store.projectDir(p.id)).toBe(film("mograph", "Draft")); // a rename alone moves nothing
+    store.syncFolder(p.id);
+    expect(store.projectDir(p.id)).toBe(film("mograph", "Launch teaser"));
+    expect(store.assetAbs(p.id, "assets/logo.png")).toBe(film("mograph", "Launch teaser", "assets", "logo.png"));
+    expect(fs.existsSync(film("mograph", "Draft"))).toBe(false);
+    // Only the case changes: the same folder, renamed.
+    store.renameProject(p.id, "launch teaser");
+    store.syncFolder(p.id);
+    expect(store.projectDir(p.id)).toBe(film("mograph", "launch teaser"));
+    expect(fs.readdirSync(film("mograph"))).toEqual(["launch teaser"]);
+    // A name with a number already is the title's: nothing moves.
+    const twin = store.createProject(PROD, "launch teaser");
+    expect(store.syncFolder(twin.id).folder).toBe("launch teaser (2)");
+  });
+
+  it("keeps the old folder when Windows refuses the rename, and tries again next time", () => {
+    const p = store.createProject(PROD, "Busy");
+    store.writeAsset(p.id, "clip.png", Buffer.from("x"));
+    store.renameProject(p.id, "Renamed");
+    const real = nodeFs.renameSync;
+    nodeFs.renameSync = () => {
+      throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+    };
+    syncBuiltinESMExports();
+    try {
+      expect(store.syncFolder(p.id).folder).toBe("Busy");
+    } finally {
+      nodeFs.renameSync = real;
+      syncBuiltinESMExports();
+    }
+    expect(store.assetAbs(p.id, "assets/clip.png")).toBe(film("mograph", "Busy", "assets", "clip.png"));
+    expect(store.syncFolder(p.id).folder).toBe("Renamed");
+    expect(store.assetAbs(p.id, "assets/clip.png")).toBe(film("mograph", "Renamed", "assets", "clip.png"));
+  });
+
+  it("a production that is gone makes no video and serves none", () => {
+    const p = store.createProject(PROD, "Orphan");
+    store.setProductions(() => null);
+    expect(() => store.createProject(PROD, "New")).toThrow(/production is gone/);
+    expect(store.mediaFolderForHost(`mograph-${p.id}`)).toBeNull();
+    expect(store.productionFor(p.id)).toBeNull();
+    expect(() => store.assetsDir(p.id)).toThrow(/production is gone/);
+  });
+
+  it("a production archived or deleted takes its videos' documents along, and leaves its folder alone", () => {
+    both();
+    const a = store.createProject(PROD, "One");
+    const b = store.createProject(PROD, "Two");
+    const keep = store.createProject(OTHER, "Kept");
+    store.writeAsset(a.id, "a.png", Buffer.from("x"));
+    expect(store.removeProductionVideos(PROD, "archive").sort()).toEqual([a.id, b.id].sort());
+    expect(store.listProjects(PROD)).toEqual([]);
+    expect(fs.existsSync(path.join(dataDir, "mograph-videos", "archive", `${a.id}.json`))).toBe(true);
+    expect(fs.existsSync(film("mograph", "One", "assets", "a.png"))).toBe(true);
+    expect(store.listProjects(OTHER).map((m) => m.id)).toEqual([keep.id]);
+    expect(store.removeProductionVideos(OTHER, "delete")).toEqual([keep.id]);
+    expect(fs.existsSync(doc(keep.id))).toBe(false);
+    expect(fs.existsSync(path.join(dataDir, "mograph-videos", "archive", `${keep.id}.json`))).toBe(false);
   });
 });
 
@@ -241,14 +355,14 @@ describe("mograph storyboard lifecycle (store)", () => {
   });
   /** Read the project file again, as after a restart (a later mtime, so the store's cache is not used). */
   const reload = (id: string): store.MographProject => {
-    const file = path.join(dataDir, "mographs", `${id}.json`);
+    const file = doc(id);
     fs.utimesSync(file, new Date(), new Date(Date.now() + 5000));
     return store.loadProject(id);
   };
   const untouched = (p: store.MographProject) => [p.rev, p.versions.length, JSON.stringify(p.spec)];
 
   it("proposes, approves, reorders and discards a change without touching the spec, its rev or its versions", () => {
-    const p = store.createProject("Board");
+    const p = store.createProject(PROD, "Board");
     const before = untouched(p);
 
     const proposed = store.proposeStoryboard(store.loadProject(p.id), board(), "agent");
@@ -293,7 +407,7 @@ describe("mograph storyboard lifecycle (store)", () => {
   });
 
   it("an approved board the video was not built to can be approved again, to build it; once built there is nothing to approve (review 2026-12-05)", () => {
-    const p = store.createProject("Retry");
+    const p = store.createProject(PROD, "Retry");
     store.proposeStoryboard(store.loadProject(p.id), board(), "agent");
     const first = store.approveStoryboard(store.loadProject(p.id), 1);
     expect([first.status, first.approved?.rev, first.built]).toEqual(["approved", 1, undefined]);
@@ -319,7 +433,7 @@ describe("mograph storyboard lifecycle (store)", () => {
   });
 
   it("a revision that asks the same of the video as the approved one is approved as it is (review 2026-12-05)", () => {
-    const p = store.createProject("Same");
+    const p = store.createProject(PROD, "Same");
     store.proposeStoryboard(store.loadProject(p.id), board(), "agent");
     store.approveStoryboard(store.loadProject(p.id), 1);
     store.markBuilt(store.loadProject(p.id), board());
@@ -339,7 +453,7 @@ describe("mograph storyboard lifecycle (store)", () => {
   });
 
   it("going back to a version from before the build leaves the video built to no board; going back to the build or after keeps it (review 2, 2026-12-05)", () => {
-    const p = store.createProject("Going back");
+    const p = store.createProject(PROD, "Going back");
     store.proposeStoryboard(store.loadProject(p.id), board(), "agent");
     store.approveStoryboard(store.loadProject(p.id), 1);
     const built = { ...store.loadProject(p.id).spec, meta: { ...store.loadProject(p.id).spec.meta, durationMs: 7000 } };
@@ -367,7 +481,7 @@ describe("mograph storyboard lifecycle (store)", () => {
   });
 
   it("refuses what is not a valid board, and an order that would leave one, saving nothing", () => {
-    const p = store.createProject("Refused");
+    const p = store.createProject(PROD, "Refused");
     expect(() => store.approveStoryboard(store.loadProject(p.id), 1)).toThrow("There is no storyboard yet.");
     expect(() => store.reorderStoryboard(store.loadProject(p.id), 1, ["a"])).toThrow("There is no storyboard yet.");
     expect(() => store.discardStoryboardChange(store.loadProject(p.id))).toThrow("There is no storyboard yet.");
@@ -382,7 +496,7 @@ describe("mograph storyboard lifecycle (store)", () => {
   });
 
   it("keeps the board through a restart, a rename and an artist's edit, and keeps only the newest 20 revisions", () => {
-    const p = store.createProject("Kept");
+    const p = store.createProject(PROD, "Kept");
     store.proposeStoryboard(store.loadProject(p.id), board(), "agent");
     store.approveStoryboard(store.loadProject(p.id), 1);
     store.renameProject(p.id, "Kept, renamed");
@@ -393,15 +507,15 @@ describe("mograph storyboard lifecycle (store)", () => {
 
     for (let i = 0; i < 25; i++) store.proposeStoryboard(store.loadProject(p.id), { ...board(), hookMs: 100 + i }, "agent");
     // The file itself keeps 20, not only what is read from it.
-    expect((JSON.parse(fs.readFileSync(path.join(dataDir, "mographs", `${p.id}.json`), "utf8")) as { storyboard: { revisions: unknown[] } }).storyboard.revisions).toHaveLength(20);
+    expect((JSON.parse(fs.readFileSync(doc(p.id), "utf8")) as { storyboard: { revisions: unknown[] } }).storyboard.revisions).toHaveLength(20);
     const many = reload(p.id).storyboard!;
     expect(many.revisions).toHaveLength(20);
     expect([many.revisions[0].rev, currentRevision(many).rev, many.status, many.approved?.rev]).toEqual([7, 26, "changed", 1]);
   });
 
   it("opens a project whose saved storyboard is broken, without it", () => {
-    const p = store.createProject("Broken");
-    const file = path.join(dataDir, "mographs", `${p.id}.json`);
+    const p = store.createProject(PROD, "Broken");
+    const file = doc(p.id);
     const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
     raw.storyboard = { status: "approved", revisions: [{ rev: 1, at: "x", by: "agent", shots: "none" }] };
     fs.writeFileSync(file, JSON.stringify(raw));

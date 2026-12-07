@@ -33,7 +33,11 @@ import { McpManager } from "../src/main/mcp.js";
 import { lazyGroupNotes, splitMcpTools, type McpToolSet } from "../src/main/mcp-tools.js";
 import { createMographSessions, surfaceIntro } from "../src/main/mograph/session.js";
 import * as store from "../src/main/mograph/store.js";
+import { useTestProduction } from "./mograph-test-production.js";
 import type { MographAsset } from "../src/shared/mograph/types.js";
+
+/** The production the videos belong to (their files go in its folder). */
+const PROD = useTestProduction(dataDir);
 
 type Message = { role: string; content: unknown };
 const requests: Array<{ messages: Message[]; tools?: Array<{ function: { name: string } }> }> = [];
@@ -103,7 +107,7 @@ const lastUserText = (i: number): string => {
   const m = [...requests[i].messages].reverse().find((x) => x.role === "user")!;
   return typeof m.content === "string" ? m.content : JSON.stringify(m.content);
 };
-const workOf = (id: string): string => path.join(dataDir, "mographs", id, "work");
+const workOf = (id: string): string => path.join(store.projectDir(id), "work");
 
 function harness(opts: { only: string[]; onDemand?: string[]; vision?: boolean; decide?: (tool: string) => ApprovalDecision; tools?: () => McpToolSet }) {
   const asked: string[] = [];
@@ -135,7 +139,7 @@ function harness(opts: { only: string[]; onDemand?: string[]; vision?: boolean; 
 
 describe("which servers the Mograph Assistant gets (Settings > MCP servers > Mograph)", () => {
   it("only those switched on for it, in its first request, with the import tool and the working folder", async () => {
-    const p = store.createProject("Logo");
+    const p = store.createProject(PROD, "Logo");
     const { sessions } = harness({ only: ["Blender"] });
     script = [{ text: "Hi." }];
     await sessions.send(p.id, "Make a title card.");
@@ -149,7 +153,7 @@ describe("which servers the Mograph Assistant gets (Settings > MCP servers > Mog
   });
 
   it("with none switched on: the instructions, the tools and the project state are as they were before", async () => {
-    const p = store.createProject("Plain");
+    const p = store.createProject(PROD, "Plain");
     const { sessions } = harness({ only: [] });
     script = [{ text: "Hi." }];
     await sessions.send(p.id, "Make a title card.");
@@ -161,7 +165,7 @@ describe("which servers the Mograph Assistant gets (Settings > MCP servers > Mog
   });
 
   it("'On demand' as in Chat: the tools come once the user names the server, and not for an asset of that name in the project state", async () => {
-    const p = store.createProject("On demand");
+    const p = store.createProject(PROD, "On demand");
     store.writeAsset(p.id, "blender.png", Buffer.from("not really a png"));
     const { sessions } = harness({ only: ["Blender"], onDemand: ["Blender"] });
     script = [{ text: "A card." }, { text: "On it." }];
@@ -176,7 +180,7 @@ describe("which servers the Mograph Assistant gets (Settings > MCP servers > Mog
   });
 
   it("servers that connect after the agent was built are in the next request after a reset (main resets when MCP has reloaded)", async () => {
-    const p = store.createProject("Late");
+    const p = store.createProject(PROD, "Late");
     let set: McpToolSet = { tools: {}, lazy: {} };
     const { sessions } = harness({ only: ["Blender"], tools: () => set });
     script = [{ text: "1" }, { text: "2" }, { text: "3" }];
@@ -192,7 +196,7 @@ describe("which servers the Mograph Assistant gets (Settings > MCP servers > Mog
 
 describe("using a server's tools", () => {
   it("asks before each call, and a call the user denies never reaches the server; a picture lands in the working folder and reaches a model that can see, not the saved history", async () => {
-    const p = store.createProject("Look");
+    const p = store.createProject(PROD, "Look");
     const { sessions, asked } = harness({ only: ["Blender"], vision: true, decide: (tool) => (tool === "Blender__get_scene_info" ? "deny" : "allow") });
     script = [{ calls: [{ name: "Blender__get_scene_info", args: {} }] }, { calls: [{ name: "Blender__look", args: {} }] }, { text: "A red square." }];
     await sessions.send(p.id, "What does the scene look like?");
@@ -210,7 +214,7 @@ describe("using a server's tools", () => {
   });
 
   it("a model that cannot see gets the words only", async () => {
-    const p = store.createProject("Blind");
+    const p = store.createProject(PROD, "Blind");
     const { sessions } = harness({ only: ["Blender"], vision: false });
     script = [{ calls: [{ name: "Blender__look", args: {} }] }, { text: "Saved." }];
     await sessions.send(p.id, "Look at the scene.");
@@ -218,7 +222,7 @@ describe("using a server's tools", () => {
   });
 
   it("a file the server saved in the working folder comes in with mograph_import_file; nothing outside the folder does", async () => {
-    const p = store.createProject("Import");
+    const p = store.createProject(PROD, "Import");
     const work = store.workDir(p.id);
     const secret = path.join(dataDir, "secret.glb");
     fs.writeFileSync(secret, "not the project's");
@@ -229,8 +233,8 @@ describe("using a server's tools", () => {
         calls: [
           { name: "mograph_import_file", args: { path: "logo.glb" } },
           { name: "mograph_import_file", args: { path: secret } },
-          // work/ is <data>/mographs/<id>/work: three levels up is the file outside.
-          { name: "mograph_import_file", args: { path: "../../../secret.glb" } },
+          // work/ is <data>/Test film/mograph/Import/work: four levels up is the file outside.
+          { name: "mograph_import_file", args: { path: "../../../../secret.glb" } },
           { name: "mograph_import_file", args: { path: "missing.glb" } },
         ],
       },
@@ -249,7 +253,7 @@ describe("using a server's tools", () => {
 
 describe("store.workFile: only the project's working folder", () => {
   it("takes a relative or absolute path inside it, and refuses a folder, a missing file and a way out through a link", () => {
-    const p = store.createProject("Guard");
+    const p = store.createProject(PROD, "Guard");
     const work = store.workDir(p.id);
     fs.writeFileSync(path.join(work, "a.png"), "x");
     fs.mkdirSync(path.join(work, "renders"));

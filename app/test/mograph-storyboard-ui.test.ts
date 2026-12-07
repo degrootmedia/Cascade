@@ -103,7 +103,7 @@ afterEach(() => act(() => root.unmount()));
 
 async function mount(v: MographProjectView): Promise<void> {
   current = v;
-  await act(async () => root.render(createElement(MographWorkspace, { active: true, model: "test" })));
+  await act(async () => root.render(createElement(MographWorkspace, { productionId: "prod-1", active: true, model: "test" })));
   await vi.waitFor(() => expect(host.querySelector('[data-testid="mograph-root"]')).not.toBeNull());
 }
 /** An event from main, as it arrives while the test's own click is being handled. */
@@ -380,6 +380,9 @@ describe("what the panel keeps, and what it says (review 2026-12-05)", () => {
     api.openMograph.mockImplementation(async (id?: string) => (id === "p2" ? other : first));
     try {
       await mount(first);
+      // The list is the production's own videos.
+      expect(api.listMographs).toHaveBeenCalledWith("prod-1");
+      expect(api.listMographs.mock.calls.every((c: unknown[]) => c[0] === "prod-1")).toBe(true);
       openBoard();
       await click(cardOf("route").querySelector('[data-testid="mograph-storyboard-up"]'));
       typeInto(testId<HTMLTextAreaElement>("mograph-storyboard-changes")!, "longer logo");

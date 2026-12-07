@@ -49,6 +49,7 @@ import { loadModelFile, readGlb } from "../src/main/mograph/model-import.js";
 import type { Model3dEvent, Model3dMode, Model3dView } from "../src/shared/model3d.js";
 import { createMographSessions } from "../src/main/mograph/session.js";
 import * as mgStore from "../src/main/mograph/store.js";
+import { useTestProduction } from "./mograph-test-production.js";
 import type { MographEvent } from "../src/shared/mograph/types.js";
 // @ts-expect-error a plain .mjs fixture
 import { startTripoStandin } from "./fixtures/tripo-standin.mjs";
@@ -56,6 +57,9 @@ import { startTripoStandin } from "./fixtures/tripo-standin.mjs";
 import { STANDIN_FBX, TINY_WEBP, TRIPO_TOOL_LIST, tripoStudio } from "./fixtures/tripo-studio-standin.mjs";
 // @ts-expect-error a plain .mjs fixture
 import { checker, texturedCubeGlb } from "./fixtures/textured-glb.mjs";
+
+/** The production the videos belong to (their files go in its folder). */
+const PROD = useTestProduction(dataDir);
 
 type Message = { role: string; content: unknown };
 type Body = { messages: Message[]; tools?: Array<{ function: { name: string } }> };
@@ -1086,7 +1090,7 @@ describe("the Mograph Assistant's model3d_make and mograph_add_model", () => {
     const events: MographEvent[] = [];
     /** The status line a project opened at that moment reads (its view's), at each progress event. */
     const held: Array<string | null> = [];
-    const project = mgStore.createProject("Cave");
+    const project = mgStore.createProject(PROD, "Cave");
     const sessions = createMographSessions({
       provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model: "openai/gpt-test", baseUrl, helperModel: "openai/gpt-test", maxIterations: 20 }),
       modelHasVision: () => false,

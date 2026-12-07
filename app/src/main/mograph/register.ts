@@ -2,9 +2,12 @@
  * Mograph Assistant: main-process wiring. Everything the surface needs from
  * the rest of the app comes in through `MographHostDeps` (the provider layer,
  * the approval prompt, ffmpeg), and the only things it gives back are its own
- * IPC handlers and three hooks (reset agents, serve its media, dispose).
+ * IPC handlers and its hooks (reset agents, serve its media, a production
+ * gone, dispose).
  *
- * It never reads or writes chats, sessions, productions or the node graph.
+ * Each video belongs to a production (`deps.productions` says where its folder
+ * is); it never reads or writes chats, sessions, production documents or the
+ * node graph.
  */
 import { BrowserWindow, dialog, nativeImage, session as electronSession, shell } from "electron";
 import * as fs from "node:fs";
@@ -35,6 +38,8 @@ type Handle = (channel: string, listener: (event: unknown, ...args: any[]) => un
 
 export interface MographHostDeps {
   handle: Handle;
+  /** A production's name and folder, or null when it is gone: every file of its videos goes in that folder. */
+  productions: store.ProductionLookup;
   on: Handle;
   /** Send to the app window (never throws). */
   send(channel: string, payload: unknown): void;
@@ -90,15 +95,56 @@ const friendly = (e: unknown): string => {
   return /abort/i.test(m) ? "Stopped." : `The Mograph Assistant ran into a problem: ${m}`;
 };
 
-export function registerMograph(deps: MographHostDeps): { resetAgents(): void; assistantBusy(): boolean; mediaFolderForHost(host: string): string | null; addModelFile(id: string, file: string): Promise<string>; dispose(): void } {
+export interface MographHost {
+  resetAgents(): void;
+  assistantBusy(): boolean;
+  mediaFolderForHost(host: string): string | null;
+  addModelFile(id: string, file: string): Promise<string>;
+  /** The production a video belongs to, or null. */
+  productionOf(id: string): string | null;
+  /** A production was archived or deleted: its videos stop what they are doing and their documents go with it. */
+  productionRemoved(productionId: string, mode: "archive" | "delete"): void;
+  dispose(): void;
+}
+
+export function registerMograph(deps: MographHostDeps): MographHost {
+  store.setProductions(deps.productions);
   const stage = createStageWindow({ stagePage: deps.stagePage, log: deps.log });
-  const emit = (projectId: string, event: MographEvent): void => deps.send("mograph:event", { projectId, event });
+  const emit = (projectId: string, event: MographEvent): void => {
+    deps.send("mograph:event", { projectId, event });
+    // A request just ended: the video's folder may take its new name now (the assistant may have renamed it).
+    if (event.type === "busy" && !event.busy) tidyFolder(projectId);
+  };
   const assetsOf = (id: string): MographAsset[] => store.listAssets(id, sizeOfFile);
   const images = createImageMaker(deps.art, { landed: (id) => emit(id, { type: "assets", assets: assetsOf(id) }), log: deps.log });
   const exporting = new Map<string, { cancelled: boolean }>();
   /** Projects that files are being added to (converting a video takes a while). */
   const importing = new Set<string>();
+  /** Other work that writes into a video's folder while it runs (a voiceover, a frame), by video. */
+  const writing = new Map<string, number>();
   let closing = false;
+
+  /** Run `fn` with the video's folder held: it is not renamed meanwhile. */
+  async function holding<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    writing.set(id, (writing.get(id) ?? 0) + 1);
+    try {
+      return await fn();
+    } finally {
+      const n = (writing.get(id) ?? 1) - 1;
+      if (n > 0) writing.set(id, n);
+      else writing.delete(id);
+    }
+  }
+  /** Nothing of the app reads or writes the video's folder right now. */
+  const folderIdle = (id: string): boolean => !sessions.isBusy(id) && !exporting.has(id) && !importing.has(id) && !images.isMaking(id) && !writing.has(id);
+  /** Give the video's folder its title's name when nothing uses it (a refusal from Windows is left for next time). */
+  function tidyFolder(id: string): void {
+    try {
+      if (folderIdle(id)) store.syncFolder(id);
+    } catch (e) {
+      deps.log(`[mograph] could not rename the folder of ${id}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
 
   /** Run `fn` with a temporary folder that is gone afterwards. */
   async function inTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
@@ -391,13 +437,16 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; a
     ...(deps.model3d ? { model3d: deps.model3d, addModelFile } : {}),
   });
 
-  const metas = (): MographMeta[] => store.listProjects();
+  /** The videos of the production `id` belongs to. */
+  const metasOf = (id: string): MographMeta[] => store.listProjects(store.loadProject(id).productionId);
   const { handle, on } = deps;
 
-  handle("mograph:list", () => metas());
-  handle("mograph:create", (_e, title?: string) => view(store.createProject(title ?? undefined)));
+  handle("mograph:list", (_e, productionId: string) => store.listProjects(productionId));
+  handle("mograph:create", (_e, productionId: string, title?: string) => view(store.createProject(productionId, title ?? undefined)));
   handle("mograph:open", (_e, id: string) => {
     try {
+      // Nothing of this video is shown yet: a good moment for its folder to take its name.
+      tidyFolder(id);
       const opened = view(store.loadProject(id));
       void images.collect(id); // images that were still being made when Cascade was closed
       return opened;
@@ -408,15 +457,17 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; a
   handle("mograph:rename", (_e, id: string, title: string) => {
     const p = store.renameProject(id, title);
     emit(id, { type: "spec", rev: p.rev, spec: p.spec, source: "artist", versions: store.versionMetas(p) });
-    return metas();
+    tidyFolder(id);
+    return metasOf(id);
   });
   handle("mograph:delete", (_e, id: string) => {
     if (sessions.isBusy(id) || exporting.has(id)) throw new Error("This project is busy. Stop the assistant or the export first.");
     if (importing.has(id)) throw new Error("A video is still being added to this project. Delete it when that is done.");
     if (images.isMaking(id)) throw new Error("Images are still being made for this project. Delete it when they have arrived.");
+    const productionId = store.loadProject(id).productionId;
     sessions.forget(id);
     store.removeProject(id);
-    return metas();
+    return store.listProjects(productionId);
   });
 
   handle("mograph:send", (_e, id: string, text: string) => {
@@ -561,14 +612,16 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; a
       if (exporting.get(id) === job) exporting.delete(id);
     }
   });
-  handle("mograph:exportFrame", async (_e, id: string, timeMs: number): Promise<{ file: string; bytes: number }> => {
-    const p = store.loadProject(id);
-    const png = await stage.withStage((s) => captureFrame(s, structuredClone(p.spec), store.assetBaseFor(id), timeMs));
-    const file = `${store.safeAssetName(p.title).replace(/\.+$/, "") || "video"} frame ${(Math.max(0, timeMs) / 1000).toFixed(2)}s.png`;
-    await fs.promises.mkdir(store.outDir(id), { recursive: true });
-    await fs.promises.writeFile(path.join(store.outDir(id), file), png);
-    return { file, bytes: png.length };
-  });
+  handle("mograph:exportFrame", (_e, id: string, timeMs: number): Promise<{ file: string; bytes: number }> =>
+    holding(id, async () => {
+      const p = store.loadProject(id);
+      const png = await stage.withStage((s) => captureFrame(s, structuredClone(p.spec), store.assetBaseFor(id), timeMs));
+      const file = `${store.safeAssetName(p.title).replace(/\.+$/, "") || "video"} frame ${(Math.max(0, timeMs) / 1000).toFixed(2)}s.png`;
+      await fs.promises.mkdir(store.outDir(id), { recursive: true });
+      await fs.promises.writeFile(path.join(store.outDir(id), file), png);
+      return { file, bytes: png.length };
+    })
+  );
   on("mograph:cancelExport", (_e, id: string) => {
     const job = exporting.get(id);
     if (job) job.cancelled = true;
@@ -590,7 +643,8 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; a
     if (!key) throw new Error("Add your ElevenLabs API key first.");
     return listVoices(key);
   });
-  handle("mograph:voiceover", async (_e, id: string, voiceId: string): Promise<VoiceoverOutcome> => {
+  handle("mograph:voiceover", (_e, id: string, voiceId: string): Promise<VoiceoverOutcome> => holding(id, () => voiceover(id, voiceId)));
+  async function voiceover(id: string, voiceId: string): Promise<VoiceoverOutcome> {
     const key = deps.getTtsKey();
     if (!key) throw new Error("Add your ElevenLabs API key first.");
     if (sessions.isBusy(id)) throw new Error("The assistant is changing this video. Try again when it has finished.");
@@ -606,7 +660,7 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; a
     emit(id, { type: "spec", rev: saved.rev, spec: saved.spec, source: "artist", versions: store.versionMetas(saved) });
     emit(id, { type: "assets", assets: assetsOf(id) });
     return { project: view(saved), characters: made.characters, warnings: made.warnings };
-  });
+  }
   handle("mograph:removeVoiceover", (_e, id: string) => {
     const p = store.loadProject(id);
     if (!p.spec.voiceover) return view(p);
@@ -624,6 +678,15 @@ export function registerMograph(deps: MographHostDeps): { resetAgents(): void; a
     assistantBusy: () => sessions.anyBusy(),
     mediaFolderForHost: store.mediaFolderForHost,
     addModelFile,
+    productionOf: (id) => store.productionFor(id)?.id ?? null,
+    productionRemoved: (productionId, mode) => {
+      for (const id of store.listProjects(productionId).map((m) => m.id)) {
+        sessions.forget(id); // stops a running request
+        const job = exporting.get(id);
+        if (job) job.cancelled = true;
+      }
+      store.removeProductionVideos(productionId, mode);
+    },
     dispose: () => {
       // The app is closing: an export in progress stops instead of running on without a window.
       closing = true;

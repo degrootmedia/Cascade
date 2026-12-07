@@ -20,12 +20,16 @@ vi.mock("electron", () => ({ app: { getPath: () => dataDir } }));
 
 import { STOPPED_NOTE } from "@core";
 import * as store from "../src/main/mograph/store.js";
+import { useTestProduction } from "./mograph-test-production.js";
 import { BOARD_BUSY, createMographSessions } from "../src/main/mograph/session.js";
 import { starterSpec, validateSpec, type MographSpec } from "../src/shared/mograph/spec.js";
 import { BOARD_SKILLS, approvalMessage, currentRevision, loadStoryboard, storyboardStatusLabel, type StoryboardDraft } from "../src/shared/mograph/storyboard.js";
 import { makeReadSkillTool } from "../src/main/skills.js";
 import type { MographEvent } from "../src/shared/mograph/types.js";
 import type { RenderReport } from "../src/shared/mograph/check.js";
+
+/** The production the videos belong to (their files go in its folder). */
+const PROD = useTestProduction(dataDir);
 
 interface Call {
   name: string;
@@ -117,7 +121,7 @@ const oneShot = (ms = 3000, read = "The product's name"): StoryboardDraft => ({ 
 
 /** A new project whose one-shot storyboard the user has approved, without a message: the agent may write at once. */
 function approvedProject(title: string): store.MographProject {
-  const p = store.createProject(title);
+  const p = store.createProject(PROD, title);
   store.proposeStoryboard(store.loadProject(p.id), oneShot(), "agent");
   store.approveStoryboard(store.loadProject(p.id), 1);
   return store.loadProject(p.id);
@@ -306,7 +310,7 @@ describe("a GPT-style model over the OpenRouter wire produces a valid spec", () 
   });
 
   it("asks before every capture: 'always allow' on one address does not approve the next", async () => {
-    const project = store.createProject("Capture");
+    const project = store.createProject(PROD, "Capture");
     const asked: string[] = [];
     const captured: string[] = [];
     const sessions = createMographSessions({
@@ -340,8 +344,8 @@ describe("a GPT-style model over the OpenRouter wire produces a valid spec", () 
   });
 
   it("asks each approval with its project's Stop: Stop denies the one this project waits on, and not another project's (2026-12-06, found by review)", async () => {
-    const a = store.createProject("Capture A");
-    const b = store.createProject("Capture B");
+    const a = store.createProject(PROD, "Capture A");
+    const b = store.createProject(PROD, "Capture B");
     const asked: Array<{ summary: string; signal?: AbortSignal }> = [];
     let wake = (): void => {};
     const sessions = createMographSessions({
@@ -385,7 +389,7 @@ describe("a GPT-style model over the OpenRouter wire produces a valid spec", () 
   });
 
   it("is not left busy when the project cannot be written at the end of a request", async () => {
-    const project = store.createProject("Stuck");
+    const project = store.createProject(PROD, "Stuck");
     const { sessions, events } = harness([]);
     script = [{ text: "Hello.", usage: { prompt_tokens: 10, completion_tokens: 10 } }];
     const realAddCost = store.addCost;
@@ -403,7 +407,7 @@ describe("a GPT-style model over the OpenRouter wire produces a valid spec", () 
   });
 
   it("says what to do when there is no key, and spends nothing", async () => {
-    const project = store.createProject("No key");
+    const project = store.createProject(PROD, "No key");
     const events: MographEvent[] = [];
     const sessions = createMographSessions({
       provider: () => ({ id: "openrouter", apiKey: null, model: "m", baseUrl, helperModel: "m", maxIterations: 20 }),
@@ -431,7 +435,7 @@ describe("the brief stays with the model for the whole session (2026-12-04)", ()
   const usage = { prompt_tokens: 10, completion_tokens: 10 };
   const inJson = (s: string) => JSON.stringify(s).slice(1, -1);
   const sent = (i: number) => JSON.stringify(requests[i].body.messages);
-  const onDisk = (id: string) => fs.readFileSync(path.join(dataDir, "mographs", `${id}.json`), "utf8");
+  const onDisk = (id: string) => fs.readFileSync(path.join(dataDir, "mograph-videos", `${id}.json`), "utf8");
   const save = (title: string): Reply => ({ calls: [{ name: "mograph_set_spec", args: { spec: titleCard(title, 140) } }], usage });
 
   it("is in every request of a long revision session that gets compacted; the chat says what was compacted and the log has the counts", async () => {
@@ -493,7 +497,7 @@ describe("the brief stays with the model for the whole session (2026-12-04)", ()
   });
 
   it("a project compacted by an older version gets the brief back from its chat", async () => {
-    const project = store.createProject("Old");
+    const project = store.createProject(PROD, "Old");
     const p = store.loadProject(project.id);
     p.display = [
       { kind: "user", text: BRIEF },
@@ -548,7 +552,7 @@ describe("storyboard first (Feature #53)", () => {
   });
   /** The project file read again, as after a restart (a later mtime, so the store's cache is not used). */
   const reloaded = (id: string): store.MographProject => {
-    const file = path.join(dataDir, "mographs", `${id}.json`);
+    const file = path.join(dataDir, "mograph-videos", `${id}.json`);
     fs.utimesSync(file, new Date(), new Date(Date.now() + 5000));
     return store.loadProject(id);
   };
@@ -559,7 +563,7 @@ describe("storyboard first (Feature #53)", () => {
   const MOTION_FIRST = "Not saved: read `motion:motion-graphics` and `motion:motion-design` with read_skill first; the board's style, timing and avoid-list come from them.";
 
   it("a proposal before the motion skills are read is refused and saves nothing; read, the same proposal goes through (2026-12-06)", async () => {
-    const project = store.createProject("Unread");
+    const project = store.createProject(PROD, "Unread");
     const { sessions, events } = harness([], reading);
     script = [
       { calls: [{ name: "mograph_propose_storyboard", args: oneShot() }], usage },
@@ -580,7 +584,7 @@ describe("storyboard first (Feature #53)", () => {
   });
 
   it("the skills read in an earlier request count, also after a restart; a read that failed does not (2026-12-06)", async () => {
-    const project = store.createProject("Earlier");
+    const project = store.createProject(PROD, "Earlier");
     const first = harness([], reading);
     script = [
       { calls: [{ name: "read_skill", args: { name: "motion:motion-graphics" } }], usage },
@@ -606,7 +610,7 @@ describe("storyboard first (Feature #53)", () => {
   });
 
   it("a brief on a new project gets a storyboard and no spec: the spec tools are refused until the user approves it", async () => {
-    const project = store.createProject("Fresh");
+    const project = store.createProject(PROD, "Fresh");
     const { sessions, events } = harness([], reading);
     script = [
       { calls: [{ name: "mograph_set_spec", args: { spec: titleCard("Fresh", 140) } }], usage },
@@ -644,7 +648,7 @@ describe("storyboard first (Feature #53)", () => {
   });
 
   it("approve is refused for an old revision and while a request runs; then the app's message starts one build", async () => {
-    const project = store.createProject("Approve");
+    const project = store.createProject(PROD, "Approve");
     store.proposeStoryboard(store.loadProject(project.id), oneShot(), "agent");
     store.proposeStoryboard(store.loadProject(project.id), oneShot(3000, "The name, bigger"), "agent");
     const { sessions, events } = harness([]);
@@ -684,7 +688,7 @@ describe("storyboard first (Feature #53)", () => {
   });
 
   it("a reorder approved: the message lists only the moved shots, and a write that alters a shot it leaves alone is reported", async () => {
-    const project = store.createProject("Shots");
+    const project = store.createProject(PROD, "Shots");
     store.proposeStoryboard(store.loadProject(project.id), three(), "agent");
     store.approveStoryboard(store.loadProject(project.id), 1);
     store.commitSpec(store.loadProject(project.id), shotSpec(["a", "b", "c"]), "agent", "Agent version");
@@ -722,7 +726,7 @@ describe("storyboard first (Feature #53)", () => {
   });
 
   it("a build that stopped before it wrote anything: the next approval builds the whole board, and no shot is held (review 2026-12-05)", async () => {
-    const project = store.createProject("Unbuilt");
+    const project = store.createProject(PROD, "Unbuilt");
     store.proposeStoryboard(store.loadProject(project.id), three(), "agent");
     const { sessions, events } = harness([]);
     // The build request answers in words and writes nothing (stopped, failed, or asked a question).
@@ -752,7 +756,7 @@ describe("storyboard first (Feature #53)", () => {
   });
 
   it("an approved board whose build wrote nothing can be approved again, and that builds it (review 2026-12-05)", async () => {
-    const project = store.createProject("Again");
+    const project = store.createProject(PROD, "Again");
     store.proposeStoryboard(store.loadProject(project.id), three(), "agent");
     const { sessions, events } = harness([]);
     script = [{ text: "I could not finish.", usage }];
@@ -768,7 +772,7 @@ describe("storyboard first (Feature #53)", () => {
   });
 
   it("once the video is built to the board, a later request leaves the artist's timing in the timeline alone (review 2026-12-05)", async () => {
-    const project = store.createProject("Retimed");
+    const project = store.createProject(PROD, "Retimed");
     store.proposeStoryboard(store.loadProject(project.id), three(), "agent");
     const { sessions, events } = harness([]);
     script = [
@@ -792,7 +796,7 @@ describe("storyboard first (Feature #53)", () => {
   });
 
   it("a discarded change goes back to the approved board, and the board is still there after a restart", () => {
-    const project = store.createProject("Discard");
+    const project = store.createProject(PROD, "Discard");
     store.proposeStoryboard(store.loadProject(project.id), three(), "agent");
     store.approveStoryboard(store.loadProject(project.id), 1);
     const { sessions, events } = harness([]);
@@ -805,11 +809,11 @@ describe("storyboard first (Feature #53)", () => {
 
     const opened = reloaded(project.id);
     expect(opened.storyboard).toEqual(back);
-    expect(loadStoryboard(JSON.parse(fs.readFileSync(path.join(dataDir, "mographs", `${project.id}.json`), "utf8")).storyboard)).toEqual(back);
+    expect(loadStoryboard(JSON.parse(fs.readFileSync(path.join(dataDir, "mograph-videos", `${project.id}.json`), "utf8")).storyboard)).toEqual(back);
   });
 
   it("Stop while the agent proposes leaves the board proposed and the project free", async () => {
-    const project = store.createProject("Stopped");
+    const project = store.createProject(PROD, "Stopped");
     let stopNow = (): void => undefined;
     const events: MographEvent[] = [];
     const { sessions } = harness([], {
@@ -835,7 +839,7 @@ describe("storyboard first (Feature #53)", () => {
   });
 
   it("a video the artist built without a storyboard (no versions) can be changed at once", async () => {
-    const project = store.createProject("Artist");
+    const project = store.createProject(PROD, "Artist");
     store.commitSpec(store.loadProject(project.id), titleCard("Artist", 140), "artist", "");
     expect(store.loadProject(project.id).versions).toEqual([]);
     const { sessions } = harness([]);
@@ -857,7 +861,7 @@ describe("storyboard first (Feature #53)", () => {
 
     /** A new project, built to three() by the agent's own write, as the app records a build. */
     async function builtThree(title: string, sessions: ReturnType<typeof harness>["sessions"], events: MographEvent[]): Promise<string> {
-      const project = store.createProject(title);
+      const project = store.createProject(PROD, title);
       store.proposeStoryboard(store.loadProject(project.id), three(), "agent");
       script = [
         { calls: [{ name: "mograph_set_spec", args: { spec: shotSpec(["a", "b", "c"]) } }], usage },
@@ -947,7 +951,7 @@ describe("storyboard first (Feature #53)", () => {
     });
 
     it("a revision that adds only a note, proposed during the build, is the one the build is recorded for", async () => {
-      const project = store.createProject("Noted");
+      const project = store.createProject(PROD, "Noted");
       store.proposeStoryboard(store.loadProject(project.id), three(), "agent");
       const { sessions, events } = harness([], reading);
       const unfiled = shotSpec(["a", "b", "c"]);

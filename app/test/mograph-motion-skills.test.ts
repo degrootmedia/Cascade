@@ -21,7 +21,11 @@ import type { SkillMeta } from "@core";
 import { loadSkills, makeReadSkillTool, MAX_SKILL_CHARS, parseFrontmatter } from "../src/main/skills.js";
 import { createMographSessions, surfaceSkill } from "../src/main/mograph/session.js";
 import * as store from "../src/main/mograph/store.js";
+import { useTestProduction } from "./mograph-test-production.js";
 import { starterSpec, validateSpec, type MographElement, type MographSpec } from "../src/shared/mograph/spec.js";
+
+/** The production the videos belong to (their files go in its folder). */
+const PROD = useTestProduction(dataDir);
 
 const root = path.resolve(__dirname, "../surface-skills");
 const motionDir = path.join(root, "motion");
@@ -218,7 +222,7 @@ describe("the Mograph Assistant's skills", () => {
         missingKeyMessage: () => "No key.",
         friendlyError: (e) => (e instanceof Error ? e.message : String(e)),
       });
-      await sessions.send(store.createProject("Motion").id, "A 6-second logo reveal.");
+      await sessions.send(store.createProject(PROD, "Motion").id, "A 6-second logo reveal.");
       const first = requests[0];
       expect(first.messages[0].role).toBe("system");
       const system = String(first.messages[0].content);

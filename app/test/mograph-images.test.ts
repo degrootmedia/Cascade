@@ -24,9 +24,13 @@ import { GenerationFailedError } from "../src/main/providers/job-outcome.js";
 import { costOf, formatCost } from "../src/main/mograph/session.js";
 import { emptyTally } from "../src/shared/usage.js";
 import * as store from "../src/main/mograph/store.js";
+import { useTestProduction } from "./mograph-test-production.js";
 import { MAX_IMAGES, makeMographTools, newGenerationState, type ImageRequest, type MadeImage, type MographToolHost } from "../src/main/mograph/tools.js";
 import type { MographAsset } from "../src/shared/mograph/types.js";
 import { starterSpec } from "../src/shared/mograph/spec.js";
+
+/** The production the videos belong to (their files go in its folder). */
+const PROD = useTestProduction(dataDir);
 
 afterAll(() => fs.rmSync(dataDir, { recursive: true, force: true }));
 
@@ -67,11 +71,11 @@ function fakeArt(answer: (onPending: (r: PendingImageGen | null) => void) => Pro
 
 describe("the image maker: every paid image ends up in the project", () => {
   it("adds the finished image to the assets under its name, marked with its prompt", async () => {
-    const p = store.createProject("Beach");
+    const p = store.createProject(PROD, "Beach");
     const { maker, submitted, billed, landed } = fakeArt(async (onPending) => {
       onPending(receipt());
       // The receipt is on disk before the wait: closing Cascade now would not lose the image.
-      expect(JSON.parse(fs.readFileSync(path.join(dataDir, "mographs", `${p.id}.json`), "utf8")).imageJobs).toMatchObject([{ name: "kite", provider: "openart", receipt: { historyId: "job-1" } }]);
+      expect(JSON.parse(fs.readFileSync(path.join(dataDir, "mograph-videos", `${p.id}.json`), "utf8")).imageJobs).toMatchObject([{ name: "kite", provider: "openart", receipt: { historyId: "job-1" } }]);
       onPending(null);
       return PNG;
     });
@@ -90,7 +94,7 @@ describe("the image maker: every paid image ends up in the project", () => {
   });
 
   it("collects an image whose wait ran out, without ordering it again, and bills it once", async () => {
-    const p = store.createProject("Beach");
+    const p = store.createProject(PROD, "Beach");
     let asked = 0;
     const { maker, submitted, billed } = fakeArt(
       async (onPending) => {
@@ -103,11 +107,12 @@ describe("the image maker: every paid image ends up in the project", () => {
     await vi.waitFor(() => expect(store.loadProject(p.id).imageJobs).toEqual([]));
     expect(store.listAssets(p.id)).toMatchObject([{ rel: "assets/kite.png", prompt: "a red kite over a beach" }]);
     expect(submitted).toHaveLength(1);
-    await vi.waitFor(() => expect(billed).toMatchObject([{ kind: "image", model: "seedream", credits: 12, productionId: p.id }]));
+    // Into the expenses of the video's production.
+    await vi.waitFor(() => expect(billed).toMatchObject([{ kind: "image", model: "seedream", credits: 12, productionId: PROD }]));
   });
 
   it("asks the generator when a job seems to have failed: it may only have lost the connection", async () => {
-    const p = store.createProject("Beach");
+    const p = store.createProject(PROD, "Beach");
     const answer = async (onPending: (r: PendingImageGen | null) => void): Promise<Buffer> => {
       onPending(receipt());
       onPending(null); // what the command-line generators do when a command fails for any reason
@@ -123,7 +128,7 @@ describe("the image maker: every paid image ends up in the project", () => {
   });
 
   it("keeps the receipt when asking the generator fails for any reason but its own 'failed'", async () => {
-    const p = store.createProject("Beach");
+    const p = store.createProject(PROD, "Beach");
     const answer = async (onPending: (r: PendingImageGen | null) => void): Promise<Buffer> => {
       onPending(receipt());
       throw new Error("higgsfield generate wait failed: network unreachable");
@@ -139,7 +144,7 @@ describe("the image maker: every paid image ends up in the project", () => {
   });
 
   it("keeps an image that could not be saved, and gets it again without a second bill", async () => {
-    const p = store.createProject("Beach");
+    const p = store.createProject(PROD, "Beach");
     const folder = store.assetsDir(p.id);
     fs.rmSync(folder, { recursive: true });
     fs.writeFileSync(folder, "in the way");
@@ -159,7 +164,7 @@ describe("the image maker: every paid image ends up in the project", () => {
   });
 
   it("Stop orders nothing more, and does not wait for what was ordered; that still arrives", async () => {
-    const p = store.createProject("Beach");
+    const p = store.createProject(PROD, "Beach");
     let finish = (): void => undefined;
     const { maker, submitted } = fakeArt((onPending) => {
       onPending(receipt());
@@ -183,7 +188,7 @@ describe("the image maker: every paid image ends up in the project", () => {
   });
 
   it("collects after a restart, and gives up on a job that failed, or that is not there after a week", async () => {
-    const p = store.createProject("Beach");
+    const p = store.createProject(PROD, "Beach");
     const job = (id: string, over: Partial<PendingImageGen> = {}) => ({ id, provider: "openart" as const, name: id, receipt: receipt({ historyId: id, ...over }) });
     const old = { at: "2026-01-01T00:00:00.000Z" };
     store.saveProject({ ...store.loadProject(p.id), imageJobs: [job("fine"), job("old", old)] });
@@ -202,7 +207,7 @@ describe("the image maker: every paid image ends up in the project", () => {
   });
 
   it("makes several side by side, and one that fails does not take the others with it", async () => {
-    const p = store.createProject("Beach");
+    const p = store.createProject(PROD, "Beach");
     let n = 0;
     const refused = async (): Promise<never> => {
       throw new GenerationFailedError("refused by the content filter");
@@ -224,7 +229,7 @@ describe("the image maker: every paid image ends up in the project", () => {
 
 describe("the image maker: what an image costs", () => {
   it("asks for the price with the settings it orders, and a missing or slow answer holds nothing up", async () => {
-    const p = store.createProject("Beach");
+    const p = store.createProject(PROD, "Beach");
     const asked: unknown[] = [];
     const priced = fakeArt(async () => PNG, { price: async (req, refs) => (asked.push([req, refs]), 12.5) });
     expect(await priced.maker.make(p.id, [want({ shape: "9:16", resolution: "2k" })])).toEqual([{ rel: "assets/kite.png", credits: 12.5 }]);
@@ -263,7 +268,7 @@ describe("the image maker: what an image costs", () => {
 });
 
 describe("the image maker: which model makes the image", () => {
-  const p = (): string => store.createProject("Beach").id;
+  const p = (): string => store.createProject(PROD, "Beach").id;
   it("uses the user's own choice, the one that is asked for by name, or one that can do what is asked", async () => {
     const models = [model("first"), model("mine"), model("clips", { videoInput: true })];
     const { maker, submitted } = fakeArt(async () => PNG, { models, lastUsed: ["gone", "clips", "mine"], transparent: ["first"] });
@@ -289,14 +294,15 @@ describe("the image maker: which model makes the image", () => {
   });
 });
 
-it("through Cascade's own OpenArt connection: an upright, transparent image, left in the account's default project", async () => {
+it("through Cascade's own OpenArt connection: an upright, transparent image, in the production's OpenArt project and its expenses", async () => {
   const sent: Record<string, unknown>[] = [];
   const replies: Record<string, (args: Record<string, unknown>) => { text: string; images: Buffer[] }> = {
     openart_model_list: () => ({ text: JSON.stringify([{ model: "seedream", displayName: "Seedream", media: ["image"], modes: [] }]), images: [] }),
     openart_model_form_get: () => ({ text: JSON.stringify({ jsonSchema: { properties: { aspectRatio: { type: "string", enum: ["16:9", "9:16"] }, resolution: { type: "string", enum: ["1K", "2K"] }, background: { type: "string", enum: ["auto", "transparent", "opaque"] } } } }), images: [] }),
-    openart_project_list: () => ({ text: "[]", images: [] }),
+    // The production's project exists: it is used, not made again.
+    openart_project_list: () => ({ text: JSON.stringify([{ id: "proj-film", name: "Test film", canGenerate: true }]), images: [] }),
     openart_project_create: () => {
-      throw new Error("no project may be made for this");
+      throw new Error("the production's project exists already");
     },
     openart_generate_image: (args) => (sent.push(args), { text: '{"status":"PENDING","historyId":"h-1","pollAfterSeconds":0}', images: [] }),
     openart_creation_wait: () => ({ text: '{"status":"SUCCEEDED"}', images: [PNG] }),
@@ -309,11 +315,11 @@ it("through Cascade's own OpenArt connection: an upright, transparent image, lef
   } as unknown as McpManager;
   const billed: LedgerGenMeta[] = [];
   const openart = new OpenArtClient(mcp, { onGeneration: (m) => billed.push(m) });
-  const p = store.createProject("Beach");
+  const p = store.createProject(PROD, "Beach");
   const maker = createImageMaker({ active: () => openart, byId: () => openart, models: () => openart.listModelChoices(), lastUsed: () => [], bill: () => undefined }, { landed: () => undefined, log: () => undefined });
   expect(await maker.make(p.id, [want({ shape: "9:16", resolution: "2k", transparent: true })], undefined, new AbortController().signal)).toEqual([{ rel: "assets/kite.png" }]);
-  expect(sent).toEqual([{ mode: "text2image", model: "seedream", params: { prompt: "a red kite over a beach", aspectRatio: "9:16", resolution: "2K", background: "transparent" } }]);
-  expect(billed).toMatchObject([{ kind: "image", model: "seedream", productionId: p.id }]);
+  expect(sent).toEqual([{ mode: "text2image", model: "seedream", projectId: "proj-film", params: { prompt: "a red kite over a beach", aspectRatio: "9:16", resolution: "2K", background: "transparent" } }]);
+  expect(billed).toMatchObject([{ kind: "image", model: "seedream", productionId: PROD }]);
   expect(store.loadProject(p.id).imageJobs).toEqual([]);
 });
 

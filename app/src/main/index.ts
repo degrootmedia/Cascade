@@ -2716,6 +2716,8 @@ function registerIpc() {
     if (ok) {
       if (mode === "archive") ledger.archiveProject(id);
       else ledger.removeProject(id);
+      // So do its Mograph videos' documents (their files are in its folder, which is never touched).
+      mograph?.productionRemoved(id, mode === "archive" ? "archive" : "delete");
       // A hard-deleted active production stops being a valid chat workspace.
       if (mode === "delete" && settings.getActiveProductionId() === id) setActiveProduction(null);
     }
@@ -7135,6 +7137,11 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
   mograph = registerMograph({
     handle,
     on,
+    // Every file of a video goes in its production's folder.
+    productions: (id) => {
+      const meta = productions.getProductionMeta(id);
+      return meta ? { name: meta.name, folder: meta.folder } : null;
+    },
     send: safeSend,
     mainWindow: () => win,
     provider: () => ({

@@ -1,19 +1,21 @@
 /**
- * Mograph projects on disk. One JSON document per project under
- * userData/mographs/ (the shared document store: atomic writes, archive), and
- * one folder per project beside it for files:
+ * Mograph Suite's videos on disk. Each video belongs to one production. Its document is in app data, like the
+ * production's own (the shared document store: atomic writes, archive); every file is in the production's folder:
  *
- *   userData/mographs/<id>.json        spec, versions, transcript, costs
- *   userData/mographs/<id>/assets/     screenshots, video clips, 3D models, voiceover audio
- *   userData/mographs/<id>/thumbs/     pictures of the 3D models, for the Assets tab
- *   userData/mographs/<id>/out/        exported videos
+ *   userData/mograph-videos/<id>.json        spec, versions, transcript, costs, its production and folder name
+ *   <production>/mograph/<Video name>/assets/   screenshots, video clips, 3D models, voiceover audio
+ *   <production>/mograph/<Video name>/thumbs/   pictures of the 3D models, for the Assets tab
+ *   <production>/mograph/<Video name>/work/     what the user's MCP servers save for it
+ *   <production>/out/mograph/                   exported videos and frames
  *
- * Nothing here knows about productions, sessions or the node graph.
+ * The folder takes the video's name (`syncFolder`, only while nothing uses it). The production's folder comes from
+ * `setProductions` (main wires productions.ts in; a test, a folder of its own). The Mograph Assistant's projects of
+ * before (userData/mographs/) are left as they are and not listed.
+ *
+ * Nothing here knows about sessions or the node graph.
  */
-import { app } from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { replaceFile } from "../replace-file.js";
 import { createStore } from "../store.js";
 import type { ImageJob } from "./image-maker.js";
 import { sizedSvg } from "./svg-size.js";
@@ -24,6 +26,10 @@ import type { GenerationCost, MographAsset, MographExport, MographMeta, MographV
 
 export interface MographProject {
   id: string;
+  /** The production the video belongs to. */
+  productionId: string;
+  /** Its folder's name in `<production>/mograph/`. */
+  folder: string;
   title: string;
   createdAt: string;
   updatedAt: string;
@@ -58,9 +64,12 @@ const LOTTIE_EXT = /\.lottie\.json$/i;
 function normalize(p: MographProject): MographProject {
   const loaded = loadSpec(p.spec);
   const storyboard = loadStoryboard(p.storyboard);
+  const title = typeof p.title === "string" && p.title.trim() ? p.title : "Untitled";
   return {
     id: p.id,
-    title: typeof p.title === "string" && p.title.trim() ? p.title : "Untitled",
+    productionId: typeof p.productionId === "string" ? p.productionId : "",
+    folder: typeof p.folder === "string" && p.folder && p.folder === folderName(p.folder) ? p.folder : folderName(title),
+    title,
     createdAt: p.createdAt ?? new Date().toISOString(),
     updatedAt: p.updatedAt ?? new Date().toISOString(),
     rev: Number.isInteger(p.rev) ? p.rev : 0,
@@ -78,19 +87,66 @@ function normalize(p: MographProject): MographProject {
   };
 }
 
+/** The app-data folder of the video documents. */
+export const VIDEOS_DIR = "mograph-videos";
+
+// Files live in the production's folder, so archive and remove move only the document.
 const store = createStore<MographProject>({
-  dirName: "mographs",
+  dirName: VIDEOS_DIR,
   idOf: (p) => p.id,
   sortKey: (p) => p.updatedAt,
   decode: normalize,
-  sideFiles: {
-    remove: (id, dir) => fs.rmSync(path.join(dir, id), { recursive: true, force: true }),
-    archive: (id, archiveDir, dir) => {
-      const from = path.join(dir, id);
-      if (fs.existsSync(from)) replaceFile(from, path.join(archiveDir, id));
-    },
-  },
 });
+
+/** What the store needs to know of a production: its name and folder, or null when it is gone. */
+export type ProductionLookup = (productionId: string) => { name: string; folder: string } | null;
+let productionOf: ProductionLookup = () => null;
+/** Where the productions are (main: productions.ts; a test: folders of its own). */
+export function setProductions(lookup: ProductionLookup): void {
+  productionOf = lookup;
+}
+
+/** The folder of the production a video belongs to. Throws, with a sentence, when the production is gone. */
+function productionRoot(productionId: string): string {
+  const folder = productionId ? productionOf(productionId)?.folder : null;
+  if (!folder) throw new Error("This video's production is gone, so its files cannot be found.");
+  return folder;
+}
+
+/** The production a video belongs to (its id, name and folder), or null. */
+export function productionFor(id: string): { id: string; name: string; folder: string } | null {
+  const p = isMographId(id) ? store.load(id) : null;
+  const prod = p?.productionId ? productionOf(p.productionId) : null;
+  return p && prod ? { id: p.productionId, ...prod } : null;
+}
+
+/** Names Windows keeps for devices: never a folder's. */
+const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i;
+/**
+ * A video's folder name from its title: what Windows refuses in a name becomes "_", with no dot or space at either
+ * end. Accents and other scripts stay (the folder is never part of a link: media is served by the video's id).
+ */
+export function folderName(title: string): string {
+  const base = title
+    // eslint-disable-next-line no-control-regex
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
+    .slice(0, 80)
+    .replace(/^[. ]+|[. ]+$/g, "");
+  if (!base) return "Video";
+  return RESERVED.test(base) ? `${base} video` : base;
+}
+
+/** A folder in `<production>/mograph/` for `title` that no other video of the production has and nothing on disk is. */
+function freeFolder(productionId: string, title: string, self?: MographProject): string {
+  const root = path.join(productionRoot(productionId), "mograph");
+  const taken = new Set(store.list().flatMap((v) => (v.productionId === productionId && v.id !== self?.id ? [v.folder.toLowerCase()] : [])));
+  const base = folderName(title);
+  // Windows names are case-blind: the video's own folder under another case is not "taken".
+  const free = (name: string): boolean => !taken.has(name.toLowerCase()) && (name.toLowerCase() === self?.folder.toLowerCase() || !fs.existsSync(path.join(root, name)));
+  let name = base;
+  for (let n = 2; !free(name); n++) name = `${base} (${n})`;
+  return name;
+}
 
 export const isMographId = (id: unknown): id is string => typeof id === "string" && ID_RE.test(id);
 
@@ -100,12 +156,15 @@ function must(id: string): MographProject {
   return p;
 }
 
+/** The video's folder: `<production>/mograph/<Video name>`. */
 export function projectDir(id: string): string {
   if (!isMographId(id)) throw new Error("Invalid Mograph project id.");
-  return path.join(app.getPath("userData"), "mographs", id);
+  const p = must(id);
+  return path.join(productionRoot(p.productionId), "mograph", p.folder);
 }
 export const assetsDir = (id: string): string => path.join(projectDir(id), "assets");
-export const outDir = (id: string): string => path.join(projectDir(id), "out");
+/** Exports and frames: the production's `out/mograph/`, beside its other outputs. */
+export const outDir = (id: string): string => path.join(productionRoot(must(id).productionId), "out", "mograph");
 
 /**
  * The project's working folder (created when asked for): where the tools of the user's MCP servers save files for it
@@ -145,20 +204,26 @@ export function mediaFolderForHost(host: string): string | null {
   if (!host.startsWith(MEDIA_HOST_PREFIX)) return null;
   const id = host.slice(MEDIA_HOST_PREFIX.length);
   if (!isMographId(id)) return null;
-  const dir = projectDir(id);
-  return fs.existsSync(dir) ? dir : null;
+  try {
+    const dir = projectDir(id);
+    return fs.existsSync(dir) ? dir : null;
+  } catch {
+    return null; // the video or its production is gone
+  }
 }
 
-export function listProjects(): MographMeta[] {
-  return store.list().map((p) => ({ id: p.id, title: p.title, updatedAt: p.updatedAt }));
+/** The videos of one production, newest first. */
+export function listProjects(productionId: string): MographMeta[] {
+  return store.list().flatMap((p) => (p.productionId === productionId ? [{ id: p.id, title: p.title, updatedAt: p.updatedAt }] : []));
 }
 
-export function createProject(title?: string): MographProject {
+/** A new video in a production, in a folder named after it. Throws when the production is gone. */
+export function createProject(productionId: string, title?: string): MographProject {
   const now = new Date().toISOString();
-  const name = title?.trim() || "Untitled";
-  const p: MographProject = { id: store.newId(), title: name, createdAt: now, updatedAt: now, rev: 0, spec: starterSpec(name), versions: [], display: [], history: [], costs: [], exports: [], imageJobs: [] };
-  fs.mkdirSync(assetsDir(p.id), { recursive: true });
+  const name = title?.trim().slice(0, 120) || "Untitled";
+  const p: MographProject = { id: store.newId(), productionId, folder: freeFolder(productionId, name), title: name, createdAt: now, updatedAt: now, rev: 0, spec: starterSpec(name), versions: [], display: [], history: [], costs: [], exports: [], imageJobs: [] };
   store.save(p);
+  fs.mkdirSync(assetsDir(p.id), { recursive: true });
   return p;
 }
 
@@ -180,8 +245,43 @@ export function renameProject(id: string, title: string): MographProject {
   return saveProject(p);
 }
 
+/** Whether a folder is named after a title: the title itself, or the title with a number ("Title (2)"). */
+const namedAfter = (folder: string, want: string): boolean => folder === want || (folder.startsWith(`${want} (`) && /^ \(\d+\)$/.test(folder.slice(want.length)));
+
+/**
+ * Give the video's folder its title's name, when it has another ("Title (2)" counts as the title's). Call it only
+ * while nothing reads or writes the folder (the caller knows). When Windows refuses (a file in use), the folder keeps
+ * its name and nothing else changes; the next call tries again.
+ */
+export function syncFolder(id: string): MographProject {
+  const p = must(id);
+  const want = folderName(p.title);
+  if (namedAfter(p.folder, want)) return p;
+  let next: string;
+  try {
+    next = freeFolder(p.productionId, p.title, p);
+    const root = path.join(productionRoot(p.productionId), "mograph");
+    const from = path.join(root, p.folder);
+    if (fs.existsSync(from)) fs.renameSync(from, path.join(root, next));
+  } catch {
+    return p;
+  }
+  return saveProject({ ...p, folder: next });
+}
+
+/** Delete a video: its document goes to the archive; its files stay in the production's folder. */
 export function removeProject(id: string): boolean {
   return isMographId(id) ? store.archive(id) : false;
+}
+
+/** A production was archived or deleted: its videos' documents go the same way (their files are in its folder). */
+export function removeProductionVideos(productionId: string, mode: "archive" | "delete"): string[] {
+  const ids = store.list().flatMap((p) => (p.productionId === productionId ? [p.id] : []));
+  for (const id of ids) {
+    if (mode === "archive") store.archive(id);
+    else store.remove(id);
+  }
+  return ids;
 }
 
 export const versionMetas = (p: MographProject): MographVersionMeta[] => p.versions.map(({ id, at, label, source }) => ({ id, at, label, source }));

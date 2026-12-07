@@ -29,7 +29,11 @@ export interface ExportState {
 
 const SAVE_DELAY_MS = 350;
 
-export function useMographProject() {
+/** The video last open in each production. */
+const lastVideoKey = (productionId: string): string => `cascade.mograph.project.${productionId}`;
+
+/** The open video of one production's Mograph Suite (the suite mounts again for another production). */
+export function useMographProject(productionId: string) {
   const [list, setList] = useState<MographMeta[]>([]);
   const [meta, setMeta] = useState<Pick<MographProjectView, "id" | "title" | "assetBase"> | null>(null);
   const [history, setHistory] = useState<History<MographSpec> | null>(null);
@@ -140,12 +144,12 @@ export function useMographProject() {
       setExportState(null);
       setNotice(null);
       try {
-        localStorage.setItem("cascade.mograph.project", p.id);
+        localStorage.setItem(lastVideoKey(productionId), p.id);
       } catch {
         /* storage unavailable */
       }
     },
-    [adopt]
+    [adopt, productionId]
   );
 
   const open = useCallback(
@@ -160,37 +164,37 @@ export function useMographProject() {
   const create = useCallback(
     async (title?: string): Promise<void> => {
       await flush();
-      const p = await window.cascade.createMograph(title);
+      const p = await window.cascade.createMograph(productionId, title);
       applyView(p);
-      setList(await window.cascade.listMographs());
+      setList(await window.cascade.listMographs(productionId));
     },
-    [applyView, flush]
+    [applyView, flush, productionId]
   );
 
   // First load: the last project that was open, or the newest, or a fresh one.
   useEffect(() => {
     let alive = true;
     void (async () => {
-      const metas = await window.cascade.listMographs();
+      const metas = await window.cascade.listMographs(productionId);
       if (!alive) return;
       setList(metas);
       let wanted: string | null = null;
       try {
-        wanted = localStorage.getItem("cascade.mograph.project");
+        wanted = localStorage.getItem(lastVideoKey(productionId));
       } catch {
         wanted = null;
       }
       const pick = metas.find((m) => m.id === wanted) ?? metas[0];
-      const p = pick ? await window.cascade.openMograph(pick.id) : await window.cascade.createMograph("My first video");
+      const p = pick ? await window.cascade.openMograph(pick.id) : await window.cascade.createMograph(productionId, "My first video");
       if (!alive) return;
       if (p) applyView(p);
-      if (!pick) setList(await window.cascade.listMographs());
+      if (!pick) setList(await window.cascade.listMographs(productionId));
       setLoading(false);
     })();
     return () => {
       alive = false;
     };
-  }, [applyView]);
+  }, [applyView, productionId]);
 
   useEffect(() => {
     const off = window.cascade.onMographEvent(({ projectId, event }) => {
@@ -208,7 +212,7 @@ export function useMographProject() {
             endedRef.current++;
             setProgress(null);
             setHistory((h) => (h ? sealEdit(h) : h));
-            void window.cascade.listMographs().then(setList);
+            void window.cascade.listMographs(productionId).then(setList);
           }
           break;
         case "storyboard":
@@ -248,7 +252,7 @@ export function useMographProject() {
       }
     });
     return off;
-  }, [adopt, takeAgentSpec]);
+  }, [adopt, takeAgentSpec, productionId]);
 
   // Leaving the page with an edit not yet written: write it.
   useEffect(() => {

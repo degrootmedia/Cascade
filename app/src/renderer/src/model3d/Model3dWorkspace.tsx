@@ -81,7 +81,7 @@ const fileUrl = (base: string, name: string, mtimeMs: number): string => `${base
  * "Add to Mograph project": the model's .glb goes into a Mograph project's assets through the Mograph tab's own import
  * (checked, packed, its picture drawn with three.js), ready to place as a 3D object.
  */
-function ToMograph({ model }: { model: Model3dModel }) {
+function ToMograph({ model, productionId }: { model: Model3dModel; productionId: string }) {
   const file = model.files.find((f) => f.ext === "glb") ?? model.files.find((f) => f.ext === "gltf");
   const [projects, setProjects] = useState<MographMeta[] | null>(null);
   const [target, setTarget] = useState("");
@@ -90,7 +90,7 @@ function ToMograph({ model }: { model: Model3dModel }) {
   useEffect(() => {
     if (!file) return;
     let live = true;
-    void window.cascade.listMographs().then((list) => {
+    void window.cascade.listMographs(productionId).then((list) => {
       if (!live) return;
       setProjects(list);
       setTarget((t) => t || list[0]?.id || "");
@@ -98,7 +98,7 @@ function ToMograph({ model }: { model: Model3dModel }) {
     return () => {
       live = false;
     };
-  }, [file]);
+  }, [file, productionId]);
   if (!file) return null;
   const add = async (): Promise<void> => {
     setWorking(true);
@@ -132,7 +132,7 @@ function ToMograph({ model }: { model: Model3dModel }) {
 }
 
 /** `canSee`: whether the chosen model takes pictures (undefined while unknown). */
-export function Model3dWorkspace({ active, model, canSee, onOpenSettings }: { active: boolean; model: string; canSee?: boolean; onOpenSettings(): void }) {
+export function Model3dWorkspace({ productionId, active, model, canSee, onOpenSettings }: { /** The production whose 3D Suite this is. */ productionId: string; active: boolean; model: string; canSee?: boolean; onOpenSettings(): void }) {
   const [display, setDisplay] = useState<DisplayItem[]>([]);
   const [costs, setCosts] = useState<Model3dCost[]>([]);
   const [busy, setBusy] = useState(false);
@@ -510,7 +510,7 @@ export function Model3dWorkspace({ active, model, canSee, onOpenSettings }: { ac
                   </li>
                 ))}
               </ul>
-              <ToMograph key={`to-mograph:${chosen.stem}`} model={chosen} />
+              <ToMograph key={`to-mograph:${chosen.stem}`} model={chosen} productionId={productionId} />
               <button className="m3-link" onClick={() => setSelected(null)}>
                 Close
               </button>

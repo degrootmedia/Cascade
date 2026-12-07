@@ -55,19 +55,25 @@ const PRICE_MS = 5000;
 
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-/** The providers generate for a production. This one only names the project in the expenses ledger; having no name, it leaves the images in the account's default project. */
-const asProduction = (projectId: string): Production => ({
-  meta: { id: projectId, name: "", folder: "", createdAt: "", updatedAt: "", stepDone: 0, shotCount: 0 },
-  currentStep: 1,
-  visualStyle: "",
-  styles: [],
-  scenes: [],
-  characters: [],
-  products: [],
-  openArt: { model: "auto", resolution: "1k" },
-  status: {},
-  assets: { scriptMd: "", boardsDir: "", voiceoverDir: "", musicDir: "", videosDir: "", outDir: "", referencesDir: "", assemblyDir: "", modelsDir: "" },
-});
+/**
+ * The providers generate for a production: the video's own. Its id puts the images in that production's expenses and
+ * its name in the vendor's project of that name, as the production's other images (the rest of the document is empty).
+ */
+function asProduction(projectId: string): Production {
+  const prod = store.productionFor(projectId);
+  return {
+    meta: { id: prod?.id ?? "", name: prod?.name ?? "", folder: prod?.folder ?? "", createdAt: "", updatedAt: "", stepDone: 0, shotCount: 0 },
+    currentStep: 1,
+    visualStyle: "",
+    styles: [],
+    scenes: [],
+    characters: [],
+    products: [],
+    openArt: { model: "auto", resolution: "1k" },
+    status: {},
+    assets: { scriptMd: "", boardsDir: "", voiceoverDir: "", musicDir: "", videosDir: "", outDir: "", referencesDir: "", assemblyDir: "", modelsDir: "" },
+  };
+}
 
 export function createImageMaker(art: ArtHost, on: { landed(projectId: string): void; log(line: string): void }, retryMs = RETRY_MS) {
   /** Jobs a request is still waiting for, with their project; `collect` leaves those alone. */
@@ -164,9 +170,12 @@ export function createImageMaker(art: ArtHost, on: { landed(projectId: string): 
     return { rel };
   }
 
+  /** Into the expenses of the video's production (one that is gone has none). */
   async function bill(projectId: string, provider: MediaProvider, { model, resolution = "", aspectRatio, quality, params }: PendingImageGen): Promise<void> {
+    const productionId = store.productionFor(projectId)?.id;
+    if (!productionId) throw new Error("its production is gone");
     const credits = await provider.getGenerationCost?.({ model, kind: "image", resolution, aspectRatio, quality, params }).catch(() => null);
-    art.bill({ kind: "image", model, resolution, aspectRatio, params, credits: credits ?? undefined, at: Date.now(), productionId: projectId });
+    art.bill({ kind: "image", model, resolution, aspectRatio, params, credits: credits ?? undefined, at: Date.now(), productionId });
   }
 
   /** Fetch what was still being made when its request ended. Keeps asking, ever less often, until nothing is owed. */

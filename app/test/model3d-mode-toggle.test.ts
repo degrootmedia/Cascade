@@ -57,7 +57,7 @@ afterEach(() => {
 async function render(): Promise<void> {
   root = createRoot(container);
   await act(async () => {
-    root!.render(createElement(Model3dWorkspace, { active: true, model: "m", onOpenSettings: () => {} }));
+    root!.render(createElement(Model3dWorkspace, { productionId: "prod-1", active: true, model: "m", onOpenSettings: () => {} }));
   });
   await act(async () => {});
 }

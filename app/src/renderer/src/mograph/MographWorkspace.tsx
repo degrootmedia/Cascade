@@ -83,8 +83,8 @@ export interface PanelUndo {
   redo(): void;
 }
 
-export function MographWorkspace({ active, model, onUndo }: { active: boolean; model: string; /** Told the video's Undo/Redo as they change, and null on unmount. */ onUndo?: (u: PanelUndo | null) => void }) {
-  const ctl = useMographProject();
+export function MographWorkspace({ productionId, active, model, onUndo }: { /** The production whose videos these are. */ productionId: string; active: boolean; model: string; /** Told the video's Undo/Redo as they change, and null on unmount. */ onUndo?: (u: PanelUndo | null) => void }) {
+  const ctl = useMographProject(productionId);
   const { spec } = ctl;
   const clock = useMemo(() => createClock(), []);
   const [playing, setPlaying] = useState(false);
@@ -391,7 +391,7 @@ export function MographWorkspace({ active, model, onUndo }: { active: boolean; m
     if (id === projectId) ctl.setMeta((m) => (m ? { ...m, title: title.trim() } : m));
   };
   const remove = async (id: string, title: string): Promise<void> => {
-    const ok = await confirmDestructive({ title: `Delete "${title}"?`, body: "The video, its images and its exports are moved out of Cascade's project list.", confirmLabel: "Delete" });
+    const ok = await confirmDestructive({ title: `Delete "${title}"?`, body: "The video leaves this production's list. Its files stay in the production's folder (mograph and out/mograph).", confirmLabel: "Delete" });
     if (!ok) return;
     try {
       const metas = await window.cascade.deleteMograph(id);

@@ -5621,12 +5621,12 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
             visit to a page keeps their undo, playhead and running request. */}
         {!detached && mountedSuites.includes("mograph") && (
           <div className="prod-suite-host" hidden={panel !== "mograph"} style={panel !== "mograph" ? { display: "none" } : undefined}>
-            <MographWorkspace active={active && panel === "mograph"} model={model} onUndo={onPanelUndo} />
+            <MographWorkspace productionId={prod.meta.id} active={active && panel === "mograph"} model={model} onUndo={onPanelUndo} />
           </div>
         )}
         {!detached && mountedSuites.includes("model3d") && (
           <div className="prod-suite-host" hidden={panel !== "model3d"} style={panel !== "model3d" ? { display: "none" } : undefined}>
-            <Model3dWorkspace active={active && panel === "model3d"} model={model} canSee={canSee} onOpenSettings={onOpenSettings ?? (() => {})} />
+            <Model3dWorkspace productionId={prod.meta.id} active={active && panel === "model3d"} model={model} canSee={canSee} onOpenSettings={onOpenSettings ?? (() => {})} />
           </div>
         )}
       </div>

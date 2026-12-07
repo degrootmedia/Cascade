@@ -292,7 +292,7 @@ describe("the workspace's change of parent", () => {
   const stage = { parentFrames: async (moves: Array<{ id: string }>) => Object.fromEntries(moves.map((m) => [m.id, still])) } as unknown as StageClient;
   const render = (spec: MographSpec): void => {
     h.first = spec;
-    act(() => root.render(createElement(MographWorkspace, { active: true, model: "test" })));
+    act(() => root.render(createElement(MographWorkspace, { productionId: "prod-1", active: true, model: "test" })));
   };
   const playing = (): boolean => host.querySelector('[data-testid="mograph-play"]')!.getAttribute("aria-pressed") === "true";
   const play = (): void => act(() => (host.querySelector('[data-testid="mograph-play"]') as HTMLButtonElement).click());

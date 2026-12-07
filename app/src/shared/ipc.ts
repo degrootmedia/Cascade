@@ -1361,8 +1361,9 @@ export interface CascadeApi {
 
   /* Mograph Assistant: its own projects, agent and events (nothing here
    * touches chats, sessions or productions). */
-  listMographs(): Promise<MographMeta[]>;
-  createMograph(title?: string): Promise<MographProjectView>;
+  /** The videos of a production, newest first. */
+  listMographs(productionId: string): Promise<MographMeta[]>;
+  createMograph(productionId: string, title?: string): Promise<MographProjectView>;
   openMograph(id: string): Promise<MographProjectView | null>;
   renameMograph(id: string, title: string): Promise<MographMeta[]>;
   deleteMograph(id: string): Promise<MographMeta[]>;

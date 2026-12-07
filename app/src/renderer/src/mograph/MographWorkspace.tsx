@@ -749,7 +749,7 @@ export function MographWorkspace({ productionId, active, model, references = NO_
         </div>
         {/* Always here, like the chat, so moves not saved yet and words being typed survive a look at another tab; made anew for each project. */}
         <div className="mg-side-body" hidden={side !== "storyboard"}>
-          <StoryboardPanel key={ctl.meta?.id ?? ""} ctl={ctl} spec={spec} onSeek={hasVideo ? (ms) => scrub(Math.min(ms, durationMs)) : undefined} onOpenChat={() => setSide("chat")} />
+          <StoryboardPanel key={ctl.meta?.id ?? ""} ctl={ctl} spec={spec} onSeek={hasVideo ? (ms) => scrub(Math.min(ms, durationMs)) : undefined} onOpenChat={() => setSide("chat")} references={references} model={model} />
         </div>
         {side === "assets" && (
           <div className="mg-side-body">

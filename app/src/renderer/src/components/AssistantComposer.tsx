@@ -36,6 +36,9 @@ export function AssistantComposer({
   model,
   contentRef: externalRef,
   className,
+  sendLabel = "Send",
+  sendBlocked = null,
+  testId,
   children,
 }: {
   value: string;
@@ -62,7 +65,12 @@ export function AssistantComposer({
   /** Drive the box from outside (focus it after an example fills it). */
   contentRef?: { current: PromptContentHandle | null };
   className?: string;
-  /** Shown above the box, inside the composer (attached pictures). */
+  /** The send button's words ("Request changes"). */
+  sendLabel?: string;
+  /** Why Send is off for now, though there are words to send ("Keep or undo your moves first."): its tooltip. */
+  sendBlocked?: string | null;
+  testId?: string;
+  /** Shown above the box, inside the composer (attached pictures, what the message is about). */
   children?: ReactNode;
 }) {
   const internalRef = useRef<PromptContentHandle>(null);
@@ -72,10 +80,10 @@ export function AssistantComposer({
   useEffect(() => {
     valueRef.current = value;
   }, [value]);
-  const sendable = !busy && (value.trim() !== "" || canSendEmpty);
+  const sendable = !busy && !sendBlocked && (value.trim() !== "" || canSendEmpty);
 
   return (
-    <div className={"assistant-composer" + (className ? ` ${className}` : "")}>
+    <div className={"assistant-composer" + (className ? ` ${className}` : "")} data-testid={testId}>
       {children}
       <div className="composer">
         {attach && (
@@ -121,8 +129,8 @@ export function AssistantComposer({
             Stop
           </button>
         ) : (
-          <button className="send" disabled={!sendable} onClick={onSend}>
-            Send
+          <button className="send" disabled={!sendable} title={sendBlocked ?? undefined} onClick={onSend}>
+            {sendLabel}
           </button>
         )}
       </div>

@@ -4,10 +4,12 @@
  * through the assistant, or a change still waiting for approval dropped. Once approved, each shot becomes a folder
  * of the timeline, named by its id, and a click on a shot puts the playhead at its start. An approved board the video
  * was not built to (its build stopped or failed) can be built again. The panel stays mounted while another tab is
- * shown, so moves not saved yet and words being typed are kept; it is made anew for each project.
+ * shown, so moves not saved yet and words being typed are kept; it is made anew for each project. Changes are asked
+ * for in the same box as the Assistant tab's (@ tags, Enter sends), marked "About the storyboard".
  */
 import { useEffect, useState, type CSSProperties } from "react";
-import { AutoTextarea } from "../components/AutoTextarea.js";
+import { AssistantComposer } from "../components/AssistantComposer.js";
+import type { PromptReference } from "../components/production/references.js";
 import { formatTime } from "../../../shared/mograph/playback.js";
 import { COLOR_TAGS, own, type MographSpec } from "../../../shared/mograph/spec.js";
 import { builtToApproved, currentRevision, diffStoryboards, reorderShots, storyboardLength, storyboardStatusLabel, storyboardWarnings, validateStoryboard, type StoryboardDraft } from "../../../shared/mograph/storyboard.js";
@@ -41,9 +43,13 @@ interface Props {
   onSeek?: (ms: number) => void;
   /** Show the Assistant tab. */
   onOpenChat: () => void;
+  /** The production's references, for the box's @ tags. */
+  references: PromptReference[];
+  /** The model the request runs on, for the box's status line. */
+  model: string;
 }
 
-export function StoryboardPanel({ ctl, spec, onSeek, onOpenChat }: Props) {
+export function StoryboardPanel({ ctl, spec, onSeek, onOpenChat, references, model }: Props) {
   const id = ctl.meta?.id ?? "";
   const board = ctl.storyboard;
   /** Shots moved here and not saved yet, with the revision they were moved in. */
@@ -283,25 +289,28 @@ export function StoryboardPanel({ ctl, spec, onSeek, onOpenChat }: Props) {
             </button>
           )}
         </div>
-        <div className="mg-board-ask">
-          <AutoTextarea
-            value={text}
-            maxHeight={160}
-            placeholder="What should change? For example: make the last shot longer"
-            aria-label="Changes to the storyboard"
-            data-testid="mograph-storyboard-changes"
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                request();
-              }
-            }}
-          />
-          <button className="mg-btn" data-testid="mograph-storyboard-request" disabled={locked || !text.trim() || !!order} title={order ? "Keep or undo your moves first." : "The assistant proposes a new revision"} onClick={request}>
-            Request changes
-          </button>
-        </div>
+        <AssistantComposer
+          className="mg-board-composer"
+          testId="mograph-storyboard-changes"
+          value={text}
+          onChange={setText}
+          references={references}
+          placeholder={ctl.busy ? "The assistant is working…" : "What should change? For example: make the last shot longer"}
+          ariaLabel="Changes to the storyboard"
+          busy={ctl.busy}
+          onSend={request}
+          onStop={ctl.stop}
+          sendLabel="Request changes"
+          sendBlocked={order ? "Keep or undo your moves first." : working ? "Wait a moment." : null}
+          model={model}
+        >
+          {/* The same conversation as the Assistant tab's: this says what the message is about. */}
+          <div className="mg-board-about">
+            <span className="mg-board-about-chip" title="Sent to the assistant as a change to this storyboard. It answers with a new revision to approve.">
+              About the storyboard · revision {cur.rev}
+            </span>
+          </div>
+        </AssistantComposer>
         {answered && !locked && (
           <p className="mg-dim" role="status" data-testid="mograph-storyboard-answer">
             No new revision: the assistant answered in the Assistant tab.{" "}

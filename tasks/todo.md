@@ -237,8 +237,13 @@ B2 Mograph Suite
         file, by hash, with its source in the sidecar. `@` tags use the same copy step now.
       - Proof: mograph-production-files (4), mograph-videos-ui (+2), suite-reference-tags still green,
         pa-suites-verify 25/25 (5d: the reference dragged onto the preview lands in the video, copied once).
-- [ ] One place to talk to the agent: the Storyboard tab's "Request changes" box becomes the same composer, with a
+- [x] One place to talk to the agent: the Storyboard tab's "Request changes" box becomes the same composer, with a
       context chip "about the storyboard".
+      - `AssistantComposer` with "About the storyboard · revision N" above the box; @ tags, Enter sends, Stop while
+        the assistant works, the model in its status line. Its button keeps the words "Request changes" and says
+        why it is off ("Keep or undo your moves first."). New composer props: `sendLabel`, `sendBlocked`, `testId`.
+      - Proof: mograph-storyboard-ui (30, updated to the composer; chip, label and the reason checked).
+      - Still to check in the built app with a real storyboard (A7: mograph-verify-storyboard.mjs).
 - [x] Header: "approach: explainer" becomes plain words ("Explainer"), or goes.
       - `APPROACH_WORDS` ("Demo from screenshots", "3D scene", ...), with the reason on hover. A new video's starter
         card names none.

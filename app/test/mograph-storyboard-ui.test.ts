@@ -127,6 +127,21 @@ const typeInto = (el: HTMLTextAreaElement | HTMLInputElement, value: string): vo
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
+/** The Storyboard tab's "Request changes" box (the Assistant tab's composer): its words, typing in it, its button. */
+const changesBox = (): HTMLElement => testId<HTMLElement>("mograph-storyboard-changes")!.querySelector<HTMLElement>('[role="textbox"]')!;
+const changesText = (): string => changesBox().textContent ?? "";
+const typeChanges = (value: string): void =>
+  act(() => {
+    const box = changesBox();
+    box.textContent = value;
+    const r = document.createRange();
+    r.setStart(box.firstChild as Node, value.length);
+    r.collapse(true);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(r);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+const requestBtn = (): HTMLButtonElement => testId<HTMLElement>("mograph-storyboard-changes")!.querySelector<HTMLButtonElement>("button.send")!;
 
 describe("the shot cards", () => {
   it("in the board's order, with their times, lengths, ids and reads; visual, say and the style are shown", async () => {
@@ -218,7 +233,9 @@ describe("approving", () => {
     await emit({ type: "busy", busy: true });
     expect(approve().disabled).toBe(true);
     expect(cardOf("route").querySelector<HTMLButtonElement>('[data-testid="mograph-storyboard-up"]')!.disabled).toBe(true);
-    expect(testId("mograph-storyboard-request")!.disabled).toBe(true);
+    // The box shows Stop in place of Request changes, as the Assistant tab's does.
+    expect(testId<HTMLElement>("mograph-storyboard-changes")!.querySelector("button.send")).toBeNull();
+    expect(testId<HTMLElement>("mograph-storyboard-changes")!.querySelector("button.stop")!.textContent).toBe("Stop");
     await emit({ type: "busy", busy: false });
     expect(approve().disabled).toBe(false);
     await click(cardOf("route").querySelector('[data-testid="mograph-storyboard-up"]'));
@@ -333,12 +350,17 @@ describe("asking for changes, and discarding them", () => {
   it("Request changes sends the words as a change to the storyboard", async () => {
     await mount(view({ storyboard: proposed(), storyboardNeeded: false }));
     openBoard();
-    expect(testId("mograph-storyboard-request")!.disabled).toBe(true);
-    typeInto(testId<HTMLTextAreaElement>("mograph-storyboard-changes")!, "  make the logo shot longer ");
-    await click(testId("mograph-storyboard-request"));
+    // The Assistant tab's box, marked with what the message is about.
+    const box = testId<HTMLElement>("mograph-storyboard-changes")!;
+    expect(box.classList.contains("assistant-composer")).toBe(true);
+    expect(box.querySelector(".mg-board-about-chip")!.textContent).toBe("About the storyboard · revision 1");
+    expect(requestBtn().textContent).toBe("Request changes");
+    expect(requestBtn().disabled).toBe(true);
+    typeChanges("  make the logo shot longer ");
+    await click(requestBtn());
     expect(api.sendMograph).toHaveBeenCalledTimes(1);
     expect(api.sendMograph.mock.calls[0]).toEqual(["p1", "Change the storyboard: make the logo shot longer"]);
-    expect(testId<HTMLTextAreaElement>("mograph-storyboard-changes")!.value).toBe("");
+    expect(changesText()).toBe("");
   });
 
   it("Discard change is there only for a change waiting for approval, and lists what the change does", async () => {
@@ -365,12 +387,15 @@ describe("what the panel keeps, and what it says (review 2026-12-05)", () => {
     await mount(view({ storyboard: proposed(), storyboardNeeded: false }));
     openBoard();
     await click(cardOf("route").querySelector('[data-testid="mograph-storyboard-up"]'));
-    typeInto(testId<HTMLTextAreaElement>("mograph-storyboard-changes")!, "longer logo");
+    typeChanges("longer logo");
+    // Not sent while the order shown is not saved, and the button says why.
+    expect(requestBtn().disabled).toBe(true);
+    expect(requestBtn().title).toBe("Keep or undo your moves first.");
     act(() => sideTab("Assistant").click());
     openBoard();
     expect(cards().map((c) => c.dataset.shot)).toEqual(["route", "intro", "logo"]);
     expect(testId("mograph-storyboard-keep-order")).not.toBeNull();
-    expect(testId<HTMLTextAreaElement>("mograph-storyboard-changes")!.value).toBe("longer logo");
+    expect(changesText()).toBe("longer logo");
   });
 
   it("does not carry them over to another project", async () => {
@@ -385,7 +410,7 @@ describe("what the panel keeps, and what it says (review 2026-12-05)", () => {
       expect(api.listMographs.mock.calls.every((c: unknown[]) => c[0] === "prod-1")).toBe(true);
       openBoard();
       await click(cardOf("route").querySelector('[data-testid="mograph-storyboard-up"]'));
-      typeInto(testId<HTMLTextAreaElement>("mograph-storyboard-changes")!, "longer logo");
+      typeChanges("longer logo");
       // Another video, from the header's video menu.
       await click(testId("mograph-video-menu"));
       const pick = [...host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((b) => b.textContent!.includes("Other"));
@@ -394,7 +419,7 @@ describe("what the panel keeps, and what it says (review 2026-12-05)", () => {
       openBoard();
       expect(cards().map((c) => c.dataset.shot)).toEqual(["intro", "route", "logo"]);
       expect(testId("mograph-storyboard-keep-order")).toBeNull();
-      expect(testId<HTMLTextAreaElement>("mograph-storyboard-changes")!.value).toBe("");
+      expect(changesText()).toBe("");
     } finally {
       api.listMographs.mockImplementation(async () => [{ id: current.id, title: current.title, updatedAt: "" }]);
       api.openMograph.mockImplementation(async () => current);
@@ -404,8 +429,8 @@ describe("what the panel keeps, and what it says (review 2026-12-05)", () => {
   it("Request changes answered without a new revision: the tab says so and leads to the answer", async () => {
     await mount(view({ storyboard: proposed(), storyboardNeeded: false }));
     openBoard();
-    typeInto(testId<HTMLTextAreaElement>("mograph-storyboard-changes")!, "make the logo shot longer");
-    await click(testId("mograph-storyboard-request"));
+    typeChanges("make the logo shot longer");
+    await click(requestBtn());
     expect(testId("mograph-storyboard-answer")).toBeNull();
     await emit({ type: "busy", busy: true });
     expect(testId<HTMLElement>("mograph-storyboard-answer")).toBeNull();
@@ -416,8 +441,8 @@ describe("what the panel keeps, and what it says (review 2026-12-05)", () => {
     expect(sideTab("Assistant").getAttribute("aria-selected")).toBe("true");
     // Answered with a new revision: that is the answer, shown here.
     openBoard();
-    typeInto(testId<HTMLTextAreaElement>("mograph-storyboard-changes")!, "shorter");
-    await click(testId("mograph-storyboard-request"));
+    typeChanges("shorter");
+    await click(requestBtn());
     await emit({ type: "busy", busy: true });
     await emit({ type: "storyboard", storyboard: { status: "proposed", revisions: [revision(1), revision(2, SWAPPED)] }, storyboardNeeded: false });
     await emit({ type: "busy", busy: false });
@@ -428,8 +453,8 @@ describe("what the panel keeps, and what it says (review 2026-12-05)", () => {
   it("the answer's notice goes once another request starts, and does not come back after it (review 2, 2026-12-05)", async () => {
     await mount(view({ storyboard: proposed(), storyboardNeeded: false }));
     openBoard();
-    typeInto(testId<HTMLTextAreaElement>("mograph-storyboard-changes")!, "is the logo shot long enough?");
-    await click(testId("mograph-storyboard-request"));
+    typeChanges("is the logo shot long enough?");
+    await click(requestBtn());
     await emit({ type: "busy", busy: true });
     await emit({ type: "busy", busy: false });
     expect(testId("mograph-storyboard-answer")).not.toBeNull();

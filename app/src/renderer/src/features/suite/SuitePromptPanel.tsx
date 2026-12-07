@@ -214,7 +214,7 @@ export function SuitePromptPanel({
               className="prod-openart-select prod-prompt-style"
               value={suiteStyleSelectValue(draft.prompt, draft.styleId, styles)}
               onChange={(e) => onStyleChange(e.target.value)}
-              title="Apply a style from Design (Step 2) — its text plus its look frame"
+              title="Apply a style from Design — its text plus its look frame"
             >
               <option value="">None</option>
               {suiteStyleSelectValue(draft.prompt, draft.styleId, styles) === SUITE_CUSTOM_STYLE_VALUE && (

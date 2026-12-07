@@ -1,0 +1,230 @@
+/**
+ * Built-app check: Mograph Suite and 3D Suite inside the Production Assistant (tasks/todo.md, "Mograph Suite and 3D
+ * Suite inside the Production Assistant"). Launches the BUILT app with a throwaway profile and drives it over CDP.
+ *
+ *   npm run build   (or a side build: --app _verify-build)
+ *   node scripts/pa-suites-verify.mjs [--app _verify-build] [--out ../tasks/screenshots] [--scale 1.5]
+ *
+ * Checks:
+ *   1. the top bar has two tabs, Chat and Production Assistant;
+ *   2. the start page says the suites are inside a production;
+ *   3. the nav: the pages, then Moodboard, Image Suite, Mograph Suite (beta), 3D Suite (beta), Expenses; no numbers;
+ *   4. the nav stays on one row at 1280 px and every tool stays reachable at 900 px;
+ *   5. Mograph Suite opens inside the production and fills the body; a page visit keeps it mounted (same editor);
+ *   6. 3D Suite opens inside the production; the header's Undo is off there;
+ *   7. reopening the app lands on the production and the tool it was left on;
+ *   8. no renderer or main errors.
+ * Output: <out>/<timestamp>-pa-suites/*.png and report.json. Exit 1 on any failed check or logged error.
+ */
+import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright-core");
+const electronPath = require("electron");
+const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+const arg = (f, d) => {
+  const i = process.argv.indexOf(f);
+  return i >= 0 ? process.argv[i + 1] : d;
+};
+const port = Number(arg("--port", "9341"));
+const scale = arg("--scale", null);
+const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+const outDir = path.resolve(appDir, arg("--out", "../tasks/screenshots"), `${stamp}-pa-suites`);
+const userData = fs.mkdtempSync(path.join(os.tmpdir(), "cascade-pa-suites-"));
+const prodParent = fs.mkdtempSync(path.join(os.tmpdir(), "cascade-pa-prod-"));
+fs.mkdirSync(outDir, { recursive: true });
+const launchDir = path.resolve(appDir, arg("--app", "."));
+const mainEntry = path.join(launchDir, JSON.parse(fs.readFileSync(path.join(launchDir, "package.json"), "utf8")).main ?? "");
+if (!fs.existsSync(mainEntry)) {
+  console.error(`No build found at ${mainEntry}: run \`npm run build\` in app/ first (or pass --app).`);
+  process.exit(2);
+}
+
+const results = [];
+const problems = [];
+const shots = [];
+const check = (id, what, ok, detail = "") => {
+  results.push({ id, what, ok: !!ok, detail });
+  console.log(`${ok ? "PASS" : "FAIL"} ${id} ${what}${detail ? ` (${detail})` : ""}`);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function launch() {
+  const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port) };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const args = [launchDir, ...(scale ? [`--force-device-scale-factor=${scale}`] : [])];
+  const child = spawn(electronPath, args, { cwd: appDir, env, stdio: "ignore" });
+  let browser;
+  for (let i = 0; i < 60 && !browser; i++) {
+    try {
+      browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+    } catch {
+      await sleep(500);
+    }
+  }
+  if (!browser) throw new Error("Could not attach to the app over CDP");
+  let page;
+  for (let i = 0; i < 40 && !page; i++) {
+    page = browser.contexts().flatMap((c) => c.pages()).find((p) => !p.url().startsWith("devtools") && !p.url().includes("mograph-stage"));
+    if (!page) await sleep(250);
+  }
+  if (!page) throw new Error("App window not found");
+  page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
+  page.on("console", (m) => m.type() === "error" && problems.push(`console.error: ${m.text()}`));
+  await page.waitForLoadState("domcontentloaded");
+  await sleep(1500);
+  // A fresh profile has no API key, so Settings opens on its own; hide it for navigation.
+  await page.addStyleTag({ content: ".modal-backdrop{display:none !important}" });
+  return { child, browser, page };
+}
+
+/** Quit like a user (lessons: a hard kill is not a restart). */
+async function quit(run) {
+  try {
+    await run.page.evaluate(() => window.close());
+  } catch {
+    /* already closing */
+  }
+  for (let i = 0; i < 40 && run.child.exitCode === null; i++) await sleep(250);
+  if (run.child.exitCode === null) run.child.kill();
+  try {
+    await run.browser.close();
+  } catch {
+    /* gone */
+  }
+  await sleep(500);
+}
+
+async function shot(page, name) {
+  const file = path.join(outDir, `${name}.png`);
+  await page.screenshot({ path: file });
+  shots.push(file);
+}
+
+const navLabels = (page) => page.locator("nav.prod-steps button").evaluateAll((bs) => bs.map((b) => b.textContent.trim()));
+const navRows = (page) => page.locator("nav.prod-steps button").evaluateAll((bs) => new Set(bs.map((b) => Math.round(b.getBoundingClientRect().top))).size);
+
+let run;
+try {
+  run = await launch();
+  let { page } = run;
+  await page.setViewportSize({ width: 1280, height: 860 });
+
+  /* 1. top bar */
+  const tabs = (await page.locator(".view-tabs [role=tab]").allTextContents()).map((t) => t.trim());
+  check("1", "the top bar has two tabs, Chat and Production Assistant", JSON.stringify(tabs) === JSON.stringify(["Chat", "Production Assistant"]), tabs.join(" | "));
+
+  /* make a production before the Production Assistant first mounts (its picker reads the list on mount) */
+  const folder = path.join(prodParent, "Bright Future");
+  await page.evaluate(async (f) => {
+    await window.cascade.createProduction("Bright Future", f);
+  }, folder);
+
+  /* 2. start page */
+  await page.getByRole("tab", { name: "Production Assistant" }).click();
+  await sleep(600);
+  const hint = (await page.locator(".prod-welcome-suites").textContent().catch(() => "")) ?? "";
+  check("2", "the start page says the suites are inside a production", /Mograph Suite/.test(hint) && /3D Suite/.test(hint), hint);
+  await shot(page, "01-start-page");
+
+  /* open it */
+  await page.locator(".prod-card-open", { hasText: "Bright Future" }).first().click();
+  await page.locator("nav.prod-steps").waitFor({ timeout: 10_000 });
+  await sleep(500);
+
+  /* 3. nav */
+  const labels = await navLabels(page);
+  const want = ["Script", "Design", "Storyboard", "Animatic", "Assembly", "Moodboard", "Image Suite", "Mograph Suitebeta", "3D Suitebeta", "Expenses"];
+  check("3", "the nav lists the pages, then Moodboard, Image Suite, Mograph Suite (beta), 3D Suite (beta), Expenses", JSON.stringify(labels) === JSON.stringify(want), labels.join(" | "));
+  check("3", "no page is numbered", labels.every((l) => !/^\d+\s|\d\s*·|step\s*\d/i.test(l)));
+  const headings = await page.locator(".prod-body h3").allTextContents();
+  check("3", "the page heading has no number", headings.length > 0 && headings.every((h) => !/^\s*\d\s*·/.test(h)), headings.slice(0, 2).join(" | "));
+  await shot(page, "02-nav-1280");
+
+  /* 4. widths */
+  check("4", "at 1280 px the nav is one row", (await navRows(page)) === 1, `rows: ${await navRows(page)}`);
+  await page.setViewportSize({ width: 900, height: 860 });
+  await sleep(300);
+  const reachable = await page.locator("nav.prod-steps").evaluate((nav) => {
+    const tools = [...nav.querySelectorAll("button[data-panel]")];
+    return tools.every((b) => {
+      b.scrollIntoView({ inline: "nearest" });
+      const r = b.getBoundingClientRect();
+      const n = nav.getBoundingClientRect();
+      return r.left >= n.left - 1 && r.right <= n.right + 1;
+    });
+  });
+  check("4", "at 900 px every tool can be scrolled into view and clicked", reachable);
+  await shot(page, "03-nav-900");
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.locator("nav.prod-steps").evaluate((nav) => (nav.scrollLeft = 0));
+  await sleep(300);
+
+  /* 5. Mograph Suite */
+  await page.locator('nav.prod-steps button[data-panel="mograph"]').click();
+  await page.locator('[data-testid="mograph-root"]').waitFor({ timeout: 15_000 });
+  await sleep(1200);
+  const fill = await page.evaluate(() => {
+    const body = document.querySelector(".prod-body").getBoundingClientRect();
+    const root = document.querySelector('[data-testid="mograph-root"]').getBoundingClientRect();
+    return { body: [Math.round(body.width), Math.round(body.height)], root: [Math.round(root.width), Math.round(root.height)] };
+  });
+  check("5", "Mograph Suite opens inside the production and fills its body", Math.abs(fill.body[0] - fill.root[0]) <= 1 && Math.abs(fill.body[1] - fill.root[1]) <= 1, JSON.stringify(fill));
+  await shot(page, "04-mograph-suite");
+  await page.evaluate(() => (document.querySelector('[data-testid="mograph-root"]').dataset.marker = "first"));
+  await page.locator("nav.prod-steps button", { hasText: /^Storyboard$/ }).click();
+  await sleep(400);
+  const hiddenWhileAway = await page.evaluate(() => getComputedStyle(document.querySelector('[data-testid="mograph-root"]').parentElement).display === "none");
+  await page.locator('nav.prod-steps button[data-panel="mograph"]').click();
+  await sleep(400);
+  const same = await page.evaluate(() => document.querySelector('[data-testid="mograph-root"]')?.dataset.marker === "first");
+  check("5", "a visit to Storyboard hides Mograph Suite and comes back to the same editor", hiddenWhileAway && same, `hidden: ${hiddenWhileAway}, same: ${same}`);
+  const owner = await page.locator(".prod-history-btns").getAttribute("data-undo-owner");
+  check("5", "in Mograph Suite the header's Undo acts on the video", owner === "panel", owner);
+
+  /* 6. 3D Suite */
+  await page.locator('nav.prod-steps button[data-panel="model3d"]').click();
+  await page.locator('[data-testid="model3d-workspace"]').waitFor({ timeout: 15_000 });
+  await sleep(800);
+  const undoOff = await page.locator('[data-testid="prod-undo"]').isDisabled();
+  check("6", "3D Suite opens inside the production; the header's Undo is off there", undoOff);
+  await shot(page, "05-3d-suite");
+
+  /* 7. reopen */
+  await quit(run);
+  run = await launch();
+  page = run.page;
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.locator('[data-testid="model3d-workspace"]').waitFor({ timeout: 15_000 }).catch(() => {});
+  const active = await page.locator("nav.prod-steps button.active").getAttribute("data-panel").catch(() => null);
+  check("7", "reopening the app lands on the production and the tool it was left on (3D Suite)", active === "model3d", String(active));
+  await shot(page, "06-after-restart");
+} catch (e) {
+  problems.push(`harness: ${e.stack ?? e.message}`);
+} finally {
+  if (run) await quit(run);
+}
+
+for (const f of ["main.log", "crash.log"]) {
+  const p = path.join(userData, f);
+  if (!fs.existsSync(p)) continue;
+  for (const line of fs.readFileSync(p, "utf8").split("\n")) {
+    if (/\[renderer:error\]|uncaughtException|unhandledRejection|ERROR /.test(line)) problems.push(`${f}: ${line}`);
+  }
+}
+try {
+  fs.copyFileSync(path.join(userData, "main.log"), path.join(outDir, "main.log"));
+} catch {
+  /* none */
+}
+check("8", "no renderer or main errors", problems.length === 0, problems.slice(0, 5).join(" || "));
+fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify({ results, shots, problems }, null, 2));
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length}/${results.length} checks passed. Screenshots in ${outDir}`);
+process.exit(failed.length ? 1 : 0);

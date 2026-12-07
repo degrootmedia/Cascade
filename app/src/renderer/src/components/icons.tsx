@@ -38,6 +38,9 @@ import resizeUrl from "../assets/icons/resize.svg";
 import rotateUrl from "../assets/icons/rotate.svg";
 import upscaleUrl from "../assets/icons/upscale.svg";
 import xUrl from "../assets/icons/X.svg";
+import moodboardUrl from "../assets/icons/moodboard.svg";
+import mographUrl from "../assets/icons/mograph.svg";
+import cube3dUrl from "../assets/icons/cube-3d.svg";
 import mAttachFileUrl from "../assets/icons/minimal/attach-file.svg";
 import mDragHandleUrl from "../assets/icons/minimal/drag-handle.svg";
 import mEditUrl from "../assets/icons/minimal/Edit.svg";
@@ -67,6 +70,9 @@ import mResizeUrl from "../assets/icons/minimal/resize.svg";
 import mRotateUrl from "../assets/icons/minimal/rotate.svg";
 import mUpscaleUrl from "../assets/icons/minimal/upscale.svg";
 import mXUrl from "../assets/icons/minimal/X.svg";
+import mMoodboardUrl from "../assets/icons/minimal/moodboard.svg";
+import mMographUrl from "../assets/icons/minimal/mograph.svg";
+import mCube3dUrl from "../assets/icons/minimal/cube-3d.svg";
 
 interface IconProps {
   /** Pixel box size — default 16. */
@@ -177,3 +183,12 @@ export const UpscaleIcon = (p: IconProps) => <Icon colorful={upscaleUrl} minimal
 export const RotateIcon = (p: IconProps) => <Icon colorful={rotateUrl} minimal={mRotateUrl} {...p} />;
 /** Diagonal expand corners — drag-to-resize/scale handles (moodboard node/frame). */
 export const ResizeIcon = (p: IconProps) => <Icon colorful={resizeUrl} minimal={mResizeUrl} {...p} />;
+
+/** The reference Moodboard (a board of pinned pictures). */
+export const MoodboardIcon = (p: IconProps) => <Icon colorful={moodboardUrl} minimal={mMoodboardUrl} {...p} />;
+
+/** Mograph Suite: motion graphics (a moving dot over a timeline of keyframes). */
+export const MographIcon = (p: IconProps) => <Icon colorful={mographUrl} minimal={mMographUrl} {...p} />;
+
+/** 3D Suite: 3D models (a cube). */
+export const Cube3dIcon = (p: IconProps) => <Icon colorful={cube3dUrl} minimal={mCube3dUrl} {...p} />;

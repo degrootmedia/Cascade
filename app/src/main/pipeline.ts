@@ -1300,7 +1300,7 @@ export async function generateMagicBible(
   );
   const unbound = bible.entities.filter((e) => !(e.refNames?.length || e.refName));
   if (unbound.length) {
-    emit(`Magic Prompt: ${unbound.length} script entit${unbound.length === 1 ? "y has" : "ies have"} no matching reference (${unbound.slice(0, 6).map((e) => e.name).join(", ")}${unbound.length > 6 ? ", …" : ""}) — those subjects get text only, no reference image. Add a reference or an alias in Step 2 to bind them.`, "info");
+    emit(`Magic Prompt: ${unbound.length} script entit${unbound.length === 1 ? "y has" : "ies have"} no matching reference (${unbound.slice(0, 6).map((e) => e.name).join(", ")}${unbound.length > 6 ? ", …" : ""}) — those subjects get text only, no reference image. Add a reference or an alias in Design to bind them.`, "info");
   }
   return bible;
 }
@@ -1517,7 +1517,7 @@ export async function generateMagicPrompts(
   opts?: { bibleOnly?: boolean },
 ): Promise<Production> {
   const allShots = p.scenes.flatMap((s) => s.shots);
-  if (!allShots.length) throw new Error("No shots yet — ingest a script in Step 1 first.");
+  if (!allShots.length) throw new Error("No shots yet — ingest a script on the Script page first.");
   const byId = new Map(allShots.map((s) => [s.id, s]));
   const flatIndex = new Map(allShots.map((s, i) => [s.id, i]));
   const sceneOf = new Map<string, ProductionScene>();
@@ -1642,7 +1642,7 @@ export async function generateMagicPrompts(
     // queue; missing must-cites are surfaced, never silently "fixed".
     const unresolved = computeUnresolvedMagicRefs({ ...p, magicPrompts: next });
     for (const u of unresolved.slice(0, 10)) {
-      emit(`Magic Prompt: @[${u.citedName}] (shots ${u.shotNumbers.join(", ")}) matches no reference — map it in Cast & Sets or add the name as an alias on your reference in Step 2.`, "info");
+      emit(`Magic Prompt: @[${u.citedName}] (shots ${u.shotNumbers.join(", ")}) matches no reference — map it in Cast & Sets or add the name as an alias on your reference in Design.`, "info");
     }
     if (bible) {
       const missing: string[] = [];
@@ -5247,8 +5247,8 @@ export async function generateBoards(
   markBoardsStatus(p);
   emit(
     failed
-      ? `Step 3 finished with ${done} board(s) generated, ${failed} failed — retry to fill the gaps.`
-      : `Step 3 complete — ${done} storyboard frame(s) in ${p.assets.boardsDir}/.`,
+      ? `Storyboard finished with ${done} board(s) generated, ${failed} failed — retry to fill the gaps.`
+      : `Storyboard complete — ${done} storyboard frame(s) in ${p.assets.boardsDir}/.`,
     done ? "done" : "error"
   );
   if (!done && failed) throw new Error(`Every board generation failed (${failed}). Check the ${opts.providerName ?? "media provider"} connection and try again.`);
@@ -5270,7 +5270,7 @@ export function markBoardsStatus(p: Production): void {
  */
 export function exportBoardPrompts(p: Production, emit: EmitFn, lookClause?: string): Production {
   const all = p.scenes.flatMap((s) => s.shots);
-  if (!all.length) throw new Error("No shots yet — ingest a script in Step 1 first.");
+  if (!all.length) throw new Error("No shots yet — ingest a script on the Script page first.");
   const lines: string[] = [
     `# ${p.meta.name} — Storyboard Prompts`,
     "",
@@ -5365,7 +5365,7 @@ export function importBoards(
   opts: { shotId?: string } = {}
 ): Production {
   const all = p.scenes.flatMap((s) => s.shots);
-  if (!all.length) throw new Error("No shots yet — ingest a script in Step 1 first.");
+  if (!all.length) throw new Error("No shots yet — ingest a script on the Script page first.");
   const boardsDir = assetPath(p, p.assets.boardsDir);
   fs.mkdirSync(boardsDir, { recursive: true });
 
@@ -5846,7 +5846,7 @@ export async function planAnimatic(
   baseUrl?: string
 ): Promise<Production> {
   const shots = p.scenes.flatMap((s) => s.shots).filter((s) => !s.disabled);
-  if (!shots.length) throw new Error("No shots yet — run Step 1 first.");
+  if (!shots.length) throw new Error("No shots yet — ingest a script on the Script page first.");
   emit(`Timing ${shots.length} shot(s) (model: ${model})…`);
   const gab = new ChatClient(apiKey, baseUrl);
   const { text } = await gab.completeOnce(
@@ -5886,7 +5886,7 @@ export async function planAnimatic(
   emit(`Wrote ${p.assets.outDir}/animatic.md.`);
 
   p.status[4] = "done";
-  emit(`Step 4 complete — animatic timed at ≈ ${formatRuntime(total)}.`, "done");
+  emit(`Animatic planned — timed at ≈ ${formatRuntime(total)}.`, "done");
   return p;
 }
 
@@ -6030,6 +6030,6 @@ export async function ingestScript(
   // Persist the source itself (URL or file path), not the display label, so
   // Step 1 can refill the input and re-ingest with one click.
   p.scriptSource = source;
-  emit(`Step 1 complete — ${shotCount} shots, numbered ${scenes[0].shots[0].number}–${scenes[scenes.length - 1].shots.slice(-1)[0].number}.`, "done");
+  emit(`Script ingested — ${shotCount} shots, numbered ${scenes[0].shots[0].number}–${scenes[scenes.length - 1].shots.slice(-1)[0].number}.`, "done");
   return p;
 }

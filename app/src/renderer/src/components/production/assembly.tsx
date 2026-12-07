@@ -64,7 +64,7 @@ export function AssemblyPanel({
 
   return (
     <section className="prod-panel prod-assembly">
-      <h3>5 · Assembly<HelpTip text="Build the export package — media, CMX3600 EDL, After Effects rebuild script, and manifest — then render the final MP4 from the timed animatic." label="Assembly" /></h3>
+      <h3>Assembly<HelpTip text="Build the export package — media, CMX3600 EDL, After Effects rebuild script, and manifest — then render the final MP4 from the timed animatic." label="Assembly" /></h3>
 
       <div className="prod-assembly-layout">
         {renderPath ? (

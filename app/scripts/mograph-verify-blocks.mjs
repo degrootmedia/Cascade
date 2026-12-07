@@ -41,7 +41,7 @@ export async function verifyBlocks(h) {
   const specOf = async () => (await project(page, id)).spec;
   const element = async (name) => (await specOf()).elements.find((e) => e.id === name);
   const undo = async () => {
-    await page.locator('[data-testid="mograph-undo"]').click();
+    await page.locator('[data-testid="prod-undo"]').click();
     await sleep(1100);
   };
   const end = (key, side) => page.locator(`[data-clip="${key}"] [data-clip-end="${side}"]`);

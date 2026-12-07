@@ -1041,7 +1041,7 @@ const StyleNodeView = memo(function StyleNodeView({ data }: NodeProps<StyleFlowN
         className="prod-openart-select nodrag"
         value={data.value}
         onChange={(e) => data.onChange(e.target.value)}
-        title="Render style for this frame (from the styles created in Design, Step 2)"
+        title="Render style for this frame (from the styles created in Design)"
       >
         <option value="">None</option>
         {data.styles.map((s) => (

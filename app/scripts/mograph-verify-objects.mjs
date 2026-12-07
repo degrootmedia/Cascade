@@ -83,7 +83,7 @@ export async function verifyObjects(h) {
   const specOf = async (id) => (await project(page, id)).spec;
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const undo = async (times) => {
-    for (let i = 0; i < times; i++) await page.locator('[data-testid="mograph-undo"]').click();
+    for (let i = 0; i < times; i++) await page.locator('[data-testid="prod-undo"]').click();
     await sleep(1100);
   };
   const titleIs = (title) => page.waitForFunction((t) => document.querySelector(".mg-head h2")?.textContent === t, title, { timeout: 10_000 });

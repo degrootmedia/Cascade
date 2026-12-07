@@ -57,9 +57,9 @@ Storage (the PA way: working documents in app data, every file in the production
       model3d/<prodId>.json              3D chat, costs, who made which model
       model3d/tripo-auth/, tripo-models.json   stay global: they belong to your Tripo account, not a production
 
-- [ ] A0 Commit the finished Tripo and approval-card work first, so the move starts from a clean tree. Its live run
+- [x] A0 Commit the finished Tripo and approval-card work first, so the move starts from a clean tree. Its live run
       and `npm run review` stay open items.
-- [ ] A1 Shell (S-M)
+- [x] A1 Shell (S-M)
       - One `view` value instead of three booleans: a step (1-5) or a panel (moodboard, image, mograph, 3d,
         expenses). One place decides what is shown. It resets when another production opens, and each production
         remembers its last view.
@@ -171,13 +171,13 @@ B1 Across all three suites
         (`ProductionWorkspace.tsx:3013`).
 - [ ] (first pass) Empty states use this production's real references in their examples ("Animate [Logo] in over
       [City night]").
-- [ ] (first pass) Undo and Redo in the header act on what is in front:
+- [x] (first pass) Undo and Redo in the header act on what is in front:
       - in Mograph Suite, the video, so its second Undo/Redo pair in the transport bar goes;
       - in 3D Suite, disabled;
       - elsewhere, the production, as today.
 
       Ctrl+Z follows the same rule, so it never undoes an unseen production change.
-- [ ] (first pass) The top-bar model picker shows and sets the model the PA and its suites really use, whenever the
+- [x] (first pass) The top-bar model picker shows and sets the model the PA and its suites really use, whenever the
       PA is in front.
 - [ ] @ works in every prompt box. The node-graph boxes say "type @" but have no menu
       (`NodeGraphModal.tsx:184,195,205,1027,1856,2016`).
@@ -225,10 +225,10 @@ B4 Image Suite
 - [ ] Portrait sizes (9:16, 3:4, 4:5) where the model supports them. Today it offers 1:1, 4:3 and 16:9.
 
 B5 PA shell
-- [ ] (first pass) Steps on the left, with no numbers (the user: people go back and forth during a production).
+- [x] (first pass) Steps on the left, with no numbers (the user: people go back and forth during a production).
       Tools on the right: Moodboard, Image Suite, Mograph Suite, 3D Suite, then Expenses. Today Moodboard sits
       before Script without an icon, as if it were a step.
-- [ ] (first pass) The page headings lose their leftover numbers too ("1 · Script ingestion", "3 · Storyboard",
+- [x] (first pass) The page headings lose their leftover numbers too ("1 · Script ingestion", "3 · Storyboard",
       `ProductionWorkspace.tsx:4664,4700,5023,5517`, `assembly.tsx:67`), and help texts say "from Design", not
       "from Step 2".
 - [ ] Later: "Pop out" for Mograph Suite, as Moodboard has, for a second monitor.

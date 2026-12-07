@@ -5673,10 +5673,18 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
 .suite-prompt .prod-edit-go { margin-top: 4px; }
 
 
-/* Moodboard + pipeline steps share one evenly spaced left cluster; Image Suite
-   / Expenses stay in a right-aligned cluster (the suite absorbs the free space). */
-.prod-step-suite { margin-left: auto; }
-.prod-step-expenses { margin-left: 6px; }
+/* The pages share one left cluster; the tools (Moodboard, the suites) sit in a
+   right-aligned cluster that absorbs the free space, and Expenses stands apart
+   at the end. */
+.prod-tool-moodboard { margin-left: auto; }
+.prod-tool-expenses { margin-left: 14px; position: relative; }
+.prod-tool-expenses::before { content: ""; position: absolute; left: -9px; top: 6px; bottom: 6px; width: 1px; background: var(--border); }
+.prod-beta { font-size: 0.68rem; line-height: 1.3; color: var(--text-dim); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; margin-left: -2px; }
+.prod-step.active .prod-beta { color: var(--text); }
+/* Mograph Suite and 3D Suite fill the body (their own panes scroll), and stay
+   mounted hidden while another page or tool shows. */
+.prod-body--suite { overflow: hidden; display: flex; flex-direction: column; }
+.prod-suite-host { flex: 1; min-height: 0; min-width: 0; display: flex; }
 
 
 /* ---------- Reference Moodboard (Spec 02) ---------- */

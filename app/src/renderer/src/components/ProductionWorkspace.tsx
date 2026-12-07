@@ -40,6 +40,9 @@ import { BrandSwatchRow } from "./production/brand.js";
 import { uid } from "./production/hex.js";
 import { usePersistedCollapsed } from "./production/persisted-state.js";
 import { ImageSuite } from "../features/suite/ImageSuite.js";
+import { MographWorkspace, type PanelUndo } from "../mograph/MographWorkspace.js";
+import { Model3dWorkspace } from "../model3d/Model3dWorkspace.js";
+import { PROD_TOOLS, keepMounted, readStoredPanel, storePanel, undoOwner, type KeptState, type ProdPanel } from "./production/prod-view.js";
 import { SUITE_OPEN_EVENT, openImageSuite, takePendingSuiteSeed } from "../features/suite/suite-handoff.js";
 import { MoodboardCanvas } from "../features/moodboard/MoodboardCanvas.js";
 import { getMediaDefault, primeMediaDefaults, rememberMediaDefault, rememberedModel } from "./production/media-defaults.js";
@@ -63,7 +66,7 @@ import { jobOpensNodeView } from "./production/queue-format.js";
 import { jobsToCanvasBusy, type JobRecord } from "../../../shared/ipc.js";
 import { mergeGraphLayoutPatch } from "../../../shared/graph/layout.js";
 import { pickGraphShotPatch } from "../../../shared/graph/shot-patch.js";
-import { EditIcon, ExpensesIcon, ImageIcon, MagicIcon, MagnifyIcon, PlusIcon, RegenerateIcon, TrashIcon, XIcon } from "./icons.js";
+import { Cube3dIcon, EditIcon, ExpensesIcon, ImageIcon, MagicIcon, MagnifyIcon, MographIcon, MoodboardIcon, PlusIcon, RegenerateIcon, TrashIcon, XIcon } from "./icons.js";
 
 /** Hard cap on the Step 2 style set. */
 const MAX_STYLES = 5;
@@ -115,6 +118,21 @@ function rememberProduction(id: string | null): void {
     if (id) localStorage.setItem(LAST_PROD_KEY, id);
     else localStorage.removeItem(LAST_PROD_KEY);
   } catch { /* ignore */ }
+}
+/** A tool's icon in the nav (prod-view.ts's PROD_TOOLS). */
+function ProdToolIcon({ panel }: { panel: ProdPanel }) {
+  const p = { size: 14, className: "prod-step-icon" };
+  switch (panel) {
+    case "moodboard": return <MoodboardIcon {...p} />;
+    case "image": return <ImageIcon {...p} />;
+    case "mograph": return <MographIcon {...p} />;
+    case "model3d": return <Cube3dIcon {...p} />;
+    case "expenses": return <ExpensesIcon {...p} />;
+  }
+}
+/** This window's localStorage, or null where it can't be reached. */
+function safeLocalStorage(): Storage | null {
+  try { return localStorage; } catch { return null; }
 }
 
 /** True while focus is inside a prompt editor (the classic side panel, the
@@ -241,8 +259,15 @@ function TimelineSection({
   );
 }
 
-export function ProductionWorkspace({ onOpenSettings, detached = null, onDetachedTitle }: {
+export function ProductionWorkspace({ onOpenSettings, detached = null, onDetachedTitle, active = true, model = "", canSee }: {
   onOpenSettings?: () => void;
+  /** The Production Assistant is the view on screen (App's tab). A hidden one's
+   *  suites take no keyboard shortcuts. */
+  active?: boolean;
+  /** The model the Production Assistant and its suites use (Settings' model). */
+  model?: string;
+  /** That model reads pictures. */
+  canSee?: boolean;
   /** When set, this workspace is rendered inside the detached canvas window
    *  (Spec 03): it loads the production directly, opens the requested canvas,
    *  follows the main window's frame selection, and hides its chrome. */
@@ -265,14 +290,29 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   const videoAttemptsRef = useRef(new Map<string, VideoAttempt>());
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  // expenses page (far-right tab) replaces the step content while open
-  const [showExpenses, setShowExpenses] = useState(false);
-  // Image Suite panel — also replaces the step content, like Expenses. `suiteSeed`
-  // carries an "Open in Suite" handoff from a popup; the suite drains it.
-  const [showSuite, setShowSuite] = useState(false);
+  // The tool in front of the page (Moodboard, a suite, Expenses), or null for the
+  // page itself. One value, so opening one closes the others; each production
+  // remembers its own (prod-view.ts). `suiteSeed` carries an "Open in Suite"
+  // handoff from a popup; the Image Suite drains it.
+  const [panel, setPanelState] = useState<ProdPanel | null>(null);
+  const panelProdIdRef = useRef<string | null>(null);
+  const showPanel = useCallback((next: ProdPanel | null) => {
+    setPanelState(next);
+    if (!detached && panelProdIdRef.current) storePanel(safeLocalStorage(), panelProdIdRef.current, next);
+  }, [detached]);
   const [suiteSeed, setSuiteSeed] = useState<import("../features/suite/suite-types.js").SuiteSeed | null>(null);
-  // Reference Moodboard panel — also replaces the step content, like the Suite.
-  const [showMoodboard, setShowMoodboard] = useState(false);
+  /** Mograph Suite and 3D Suite stay mounted (hidden) once opened, until another production opens. */
+  const [kept, setKept] = useState<KeptState>({ prodId: null, panels: [] });
+  /** Undo/Redo of the tool in front when it owns them (Mograph Suite's video): its
+   *  state for the header buttons, its actions in a ref. */
+  const panelUndoRef = useRef<PanelUndo | null>(null);
+  const [panelUndo, setPanelUndo] = useState({ canUndo: false, canRedo: false });
+  const onPanelUndo = useCallback((u: PanelUndo | null) => {
+    panelUndoRef.current = u;
+    const canUndo = !!u?.canUndo;
+    const canRedo = !!u?.canRedo;
+    setPanelUndo((prev) => (prev.canUndo === canUndo && prev.canRedo === canRedo ? prev : { canUndo, canRedo }));
+  }, []);
   /** Detached canvas window state (Spec 03) — the main window guards its own
    *  graph as read-only while the detached window hosts it. */
   const [detachedWindow, setDetachedWindow] = useState<import("../../../shared/ipc/window.js").DetachedCanvasState | null>(null);
@@ -281,19 +321,17 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     const onOpen = () => {
       const pending = takePendingSuiteSeed();
       if (pending) setSuiteSeed(pending.seed);
-      setShowSuite(true);
+      showPanel("image");
       // The node graph / sequence canvas / frame lightbox render OVER the
       // step content — without closing them the suite opens invisibly
       // underneath and "Edit in Suite" from a graph take does nothing.
       setGraphShotId(null);
       setSeqCanvasId(null);
       setBoardZoomId(null);
-      setShowExpenses(false);
-      setShowMoodboard(false);
     };
     window.addEventListener(SUITE_OPEN_EVENT, onOpen);
     return () => window.removeEventListener(SUITE_OPEN_EVENT, onOpen);
-  }, []);
+  }, [showPanel]);
   // creation form
   const [newName, setNewName] = useState("");
   const [newFolder, setNewFolder] = useState<string | null>(null);
@@ -1255,13 +1293,18 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   // undo owns the keys (prompt fields commit to the document on blur,
   // which is when the document step is recorded). While the detached
   // canvas hosts this production, the main window stands down: the
-  // detached window's workspace owns editing (and these shortcuts).
+  // detached window's workspace owns editing (and these shortcuts). So does
+  // the production when a tool in front owns Undo (Mograph Suite's video) or
+  // has none (3D Suite): Ctrl+Z never undoes a change the user can't see.
+  const panelRef = useRef(panel);
+  panelRef.current = panel;
   useEffect(() => {
     if (!activeProdIdForHistory) return;
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.isComposing || e.defaultPrevented) return;
       if (isEditingTarget(e.target)) return;
       if (!detached && detachedWindowRef.current?.open) return;
+      if (undoOwner(panelRef.current) !== "production") return;
       const key = e.key.toLowerCase();
       if (key === "z" && !e.shiftKey) { e.preventDefault(); doDocUndoRef.current(); }
       else if ((key === "z" && e.shiftKey) || key === "y") { e.preventDefault(); doDocRedoRef.current(); }
@@ -1325,9 +1368,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   useEffect(() => {
     if (!detached || !prod || prod.meta.id !== detached.productionId) return;
     if (detached.target === "moodboard") {
-      setShowMoodboard(true);
-      setShowSuite(false);
-      setShowExpenses(false);
+      showPanel("moodboard");
       return;
     }
     // The graph and the sequence canvas render inside the Step-3 surface;
@@ -1395,12 +1436,24 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   // on open self-heals a stale lock; an accurate `open:true` still locks.
   useEffect(() => {
     if (detached) return;
-    if (!graphShotId && !seqCanvasId && !showMoodboard) return;
+    if (!graphShotId && !seqCanvasId && panel !== "moodboard") return;
     if (typeof window.cascade.getDetachedCanvasState !== "function") return;
     let live = true;
     void window.cascade.getDetachedCanvasState().then((s) => { if (live) setDetachedWindow(s); }).catch(() => {});
     return () => { live = false; };
-  }, [detached, graphShotId, seqCanvasId, showMoodboard]);
+  }, [detached, graphShotId, seqCanvasId, panel]);
+
+  // Each production opens on the tool it was left on (its page when none), and
+  // the suites kept mounted for the last production are let go.
+  const panelProdId = prod?.meta.id ?? null;
+  useEffect(() => {
+    if (detached || panelProdIdRef.current === panelProdId) return;
+    panelProdIdRef.current = panelProdId;
+    setPanelState(panelProdId ? readStoredPanel(safeLocalStorage(), panelProdId) : null);
+  }, [detached, panelProdId]);
+  useEffect(() => {
+    setKept((prev) => keepMounted(prev, panelProdId, panel));
+  }, [panelProdId, panel]);
 
   const activeProdId = prod?.meta.id ?? "";
 
@@ -1497,9 +1550,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   }, [refreshList, applySnapshot]);
 
   function setStep(n: 1 | 2 | 3 | 4 | 5) {
-    if (showExpenses) setShowExpenses(false);
-    if (showSuite) setShowSuite(false);
-    if (showMoodboard) setShowMoodboard(false);
+    if (panel) showPanel(null);
     if (!prod || prod.currentStep === n) return;
     const next = { ...prod, currentStep: n };
     setProd(next);
@@ -3013,7 +3064,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     if (!job.shotId || !prod) return;
     const exists = prod.scenes.some((s) => s.shots.some((s2) => s2.id === job.shotId));
     if (!exists) return;
-    setShowSuite(false); setShowExpenses(false); setShowMoodboard(false);
+    showPanel(null);
     focusPrompt(job.shotId, "");
     if (jobOpensNodeView(job)) setGraphShotId(job.shotId);
     setQueueOpen(false);
@@ -3051,7 +3102,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     if (!prod) return;
     void window.cascade
       .openDetachedCanvas({ productionId: prod.meta.id, target: "moodboard", frameId: null })
-      .then((s) => { setDetachedWindow(s); setShowMoodboard(false); })
+      .then((s) => { setDetachedWindow(s); showPanel(null); })
       .catch((e) => setErr(String(e).replace(/^Error:\s*/, "")));
   }
 
@@ -4465,6 +4516,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
       <div className="prod-welcome">
         <div className="prod-welcome-inner">
           <h2>Production Assistant<HelpTip text="Turn a script into a designed, numbered shot list — then boards, animatic, and render." label="Production Assistant" /></h2>
+          <p className="prod-sub prod-welcome-suites">Image Suite, Mograph Suite and 3D Suite are inside each production. Create or open one to use them; what they make is saved in its folder.</p>
           <div className="prod-create">
             <label>New production</label>
             <input
@@ -4498,7 +4550,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                   <span className="prod-card-name">{m.name}</span>
                   <span className="prod-card-path">{m.folder}</span>
                   <span className="prod-card-meta">
-                    {m.shotCount} shots{m.stepDone ? ` · step ${m.stepDone} done` : ""} · {new Date(m.updatedAt).toLocaleDateString()}
+                    {m.shotCount} shots{m.stepDone ? ` · ${STEPS.find((s) => s.n === m.stepDone)?.title ?? ""} done` : ""} · {new Date(m.updatedAt).toLocaleDateString()}
                   </span>
                 </button>
                 <button className="prod-card-remove" title="Remove from Cascade (files on disk are untouched)" onClick={() => void remove(m.id)}><TrashIcon size={14} /></button>
@@ -4511,6 +4563,8 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   }
 
   const shotCount = prod.scenes.reduce((n, s) => n + s.shots.length, 0);
+  // Worked out in render (the effect only keeps it), so an opened suite shows at once.
+  const mountedSuites = keepMounted(kept, prod.meta.id, panel).panels;
   const visibleLog = log.filter((l) => l.id === prod.meta.id);
   const boardsDone = prod.scenes.flatMap((s) => s.shots).filter((s) => resolveShotDisplay(s).path || s.graphImageGens?.length).length;
   /** Shots with a video job still unclaimed (rendering or undownloaded). */
@@ -4538,10 +4592,20 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
         />
         <span className="prod-folder" title={prod.meta.folder}>{prod.meta.folder}</span>
         <span className="prod-shotcount">{shotCount} shots</span>
-        <span className="prod-history-btns">
-          <button className="prod-btn" onClick={doDocUndo} disabled={!histState.canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">Undo</button>
-          <button className="prod-btn" onClick={doDocRedo} disabled={!histState.canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">Redo</button>
-        </span>
+        {(() => {
+          // Undo/Redo act on what is in front: the video in Mograph Suite, nothing
+          // in 3D Suite, the production everywhere else (prod-view.ts).
+          const owner = undoOwner(panel);
+          const canUndo = owner === "panel" ? panelUndo.canUndo : owner === "production" && histState.canUndo;
+          const canRedo = owner === "panel" ? panelUndo.canRedo : owner === "production" && histState.canRedo;
+          const what = owner === "panel" ? " the last change to this video" : "";
+          return (
+            <span className="prod-history-btns" data-undo-owner={owner}>
+              <button className="prod-btn" onClick={owner === "panel" ? () => panelUndoRef.current?.undo() : doDocUndo} disabled={!canUndo} data-testid="prod-undo" title={owner === "none" ? "3D Suite has nothing to undo" : `Undo${what} (Ctrl+Z)`} aria-label="Undo">Undo</button>
+              <button className="prod-btn" onClick={owner === "panel" ? () => panelUndoRef.current?.redo() : doDocRedo} disabled={!canRedo} data-testid="prod-redo" title={owner === "none" ? "3D Suite has nothing to redo" : `Redo${what} (Ctrl+Shift+Z)`} aria-label="Redo">Redo</button>
+            </span>
+          );
+        })()}
         {(() => {
           const busy = queueBtn.active > 0;
           const showBar = busy || queueBtn.justDone;
@@ -4584,44 +4648,37 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
         <button className="prod-close" onClick={close}>Close</button>
       </header>
 
+      {/* The pages on the left (places, not a sequence: no numbers), the tools on
+          the right, Expenses last (prod-view.ts). */}
       <nav className="prod-steps">
-        <button
-          className={"prod-step prod-step-moodboard" + (showMoodboard ? " active" : "")}
-          onClick={() => { setShowMoodboard(true); setShowSuite(false); setShowExpenses(false); }}
-          title="Reference moodboard — every reference on a PureRef-style canvas"
-        >
-          <span className="prod-step-title">Moodboard</span>
-        </button>
         {STEPS.map(({ n, title, desc }) => (
           <button
             key={n}
-            className={"prod-step" + (prod.currentStep === n && !showExpenses && !showSuite && !showMoodboard ? " active" : "")}
+            className={"prod-step" + (prod.currentStep === n && !panel ? " active" : "")}
             onClick={() => setStep(n)}
             title={desc}
           >
             <span className="prod-step-title">{title}</span>
           </button>
         ))}
-        <button
-          className={"prod-step prod-step-suite" + (showSuite ? " active" : "")}
-          onClick={() => { setShowSuite(true); setShowExpenses(false); setShowMoodboard(false); }}
-          title="Image generation & editing suite — history and A/B compare for this project"
-        >
-          <ImageIcon size={14} className="prod-step-icon" />
-          <span className="prod-step-title">Image Suite</span>
-        </button>
-        <button
-          className={"prod-step prod-step-expenses" + (showExpenses ? " active" : "")}
-          onClick={() => { setShowExpenses(true); setShowSuite(false); setShowMoodboard(false); }}
-          title="Running tally of every AI generation and purchased asset"
-        >
-          <ExpensesIcon size={14} className="prod-step-icon" />
-          <span className="prod-step-title">Expenses</span>
-        </button>
+        {PROD_TOOLS.map((t) => (
+          <button
+            key={t.panel}
+            className={"prod-step prod-tool prod-tool-" + t.panel + (panel === t.panel ? " active" : "")}
+            data-panel={t.panel}
+            aria-pressed={panel === t.panel}
+            onClick={() => showPanel(t.panel)}
+            title={t.title}
+          >
+            <ProdToolIcon panel={t.panel} />
+            <span className="prod-step-title">{t.label}</span>
+            {t.beta && <span className="prod-beta" aria-label="beta">beta</span>}
+          </button>
+        ))}
       </nav>
 
-      <div className="prod-body">
-        {showMoodboard ? (
+      <div className={"prod-body" + (panel === "mograph" || panel === "model3d" ? " prod-body--suite" : "")}>
+        {panel === "moodboard" ? (
           <>
             {!detached && (
               <button
@@ -4643,7 +4700,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
               onVideoStillSaved={(next) => { applySnapshot(next); void refreshList(); }}
             />
           </>
-        ) : showSuite ? (
+        ) : panel === "image" ? (
           <ImageSuite
             prod={prod}
             onProdChange={(next) => { applySnapshot(next); void refreshList(); }}
@@ -4654,14 +4711,14 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
             seed={suiteSeed}
             onSeedConsumed={() => setSuiteSeed(null)}
           />
-        ) : showExpenses ? (
+        ) : panel === "expenses" ? (
           <ExpensesPanel productionId={prod.meta.id} />
-        ) : (
+        ) : panel ? null : (
           <>
         {prod.currentStep === 1 && (
           <>
           <section ref={scriptZoomPanelRef} className="prod-panel prod-script-panel" style={{ "--script-zoom": `${scriptZoom / 100}` } as React.CSSProperties}>
-            <h3>1 · Script ingestion</h3>
+            <h3>Script ingestion</h3>
             <div className="prod-ingest">
               <button disabled={busy} title="Pick a script file — PDF · DOCX · TXT · MD (legacy .doc must be re-saved as .docx)" onClick={async () => { const f = await window.cascade.pickScriptFile(); if (f) setSource(f); }}>
                 Pick script file…
@@ -4697,7 +4754,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
 
         {prod.currentStep === 2 && (
           <section className="prod-panel prod-design-panel" style={{ "--design-panel-width": `${designPanelWidth}px` } as React.CSSProperties}>
-            <h3>2 · Design</h3>
+            <h3>Design</h3>
 
             {err && <ErrorNotice message={err} onClear={() => setErr(null)} />}
 
@@ -5020,7 +5077,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
         {prod.currentStep === 3 && (
           <section className="prod-panel prod-storyboard-panel">
             <div className="prod-storyboard-head">
-              <h3>3 · Storyboard<HelpTip text={`One frame per shot — the master style and character keys from Step 2 are baked into every prompt. Frames are saved to ${prod.assets.boardsDir}/ in the production folder.`} label="Storyboard" /></h3>
+              <h3>Storyboard<HelpTip text={`One frame per shot — the master style and character keys from Design are baked into every prompt. Frames are saved to ${prod.assets.boardsDir}/ in the production folder.`} label="Storyboard" /></h3>
               <div className="prod-magic-controls">
                 <button
                   className={"prod-btn prod-magic-btn" + (prod.magicEnabled ? " active" : "")}
@@ -5514,7 +5571,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
 
         {prod.currentStep === 4 && (
           <section className="prod-panel prod-storyboard-panel">
-            <h3>4 · Animatic<HelpTip text={`Edit the multi-track timeline under the preview. All audio — voiceover, music, sound effects — lives as clips on audio tracks; use Import audio in the editor toolbar to add files. Shot timings from the earlier steps only seed the timeline — preview, render, and exports all read the timeline itself. The plan is written to ${prod.assets.outDir}/animatic.md.`} label="Animatic" /></h3>
+            <h3>Animatic<HelpTip text={`Edit the multi-track timeline under the preview. All audio — voiceover, music, sound effects — lives as clips on audio tracks; use Import audio in the editor toolbar to add files. Shot timings from the earlier steps only seed the timeline — preview, render, and exports all read the timeline itself. The plan is written to ${prod.assets.outDir}/animatic.md.`} label="Animatic" /></h3>
 
             {err && <ErrorNotice message={err} onClear={() => setErr(null)} />}
 
@@ -5559,6 +5616,18 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
           <AssemblyPanel prod={prod} onApply={apply} log={visibleLog} />
         )}
           </>
+        )}
+        {/* Mograph Suite and 3D Suite stay mounted (hidden) once opened, so a
+            visit to a page keeps their undo, playhead and running request. */}
+        {!detached && mountedSuites.includes("mograph") && (
+          <div className="prod-suite-host" hidden={panel !== "mograph"} style={panel !== "mograph" ? { display: "none" } : undefined}>
+            <MographWorkspace active={active && panel === "mograph"} model={model} onUndo={onPanelUndo} />
+          </div>
+        )}
+        {!detached && mountedSuites.includes("model3d") && (
+          <div className="prod-suite-host" hidden={panel !== "model3d"} style={panel !== "model3d" ? { display: "none" } : undefined}>
+            <Model3dWorkspace active={active && panel === "model3d"} model={model} canSee={canSee} onOpenSettings={onOpenSettings ?? (() => {})} />
+          </div>
         )}
       </div>
 

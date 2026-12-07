@@ -28,7 +28,7 @@ export async function verifyCurves(h) {
   const handle = (name) => page.locator(`[data-graph-handle="${name}"]`);
   const at = async (l) => centerOf(await l.boundingBox());
   const undo = async () => {
-    await page.locator('[data-testid="mograph-undo"]').click();
+    await page.locator('[data-testid="prod-undo"]').click();
     await sleep(1100);
   };
   /** Where the card's left edge is drawn in the preview. */

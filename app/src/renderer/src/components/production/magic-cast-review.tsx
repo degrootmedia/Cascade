@@ -131,7 +131,7 @@ export function MagicCastReview({ prod, busy, onMap, onConfirm, onTextOnly, onCr
               </div>
               {notCastable.length > 0 && (
                 <div className="prod-cast-notcastable">
-                  Not castable (style/layout/inspiration): {notCastable.map((e) => `${e.name} (${e.purpose})`).join(", ")}. Change a reference's purpose in Step 2 to use it here.
+                  Not castable (style/layout/inspiration): {notCastable.map((e) => `${e.name} (${e.purpose})`).join(", ")}. Change a reference's purpose in Design to use it here.
                 </div>
               )}
             </div>
@@ -166,7 +166,7 @@ export function MagicCastReview({ prod, busy, onMap, onConfirm, onTextOnly, onCr
         <h3>Cast &amp; sets for {prod.meta.name}</h3>
         <p className="hint">
           Magic read the whole script and worked out who and what appears. Confirm what depicts each one —
-          prompts are written only after this, and you can leave and come back anytime (Step 3 → Cast &amp; sets).
+          prompts are written only after this, and you can leave and come back anytime (Storyboard → Cast &amp; sets).
         </p>
         {prod.magicBible?.worldPremise && <p className="prod-cast-premise"><strong>World:</strong> {prod.magicBible.worldPremise}</p>}
         <div className="prod-cast-list">

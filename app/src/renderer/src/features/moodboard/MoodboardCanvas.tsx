@@ -973,7 +973,7 @@ export function MoodboardCanvas({
           <div className="moodboard-empty">
             <div className="suite-empty-card">
               <h2>No references yet</h2>
-              <p>Add character, product, or mood references in Step 2, then arrange them here like a PureRef board.</p>
+              <p>Add character, product, or mood references in Design, then arrange them here like a PureRef board.</p>
               <button className="prod-btn" onClick={() => void handleAddReference()}><PlusIcon size={13} /> Add reference</button>
             </div>
           </div>

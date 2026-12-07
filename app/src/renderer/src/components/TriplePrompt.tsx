@@ -190,7 +190,7 @@ export function TriplePrompt({ value, includeBrand, className, sideRows, resizab
             value={boxes.style}
             placeholder="Visual style — empty runs without a style section"
             readOnly={styleReadOnly}
-            title={styleReadOnly ? "Shared style preview — edit the style in Design (Step 2)" : undefined}
+            title={styleReadOnly ? "Shared style preview — edit the style in Design" : undefined}
             onChange={(e) => emitPartial({ style: e.target.value })}
             onFocus={onFocus}
             onBlur={onBlur}

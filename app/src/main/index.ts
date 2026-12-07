@@ -2780,7 +2780,7 @@ function registerIpc() {
     if (!apiKey) throw new Error(apiKeyRequired());
     p.status[1] = "running";
     productions.saveProduction(p);
-    productionEmit(id, `Step 1 started: ${source}`);
+    productionEmit(id, `Script ingestion started: ${source}`);
     try {
       await ingestScript(p, source, apiKey, settings.getModel(), (m, level) => productionEmit(id, m, level), settings.getBaseUrl());
       p.status[1] = "done";
@@ -3503,7 +3503,7 @@ function registerIpc() {
   ): Promise<Production> {
     const p = productions.loadProduction(id);
     if (!p) throw new Error("Production not found.");
-    if (!p.scenes.some((s) => s.shots.length)) throw new Error("No shots yet — ingest a script in Step 1 first.");
+    if (!p.scenes.some((s) => s.shots.length)) throw new Error("No shots yet — ingest a script on the Script page first.");
     if (opts.needsApiKey !== false && !settings.getApiKey()) {
       throw new Error(apiKeyRequired());
     }
@@ -4021,7 +4021,7 @@ function registerIpc() {
   handle("production:boardPrompts", (_e, id: string) => {
     const p = productions.loadProduction(id);
     if (!p) throw new Error("Production not found.");
-    if (!p.scenes.some((s) => s.shots.length)) throw new Error("No shots yet — ingest a script in Step 1 first.");
+    if (!p.scenes.some((s) => s.shots.length)) throw new Error("No shots yet — ingest a script on the Script page first.");
     productionEmit(id, "Exporting storyboard prompts…");
     exportBoardPrompts(p, (m, l) => productionEmit(id, m, l), settings.getPromptTemplates().lookClause);
     productions.saveProduction(p);
@@ -4035,7 +4035,7 @@ function registerIpc() {
     const p = productions.loadProduction(id);
     if (!p) throw new Error("Production not found.");
     const shots = p.scenes.flatMap((s) => s.shots);
-    if (!shots.length) throw new Error("No shots yet — ingest a script in Step 1 first.");
+    if (!shots.length) throw new Error("No shots yet — ingest a script on the Script page first.");
     const panelsPerPage = opts?.panelsPerPage === 3 ? 3 : 1;
     const version = sanitizeVersion(opts?.version ?? p.storyboardPdf?.version ?? "v1");
     const readFile = (abs: string): Uint8Array | null => {
@@ -4244,7 +4244,7 @@ function registerIpc() {
   handle("production:generateMagicPrompts", async (_e, id: string) => {
     const p = productions.loadProduction(id);
     if (!p) throw new Error("Production not found.");
-    if (!p.scenes.some((s) => s.shots.length)) throw new Error("No shots yet — ingest a script in Step 1 first.");
+    if (!p.scenes.some((s) => s.shots.length)) throw new Error("No shots yet — ingest a script on the Script page first.");
     const apiKey = settings.getApiKey();
     if (!apiKey) throw new Error(apiKeyRequired());
     productionEmit(id, "Magic Prompt: generating content prompts for all shots…");
@@ -4697,7 +4697,7 @@ function registerIpc() {
   handle("production:importBoards", (_e, id: string, files?: string[], shotId?: string) => {
     const p = productions.loadProduction(id);
     if (!p) throw new Error("Production not found.");
-    if (!p.scenes.some((s) => s.shots.length)) throw new Error("No shots yet — ingest a script in Step 1 first.");
+    if (!p.scenes.some((s) => s.shots.length)) throw new Error("No shots yet — ingest a script on the Script page first.");
     const useFiles = Array.isArray(files) && files.length ? files : scanBoardImportFolder(p);
     if (!useFiles.length) {
       productionEmit(id, `No images found. Pick files with “Import frames…”, or drop shot-numbered images (e.g. 0100.png) into ${p.assets.boardsDir}/import/ and click “Scan import folder”.`, "error");
@@ -6422,7 +6422,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
   handle("production:generateMagicBible", async (_e, id: string) => {
     const p = productions.loadProduction(id);
     if (!p) throw new Error("Production not found.");
-    if (!p.scenes.some((s) => s.shots.length)) throw new Error("No shots yet — ingest a script in Step 1 first.");
+    if (!p.scenes.some((s) => s.shots.length)) throw new Error("No shots yet — ingest a script on the Script page first.");
     const apiKey = settings.getApiKey();
     if (!apiKey) throw new Error(apiKeyRequired());
     productionEmit(id, "Magic Prompt: reading the full script…");

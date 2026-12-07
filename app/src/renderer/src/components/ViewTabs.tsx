@@ -1,10 +1,12 @@
-/** Slim top-level switcher: Home (chat) ↔ Production Assistant ↔ Mograph Assistant ↔ 3D Assistant. */
+/** Slim top-level switcher: Home (chat) ↔ Production Assistant. Mograph Suite and 3D Suite live inside the
+ *  Production Assistant (its tools, next to Image Suite). */
 
-export type AppView = "home" | "prod" | "mograph" | "model3d";
+export type AppView = "home" | "prod";
 
-/** The view saved from the last run, or Chat when nothing valid is stored. */
+/** The view saved from the last run, or Chat when nothing valid is stored. The Mograph and 3D tabs of before open
+ *  the Production Assistant, where their suites now are. */
 export function storedView(raw: string | null): AppView {
-  return raw === "prod" || raw === "mograph" || raw === "model3d" ? raw : "home";
+  return raw === "prod" || raw === "mograph" || raw === "model3d" ? "prod" : "home";
 }
 
 import type { ReactNode } from "react";
@@ -26,27 +28,10 @@ export function ViewTabs({ value, onChange, rightContent, chatAttention = null }
         role="tab"
         aria-selected={value === "prod"}
         className={"view-tab" + (value === "prod" ? " active" : "")}
+        title="Productions: script, design, storyboard, animatic and assembly, with the Image, Mograph and 3D suites"
         onClick={() => onChange("prod")}
       >
         Production Assistant
-      </button>
-      <button
-        role="tab"
-        aria-selected={value === "mograph"}
-        className={"view-tab" + (value === "mograph" ? " active" : "")}
-        title="Motion graphics and software demo videos"
-        onClick={() => onChange("mograph")}
-      >
-        Mograph Assistant (beta)
-      </button>
-      <button
-        role="tab"
-        aria-selected={value === "model3d"}
-        className={"view-tab" + (value === "model3d" ? " active" : "")}
-        title="3D props, set pieces and product mock-ups, made with Forma"
-        onClick={() => onChange("model3d")}
-      >
-        3D Assistant (beta)
       </button>
       {rightContent && <div className="view-tabs-right">{rightContent}</div>}
     </nav>

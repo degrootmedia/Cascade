@@ -83,8 +83,9 @@ describe("workspace shortcuts and commit boundaries (Items 1-2)", () => {
   });
 
   it("header exposes Undo/Redo buttons bound to history availability", () => {
-    expect(workspace).toContain("disabled={!histState.canUndo}");
-    expect(workspace).toContain("disabled={!histState.canRedo}");
-    expect(workspace).toContain('title="Undo (Ctrl+Z)"');
+    // On a page they follow the production's history; in a suite, what is in front (prod-shell.test.ts mounts it).
+    expect(workspace).toContain('owner === "production" && histState.canUndo');
+    expect(workspace).toContain('owner === "production" && histState.canRedo');
+    expect(workspace).toContain("`Undo${what} (Ctrl+Z)`");
   });
 });

@@ -195,7 +195,7 @@ export function PromptSidePanel({ shotNumber, value, includeBrand, styles, style
               className="prod-openart-select prod-prompt-style"
               value={styleValue}
               onChange={(e) => onStyleChange(e.target.value)}
-              title="Render style for this frame (from the styles created in Design, Step 2)"
+              title="Render style for this frame (from the styles created in Design)"
             >
               <option value="">None</option>
               {styles.map((s) => (

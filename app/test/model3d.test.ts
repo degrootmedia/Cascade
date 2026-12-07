@@ -264,10 +264,10 @@ describe("the gallery: files grouped into models", () => {
   });
 });
 
-describe("the tab", () => {
-  it("is remembered across restarts like the others", () => {
-    expect(storedView("model3d")).toBe("model3d");
-    expect(storedView("mograph")).toBe("mograph");
+describe("the saved view", () => {
+  it("of the old 3D and Mograph tabs opens the Production Assistant, where their suites now are", () => {
+    expect(storedView("model3d")).toBe("prod");
+    expect(storedView("mograph")).toBe("prod");
     expect(storedView("bogus")).toBe("home");
   });
 });

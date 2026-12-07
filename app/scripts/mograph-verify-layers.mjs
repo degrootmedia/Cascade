@@ -156,7 +156,7 @@ export async function verifyLayers(h) {
   await h.dragMouse(page, { x: middle[0], y: middle[1] }, { x: middle[0] + 60, y: middle[1] });
   const was = new Map(scene.elements.map((e) => [e.id, e.props.x]));
   const moved = (await specOf()).elements.filter((e) => e.props.x !== was.get(e.id)).map((e) => e.id).join();
-  await page.locator('[data-testid="mograph-undo"]').click();
+  await page.locator('[data-testid="prod-undo"]').click();
   await saved();
   check("15", "an object picked from under another one is dragged as usual", moved === "green" && (await selected()) === "green", `moved: ${moved}`);
   // Selecting an animation opens its settings, which resizes the preview under a mouse that has not moved.
@@ -174,7 +174,7 @@ export async function verifyLayers(h) {
     through.push(await press());
     sizes.push(Math.round((await page.locator('[data-testid="mograph-gizmo"]').boundingBox()).width));
   }
-  await page.locator('[data-testid="mograph-undo"]').click();
+  await page.locator('[data-testid="prod-undo"]').click();
   await saved();
   await page.locator(".mg-side-tab", { hasText: "Assistant" }).click();
   check("15", "it also works through objects whose settings open and resize the preview", through.join() === [added, "blue", "green", "red", added].join(), `${through.join(" → ")}; preview width ${sizes.join(", ")}`);
@@ -285,7 +285,7 @@ export async function verifyLayers(h) {
   check("15", "the list is front to back, with what is inside a group under it", listed === "badge badge-text badge-bg Dots dot-b dot-a blue green red", listed);
   check("15", "the bottom track dragged to the top shows where it lands, and is in front in the preview and the recording", hint === 1 && listedAfter.startsWith("red badge ") && [frontBefore, previewBefore, frontAfter, previewAfter].join() === "blue,blue,red,red", `${frontBefore}/${previewBefore} in front before, ${frontAfter}/${previewAfter} after: ${listedAfter}`);
   check("15", "nothing but the order changed: keyframes, timing and parents are the same, and dragging selects nothing", rest(top) === rest(start) && (await selected()) === "");
-  await page.locator('[data-testid="mograph-undo"]').click();
+  await page.locator('[data-testid="prod-undo"]').click();
   await saved();
   check("15", "one undo restores the order", JSON.stringify(await specOf()) === JSON.stringify(start) && (await front()) === "blue");
   await dragTrack(row("dot-a"), row("dot-b"), "above");

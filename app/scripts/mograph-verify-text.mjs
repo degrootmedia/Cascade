@@ -255,7 +255,7 @@ export async function verifyText(h) {
   await sendPrompt(page, 'Change the title to "Hello from the assistant"');
   for (let i = 0; i < 120 && (await wordsOf("title")) !== "Hello from the assistant"; i++) await sleep(250);
   await page.locator(".mg-composer .send").waitFor({ timeout: 60_000 });
-  await page.waitForFunction(() => !document.querySelector('[data-testid="mograph-undo"]')?.disabled, null, { timeout: 10_000 });
+  await page.waitForFunction(() => !document.querySelector('[data-testid="prod-undo"]')?.disabled, null, { timeout: 10_000 });
   await sleep(400);
   const byAgent = await specOf();
   // Three model calls: read the spec, patch the words, reply; each with the skill's paragraph in its instructions.
@@ -276,7 +276,7 @@ export async function verifyText(h) {
     `data-storyboard "${boardShown}" before; storyboard ${JSON.stringify(boardAfter.storyboard)}; ${turns.length} model calls`
   );
   await shot(page, "94-text-assistant");
-  await page.locator('[data-testid="mograph-undo"]').click();
+  await page.locator('[data-testid="prod-undo"]').click();
   await saved();
   check("20", "Undo puts back the words the assistant replaced", (await wordsOf("title")) === "Clicked away" && (await onStage("title")).text === "Clicked away", `${await wordsOf("title")} / stage "${(await onStage("title")).text}"`);
 

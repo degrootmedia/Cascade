@@ -375,7 +375,7 @@ export async function verifyParent(h) {
   await saved();
   const notice = (await page.locator(".mg-notices .mg-warn").first().textContent()) ?? "";
   check("21", "a parent scaled to 0 still takes it, and the notice says it could not be kept in place", elOf(await specOf(pa), "sign").parent === "squash" && notice.includes("could not be kept where it was on screen: a parent is scaled to 0 at the playhead"), notice);
-  await page.locator('[data-testid="mograph-undo"]').click();
+  await page.locator('[data-testid="prod-undo"]').click();
   await saved();
   const left = await page.locator(".mg-notices .mg-warn").allTextContents();
   check("21", "Undo takes it back to its old parent, and the notice about the change it undid goes with it", elOf(await specOf(pa), "sign").parent === "word" && left.length === 0, `parent ${elOf(await specOf(pa), "sign").parent}; notices left: ${left.join(" | ") || "none"}`);
@@ -415,7 +415,7 @@ export async function verifyParent(h) {
     tip === "Remove van (tag stays). Undo brings it back." && !elOf(gone, "van") && elOf(gone, "tag")?.parent === undefined && near(tagAfter, tagBefore) && goneNotice === '"tag" is now at the top level.',
     `× says "${tip}"; tag ${fmt(tagBefore)} → ${fmt(tagAfter)}; notice "${goneNotice}"`
   );
-  await page.locator('[data-testid="mograph-undo"]').click();
+  await page.locator('[data-testid="prod-undo"]').click();
   await saved();
   check("21", "and Undo brings the parent back with its child inside it", elOf(await specOf(pa), "van") && elOf(await specOf(pa), "tag").parent === "van", JSON.stringify(elOf(await specOf(pa), "tag")));
 

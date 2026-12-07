@@ -570,7 +570,7 @@ try {
   await shot(page, "05-easing-picker");
 
   // Undo: three ease changes and the drag, back to what the agent wrote.
-  for (let i = 0; i < 4; i++) await page.locator('[data-testid="mograph-undo"]').click();
+  for (let i = 0; i < 4; i++) await page.locator('[data-testid="prod-undo"]').click();
   await sleep(1000);
   const p4 = await project(page, pid);
   check("6", "undo steps back through the edits to the agent's version (one step per drag)", JSON.stringify(p4.spec) === JSON.stringify(p1.spec) && Math.abs((await opacityOf(page, "title")) - opacityBefore) < 0.001, `keyframe back at ${p4.spec.tracks[0].keyframes[1].t} ms`);
@@ -761,7 +761,7 @@ try {
   const yKey = trackOf(moved2, "y").keyframes.find((f) => Math.abs(f.t - 1500) < 1);
   check("6", "dragging the element moves it: a static x changes, an animated y gets a keyframe at the playhead", Math.abs(headEl(moved2).props.x - headEl(before).props.x - wantDx) <= 1.5 && !!yKey && Math.abs(yKey.value - headEl(before).props.y - wantDy) <= 1.5 && trackOf(moved2, "y").keyframes.length === trackOf(before, "y").keyframes.length + 1, `x ${headEl(before).props.x} → ${headEl(moved2).props.x} (wanted +${wantDx.toFixed(1)}); y keyframe at 1500 ms = ${yKey?.value} (wanted ${(headEl(before).props.y + wantDy).toFixed(1)})`);
   check("6", "the preview follows the drag, with no model call", Math.abs(head1.x - head0.x - wantDx) <= 2 && Math.abs(head1.y - head0.y - wantDy) <= 2 && stub.requests.length === requestsBeforeGizmo, `drawn at ${Math.round(head1.x)}, ${Math.round(head1.y)} (was ${Math.round(head0.x)}, ${Math.round(head0.y)}); model requests: ${stub.requests.length - requestsBeforeGizmo}`);
-  await page.locator('[data-testid="mograph-undo"]').click();
+  await page.locator('[data-testid="prod-undo"]').click();
   await sleep(1100);
   check("6", "one undo takes back the whole drag", JSON.stringify((await project(page, eid)).spec) === JSON.stringify(before.spec));
 
@@ -785,8 +785,8 @@ try {
   const turned = await project(page, eid);
   check("6", "dragging the round handle turns the element", Math.abs(headEl(turned).props.rotate - 30) <= 1 && headEl(turned).props.scale === headEl(scaled).props.scale && stub.requests.length === requestsBeforeGizmo, `rotate ${headEl(turned).props.rotate}° after a 30° sweep; model requests during all gizmo edits: ${stub.requests.length - requestsBeforeGizmo}`);
   await shot(page, "21-gizmo-scaled-and-turned");
-  await page.locator('[data-testid="mograph-undo"]').click();
-  await page.locator('[data-testid="mograph-undo"]').click();
+  await page.locator('[data-testid="prod-undo"]').click();
+  await page.locator('[data-testid="prod-undo"]').click();
   await sleep(1100);
   check("6", "undo takes back the turn and the scale, one step each", JSON.stringify((await project(page, eid)).spec) === JSON.stringify(before.spec));
   await page.keyboard.press("Escape");
@@ -865,7 +865,7 @@ try {
   await sleep(1100);
   const longer = await project(page, pid);
   check("6", "typing a new length digit by digit keeps every keyframe", passing.spec.meta.durationMs === 1000 && longer.spec.meta.durationMs === 15000 && JSON.stringify(longer.spec.tracks) === JSON.stringify(beforeLen.spec.tracks), `4 s → "1" (${passing.spec.meta.durationMs / 1000} s) → "15" (${longer.spec.meta.durationMs / 1000} s); keyframe times after: ${longer.spec.tracks.map((tr) => tr.keyframes.map((f) => f.t).join("/")).join(", ")}`);
-  await page.locator('[data-testid="mograph-undo"]').click();
+  await page.locator('[data-testid="prod-undo"]').click();
   await sleep(1100);
   check("6", "and one undo brings the old length back", JSON.stringify((await project(page, pid)).spec) === JSON.stringify(beforeLen.spec));
 
@@ -888,7 +888,7 @@ try {
   await page.keyboard.press("Tab");
   await sleep(1100);
   const colored = await project(page, pid);
-  check("6", "a half-typed color changes nothing; the finished one is applied, with the undo history intact", ci >= 0 && halfTyped.spec.tracks[ci].keyframes[0].value === withColor.spec.tracks[ci].keyframes[0].value && refusedNote.length === 0 && colored.spec.tracks[ci].keyframes[0].value === "#ff0000" && (await page.locator('[data-testid="mograph-undo"]').isEnabled()), `"${withColor.spec.tracks[ci]?.keyframes[0].value}" while "#f" was in the field, then "${colored.spec.tracks[ci]?.keyframes[0].value}"; messages shown: ${refusedNote.length}`);
+  check("6", "a half-typed color changes nothing; the finished one is applied, with the undo history intact", ci >= 0 && halfTyped.spec.tracks[ci].keyframes[0].value === withColor.spec.tracks[ci].keyframes[0].value && refusedNote.length === 0 && colored.spec.tracks[ci].keyframes[0].value === "#ff0000" && (await page.locator('[data-testid="prod-undo"]').isEnabled()), `"${withColor.spec.tracks[ci]?.keyframes[0].value}" while "#f" was in the field, then "${colored.spec.tracks[ci]?.keyframes[0].value}"; messages shown: ${refusedNote.length}`);
 
   /* ---------- 5g. the app's own zoom does not reach the recording ---------- */
   const stillAt = async (id, ms) => fs.readFileSync(outFile(id, (await page.evaluate(({ id, t }) => window.cascade.exportMographFrame(id, t), { id, t: ms })).file));
@@ -927,7 +927,7 @@ try {
   const layoutSame = await comparePngs(page, asUsual[0], shrink(hdFrame));
   check("6", "choosing 1080p records 1920x1080 with the same layout", hd.spec.meta.resolution === 1080 && JSON.stringify(hd.spec.elements) === JSON.stringify(beforeRes.spec.elements) && (await comparePngs(page, hdFrame, hdFrame)).a.join() === "1920,1080" && layoutSame.meanDiff < 1.5, `frame ${(await comparePngs(page, hdFrame, hdFrame)).a.join("x")}; mean difference from the 720p frame, shrunk to its size: ${layoutSame.meanDiff.toFixed(2)} of 255`);
   await shot(page, "24-resolution-and-frame-rate");
-  await page.locator('[data-testid="mograph-undo"]').click();
+  await page.locator('[data-testid="prod-undo"]').click();
   await sleep(1100);
   check("6", "and undo puts the resolution back", JSON.stringify((await project(page, eid)).spec) === JSON.stringify(beforeRes.spec));
 
@@ -1035,7 +1035,7 @@ try {
   await page.locator('[data-testid="mograph-clip-speed"]').selectOption("2");
   await sleep(1100);
   const faster = (await project(page, cid)).spec.elements.find((e) => e.type === "video");
-  for (let i = 0; i < 4; i++) await page.locator('[data-testid="mograph-undo"]').click();
+  for (let i = 0; i < 4; i++) await page.locator('[data-testid="prod-undo"]').click();
   await sleep(1100);
   check("11", "speed 2× halves its length, and four undos take back the four edits", faster.speed === 2 && Math.abs(faster.length - trimmed.length / 2) < 1 && JSON.stringify((await project(page, cid)).spec) === JSON.stringify(withClip), `length ${trimmed.length} → ${faster.length}`);
 
@@ -1048,7 +1048,7 @@ try {
   const clipAt = (await project(page, cid)).spec.elements.find((e) => e.type === "video").props;
   const perPx = 1280 / well.width;
   check("11", "a clip dragged in the preview follows the pointer exactly, also when it was not selected before", Math.abs(clipAt.x - added.props.x - 60 * perPx) < 4 && Math.abs(clipAt.y - added.props.y - 30 * perPx) < 4 && (await page.locator('[data-testid="mograph-clip"]').count()) === 1, `moved ${clipAt.x - added.props.x}, ${clipAt.y - added.props.y}; expected ${(60 * perPx).toFixed(0)}, ${(30 * perPx).toFixed(0)}`);
-  await page.locator('[data-testid="mograph-undo"]').click();
+  await page.locator('[data-testid="prod-undo"]').click();
   await sleep(1100);
 
   await page.locator(".mg-side-tab", { hasText: "Export" }).click();

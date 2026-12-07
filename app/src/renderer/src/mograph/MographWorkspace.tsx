@@ -74,7 +74,16 @@ function TimeReadout({ clock, durationMs, fps }: { clock: ReturnType<typeof crea
   return <span className="mg-time" ref={ref} data-testid="mograph-time" />;
 }
 
-export function MographWorkspace({ active, model }: { active: boolean; model: string }) {
+/** Undo/Redo of the video, for the host's header buttons (the Production Assistant's Undo/Redo act on the video while
+ *  Mograph Suite is in front). */
+export interface PanelUndo {
+  canUndo: boolean;
+  canRedo: boolean;
+  undo(): void;
+  redo(): void;
+}
+
+export function MographWorkspace({ active, model, onUndo }: { active: boolean; model: string; /** Told the video's Undo/Redo as they change, and null on unmount. */ onUndo?: (u: PanelUndo | null) => void }) {
   const ctl = useMographProject();
   const { spec } = ctl;
   const clock = useMemo(() => createClock(), []);
@@ -216,6 +225,14 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
   }, []);
 
   const { edit, seal, undo, redo } = ctl;
+
+  // The host's Undo/Redo (the Production Assistant's header) act on the video: one pair, in one place.
+  const canUndo = ctl.canUndo && !readOnly;
+  const canRedo = ctl.canRedo && !readOnly;
+  useEffect(() => {
+    onUndo?.({ canUndo, canRedo, undo, redo });
+  }, [onUndo, canUndo, canRedo, undo, redo]);
+  useEffect(() => () => onUndo?.(null), [onUndo]);
 
   // The current preview's stage and the spec it last drew: a change of parent asks it where things are on screen.
   const shown = useRef<{ client: StageClient | null; spec: MographSpec | null }>({ client: null, spec: null });
@@ -523,12 +540,6 @@ export function MographWorkspace({ active, model }: { active: boolean; model: st
             </label>
           )}
           <span className="mg-spacer" />
-          <button className="mg-btn" onClick={undo} disabled={!ctl.canUndo || readOnly} title="Undo (Ctrl+Z)" data-testid="mograph-undo">
-            Undo
-          </button>
-          <button className="mg-btn" onClick={redo} disabled={!ctl.canRedo || readOnly} title="Redo (Ctrl+Shift+Z)">
-            Redo
-          </button>
           <label className="mg-field mg-inline">
             <span>Length (s)</span>
             <input

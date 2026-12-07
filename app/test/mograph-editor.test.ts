@@ -123,9 +123,9 @@ describe("the artist drags a keyframe and the render follows, with no code touch
   });
 });
 
-describe("the third tab", () => {
-  it("restores a saved view, and falls back to Chat for anything else", () => {
-    expect(storedView("mograph")).toBe("mograph");
+describe("the saved view", () => {
+  it("restores a saved view, and falls back to Chat for anything else; the old Mograph tab opens the Production Assistant, where Mograph Suite now is", () => {
+    expect(storedView("mograph")).toBe("prod");
     expect(storedView("prod")).toBe("prod");
     expect(storedView("home")).toBe("home");
     expect(storedView(null)).toBe("home");

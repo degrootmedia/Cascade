@@ -7241,6 +7241,16 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     },
     // A Tripo job spends the user's Tripo Studio credits: a row in the production's expenses (Tripo reports no amount).
     tripoJob: (productionId, label) => ledger.recordModel3dJob(productionId, label),
+    // "Save as reference": a model's picture (in the production's 3d folder) becomes a reference, as a saved
+    // generation does; saved as a background job's result is, so the Production Assistant shows it.
+    saveAsReference: (productionId, rel, opts) => {
+      const p = productions.loadProduction(productionId);
+      if (!p) throw new Error("This production is gone.");
+      const ref = saveGenerationAsReference(p, rel, opts);
+      saveJobResult(p);
+      productionEmit(productionId, `Saved ${rel} from 3D Suite as the reference ${ref.name}.`, "done");
+      return { name: ref.name };
+    },
     mographProduction: (projectId) => mograph?.productionOf(projectId) ?? null,
     references: suiteReferences,
     provider: () => ({

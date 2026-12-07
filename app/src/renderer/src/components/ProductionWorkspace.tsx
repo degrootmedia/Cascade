@@ -5633,7 +5633,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
         )}
         {!detached && mountedSuites.includes("model3d") && (
           <div className="prod-suite-host" hidden={panel !== "model3d"} style={panel !== "model3d" ? { display: "none" } : undefined}>
-            <Model3dWorkspace productionId={prod.meta.id} active={active && panel === "model3d"} model={model} canSee={canSee} references={suiteRefs} onOpenSettings={onOpenSettings ?? (() => {})} />
+            <Model3dWorkspace productionId={prod.meta.id} active={active && panel === "model3d"} model={model} canSee={canSee} references={suiteRefs} categories={prod.referenceCategories} onOpenSettings={onOpenSettings ?? (() => {})} />
           </div>
         )}
       </div>

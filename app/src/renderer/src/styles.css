@@ -4117,6 +4117,12 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
   opacity: 0.4;
   cursor: default;
 }
+/* The attach button's menu (3D Suite): above the button, out of the box's way. */
+.composer .attach-wrap { position: relative; display: inline-flex; flex-shrink: 0; }
+.composer .attach-menu { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 20; min-width: 220px; display: flex; flex-direction: column; padding: 4px; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); }
+.composer .attach-menu button { text-align: left; background: none; border: none; border-radius: 6px; padding: 7px 10px; color: var(--text); font: inherit; font-size: 0.85rem; cursor: pointer; white-space: nowrap; }
+.composer .attach-menu button:hover:not(:disabled), .composer .attach-menu button:focus-visible { background: var(--bg-raised); outline: none; }
+.composer .attach-menu button:disabled { color: var(--text-dim); cursor: default; }
 .composer .attach svg,
 .composer .attach .cascade-icon {
   width: 18px;

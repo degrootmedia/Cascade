@@ -54,10 +54,10 @@ afterEach(() => {
   container.remove();
 });
 
-async function render(): Promise<void> {
+async function render(props: Partial<Parameters<typeof Model3dWorkspace>[0]> = {}): Promise<void> {
   root = createRoot(container);
   await act(async () => {
-    root!.render(createElement(Model3dWorkspace, { productionId: "prod-1", active: true, model: "m", onOpenSettings: () => {} }));
+    root!.render(createElement(Model3dWorkspace, { productionId: "prod-1", active: true, model: "m", onOpenSettings: () => {}, ...props }));
   });
   await act(async () => {});
 }
@@ -171,33 +171,71 @@ describe("requests of the Mograph Assistant on the 3D tab (2026-12-06)", () => {
   });
 });
 
-describe("Sign in to Tripo", () => {
-  it("in Tripo mode while signed out: one button, and nothing to install", async () => {
+describe("the setup strip: Tripo's sign-in (B3: one strip across the suite, not a panel in the gallery)", () => {
+  const pill = (): HTMLElement => container.querySelector('[data-testid="model3d-tripo"]') as HTMLElement;
+  const missing = (): string | null => container.querySelector('[data-testid="model3d-missing"]')?.textContent ?? null;
+
+  it("in Tripo mode while signed out: the strip says so with Sign in, the empty chat says what to do, nothing to install", async () => {
     view = viewOf("tripo", { state: "signed-out" });
     await render();
-    const panel = container.querySelector('[data-testid="model3d-tripo-setup"]')!;
-    expect(panel.textContent).toContain("Tripo makes the models and their textures, rigs and animation.");
-    expect(panel.textContent).toContain("nothing to install");
-    await act(async () => (panel.querySelector('[data-testid="model3d-tripo-signin"]') as HTMLButtonElement).click());
+    expect(pill().textContent).toBe("Tripo: signed outSign in");
+    expect(pill().className).toBe("m3-state warn");
+    expect(pill().title).toBe("Tripo makes the models and their textures, rigs and animation. Sign in with your Tripo Studio account (jobs spend its credits); there is nothing to install.");
+    expect(missing()).toBe("Sign in to Tripo first (in the strip above). Sign in with your Tripo Studio account (jobs spend its credits); there is nothing to install.");
+    await act(async () => (container.querySelector('[data-testid="model3d-tripo-signin"]') as HTMLButtonElement).click());
     expect(calls).toEqual([["signInTripo"]]);
-    expect(container.querySelector('[data-testid="model3d-tripo-setup"]')).toBeNull();
-    expect(container.querySelector('[data-testid="model3d-tripo"]')!.textContent).toBe("tripo · signed in");
+    expect(pill().textContent).toBe("Tripo: signed inSign out");
+    expect(pill().className).toBe("m3-state ok");
+    expect(missing()).toBeNull();
   });
 
-  it("in Forma mode it offers the sign-in for texturing and for what Tripo is asked for; while the browser is open, Cancel", async () => {
+  it("in Forma mode Tripo is optional (texturing, and what Tripo is asked for); while the browser is open, Cancel", async () => {
     await render();
-    expect(container.querySelector('[data-testid="model3d-tripo-setup"]')!.textContent).toContain("Tripo textures Forma's models, and makes, rigs or animates a model when you ask for Tripo.");
+    expect(pill().className).toBe("m3-state dim");
+    expect(pill().title).toContain("Tripo textures Forma's models, and makes, rigs or animates a model when you ask for Tripo.");
+    expect(missing()).toBeNull();
     await act(async () => listener!({ type: "tripo", tripo: { state: "signing-in" } }));
-    const panel = container.querySelector('[data-testid="model3d-tripo-setup"]')!;
-    expect(panel.textContent).toContain("Waiting for the browser");
-    await act(async () => (panel.querySelector("button") as HTMLButtonElement).click());
+    expect(pill().textContent).toBe("Tripo: waiting for the browser…Cancel");
+    await act(async () => (pill().querySelector("button") as HTMLButtonElement).click());
     expect(calls).toEqual([["cancelTripoSignIn"]]);
   });
 
   it("says why the last sign-in failed", async () => {
     view = viewOf("tripo", { state: "error", message: "Tripo's sign-in service is turning requests away for a while (rate limit)." });
     await render();
-    expect(container.querySelector('[data-testid="model3d-tripo-setup"]')!.textContent).toContain("(rate limit)");
-    expect(container.querySelector('[data-testid="model3d-tripo"]')!.textContent).toBe("tripo · error");
+    expect(pill().textContent).toBe("Tripo: errorSign in");
+    expect(pill().title).toBe("Tripo's sign-in service is turning requests away for a while (rate limit).");
+  });
+});
+
+describe("the setup strip: Forma", () => {
+  const pill = (): HTMLElement | null => container.querySelector('[data-testid="model3d-forma"]');
+
+  it("ready: its tools on hover", async () => {
+    await render();
+    expect(pill()!.textContent).toBe("Forma: ready");
+    expect(pill()!.title).toBe("forma · 4 tools");
+  });
+
+  it("not set up: says how, Set up… opens Settings, and the empty chat says it too", async () => {
+    view = { ...viewOf("forma", { state: "signed-out" }), servers: [] };
+    let opened = 0;
+    await render({ onOpenSettings: () => void opened++ });
+    expect(pill()!.textContent).toBe("Forma: not set upSet up…");
+    expect(pill()!.title).toBe("In Settings > MCP servers, add Forma (a local command server) and tick “3D Suite” next to it.");
+    expect(container.querySelector('[data-testid="model3d-missing"]')!.textContent).toBe("Forma is not set up yet. In Settings > MCP servers, add Forma (a local command server) and tick “3D Suite” next to it.");
+    await act(async () => (pill()!.querySelector("button") as HTMLButtonElement).click());
+    expect(opened).toBe(1);
+  });
+
+  it("an error says why; while starting it says so; in Tripo mode it is not shown", async () => {
+    view = { ...viewOf("forma", { state: "signed-out" }), servers: [{ name: "forma", connected: false, toolCount: 0, error: "spawn forma ENOENT" }] };
+    await render();
+    expect(pill()!.textContent).toBe("Forma: errorOpen Settings");
+    expect(pill()!.title).toBe("spawn forma ENOENT");
+    await act(async () => listener!({ type: "servers", servers: [{ name: "forma", connected: false, toolCount: 0 }] }));
+    expect(pill()!.textContent).toBe("Forma: starting…");
+    await act(async () => halves()[1].click());
+    expect(pill()).toBeNull();
   });
 });

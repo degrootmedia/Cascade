@@ -22,7 +22,7 @@ import type { ListRates } from "../../shared/usage.js";
 import { referencePictureNamed, tagsIn, type TaggableRef } from "../reference-tags.js";
 import { createModel3dServers } from "./servers.js";
 import { BUSY, createModel3dSession, type Model3dGallery, type Model3dRunRequest, type Model3dRunResult } from "./session.js";
-import { createModel3dStore, type Model3dStore } from "./store.js";
+import { MODEL_GONE, createModel3dStore, type Model3dStore } from "./store.js";
 import { createTripoConnection } from "./tripo-connection.js";
 import { createTripoTools } from "./tripo-tools.js";
 
@@ -67,6 +67,13 @@ export interface Model3dHostDeps {
   mographProduction?(projectId: string): string | null;
   /** A production's references, for the `@[Name]` tags of a message (none when the production is gone). */
   references?(productionId: string): TaggableRef[];
+  /**
+   * "Save as reference": a file of the production (`rel`, its model's picture) is copied in as a new reference, named
+   * as asked (made unique), in the category asked. The production is saved and every window told. The name it got.
+   */
+  saveAsReference?(productionId: string, rel: string, opts: { name?: string; categoryId?: string }): { name: string };
+  /** Move a file to the Recycle Bin (a model's Delete). */
+  trash?(abs: string): Promise<void>;
   missingKeyMessage(): string;
   log(line: string): void;
 }
@@ -308,6 +315,42 @@ export function registerModel3d(deps: Model3dHostDeps): Model3dHost {
     if (!abs) return false;
     shell.showItemInFolder(abs);
     return true;
+  });
+  /** Rename and Delete wait for a request of this production (it may be writing the model's files). */
+  const notWorkingIn = (id: string): void => {
+    if (session.isBusy() && session.owner()?.productionId === id) throw new Error("3D Suite is working in this production. Try again when it is done.");
+  };
+  deps.handle("model3d:rename", (_e, productionId: unknown, stem: unknown, name: unknown) => {
+    const id = productionArg(productionId);
+    notWorkingIn(id);
+    const models = gallery(id).store.rename(String(stem), String(name));
+    emit({ type: "models", productionId: id, models });
+    return models;
+  });
+  deps.handle("model3d:delete", async (_e, productionId: unknown, stem: unknown) => {
+    const id = productionArg(productionId);
+    notWorkingIn(id);
+    const trash = deps.trash ?? (async (abs: string) => shell.trashItem(abs));
+    try {
+      const models = await gallery(id).store.remove(String(stem), trash);
+      emit({ type: "models", productionId: id, models });
+      return models;
+    } catch (e) {
+      // Some files may have gone: the gallery shows what is left.
+      emit({ type: "models", productionId: id, models: gallery(id).store.models() });
+      throw e;
+    }
+  });
+  deps.handle("model3d:saveAsReference", (_e, productionId: unknown, stem: unknown, name: unknown, categoryId: unknown) => {
+    const id = productionArg(productionId);
+    const model = gallery(id).store.models().find((m) => m.stem === stem);
+    if (!model) throw new Error(MODEL_GONE);
+    if (!model.preview) throw new Error("This model has no picture yet, so it can't be a reference.");
+    if (!deps.saveAsReference) throw new Error("References can't be saved from here.");
+    return deps.saveAsReference(id, `${MODEL3D_DIR}/${model.preview}`, {
+      ...(typeof name === "string" ? { name } : {}),
+      ...(typeof categoryId === "string" && categoryId ? { categoryId } : {}),
+    });
   });
   deps.handle("model3d:openFolder", async (_e, productionId: unknown) => !(await shell.openPath(gallery(productionArg(productionId)).store.workDir())));
 

@@ -1,5 +1,19 @@
 /* 3D Suite (beta). Classes are its own (m3-), so nothing here matches another view's selectors. */
-.m3-workspace { flex: 1; min-height: 0; min-width: 0; display: flex; background: var(--bg); }
+.m3-workspace { position: relative; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
+/* The setup strip across the top: the Forma/Tripo toggle, each engine's state and what to do about it, New chat. */
+.m3-bar { display: flex; align-items: center; gap: 10px; padding: 6px 14px; border-bottom: 1px solid var(--border); background: var(--bg-panel); min-height: 40px; flex-wrap: wrap; }
+.m3-bar .m3-link { margin-left: 0; }
+.m3-spacer { flex: 1; }
+.m3-state { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--text-dim); border: 1px solid var(--border); border-radius: 999px; padding: 1px 4px 1px 10px; white-space: nowrap; }
+.m3-state.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, var(--border)); }
+.m3-state.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 55%, var(--border)); }
+.m3-state .m3-link { font-size: 0.78rem; padding: 1px 6px; }
+.m3-link.strong { font-weight: 600; }
+.m3-main { flex: 1; min-height: 0; display: flex; }
+.m3-missing { padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--border)); border-radius: 8px; }
+/* A drop of pictures anywhere on the suite: what it does. */
+.m3-drop { position: absolute; inset: 0; z-index: 30; pointer-events: none; display: flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--accent) 10%, transparent); border: 2px dashed var(--accent); border-radius: 6px; }
+.m3-drop span { background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 16px; font-size: 0.9rem; }
 .m3-chat { flex: 0 0 clamp(320px, 38%, 560px); min-width: 0; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--bg-panel); }
 .m3-chat .transcript { padding: 14px; }
 .m3-head { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--border); min-height: 36px; }
@@ -16,14 +30,11 @@
 .m3-status { border-top: 1px solid var(--border); padding: 6px 14px; display: flex; flex-direction: column; gap: 3px; font-size: 0.8rem; }
 .m3-error { color: var(--danger-soft); }
 
-.m3-gallery { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
-.m3-gallery .m3-head { position: sticky; top: 0; background: var(--bg); z-index: 1; }
+.m3-gallery { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .m3-gallery .m3-head .m3-link { margin-left: 0; }
-.m3-servers { margin-left: auto; display: flex; gap: 6px; font-size: 0.78rem; color: var(--text-dim); }
-.m3-server { border: 1px solid var(--border); border-radius: 10px; padding: 1px 8px; }
-.m3-server.on { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, var(--border)); }
-.m3-setup { margin: 14px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel); font-size: 0.88rem; display: flex; align-items: center; gap: 12px; }
-.m3-setup p { margin: 0; flex: 1; line-height: 1.45; }
+.m3-search { width: min(220px, 40%); padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-panel); color: var(--text); font: inherit; font-size: 0.82rem; }
+.m3-gallery-body { flex: 1; min-height: 0; display: flex; }
+.m3-grid-scroll { flex: 1; min-width: 0; overflow-y: auto; }
 .m3-gallery-empty { padding: 28px 16px; text-align: center; font-size: 0.88rem; }
 .m3-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; padding: 14px; }
 .m3-card { display: flex; flex-direction: column; gap: 4px; padding: 6px; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
@@ -41,16 +52,26 @@
 .m3-external { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--accent) 8%, var(--bg)); font-size: 0.82rem; }
 .m3-external strong { white-space: nowrap; }
 .m3-external-line { flex: 1; min-width: 0; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m3-detail { display: flex; gap: 14px; margin: 14px 14px 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel); }
-.m3-detail-img { width: min(512px, 60%); aspect-ratio: 1; object-fit: contain; border-radius: 4px; background: #f4f6f9; }
-.m3-detail-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; align-items: flex-start; }
+/* A model, beside the gallery (it no longer pushes the grid down). */
+.m3-detail { flex: 0 0 clamp(260px, 34%, 380px); min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-left: 1px solid var(--border); background: var(--bg-panel); }
+.m3-detail-head { display: flex; align-items: center; gap: 8px; }
+.m3-detail-head strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m3-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; background: none; border: 1px solid transparent; border-radius: 6px; color: var(--text-dim); font-size: 1.15rem; line-height: 1; cursor: pointer; }
+.m3-icon-btn:hover { border-color: var(--border); color: var(--text); }
+.m3-detail-img { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 4px; background: #f4f6f9; }
+.m3-detail-made { font-size: 0.8rem; }
+.m3-detail-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.m3-detail-actions button { padding: 5px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-raised); color: var(--text); font: inherit; font-size: 0.82rem; cursor: pointer; }
+.m3-detail-actions button:hover:not(:disabled) { border-color: var(--accent); }
+.m3-detail-actions button:disabled { opacity: 0.5; cursor: default; }
+.m3-detail-actions button.danger { color: var(--danger-soft); }
+.m3-detail p { margin: 0; font-size: 0.82rem; }
+.m3-detail-sub { margin: 4px 0 0; font-size: 0.75rem; font-weight: 600; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.04em; }
 .m3-files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 0.82rem; }
 .m3-files li { display: flex; gap: 8px; align-items: baseline; }
 .m3-files .m3-link { margin-left: 0; padding: 0; }
 .m3-to-mograph { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.82rem; }
 .m3-to-mograph select { max-width: 220px; }
-.m3-head .m3-mode { margin-left: 6px; }
-.m3-setup-note { display: block; margin-top: 4px; color: var(--danger-soft); }
 
 /* Pictures attached for reference: Chat's attachment row, fitted to the chat column. */
 .m3-pictures {

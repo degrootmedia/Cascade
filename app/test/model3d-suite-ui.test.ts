@@ -1,0 +1,301 @@
+// @vitest-environment jsdom
+/**
+ * 3D Suite's page (tasks/todo.md, B3):
+ *   - a model opens in a side panel beside the gallery (the grid stays where it is), closed by Close or Escape;
+ *   - its actions: Save as reference… (its picture, named and filed as the user says), Show in folder, Rename…, Delete…;
+ *     Rename and Delete wait while this production's request runs;
+ *   - the gallery can be searched;
+ *   - pictures can be dropped anywhere on the suite;
+ *   - the attach button is a menu: pictures from this computer, or "Production reference…", which opens the @ menu.
+ * The page with a stand-in `window.cascade`; the name, reference and confirm dialogs are stand-ins too.
+ */
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Model3dModel, Model3dView } from "../src/shared/model3d.js";
+import type { PromptReference } from "../src/renderer/src/components/production/references.js";
+import { Model3dWorkspace } from "../src/renderer/src/model3d/Model3dWorkspace.js";
+
+const dialogs = vi.hoisted(() => ({
+  names: [] as Array<{ title: string; initial: string; validate?: (v: string) => string | null }>,
+  name: null as string | null,
+  refs: [] as Array<{ title: string; initialName: string; categories: unknown; onConfirm?: (c: { name: string; categoryId?: string }) => Promise<string | null> }>,
+  refChoice: null as { name: string; categoryId?: string } | null,
+  refError: null as string | null,
+  confirms: [] as Array<{ title: string; body: string }>,
+  confirm: true,
+}));
+vi.mock("../src/renderer/src/components/NamePromptDialog.js", () => ({
+  askName: async (opts: { title: string; initial: string; validate?: (v: string) => string | null }) => {
+    dialogs.names.push(opts);
+    return dialogs.name;
+  },
+  askReferenceSave: async (opts: { title: string; initialName: string; categories: unknown; onConfirm?: (c: { name: string; categoryId?: string }) => Promise<string | null> }) => {
+    dialogs.refs.push(opts);
+    if (!dialogs.refChoice) return null;
+    dialogs.refError = (await opts.onConfirm?.(dialogs.refChoice)) ?? null;
+    return dialogs.refError ? null : dialogs.refChoice;
+  },
+}));
+vi.mock("../src/renderer/src/components/ConfirmDialog.js", () => ({
+  confirmDestructive: async (opts: { title: string; body: string }) => {
+    dialogs.confirms.push(opts);
+    return dialogs.confirm;
+  },
+}));
+// Shrinking a picture needs a real canvas: a stand-in gives it back as it came.
+vi.mock("../src/renderer/src/model3d/pictures.js", () => ({
+  isPictureType: (t: string) => t.startsWith("image/"),
+  toPicture: async (f: File) => ({ name: f.name, mime: f.type, dataUrl: `data:${f.type};base64,AAAA` }),
+}));
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+if (!HTMLElement.prototype.scrollIntoView) HTMLElement.prototype.scrollIntoView = () => undefined;
+const { Range: DomRange } = window as unknown as { Range: typeof globalThis.Range };
+if (!DomRange.prototype.getBoundingClientRect) DomRange.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+const file = (name: string, mtimeMs = 1) => ({ name, ext: name.split(".").pop()!, bytes: 2048, mtimeMs });
+const chest: Model3dModel = { stem: "chest", files: [file("chest.glb"), file("chest.png")], preview: "chest.png", mtimeMs: 2, made: { by: "tripo", op: "text_to_model" } };
+const crate: Model3dModel = { stem: "crate", files: [file("crate.glb")], preview: null, mtimeMs: 1 };
+const refs: PromptReference[] = [{ id: "r1", name: "Logo", imagePath: null } as unknown as PromptReference];
+
+let host: HTMLElement;
+let root: Root;
+let view: Model3dView;
+let calls: Array<[string, ...unknown[]]>;
+let fail: string | null;
+
+beforeEach(() => {
+  calls = [];
+  fail = null;
+  dialogs.names = [];
+  dialogs.name = null;
+  dialogs.refs = [];
+  dialogs.refChoice = null;
+  dialogs.refError = null;
+  dialogs.confirms = [];
+  dialogs.confirm = true;
+  view = { display: [], costs: [], busy: false, work: "C:\\film\\3d", mediaBase: "cascade-media://prod-1/3d/", models: [chest, crate], servers: [{ name: "forma", connected: true, toolCount: 4 }], mode: "forma", tripo: { state: "connected", tools: [] }, external: null, owner: null };
+  (window as unknown as { cascade: unknown }).cascade = {
+    openModel3d: async () => view,
+    onModel3dEvent: () => () => undefined,
+    listMographs: async () => [],
+    revealModel3dFile: async (pid: string, name: string) => void calls.push(["reveal", pid, name]),
+    renameModel3d: async (pid: string, stem: string, name: string) => {
+      calls.push(["rename", pid, stem, name]);
+      if (fail) throw new Error(`Error invoking remote method 'model3d:rename': Error: ${fail}`);
+      return [{ ...chest, stem: name, files: [file(`${name}.glb`), file(`${name}.png`)], preview: `${name}.png` }, crate];
+    },
+    deleteModel3d: async (pid: string, stem: string) => {
+      calls.push(["delete", pid, stem]);
+      return [crate];
+    },
+    saveModel3dAsReference: async (pid: string, stem: string, name: string, categoryId?: string) => {
+      calls.push(["saveAsReference", pid, stem, name, categoryId]);
+      if (fail) throw new Error(fail);
+      return { name };
+    },
+    stopModel3d: () => undefined,
+  };
+  document.body.innerHTML = '<div id="host"></div>';
+  host = document.getElementById("host")!;
+  root = createRoot(host);
+});
+afterEach(() => act(() => root.unmount()));
+
+async function mount(props: Partial<Parameters<typeof Model3dWorkspace>[0]> = {}): Promise<void> {
+  await act(async () => root.render(createElement(Model3dWorkspace, { productionId: "prod-1", active: true, model: "m", references: refs, categories: [{ id: "c1", name: "Props" }], onOpenSettings: () => {}, ...props })));
+  await act(async () => {});
+}
+const $ = <T extends Element = HTMLElement>(sel: string): T | null => host.querySelector<T>(sel);
+const testId = <T extends Element = HTMLButtonElement>(id: string): T | null => $<T>(`[data-testid="${id}"]`);
+const click = (el: Element | null): Promise<void> =>
+  act(async () => {
+    expect(el, "the element to click").not.toBeNull();
+    (el as HTMLElement).click();
+  });
+const card = (stem: string): HTMLButtonElement | null => $<HTMLButtonElement>(`.m3-card[data-stem="${stem}"]`);
+const detail = (): HTMLElement | null => testId<HTMLElement>("model3d-detail");
+const buttonIn = (el: Element, text: string): HTMLButtonElement | null => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === text) ?? null;
+
+describe("a model in a side panel", () => {
+  it("opens beside the grid, which stays; Close and Escape close it", async () => {
+    await mount();
+    await click(card("chest"));
+    expect(detail()!.parentElement!.className).toBe("m3-gallery-body");
+    expect(detail()!.previousElementSibling!.className).toBe("m3-grid-scroll");
+    expect(detail()!.querySelector("strong")!.textContent).toBe("chest");
+    expect(detail()!.querySelector(".m3-detail-img")!.getAttribute("src")).toBe("cascade-media://prod-1/3d/chest.png?v=2");
+    expect(testId("model3d-made")!.textContent).toBe("Made by Tripo (text to model)");
+    expect(card("chest")!.getAttribute("aria-pressed")).toBe("true");
+    expect([...detail()!.querySelectorAll(".m3-detail-actions button")].map((b) => b.textContent)).toEqual(["Save as reference…", "Show in folder", "Rename…", "Delete…"]);
+    await click(detail()!.querySelector('button[aria-label="Close"]'));
+    expect(detail()).toBeNull();
+    await click(card("chest"));
+    await act(async () => void detail()!.querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(detail()).toBeNull();
+  });
+
+  it("Show in folder shows the model's .glb", async () => {
+    await mount();
+    await click(card("chest"));
+    await click(buttonIn(detail()!, "Show in folder"));
+    expect(calls).toEqual([["reveal", "prod-1", "chest.glb"]]);
+  });
+});
+
+describe("Rename and Delete", () => {
+  it("Rename asks for the name (checked as a model's name), renames, and keeps the model open under its new name", async () => {
+    dialogs.name = "treasure-chest";
+    await mount();
+    await click(card("chest"));
+    await click(testId("model3d-rename"));
+    expect(dialogs.names[0]).toMatchObject({ title: "Rename model", initial: "chest" });
+    expect(dialogs.names[0].validate!("a/b")).toMatch(/can't contain/);
+    expect(dialogs.names[0].validate!("ok")).toBeNull();
+    expect(calls).toEqual([["rename", "prod-1", "chest", "treasure-chest"]]);
+    expect(detail()!.querySelector("strong")!.textContent).toBe("treasure-chest");
+    expect(card("treasure-chest")).not.toBeNull();
+  });
+
+  it("a rename main refuses says why in the panel; a cancelled one does nothing", async () => {
+    await mount();
+    await click(card("chest"));
+    await click(testId("model3d-rename"));
+    expect(calls).toEqual([]);
+    dialogs.name = "crate";
+    fail = "The gallery already has a model named “crate”.";
+    await click(testId("model3d-rename"));
+    expect(testId("model3d-note")!.textContent).toBe("The gallery already has a model named “crate”.");
+    expect(detail()!.querySelector("strong")!.textContent).toBe("chest");
+  });
+
+  it("Delete says where the files go, then deletes and closes the panel; cancelled, nothing happens", async () => {
+    await mount();
+    await click(card("chest"));
+    dialogs.confirm = false;
+    await click(testId("model3d-delete"));
+    expect(dialogs.confirms[0]).toEqual({ title: "Delete chest?", body: "Its 2 files go to the Recycle Bin. Mograph videos that use it keep their own copy.", confirmLabel: "Delete" });
+    expect(calls).toEqual([]);
+    dialogs.confirm = true;
+    await click(testId("model3d-delete"));
+    expect(calls).toEqual([["delete", "prod-1", "chest"]]);
+    expect(detail()).toBeNull();
+    expect(card("chest")).toBeNull();
+  });
+
+  it("wait while this production's request runs, and not for another production's", async () => {
+    view = { ...view, busy: true, owner: { productionId: "prod-1", productionName: "Test film" } };
+    await mount();
+    await click(card("chest"));
+    expect(testId("model3d-rename")!.disabled).toBe(true);
+    expect(testId("model3d-delete")!.disabled).toBe(true);
+    expect(testId("model3d-delete")!.title).toBe("Wait until the assistant is done.");
+    act(() => root.unmount());
+    root = createRoot(host);
+    view = { ...view, owner: { productionId: "prod-2", productionName: "Other film" } };
+    await mount();
+    await click(card("chest"));
+    expect(testId("model3d-rename")!.disabled).toBe(false);
+  });
+});
+
+describe("Save as reference", () => {
+  it("asks for the name (the model's) and category; the picture becomes that reference, and the panel says how to use it", async () => {
+    dialogs.refChoice = { name: "Chest", categoryId: "c1" };
+    await mount();
+    await click(card("chest"));
+    await click(testId("model3d-save-reference"));
+    expect(dialogs.refs[0]).toMatchObject({ title: "Save as reference", initialName: "chest", categories: [{ id: "c1", name: "Props" }] });
+    expect(calls).toEqual([["saveAsReference", "prod-1", "chest", "Chest", "c1"]]);
+    expect(testId("model3d-note")!.textContent).toBe("Saved as the reference @[Chest]: storyboard prompts can tag it.");
+  });
+
+  it("suggests a numbered name when a reference has the model's; an error stays in the dialog", async () => {
+    dialogs.refChoice = { name: "Logo" };
+    fail = "Production not found.";
+    await mount({ references: [{ id: "r1", name: "chest" } as unknown as PromptReference] });
+    await click(card("chest"));
+    await click(testId("model3d-save-reference"));
+    expect(dialogs.refs[0].initialName).toBe("chest_001");
+    expect(dialogs.refError).toBe("Production not found.");
+    expect(testId("model3d-note")).toBeNull();
+  });
+
+  it("is off for a model without a picture", async () => {
+    await mount();
+    await click(card("crate"));
+    expect(testId("model3d-save-reference")!.disabled).toBe(true);
+    expect(testId("model3d-save-reference")!.title).toBe("This model has no picture yet.");
+  });
+});
+
+describe("the gallery's search", () => {
+  it("finds models by name, and says when none matches", async () => {
+    await mount();
+    const search = $<HTMLInputElement>('input[aria-label="Find a model"]')!;
+    const type = (v: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, v);
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    await type("CRA");
+    expect([...host.querySelectorAll(".m3-card")].map((c) => c.getAttribute("data-stem"))).toEqual(["crate"]);
+    await type("lamp");
+    expect($(".m3-gallery-empty")!.textContent).toBe("No model matches “lamp”.");
+  });
+});
+
+describe("pictures dropped anywhere on the suite", () => {
+  const drag = (type: string, target: Element, files: File[] = []): Promise<void> =>
+    act(async () => {
+      const e = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(e, "dataTransfer", { value: { types: ["Files"], files, dropEffect: "none" } });
+      target.dispatchEvent(e);
+    });
+
+  it("say what a drop does while dragging, and a drop on the gallery attaches the pictures to the next message", async () => {
+    await mount();
+    const gallery = $(".m3-grid")!;
+    await drag("dragenter", gallery);
+    expect($(".m3-drop")!.textContent).toBe("Drop pictures to send them with your next message");
+    await drag("drop", gallery, [new File(["x"], "ref.png", { type: "image/png" })]);
+    expect($(".m3-drop")).toBeNull();
+    await vi.waitFor(() => expect(testId<HTMLElement>("model3d-pictures")!.querySelector("img")!.getAttribute("alt")).toBe("ref.png"));
+  });
+});
+
+describe("the attach menu", () => {
+  const attach = (): HTMLButtonElement => $<HTMLButtonElement>(".m3-composer button.attach")!;
+  const items = (): HTMLButtonElement[] => [...host.querySelectorAll<HTMLButtonElement>('.attach-menu [role="menuitem"]')];
+
+  it("offers pictures from this computer and a production reference; pictures opens the file picker", async () => {
+    await mount();
+    expect(attach().getAttribute("aria-haspopup")).toBe("menu");
+    await click(attach());
+    expect(items().map((b) => b.textContent)).toEqual(["Pictures from this computer…", "Production reference…"]);
+    const input = testId<HTMLInputElement>("model3d-picture-input")!;
+    const opened = vi.spyOn(input, "click");
+    await click(items()[0]);
+    expect(opened).toHaveBeenCalledOnce();
+    expect(items()).toEqual([]);
+  });
+
+  it("Production reference… starts a tag in the box, and the @ menu lists the production's references", async () => {
+    await mount();
+    await click(attach());
+    await click(items()[1]);
+    const box = $<HTMLElement>('[role="textbox"][aria-label="Message to 3D Suite"]')!;
+    expect(box.textContent).toBe("@");
+    await vi.waitFor(() => expect([...document.querySelectorAll(".prod-ref-autocomplete button")].map((b) => b.textContent)).toEqual(["@[Logo]"]));
+  });
+
+  it("is off, saying why, when the production has no references; Escape closes the menu", async () => {
+    await mount({ references: [] });
+    await click(attach());
+    expect(items()[1].disabled).toBe(true);
+    expect(items()[1].title).toBe("This production has no references yet.");
+    await act(async () => void items()[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(items()).toEqual([]);
+  });
+});

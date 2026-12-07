@@ -2,10 +2,11 @@
  * The message box of the Production Assistant's suites (Mograph Suite, 3D Suite), one for both:
  *   - type @ to tag a production reference: a chip, as in every prompt of the Production Assistant;
  *   - Enter sends, or picks the highlighted tag while the @ menu is open; Shift+Enter makes a new line;
- *   - an attach button, and Stop in place of Send while the assistant works;
+ *   - an attach button (a menu when it also offers "Production reference…", which opens the @ menu), and Stop in
+ *     place of Send while the assistant works;
  *   - one status line under the box: what the last request cost, and the model.
  */
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { PromptContentEditor, type PromptContentHandle } from "./PromptContentEditor.js";
 import { RefTagPreviews, useRefTagMenu, withoutOpenQuery } from "./production/ref-tag-menu.js";
 import type { PromptReference } from "./production/references.js";
@@ -54,7 +55,11 @@ export function AssistantComposer({
   onSend(): void;
   onStop(): void;
   stopTitle?: string;
-  attach?: { title: string; disabled?: boolean; onClick(): void };
+  /**
+   * The attach button. With `menuLabel`, it opens a menu: `onClick` under that label, and "Production reference…",
+   * which starts an @ tag at the caret (the @ menu lists the references).
+   */
+  attach?: { title: string; disabled?: boolean; onClick(): void; menuLabel?: string };
   /** Before the box takes a paste as text: call `preventDefault` to take it (pasted pictures). */
   onPaste?(e: React.ClipboardEvent<HTMLDivElement>): void;
   /** The last request's cost (none while one runs). */
@@ -81,15 +86,80 @@ export function AssistantComposer({
     valueRef.current = value;
   }, [value]);
   const sendable = !busy && !sendBlocked && (value.trim() !== "" || canSendEmpty);
+  const [attachOpen, setAttachOpen] = useState(false);
+  const attachRef = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    if (!attachOpen) return;
+    attachRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
+    const outside = (e: MouseEvent): void => {
+      if (!attachRef.current?.contains(e.target as Node)) setAttachOpen(false);
+    };
+    document.addEventListener("mousedown", outside);
+    return () => document.removeEventListener("mousedown", outside);
+  }, [attachOpen]);
+  /** "Production reference…": an @ at the caret (after a space when it follows a word), so the @ menu opens. */
+  const startTag = (): void => {
+    const box = boxRef.current;
+    if (!box) return;
+    const before = valueRef.current.slice(0, box.isActive() ? box.selectionStart : valueRef.current.length);
+    box.insertSnippetText(before && !/\s$/.test(before) ? " @" : "@");
+  };
 
   return (
     <div className={"assistant-composer" + (className ? ` ${className}` : "")} data-testid={testId}>
       {children}
       <div className="composer">
-        {attach && (
+        {attach && !attach.menuLabel && (
           <button className="attach" title={attach.title} aria-label={attach.title} disabled={attach.disabled} onClick={attach.onClick}>
             <AttachFileIcon size={18} className="attach-glyph" />
           </button>
+        )}
+        {attach?.menuLabel && (
+          <span className="attach-wrap" ref={attachRef}>
+            <button className="attach" title={attach.title} aria-label={attach.title} aria-haspopup="menu" aria-expanded={attachOpen} disabled={attach.disabled} onClick={() => setAttachOpen((o) => !o)}>
+              <AttachFileIcon size={18} className="attach-glyph" />
+            </button>
+            {attachOpen && (
+              <span
+                className="attach-menu"
+                role="menu"
+                aria-label={attach.title}
+                onKeyDown={(e) => {
+                  const items = [...(attachRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])];
+                  const at = items.indexOf(document.activeElement as HTMLButtonElement);
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    setAttachOpen(false);
+                    attachRef.current?.querySelector<HTMLButtonElement>("button.attach")?.focus();
+                  } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                    e.preventDefault();
+                    items[(at + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+                  }
+                }}
+              >
+                <button
+                  role="menuitem"
+                  onClick={() => {
+                    setAttachOpen(false);
+                    attach.onClick();
+                  }}
+                >
+                  {attach.menuLabel}
+                </button>
+                <button
+                  role="menuitem"
+                  disabled={references.length === 0}
+                  title={references.length ? "Tag one of this production's references: type to find it, Enter to pick it" : "This production has no references yet."}
+                  onClick={() => {
+                    setAttachOpen(false);
+                    startTag();
+                  }}
+                >
+                  Production reference…
+                </button>
+              </span>
+            )}
+          </span>
         )}
         <div className="assistant-composer-box">
           <PromptContentEditor

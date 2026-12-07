@@ -112,6 +112,23 @@ const validators: Record<string, (args: unknown[]) => void> = {
   "model3d:reveal": (args) => checkMographId(args[0], "production id"),
   "model3d:openFolder": (args) => checkMographId(args[0], "production id"),
   "model3d:setMode": (args) => checkMographId(args[0], "production id"),
+  "model3d:rename": (args) => {
+    checkArgCount(args, 3, "model3d rename");
+    checkMographId(args[0], "production id");
+    checkText(args[1], "model name", 200, 1);
+    checkText(args[2], "model name", 200, 1);
+  },
+  "model3d:delete": (args) => {
+    checkArgCount(args, 2, "model3d delete");
+    checkMographId(args[0], "production id");
+    checkText(args[1], "model name", 200, 1);
+  },
+  "model3d:saveAsReference": (args) => {
+    checkMographId(args[0], "production id");
+    checkText(args[1], "model name", 200, 1);
+    if (args[2] !== undefined) checkText(args[2], "reference name", 200, 1);
+    if (args[3] !== undefined) checkText(args[3], "reference category", 200);
+  },
   "model3d:toMograph": (args) => {
     checkMographId(args[0], "production id");
     checkMographId(args[1]);

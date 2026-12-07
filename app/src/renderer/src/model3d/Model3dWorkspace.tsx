@@ -1,11 +1,18 @@
 /**
  * 3D Suite (beta): a chat with the 3D agent on the left, the models its tools wrote on the right. The models
  * are the files of the working folder, grouped by name (`valve.glb` + `valve.png` is one model, `valve`); a model's
- * picture is the preview its tool rendered. A message can carry pictures for reference (attach, paste or drop).
+ * picture is the preview its tool rendered. A message can carry pictures for reference (attach, paste or drop them
+ * anywhere on the suite) and production references (@, or the attach menu's "Production reference…").
+ *
+ * One strip across the top holds the setup: the Forma/Tripo toggle, whether Forma is set up and whether Tripo is
+ * signed in, each with what to do about it. A model opens in a side panel beside the gallery: its picture, who made
+ * it, and what can be done with it (add it to a Mograph video, save its picture as a reference, show it in the
+ * folder, rename it, delete it).
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AssistantComposer } from "../components/AssistantComposer.js";
 import { confirmDestructive } from "../components/ConfirmDialog.js";
+import { askName, askReferenceSave } from "../components/NamePromptDialog.js";
 import { Transcript } from "../components/Transcript.js";
 import { XIcon } from "../components/icons.js";
 import type { PromptContentHandle } from "../components/PromptContentEditor.js";
@@ -13,13 +20,15 @@ import type { PromptReference } from "../components/production/references.js";
 import { hasDraggedFiles } from "../drag-files.js";
 import { applyEvent, clearStreaming } from "../../../shared/chat-events.js";
 import type { ChatAttachment, DisplayItem } from "../../../shared/ipc.js";
-import { MODEL3D_MAX_PICTURES, fileSize, madeByWords, model3dCostLine, model3dCostMoney, originWords, type Model3dCost, type Model3dExternal, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dOwner, type Model3dServer, type Model3dTripo } from "../../../shared/model3d.js";
+import { MODEL3D_MAX_PICTURES, fileSize, madeByWords, model3dCostLine, model3dCostMoney, modelNameError, originWords, type Model3dCost, type Model3dExternal, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dOwner, type Model3dServer, type Model3dTripo } from "../../../shared/model3d.js";
 import type { MographMeta } from "../../../shared/mograph/types.js";
+import { nextNumberedRefName, sanitizeReferenceName } from "../../../shared/ref-names.js";
 import { SegmentedToggle } from "../components/SegmentedToggle.js";
 import { isPictureType, toPicture } from "./pictures.js";
 import "./model3d.css";
 
 const NO_REFERENCES: PromptReference[] = [];
+const NO_CATEGORIES: Array<{ id: string; name: string }> = [];
 
 const EXAMPLES: Record<Model3dMode, string[]> = {
   forma: [
@@ -44,21 +53,38 @@ const MODES = [
   { id: "tripo" as const, label: "Tripo", title: "Tripo Studio does it all: models from words or pictures, textures, rigs, animation, remeshing (Tripo Studio credits)" },
 ];
 
-/** The Tripo connection in a few words, for the gallery's server line. */
-function tripoWords(t: Model3dTripo): string {
+/** How to set Forma up, where the strip and the empty chat say it. */
+const FORMA_HOW = "In Settings > MCP servers, add Forma (a local command server) and tick “3D Suite” next to it.";
+/** What signing in to Tripo means, where the strip and the empty chat say it. */
+const TRIPO_HOW = "Sign in with your Tripo Studio account (jobs spend its credits); there is nothing to install.";
+
+type Tone = "ok" | "warn" | "dim";
+
+/** Forma's state in the setup strip: its words, its colour, the detail on hover, and whether it needs Settings. */
+export function formaStatus(servers: Model3dServer[]): { words: string; tone: Tone; title: string; settings: string | null } {
+  const on = servers.filter((s) => s.connected);
+  if (servers.length === 0) return { words: "Forma: not set up", tone: "warn", title: FORMA_HOW, settings: "Set up…" };
+  if (on.length) return { words: "Forma: ready", tone: "ok", title: on.map((s) => `${s.name} · ${s.toolCount} tools`).join(", "), settings: null };
+  const failed = servers.find((s) => s.error);
+  if (failed) return { words: "Forma: error", tone: "warn", title: failed.error!, settings: "Open Settings" };
+  return { words: "Forma: starting…", tone: "dim", title: "The 3D tools start in the background.", settings: null };
+}
+
+/** Tripo's state in the setup strip. In Tripo mode a missing sign-in is a warning; in Forma mode Tripo is optional. */
+export function tripoStatus(t: Model3dTripo, mode: Model3dMode): { words: string; tone: Tone; title: string } {
+  const why = mode === "tripo" ? "Tripo makes the models and their textures, rigs and animation." : "Tripo textures Forma's models, and makes, rigs or animates a model when you ask for Tripo.";
   switch (t.state) {
     case "connected":
-      return "signed in";
     case "signed-in":
-      return "signed in";
+      return { words: "Tripo: signed in", tone: "ok", title: "Tripo Studio, with your own Tripo account" };
     case "connecting":
-      return "connecting";
+      return { words: "Tripo: connecting…", tone: "dim", title: "Tripo Studio, with your own Tripo account" };
     case "signing-in":
-      return "signing in";
+      return { words: "Tripo: waiting for the browser…", tone: "dim", title: "Sign in to Tripo in the browser, then come back." };
     case "error":
-      return "error";
+      return { words: "Tripo: error", tone: "warn", title: t.message };
     default:
-      return "signed out";
+      return { words: "Tripo: signed out", tone: mode === "tripo" ? "warn" : "dim", title: `${why} ${TRIPO_HOW}${t.message ? ` ${t.message}` : ""}` };
   }
 }
 
@@ -80,6 +106,7 @@ function MadeChips({ made }: { made: Model3dMade }) {
 
 /** A file's address in the page: its mtime keeps the browser from showing an older picture under the same name. */
 const fileUrl = (base: string, name: string, mtimeMs: number): string => `${base}${encodeURIComponent(name)}?v=${Math.round(mtimeMs)}`;
+const clean = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
 
 /**
  * "Add to Mograph video": the model's .glb goes into a Mograph video's assets through Mograph Suite's own import
@@ -135,8 +162,156 @@ function ToMograph({ model, productionId }: { model: Model3dModel; productionId:
   );
 }
 
+/**
+ * A model, beside the gallery: its picture, who made it, what can be done with it, and its files. `locked`: a
+ * request of this production is running (it may be writing the model's files), so Rename and Delete wait.
+ */
+function ModelDetail({
+  model,
+  mediaBase,
+  productionId,
+  locked,
+  references,
+  categories,
+  onClose,
+  onModels,
+}: {
+  model: Model3dModel;
+  mediaBase: string;
+  productionId: string;
+  locked: boolean;
+  references: PromptReference[];
+  categories: Array<{ id: string; name: string }>;
+  onClose(): void;
+  /** The gallery after a rename or delete, and the model to show (null: none). */
+  onModels(models: Model3dModel[], show: string | null): void;
+}) {
+  // (Keyed by the model's name: another model, or a renamed one, starts with no note.)
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const main = model.files.find((f) => f.ext === "glb") ?? model.files[0];
+
+  const rename = async (): Promise<void> => {
+    const name = await askName({ title: "Rename model", initial: model.stem, label: "Its files are renamed too.", confirmLabel: "Rename", validate: modelNameError });
+    if (name === null || name.trim() === model.stem) return;
+    try {
+      onModels(await window.cascade.renameModel3d(productionId, model.stem, name.trim()), name.trim());
+    } catch (e) {
+      setNote({ ok: false, text: clean(e) });
+    }
+  };
+  const remove = async (): Promise<void> => {
+    const n = model.files.length;
+    const ok = await confirmDestructive({
+      title: `Delete ${model.stem}?`,
+      body: `Its ${n === 1 ? "file goes" : `${n} files go`} to the Recycle Bin. Mograph videos that use it keep their own copy.`,
+      confirmLabel: "Delete",
+    });
+    if (!ok) return;
+    try {
+      onModels(await window.cascade.deleteModel3d(productionId, model.stem), null);
+    } catch (e) {
+      setNote({ ok: false, text: clean(e) });
+    }
+  };
+  const saveAsReference = async (): Promise<void> => {
+    const names = references.map((r) => r.name);
+    const base = sanitizeReferenceName(model.stem) || "Model";
+    let saved: string | null = null;
+    const choice = await askReferenceSave({
+      title: "Save as reference",
+      label: "The model's picture becomes a reference. This name is how prompts cite it (@[name]).",
+      initialName: names.some((n) => n.toLowerCase() === base.toLowerCase()) ? nextNumberedRefName(names, base) : base,
+      confirmLabel: "Save reference",
+      categories,
+      onConfirm: async (c) => {
+        try {
+          saved = (await window.cascade.saveModel3dAsReference(productionId, model.stem, c.name, c.categoryId)).name;
+          return null;
+        } catch (e) {
+          return clean(e);
+        }
+      },
+    });
+    if (choice && saved) setNote({ ok: true, text: `Saved as the reference @[${saved}]: storyboard prompts can tag it.` });
+  };
+
+  return (
+    <aside
+      className="m3-detail"
+      data-testid="model3d-detail"
+      aria-label={`Model ${model.stem}`}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onClose();
+      }}
+    >
+      <header className="m3-detail-head">
+        <strong title={model.stem}>{model.stem}</strong>
+        <button className="m3-icon-btn" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+          ×
+        </button>
+      </header>
+      {model.preview ? <img className="m3-detail-img" src={fileUrl(mediaBase, model.preview, model.mtimeMs)} alt={`Preview of ${model.stem}`} /> : <div className="m3-noimg">No preview</div>}
+      {model.made && (
+        <span className="m3-dim m3-detail-made" data-testid="model3d-made">
+          Made by {madeByWords(model.made)}
+          {model.made.for ? `, asked for by Mograph Suite for “${model.made.for.projectName}”` : ""}
+          {model.made.at ? `, ${new Date(model.made.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : ""}
+        </span>
+      )}
+      <ToMograph key={`to-mograph:${model.stem}`} model={model} productionId={productionId} />
+      <div className="m3-detail-actions">
+        <button data-testid="model3d-save-reference" disabled={!model.preview} title={model.preview ? "Its picture becomes a production reference, for storyboard prompts to tag" : "This model has no picture yet."} onClick={() => void saveAsReference()}>
+          Save as reference…
+        </button>
+        {main && <button onClick={() => void window.cascade.revealModel3dFile(productionId, main.name)}>Show in folder</button>}
+        <button data-testid="model3d-rename" disabled={locked} title={locked ? "Wait until the assistant is done." : undefined} onClick={() => void rename()}>
+          Rename…
+        </button>
+        <button data-testid="model3d-delete" className="danger" disabled={locked} title={locked ? "Wait until the assistant is done." : undefined} onClick={() => void remove()}>
+          Delete…
+        </button>
+      </div>
+      {note && (
+        <p className={note.ok ? "m3-dim" : "m3-error"} role="status" data-testid="model3d-note">
+          {note.text}
+        </p>
+      )}
+      <h5 className="m3-detail-sub">Files</h5>
+      <ul className="m3-files">
+        {model.files.map((f) => (
+          <li key={f.name}>
+            <button className="m3-link" onClick={() => void window.cascade.revealModel3dFile(productionId, f.name)} title="Show in folder">
+              {f.name}
+            </button>
+            <span className="m3-dim">{fileSize(f.bytes)}</span>
+          </li>
+        ))}
+      </ul>
+    </aside>
+  );
+}
+
 /** `canSee`: whether the chosen model takes pictures (undefined while unknown). */
-export function Model3dWorkspace({ productionId, active, model, canSee, references = NO_REFERENCES, onOpenSettings }: { /** The production whose 3D Suite this is. */ productionId: string; active: boolean; model: string; canSee?: boolean; /** The production's references, for the chat's @ tags. */ references?: PromptReference[]; onOpenSettings(): void }) {
+export function Model3dWorkspace({
+  productionId,
+  active,
+  model,
+  canSee,
+  references = NO_REFERENCES,
+  categories = NO_CATEGORIES,
+  onOpenSettings,
+}: {
+  /** The production whose 3D Suite this is. */
+  productionId: string;
+  active: boolean;
+  model: string;
+  canSee?: boolean;
+  /** The production's references, for the chat's @ tags. */
+  references?: PromptReference[];
+  /** The production's reference categories, for "Save as reference". */
+  categories?: Array<{ id: string; name: string }>;
+  onOpenSettings(): void;
+}) {
   const [display, setDisplay] = useState<DisplayItem[]>([]);
   const [costs, setCosts] = useState<Model3dCost[]>([]);
   const [busy, setBusy] = useState(false);
@@ -147,6 +322,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, referenc
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
   const [text, setText] = useState("");
   const [pictures, setPictures] = useState<ChatAttachment[]>([]);
   const [pictureNote, setPictureNote] = useState<string | null>(null);
@@ -156,6 +332,9 @@ export function Model3dWorkspace({ productionId, active, model, canSee, referenc
   const [external, setExternal] = useState<Model3dExternal | null>(null);
   /** The production whose request holds the 3D Suite (one at a time, for every production), or null. */
   const [owner, setOwner] = useState<Model3dOwner | null>(null);
+  /** Files are being dragged over the suite: it says what a drop does. */
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
   /** Another production's request holds the 3D Suite: this one waits, and may stop it. */
   const elsewhere = busy && owner !== null && owner.productionId !== productionId ? owner : null;
   const boxRef = useRef<PromptContentHandle>(null);
@@ -303,239 +482,243 @@ export function Model3dWorkspace({ productionId, active, model, canSee, referenc
   const tripoReady = tripo.state === "connected" || tripo.state === "signed-in" || tripo.state === "connecting";
   const last = costs[costs.length - 1];
   const chosen = models.find((m) => m.stem === selected) ?? null;
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return q ? models.filter((m) => m.stem.toLowerCase().includes(q)) : models;
+  }, [models, query]);
+  const forma = formaStatus(servers);
+  const tripoNow = tripoStatus(tripo, mode);
+  /** What is missing before the chosen mode can model, for the empty chat; null when it can. */
+  const missing = !loaded ? null : mode === "forma" ? (formaReady ? null : servers.length === 0 ? `Forma is not set up yet. ${FORMA_HOW}` : null) : tripoReady ? null : `Sign in to Tripo first (in the strip above). ${TRIPO_HOW}`;
 
   return (
-    <div className="m3-workspace" data-testid="model3d-workspace">
-      <section
-        className="m3-chat"
-        aria-label="3D Suite chat"
-        // A file dropped here is always taken from the browser (left to it, the window would open the file), and
-        // added only when the assistant is free.
-        onDragOver={(e) => {
-          if (!hasDraggedFiles(e.dataTransfer)) return;
-          e.preventDefault();
-          e.dataTransfer.dropEffect = busy ? "none" : "copy";
-        }}
-        onDrop={(e) => {
-          if (!hasDraggedFiles(e.dataTransfer)) return;
-          e.preventDefault();
-          if (!busy) void addPictures(e.dataTransfer.files);
-        }}
-      >
-        <header className="m3-head">
-          <strong>3D Suite</strong>
-          <span className="m3-beta">beta</span>
-          <SegmentedToggle className="m3-mode" ariaLabel="How 3D Suite models" testId="model3d-mode" choices={MODES} active={mode} disabled={busy} onSelect={(m) => void switchMode(m)} />
-          <button className="m3-link" onClick={() => void newChat()} disabled={busy || display.length === 0}>
-            New chat
-          </button>
-        </header>
-        {elsewhere && (
-          <div className="m3-external" data-testid="model3d-elsewhere" role="status">
-            <strong>3D Suite is working for {elsewhere.productionName}</strong>
-            <span className="m3-external-line">One request runs at a time. This chat can send when it is done.</span>
-            <button className="m3-link" onClick={() => window.cascade.stopModel3d()} title={`Stop the request of ${elsewhere.productionName}`}>
-              Stop
-            </button>
-          </div>
-        )}
-        {external && !elsewhere && (
-          <div className="m3-external" data-testid="model3d-external" role="status">
-            <strong>Working for {external.from}</strong>
-            <span className="m3-external-line" title={`In ${external.mode === "tripo" ? "Tripo" : "Forma"} mode, in a context of its own: this chat does not show it.`}>
-              {external.line}
-            </span>
-            <button className="m3-link" onClick={() => window.cascade.stopModel3d()} title="Stop the model Mograph Suite asked for">
-              Stop
-            </button>
-          </div>
-        )}
-        {display.length === 0 ? (
-          <div className="m3-empty">
-            <h3>Describe a 3D model</h3>
-            {mode === "tripo" ? (
-              <p>Tripo Studio makes the model from your words or a picture and textures it; it can also rig, animate, remesh or export it. The .glb and a preview picture land in the gallery on the right. Each job spends your Tripo Studio credits.</p>
-            ) : (
-              <p>The assistant models it with Forma, checks that it is a closed, valid solid, then has Tripo paint a texture on it. Name Tripo for anything else: a model from a picture, a character, rigging or animation. Tripo jobs spend your Tripo Studio credits. The .glb and a preview picture land in the gallery on the right.</p>
+    <div
+      className="m3-workspace"
+      data-testid="model3d-workspace"
+      // Pictures dropped anywhere on the suite are attached to the next message. A file dropped here is always taken
+      // from the browser (left to it, the window would open the file), and added only when the assistant is free.
+      onDragEnter={(e) => {
+        if (!hasDraggedFiles(e.dataTransfer)) return;
+        dragDepth.current++;
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!hasDraggedFiles(e.dataTransfer)) return;
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (dragDepth.current === 0) setDragging(false);
+      }}
+      onDragOver={(e) => {
+        if (!hasDraggedFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = busy ? "none" : "copy";
+      }}
+      onDrop={(e) => {
+        dragDepth.current = 0;
+        setDragging(false);
+        if (!hasDraggedFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        if (!busy) void addPictures(e.dataTransfer.files);
+      }}
+    >
+      <header className="m3-bar" data-testid="model3d-setup">
+        <SegmentedToggle className="m3-mode" ariaLabel="How 3D Suite models" testId="model3d-mode" choices={MODES} active={mode} disabled={busy} onSelect={(m) => void switchMode(m)} />
+        {loaded && mode === "forma" && (
+          <span className={`m3-state ${forma.tone}`} data-testid="model3d-forma" title={forma.title}>
+            {forma.words}
+            {forma.settings && (
+              <button className="m3-link" onClick={onOpenSettings} title={forma.title}>
+                {forma.settings}
+              </button>
             )}
-            <p className="m3-dim">Use a preview as a storyboard reference or start frame; open the .glb in Blender or add it to a Mograph video. Mograph Suite can ask for models too: they land in the same gallery.</p>
-            <div className="m3-examples">
-              {EXAMPLES[mode].map((ex) => (
-                <button
-                  key={ex}
-                  className="m3-example"
-                  onClick={() => {
-                    setText(ex);
-                    boxRef.current?.focus();
-                  }}
-                >
-                  {ex}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : (
-          <Transcript items={display} pictures references={references} />
-        )}
-        {error && (
-          <div className="m3-status">
-            <div className="m3-error">{error}</div>
-          </div>
-        )}
-        {(pictures.length > 0 || pictureNote) && (
-          <div className="attachments m3-pictures" data-testid="model3d-pictures">
-            {pictures.map((p, i) => (
-              <div key={i} className="attachment" title={p.name}>
-                <img src={p.dataUrl} alt={p.name} />
-                <button aria-label={`Remove ${p.name}`} onClick={() => setPictures((prev) => prev.filter((_, j) => j !== i))}>
-                  <XIcon size={11} />
-                </button>
-              </div>
-            ))}
-            {pictures.length > 0 && canSee === false && <span className="attach-warning">{model} can't see pictures: pick a model with image input</span>}
-            {pictureNote && <span className="m3-dim">{pictureNote}</span>}
-          </div>
-        )}
-        <input
-          ref={fileRef}
-          type="file"
-          accept="image/png,image/jpeg,image/webp,image/gif"
-          multiple
-          hidden
-          data-testid="model3d-picture-input"
-          onChange={(e) => {
-            if (e.target.files) void addPictures(e.target.files);
-            e.target.value = "";
-          }}
-        />
-        <AssistantComposer
-          className="m3-composer"
-          value={text}
-          onChange={setText}
-          references={references}
-          contentRef={boxRef}
-          placeholder={elsewhere ? `3D Suite is working for ${elsewhere.productionName}…` : external ? `The assistant is working for ${external.from}…` : busy ? "The assistant is working…" : "Describe a model or a change. @ tags a reference."}
-          ariaLabel="Message to 3D Suite"
-          busy={busy}
-          canSendEmpty={pictures.length > 0}
-          onSend={send}
-          onStop={() => window.cascade.stopModel3d()}
-          attach={{ title: "Attach pictures for reference", disabled: busy, onClick: () => fileRef.current?.click() }}
-          onPaste={(e) => {
-            // A pasted picture (a screenshot, a copied image) is attached; pasted text goes in as usual.
-            const files = [...e.clipboardData.files].filter((f) => isPictureType(f.type));
-            if (!files.length) return;
-            e.preventDefault();
-            void addPictures(files);
-          }}
-          cost={last && !busy ? { line: model3dCostMoney(last), detail: `${model3dCostLine(last)} via ${last.provider}` } : null}
-          costTestId="model3d-cost"
-          model={model}
-        />
-      </section>
-
-      <section className="m3-gallery" aria-label="3D models">
-        <header className="m3-head">
-          <strong>Models</strong>
-          <span className="m3-dim">{models.length ? `${models.length}` : ""}</span>
-          <span className="m3-servers" data-testid="model3d-servers">
-            {mode === "forma" && loaded && servers.length === 0 && "No 3D tools switched on"}
-            {mode === "forma" &&
-              servers.map((s) => (
-                <span key={s.name} className={"m3-server" + (s.connected ? " on" : "")} title={s.error ?? (s.connected ? `${s.toolCount} tools` : "not connected yet")}>
-                  {s.name} · {s.connected ? `${s.toolCount} tools` : s.error ? "error" : "starting"}
-                </span>
-              ))}
-            <span className={"m3-server" + (tripo.state === "connected" ? " on" : "")} data-testid="model3d-tripo" title={"message" in tripo && tripo.message ? tripo.message : "Tripo Studio, with your own Tripo account"}>
-              tripo · {tripoWords(tripo)}
-            </span>
           </span>
-          {(tripo.state === "connected" || tripo.state === "signed-in") && (
-            <button className="m3-link" onClick={() => void signOut()} disabled={busy} title="Forget the Tripo sign-in on this computer">
-              Sign out of Tripo
-            </button>
-          )}
-          <button className="m3-link" onClick={() => void window.cascade.openModel3dFolder(productionId)} title={work}>
-            Open folder
-          </button>
-        </header>
-        {loaded && mode === "forma" && !formaReady && (
-          <div className="m3-setup" data-testid="model3d-setup">
-            {servers.length === 0 ? (
-              <p>
-                No 3D tools are switched on. In Settings &gt; MCP servers, add Forma (a local command server) and tick “3D Suite” next to it.
-              </p>
-            ) : (
-              <p>The 3D tools are not connected{servers.some((s) => s.error) ? `: ${servers.find((s) => s.error)?.error}` : " yet. They start in the background."}</p>
-            )}
-            <button onClick={onOpenSettings}>Open Settings</button>
-          </div>
         )}
-        {loaded && !tripoReady && (mode === "tripo" || formaReady) && (
-          <div className="m3-setup" data-testid="model3d-tripo-setup">
+        {loaded && (
+          <span className={`m3-state ${tripoNow.tone}`} data-testid="model3d-tripo" title={tripoNow.title}>
+            {tripoNow.words}
             {tripo.state === "signing-in" ? (
-              <>
-                <p>Waiting for the browser: sign in to Tripo there, then come back. Nothing else to set up.</p>
-                <button onClick={() => window.cascade.cancelTripoSignIn()}>Cancel</button>
-              </>
+              <button className="m3-link" onClick={() => window.cascade.cancelTripoSignIn()}>
+                Cancel
+              </button>
+            ) : tripoReady ? (
+              <button className="m3-link" onClick={() => void signOut()} disabled={busy} title="Forget the Tripo sign-in on this computer">
+                Sign out
+              </button>
             ) : (
-              <>
-                <p>
-                  {mode === "tripo" ? "Tripo makes the models and their textures, rigs and animation." : "Tripo textures Forma's models, and makes, rigs or animates a model when you ask for Tripo."} Sign in with your Tripo Studio account (jobs spend its credits); there is
-                  nothing to install.
-                  {"message" in tripo && tripo.message && <span className="m3-setup-note">{tripo.message}</span>}
-                </p>
-                <button className="primary" onClick={() => void signIn()} data-testid="model3d-tripo-signin">
-                  Sign in to Tripo
-                </button>
-              </>
+              <button className={"m3-link" + (mode === "tripo" ? " strong" : "")} onClick={() => void signIn()} data-testid="model3d-tripo-signin" title={TRIPO_HOW}>
+                Sign in
+              </button>
             )}
-          </div>
+          </span>
         )}
-        {chosen && (
-          <div className="m3-detail" data-testid="model3d-detail">
-            {chosen.preview ? <img className="m3-detail-img" src={fileUrl(mediaBase, chosen.preview, chosen.mtimeMs)} alt={`Preview of ${chosen.stem}`} /> : <div className="m3-noimg">No preview</div>}
-            <div className="m3-detail-side">
-              <strong>{chosen.stem}</strong>
-              {chosen.made && (
-                <span className="m3-dim" data-testid="model3d-made">
-                  Made by {madeByWords(chosen.made)}
-                  {chosen.made.for ? `, asked for by Mograph Suite for “${chosen.made.for.projectName}”` : ""}
-                  {chosen.made.at ? `, ${new Date(chosen.made.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : ""}
-                </span>
-              )}
-              <ul className="m3-files">
-                {chosen.files.map((f) => (
-                  <li key={f.name}>
-                    <button className="m3-link" onClick={() => void window.cascade.revealModel3dFile(productionId, f.name)} title="Show in folder">
-                      {f.name}
-                    </button>
-                    <span className="m3-dim">{fileSize(f.bytes)}</span>
-                  </li>
-                ))}
-              </ul>
-              <ToMograph key={`to-mograph:${chosen.stem}`} model={chosen} productionId={productionId} />
-              <button className="m3-link" onClick={() => setSelected(null)}>
-                Close
+        <span className="m3-spacer" />
+        <button className="m3-link" onClick={() => void newChat()} disabled={busy || display.length === 0}>
+          New chat
+        </button>
+      </header>
+      <div className="m3-main">
+        <section className="m3-chat" aria-label="3D Suite chat">
+          {elsewhere && (
+            <div className="m3-external" data-testid="model3d-elsewhere" role="status">
+              <strong>3D Suite is working for {elsewhere.productionName}</strong>
+              <span className="m3-external-line">One request runs at a time. This chat can send when it is done.</span>
+              <button className="m3-link" onClick={() => window.cascade.stopModel3d()} title={`Stop the request of ${elsewhere.productionName}`}>
+                Stop
               </button>
             </div>
-          </div>
-        )}
-        {models.length === 0 ? (
-          <div className="m3-gallery-empty m3-dim">The models the assistant makes appear here.</div>
-        ) : (
-          <div className="m3-grid" data-testid="model3d-grid">
-            {models.map((m) => (
-              <button key={m.stem} className={"m3-card" + (m.stem === selected ? " selected" : "")} onClick={() => setSelected(m.stem === selected ? null : m.stem)} data-stem={m.stem}>
-                {m.preview ? <img src={fileUrl(mediaBase, m.preview, m.mtimeMs)} alt="" loading="lazy" /> : <span className="m3-noimg">No preview</span>}
-                <span className="m3-card-name">{m.stem}</span>
-                {m.made && <MadeChips made={m.made} />}
-                <span className="m3-card-files">{m.files.map((f) => f.ext).join(" · ")}</span>
+          )}
+          {external && !elsewhere && (
+            <div className="m3-external" data-testid="model3d-external" role="status">
+              <strong>Working for {external.from}</strong>
+              <span className="m3-external-line" title={`In ${external.mode === "tripo" ? "Tripo" : "Forma"} mode, in a context of its own: this chat does not show it.`}>
+                {external.line}
+              </span>
+              <button className="m3-link" onClick={() => window.cascade.stopModel3d()} title="Stop the model Mograph Suite asked for">
+                Stop
               </button>
-            ))}
+            </div>
+          )}
+          {display.length === 0 ? (
+            <div className="m3-empty">
+              <h3>Describe a 3D model</h3>
+              {missing && (
+                <p className="m3-missing" data-testid="model3d-missing">
+                  {missing}
+                </p>
+              )}
+              {mode === "tripo" ? (
+                <p>Tripo Studio makes the model from your words or a picture and textures it; it can also rig, animate, remesh or export it. The .glb and a preview picture land in the gallery on the right. Each job spends your Tripo Studio credits.</p>
+              ) : (
+                <p>The assistant models it with Forma, checks that it is a closed, valid solid, then has Tripo paint a texture on it. Name Tripo for anything else: a model from a picture, a character, rigging or animation. Tripo jobs spend your Tripo Studio credits. The .glb and a preview picture land in the gallery on the right.</p>
+              )}
+              <p className="m3-dim">Use a preview as a storyboard reference or start frame; open the .glb in Blender or add it to a Mograph video. Mograph Suite can ask for models too: they land in the same gallery.</p>
+              <div className="m3-examples">
+                {EXAMPLES[mode].map((ex) => (
+                  <button
+                    key={ex}
+                    className="m3-example"
+                    onClick={() => {
+                      setText(ex);
+                      boxRef.current?.focus();
+                    }}
+                  >
+                    {ex}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <Transcript items={display} pictures references={references} />
+          )}
+          {error && (
+            <div className="m3-status">
+              <div className="m3-error">{error}</div>
+            </div>
+          )}
+          {(pictures.length > 0 || pictureNote) && (
+            <div className="attachments m3-pictures" data-testid="model3d-pictures">
+              {pictures.map((p, i) => (
+                <div key={i} className="attachment" title={p.name}>
+                  <img src={p.dataUrl} alt={p.name} />
+                  <button aria-label={`Remove ${p.name}`} onClick={() => setPictures((prev) => prev.filter((_, j) => j !== i))}>
+                    <XIcon size={11} />
+                  </button>
+                </div>
+              ))}
+              {pictures.length > 0 && canSee === false && <span className="attach-warning">{model} can't see pictures: pick a model with image input</span>}
+              {pictureNote && <span className="m3-dim">{pictureNote}</span>}
+            </div>
+          )}
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            hidden
+            data-testid="model3d-picture-input"
+            onChange={(e) => {
+              if (e.target.files) void addPictures(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <AssistantComposer
+            className="m3-composer"
+            value={text}
+            onChange={setText}
+            references={references}
+            contentRef={boxRef}
+            placeholder={elsewhere ? `3D Suite is working for ${elsewhere.productionName}…` : external ? `The assistant is working for ${external.from}…` : busy ? "The assistant is working…" : "Describe a model or a change. @ tags a reference."}
+            ariaLabel="Message to 3D Suite"
+            busy={busy}
+            canSendEmpty={pictures.length > 0}
+            onSend={send}
+            onStop={() => window.cascade.stopModel3d()}
+            attach={{ title: "Attach pictures or a production reference", disabled: busy, onClick: () => fileRef.current?.click(), menuLabel: "Pictures from this computer…" }}
+            onPaste={(e) => {
+              // A pasted picture (a screenshot, a copied image) is attached; pasted text goes in as usual.
+              const files = [...e.clipboardData.files].filter((f) => isPictureType(f.type));
+              if (!files.length) return;
+              e.preventDefault();
+              void addPictures(files);
+            }}
+            cost={last && !busy ? { line: model3dCostMoney(last), detail: `${model3dCostLine(last)} via ${last.provider}` } : null}
+            costTestId="model3d-cost"
+            model={model}
+          />
+        </section>
+
+        <section className="m3-gallery" aria-label="3D models">
+          <header className="m3-head">
+            <strong>Models</strong>
+            <span className="m3-dim">{models.length ? `${models.length}` : ""}</span>
+            {models.length > 0 && <input className="m3-search" type="search" value={query} placeholder="Find a model" aria-label="Find a model" onChange={(e) => setQuery(e.target.value)} />}
+            <span className="m3-spacer" />
+            <button className="m3-link" onClick={() => void window.cascade.openModel3dFolder(productionId)} title={work}>
+              Open folder
+            </button>
+          </header>
+          <div className="m3-gallery-body">
+            <div className="m3-grid-scroll">
+              {models.length === 0 ? (
+                <div className="m3-gallery-empty m3-dim">The models the assistant makes appear here.</div>
+              ) : shown.length === 0 ? (
+                <div className="m3-gallery-empty m3-dim">No model matches “{query.trim()}”.</div>
+              ) : (
+                <div className="m3-grid" data-testid="model3d-grid">
+                  {shown.map((m) => (
+                    <button key={m.stem} className={"m3-card" + (m.stem === selected ? " selected" : "")} aria-pressed={m.stem === selected} onClick={() => setSelected(m.stem === selected ? null : m.stem)} data-stem={m.stem}>
+                      {m.preview ? <img src={fileUrl(mediaBase, m.preview, m.mtimeMs)} alt="" loading="lazy" /> : <span className="m3-noimg">No preview</span>}
+                      <span className="m3-card-name">{m.stem}</span>
+                      {m.made && <MadeChips made={m.made} />}
+                      <span className="m3-card-files">{m.files.map((f) => f.ext).join(" · ")}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            {chosen && (
+              <ModelDetail
+                key={chosen.stem}
+                model={chosen}
+                mediaBase={mediaBase}
+                productionId={productionId}
+                locked={busy && owner?.productionId === productionId}
+                references={references}
+                categories={categories}
+                onClose={() => setSelected(null)}
+                onModels={(next, show) => {
+                  setModels(next);
+                  setSelected(show);
+                }}
+              />
+            )}
           </div>
-        )}
-      </section>
+        </section>
+      </div>
+      {dragging && (
+        <div className="m3-drop" aria-hidden="true">
+          <span>{busy ? "Wait until the assistant is done to add pictures." : "Drop pictures to send them with your next message"}</span>
+        </div>
+      )}
     </div>
   );
 }

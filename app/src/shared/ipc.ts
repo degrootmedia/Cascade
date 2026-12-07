@@ -17,7 +17,7 @@ import { cameraGridChannels } from "./ipc-channels/camera-grid.js";
 import { voiceChannels } from "./ipc-channels/voice.js";
 import { mographChannels } from "./ipc-channels/mograph.js";
 import { model3dChannels } from "./ipc-channels/model3d.js";
-import type { Model3dEvent, Model3dMode, Model3dTripo, Model3dView } from "./model3d.js";
+import type { Model3dEvent, Model3dMode, Model3dModel, Model3dTripo, Model3dView } from "./model3d.js";
 import type { MographSpec } from "./mograph/spec.js";
 import type { MographAsset, MographEventIpc, MographExport, MographMeta, MographProjectView, MographSaveResult, MographVersion, MographVersionMeta, ProductionMediaItem, TtsStatus, TtsVoice, VoiceoverOutcome } from "./mograph/types.js";
 import type { MographStoryboard, StoryboardApproval } from "./mograph/storyboard.js";
@@ -1424,6 +1424,12 @@ export interface CascadeApi {
   /** Show a file of the production's gallery in Explorer. */
   revealModel3dFile(productionId: string, name: string): Promise<boolean>;
   openModel3dFolder(productionId: string): Promise<boolean>;
+  /** Rename a model of the gallery (each of its files, and its record): the gallery after. */
+  renameModel3d(productionId: string, stem: string, name: string): Promise<Model3dModel[]>;
+  /** Delete a model of the gallery: its files go to the Recycle Bin. The gallery after. */
+  deleteModel3d(productionId: string, stem: string): Promise<Model3dModel[]>;
+  /** A model's picture becomes a production reference (named as asked, made unique): the name it got. */
+  saveModel3dAsReference(productionId: string, stem: string, name?: string, categoryId?: string): Promise<{ name: string }>;
   /** Forma or Tripo (one switch for every production); the agent of the next message follows it. */
   setModel3dMode(productionId: string, mode: Model3dMode): Promise<Model3dView>;
   /** Open the browser on Tripo's sign-in page; resolves when signed in (or with the reason it did not). */

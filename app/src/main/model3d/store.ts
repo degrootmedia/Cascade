@@ -17,7 +17,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { DisplayItem } from "../../shared/ipc.js";
-import { MODEL3D_EXTENSIONS, groupModels, type Model3dCost, type Model3dFile, type Model3dMade, type Model3dModel } from "../../shared/model3d.js";
+import { MODEL3D_EXTENSIONS, groupModels, modelNameError, type Model3dCost, type Model3dFile, type Model3dMade, type Model3dModel } from "../../shared/model3d.js";
 import { replaceFile } from "../replace-file.js";
 
 export interface Model3dSession {
@@ -43,6 +43,9 @@ export interface Model3dPlaces {
 }
 
 const MAX_COSTS = 100;
+/** Said when a model asked for by name is not in the gallery (deleted or renamed meanwhile, in the folder too). */
+export const MODEL_GONE = "That model is no longer in the gallery.";
+const said = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const KNOWN = new Set<string>(MODEL3D_EXTENSIONS);
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -125,6 +128,66 @@ export function createModel3dStore(places: Model3dPlaces) {
     record(stem: string, made: Omit<Model3dMade, "at">): void {
       const now = current();
       write({ ...now, gallery: { ...now.gallery, [stem]: { ...made, at: new Date().toISOString() } } });
+    },
+    /**
+     * Rename a model: each of its files (its picture, views, exports and script) takes the new name, and so does its
+     * record. A file that cannot be renamed puts back the ones renamed before it. The gallery after.
+     */
+    rename(stem: string, next: string): Model3dModel[] {
+      const name = next.trim();
+      const err = modelNameError(name);
+      if (err) throw new Error(err);
+      const all = this.models();
+      const model = all.find((m) => m.stem === stem);
+      if (!model) throw new Error(MODEL_GONE);
+      if (name === stem) return all;
+      if (all.some((m) => m !== model && m.stem.toLowerCase() === name.toLowerCase())) throw new Error(`The gallery already has a model named “${name}”.`);
+      // Its own files may take a name of one another only by case ("Chest" to "chest").
+      const own = new Set(model.files.map((f) => f.name.toLowerCase()));
+      const moves = model.files.map((f) => ({ from: f.name, to: `${name}${f.name.slice(stem.length)}` }));
+      const clash = moves.find((m) => !own.has(m.to.toLowerCase()) && fs.existsSync(path.join(work, m.to)));
+      if (clash) throw new Error(`The gallery's folder already has a file named ${clash.to}.`);
+      const done: typeof moves = [];
+      try {
+        for (const m of moves) {
+          fs.renameSync(path.join(work, m.from), path.join(work, m.to));
+          done.push(m);
+        }
+      } catch (e) {
+        for (const m of done.reverse()) {
+          try {
+            fs.renameSync(path.join(work, m.to), path.join(work, m.from));
+          } catch {
+            /* left under the new name: the gallery shows it there */
+          }
+        }
+        throw new Error(`Could not rename ${stem}: ${said(e)}`);
+      }
+      const now = current();
+      const { [stem]: record, ...rest } = now.gallery;
+      if (record) write({ ...now, gallery: { ...rest, [name]: record } });
+      return this.models();
+    },
+    /**
+     * Delete a model: `trash` takes each of its files (to the Recycle Bin), and its record goes. A file it could not
+     * take stays, and is named in the error. The gallery after.
+     */
+    async remove(stem: string, trash: (abs: string) => Promise<void>): Promise<Model3dModel[]> {
+      const model = this.models().find((m) => m.stem === stem);
+      if (!model) throw new Error(MODEL_GONE);
+      const failed: string[] = [];
+      for (const f of model.files) {
+        try {
+          await trash(path.join(work, f.name));
+        } catch {
+          failed.push(f.name);
+        }
+      }
+      if (failed.length) throw new Error(`Could not move ${failed.join(", ")} to the Recycle Bin.`);
+      const now = current();
+      const { [stem]: record, ...rest } = now.gallery;
+      if (record) write({ ...now, gallery: rest });
+      return this.models();
     },
     /** A file of the gallery by its bare name, or null (no paths, nothing outside). */
     fileInWork(name: string): string | null {

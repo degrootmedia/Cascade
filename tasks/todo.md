@@ -254,14 +254,14 @@ B2 Mograph Suite
       The Assembly timeline imports only audio today.
 
 B3 3D Suite
-- [ ] (first pass) Rename and Delete for models. There are none today, and a production folder needs them.
-- [ ] (first pass) The model detail opens as a side panel and no longer pushes the grid down.
-- [ ] (first pass) "Save as reference": the preview becomes a production reference, so storyboard prompts can tag
-      it.
-- [ ] (first pass) Setup in one strip in the suite header: "Forma: set up / not set up (how)" and
-      "Tripo: sign in / signed in". Today Forma's tick is in Settings > MCP servers.
-- [ ] (first pass) Pictures can be dropped anywhere on the suite, not only on the chat column. The attach menu adds
-      "Production reference...", which inserts a tag.
+- [x] (first pass) Rename and Delete for models. There are none today, and a production folder needs them. Done: in the model's side panel. Rename renames every file of the model (views, exports, Forma script) and moves its record, putting back what it renamed if a file fails; Delete sends the files to the Recycle Bin. Both wait while this production's request runs.
+- [x] (first pass) The model detail opens as a side panel and no longer pushes the grid down. Done, with Close and Escape, and a search box over the gallery.
+- [x] (first pass) "Save as reference": the preview becomes a production reference, so storyboard prompts can tag
+      it. Done: name and category asked (the model's name, numbered if taken), copied into References by `saveGenerationAsReference`, the PA told through `saveJobResult`.
+- [x] (first pass) Setup in one strip in the suite header: "Forma: set up / not set up (how)" and
+      "Tripo: sign in / signed in". Today Forma's tick is in Settings > MCP servers. Done: the strip holds the toggle, Forma's state (ready, not set up with Set up…, error, starting) and Tripo's (Sign in, Sign out, Cancel), and New chat; the empty chat says what is missing for the chosen mode. The gallery's setup panels are gone. (No "3D Suite" title in the strip: the nav names it, as Mograph Suite's header does not repeat its name.)
+- [x] (first pass) Pictures can be dropped anywhere on the suite, not only on the chat column. The attach menu adds
+      "Production reference...", which inserts a tag. Done: a drop overlay says what a drop does; the attach button is a menu (AssistantComposer `attach.menuLabel`), and "Production reference…" starts an @ tag so the @ menu lists the references.
 - [ ] Later (bigger): a real 3D viewer to orbit a model before using it, reusing the Mograph stage's three.js loader
       (`mograph-stage/scene3d.ts`).
 

@@ -397,6 +397,64 @@ try {
   );
   await shot(page, "05-3d-suite");
 
+  /* 6d. The setup strip; a model in a side panel: Save as reference, Rename (Delete is left out: it uses the real Recycle Bin) */
+  const strip = await page.evaluate(() => ({
+    forma: document.querySelector('[data-testid="model3d-forma"]')?.textContent ?? null,
+    tripo: document.querySelector('[data-testid="model3d-tripo"]')?.textContent ?? null,
+    panels: !!document.querySelector('[data-testid="model3d-tripo-setup"]'),
+  }));
+  check("6d", "one setup strip says Forma is not set up and Tripo is signed out, each with what to do; no setup panels in the gallery", strip.forma === "Forma: not set upSet up…" && strip.tripo === "Tripo: signed outSign in" && !strip.panels, JSON.stringify(strip));
+  const gridBefore = await page.locator('[data-testid="model3d-grid"]').boundingBox();
+  await card.click();
+  await page.locator('[data-testid="model3d-detail"]').waitFor({ timeout: 5_000 }).catch(() => {});
+  const side = await page.evaluate(() => {
+    const d = document.querySelector('[data-testid="model3d-detail"]')?.getBoundingClientRect();
+    const g = document.querySelector('[data-testid="model3d-grid"]')?.getBoundingClientRect();
+    return d && g ? { detailLeft: Math.round(d.left), gridRight: Math.round(g.right), gridTop: Math.round(g.top), actions: [...document.querySelectorAll(".m3-detail-actions button")].map((b) => b.textContent) } : null;
+  });
+  check(
+    "6d",
+    "a model opens in a side panel to the right of the grid, which does not move, with its actions",
+    !!side && side.detailLeft >= side.gridRight && Math.abs(side.gridTop - Math.round(gridBefore?.y ?? -1)) <= 1 && JSON.stringify(side.actions) === JSON.stringify(["Save as reference…", "Show in folder", "Rename…", "Delete…"]),
+    JSON.stringify({ side, gridTop: gridBefore?.y }),
+  );
+  await shot(page, "05c-3d-side-panel");
+  await page.locator('[data-testid="model3d-save-reference"]').click();
+  const refDialog = page.locator('form.modal[aria-label="Save as reference"]');
+  await refDialog.locator("input.name-prompt-input").fill("Triangle prop");
+  await refDialog.locator('button[type="submit"]').click();
+  await page.locator('[data-testid="model3d-note"]').waitFor({ timeout: 10_000 }).catch(() => {});
+  const refNote = (await page.locator('[data-testid="model3d-note"]').textContent().catch(() => "")) ?? "";
+  const savedRef = await page.evaluate(async (id) => ((await window.cascade.loadProduction(id)).references ?? []).find((r) => r.name === "Triangle prop") ?? null, prodId);
+  check(
+    "6d",
+    "Save as reference… names the model's picture and it becomes a production reference, copied into References",
+    refNote === "Saved as the reference @[Triangle prop]: storyboard prompts can tag it." && !!savedRef?.imagePath && fs.existsSync(path.join(prodFolder, savedRef.imagePath)) && savedRef.imagePath.startsWith("references/"),
+    JSON.stringify({ refNote, savedRef }),
+  );
+  await page.locator('[data-testid="model3d-rename"]').click();
+  const renameDialog = page.locator('form.modal[aria-label="Rename model"]');
+  await renameDialog.locator("input.name-prompt-input").fill("pyramid");
+  await renameDialog.locator('button[type="submit"]').click();
+  await page.locator('[data-testid="model3d-grid"] .m3-card[data-stem="pyramid"]').waitFor({ timeout: 10_000 }).catch(() => {});
+  const renamed = fs.readdirSync(path.join(prodFolder, "3d")).filter((f) => !fs.statSync(path.join(prodFolder, "3d", f)).isDirectory()).sort();
+  const openName = await page.locator('[data-testid="model3d-detail"] strong').textContent().catch(() => null);
+  check("6d", "Rename… renames every file of the model and keeps it open under its new name", JSON.stringify(renamed) === JSON.stringify(["pyramid.obj", "pyramid.png"]) && openName === "pyramid", JSON.stringify({ renamed, openName }));
+  await page.locator('[data-testid="model3d-detail"] button[aria-label="Close"]').click();
+  /* the attach menu: pictures, or a production reference (the @ menu) */
+  await page.locator(".m3-composer button.attach").click();
+  const attachItems = (await page.locator('.attach-menu [role="menuitem"]').allTextContents()).map((t) => t.trim());
+  await shot(page, "05d-3d-attach-menu");
+  await page.locator('.attach-menu [role="menuitem"]', { hasText: "Production reference…" }).click();
+  await sleep(200);
+  const atMenu = (await page.locator(".prod-ref-autocomplete button").allTextContents()).map((t) => t.trim());
+  await page.keyboard.press("Escape");
+  await page.locator('.m3-chat [role="textbox"][aria-label="Message to 3D Suite"]').evaluate((el) => {
+    el.textContent = "";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  check("6d", "the attach button offers pictures or a production reference; the latter opens the @ menu of references", JSON.stringify(attachItems) === JSON.stringify(["Pictures from this computer…", "Production reference…"]) && atMenu.includes("@[Logo]"), JSON.stringify({ attachItems, atMenu }));
+
   /* 6c. 3D Suite's composer: the same @ tags; Shift+Enter makes a new line; Enter sends */
   const m3Box = page.locator('.m3-chat [role="textbox"][aria-label="Message to 3D Suite"]');
   await m3Box.click();

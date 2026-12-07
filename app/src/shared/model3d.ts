@@ -241,6 +241,21 @@ export function groupModels(files: readonly Model3dFile[], records: Readonly<Rec
     .sort((a, b) => b.mtimeMs - a.mtimeMs || a.stem.localeCompare(b.stem));
 }
 
+/**
+ * Why a name cannot be a model's, or null. The model's files are named after it (`<name>.glb`, `<name>.png`...), so it
+ * is a file name Windows takes, and it does not end as another model's pictures do (`-views`, `-front`...).
+ */
+export function modelNameError(raw: string): string | null {
+  const name = raw.trim();
+  if (!name) return "A name is required.";
+  if (name.length > 80) return "Keep the name to 80 characters.";
+  if (/[<>:"/\|?*\u0000-\u001f]/.test(name)) return 'A name can\'t contain < > : " / \ | ? or *: the model\'s files are named after it.';
+  if (name.startsWith(".") || name.endsWith(".")) return "A name can't start or end with a dot.";
+  if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(name)) return "Windows keeps that name for itself.";
+  if (new RegExp(`-(${[VIEWS_SUFFIX.slice(1), ...VIEW_PICTURES].join("|")})$`, "i").test(name)) return "A name can't end in -views, -front, -left, -right or -back: the gallery reads those as another model's pictures.";
+  return null;
+}
+
 /** A file size as a person reads it: "8.3 KB", "1.2 MB". */
 export function fileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;

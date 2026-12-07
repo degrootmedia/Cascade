@@ -263,3 +263,33 @@ describe("PromptContentEditor reference-block editing", () => {
     dispose(h);
   });
 });
+describe("a new line at the very end (2026-12-07: Shift+Enter, then typing, lost the line break in the app)", () => {
+  it("Enter at the end keeps an empty last line for the caret: a <br> the text never sees, gone once the line has text", () => {
+    const h = renderEditor("A hero @[Gandalf]");
+    setCaret(h.box, h.box.childNodes.length);
+    key(h.box, "Enter");
+    expect(h.value()).toBe("A hero @[Gandalf]\n");
+    const last = h.box.lastChild as HTMLElement;
+    expect(last.nodeName).toBe("BR");
+    expect(h.box.textContent).toBe("A hero @[Gandalf]\n");
+    // The caret is before the <br>, on the new line: what is typed lands after the newline.
+    const sel = window.getSelection()!;
+    expect(sel.getRangeAt(0).startContainer === h.box ? h.box.childNodes[sel.getRangeAt(0).startOffset] : null).toBe(last);
+    act(() => {
+      h.box.insertBefore(document.createTextNode("walks"), last);
+      h.box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(h.value()).toBe("A hero @[Gandalf]\nwalks");
+    expect(h.box.querySelector("br")).toBeNull();
+    dispose(h);
+  });
+
+  it("a text that ends in a new line is drawn with the <br> too (an outside change, undo)", () => {
+    const h = renderEditor("One");
+    act(() => h.setExternal("One\n"));
+    expect(h.box.lastChild?.nodeName).toBe("BR");
+    act(() => h.setExternal("One"));
+    expect(h.box.querySelector("br")).toBeNull();
+    dispose(h);
+  });
+});

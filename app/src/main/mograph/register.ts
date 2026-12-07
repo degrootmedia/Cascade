@@ -23,6 +23,7 @@ import { validateSpec, type MographSpec } from "../../shared/mograph/spec.js";
 import { needsStoryboard, type MographStoryboard, type StoryboardApproval } from "../../shared/mograph/storyboard.js";
 import type { MographAsset, MographEvent, MographExport, MographMeta, MographProjectView, MographSaveResult, TtsStatus, VoiceoverOutcome } from "../../shared/mograph/types.js";
 import type { McpToolSet } from "../mcp-tools.js";
+import type { TaggableRef } from "../reference-tags.js";
 import { imagePixelSize } from "../providers/image-size.js";
 import { buildStillArgs, convertClip, isVideoFile, VIDEO_EXTENSIONS } from "./clip-import.js";
 import { createImageMaker, type ArtHost } from "./image-maker.js";
@@ -32,6 +33,7 @@ import { createMographSessions, storyboardEvent, surfaceSkill, type Model3dLink 
 import { createStageWindow } from "./stage-window.js";
 import * as store from "./store.js";
 import { svgSize } from "./svg-size.js";
+import { createTaggedImport } from "./tagged.js";
 import { generateVoiceover, listVoices } from "./voiceover.js";
 
 type Handle = (channel: string, listener: (event: unknown, ...args: any[]) => unknown) => void;
@@ -70,6 +72,8 @@ export interface MographHostDeps {
   log(line: string): void;
   /** The 3D Assistant, once it is registered (it is after this): the agent's model3d_make and mograph_add_model. */
   model3d?(): Model3dLink | null;
+  /** A production's references, for the `@[Name]` tags of a message (none when the production is gone). */
+  references?(productionId: string): TaggableRef[];
 }
 
 const MAX_ASSET_BYTES = 30 * 1024 * 1024;
@@ -271,6 +275,27 @@ export function registerMograph(deps: MographHostDeps): MographHost {
     return assetsOf(id).filter((a) => !before.has(a.rel));
   }
 
+  /** The production references a message tags, brought into the video's assets before the agent hears of them. */
+  const bringTagged = createTaggedImport({
+    references: (productionId) => deps.references?.(productionId) ?? [],
+    assets: assetsOf,
+    importVideo: async (id, ref, file, fromRef) => {
+      emit(id, { type: "importing", name: ref.name });
+      try {
+        const bin = await ffmpegOr("the video cannot be added");
+        return await inTempDir(async (dir) => {
+          const out = path.join(dir, "clip.mp4");
+          const info = await convertClip(bin, file, out, () => closing);
+          return store.addImported(id, ref.name, ".mp4", { abs: out }, { ...info, fromRef });
+        });
+      } finally {
+        emit(id, { type: "importing", name: null });
+      }
+    },
+    emit,
+    log: deps.log,
+  });
+
   // Frame folders from an export that was cut short by a quit or a crash.
   void sweepStaleExportDirs().catch(() => undefined);
 
@@ -392,6 +417,7 @@ export function registerMograph(deps: MographHostDeps): MographHost {
     requestApproval: deps.requestApproval,
     mcpTools: deps.mcpTools,
     importFile: importWorkFile,
+    tagged: bringTagged,
     emit,
     skill: () => surfaceSkill(deps.skillDir(), deps),
     listAssets: assetsOf,

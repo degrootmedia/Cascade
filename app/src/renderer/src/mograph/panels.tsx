@@ -1,6 +1,8 @@
 /** The Mograph side panels: the assistant chat, the project's images and videos, and export with voiceover. */
 import { useEffect, useRef, useState, type DragEvent } from "react";
-import { AutoTextarea } from "../components/AutoTextarea.js";
+import { AssistantComposer, type ComposerCost } from "../components/AssistantComposer.js";
+import type { PromptContentHandle } from "../components/PromptContentEditor.js";
+import type { PromptReference } from "../components/production/references.js";
 import { Transcript } from "../components/Transcript.js";
 import { confirmDestructive } from "../components/ConfirmDialog.js";
 import { showImageMenuAt } from "../components/image-context-menu.js";
@@ -24,15 +26,20 @@ const n = (v: number): string => v.toLocaleString("en-US");
 /** How long an export took, as a person says it: "8.4 s", "2 min 05 s". */
 export const renderTime = (ms: number): string => (ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} min ${String(Math.round((ms % 60_000) / 1000)).padStart(2, "0")} s`);
 
-export function costLine(c: GenerationCost): string {
+/** What a request cost, short: "$0.04 · 2 images (OpenArt)". */
+export function costMoney(c: GenerationCost): string {
   const usd = c.costUsd !== undefined ? `$${c.costUsd < 0.01 ? c.costUsd.toFixed(4) : c.costUsd.toFixed(2)}` : null;
   const money = usd ? (c.estimated ? `about ${usd} (estimate)` : usd) : c.credits ? `${n(c.credits)} credits` : "price not reported";
-  return `${money}${imageCost(c)}${tripoCost(c)} · ${n(c.inputTokens)} tokens in, ${n(c.outputTokens)} out · ${c.fixPasses} fix pass${c.fixPasses === 1 ? "" : "es"}`;
+  return `${money}${imageCost(c)}${tripoCost(c)}`;
 }
 
-export function ChatPanel({ ctl, model, onReviewStoryboard }: { ctl: MographController; model: string; onReviewStoryboard(): void }) {
+export function costLine(c: GenerationCost): string {
+  return `${costMoney(c)} · ${n(c.inputTokens)} tokens in, ${n(c.outputTokens)} out · ${c.fixPasses} fix pass${c.fixPasses === 1 ? "" : "es"}`;
+}
+
+export function ChatPanel({ ctl, model, references, onAttach, onReviewStoryboard }: { ctl: MographController; model: string; /** The production's references, for @ tags. */ references: PromptReference[]; /** Add files to the video's assets. */ onAttach(): void; onReviewStoryboard(): void }) {
   const [text, setText] = useState("");
-  const boxRef = useRef<HTMLTextAreaElement>(null);
+  const boxRef = useRef<PromptContentHandle>(null);
   const last = ctl.costs[ctl.costs.length - 1];
   /** The storyboard revision waiting for the user's approval, if one is. */
   const waiting = ctl.storyboard && ctl.storyboard.status !== "approved" ? currentRevision(ctl.storyboard).rev : null;
@@ -42,6 +49,8 @@ export function ChatPanel({ ctl, model, onReviewStoryboard }: { ctl: MographCont
     setText("");
     void ctl.send(t);
   };
+  const cost: ComposerCost | null =
+    last && !ctl.busy ? { line: costMoney(last), detail: `${costLine(last)} · ${last.model} via ${last.provider}, ${last.modelCalls} model calls${last.cachedTokens ? `, ${n(last.cachedTokens)} tokens read from cache` : ""}` } : null;
   return (
     <div
       className="mg-chat"
@@ -73,9 +82,9 @@ export function ChatPanel({ ctl, model, onReviewStoryboard }: { ctl: MographCont
           </div>
         </div>
       ) : (
-        <Transcript items={ctl.display} pictures />
+        <Transcript items={ctl.display} pictures references={references} />
       )}
-      {(ctl.check || last || waiting !== null || (ctl.busy && ctl.progress)) && (
+      {(ctl.check || waiting !== null || (ctl.busy && ctl.progress)) && (
         <div className="mg-status" data-testid="mograph-status">
           {ctl.busy && ctl.progress && (
             <div className="mg-progress" data-testid="mograph-progress" aria-live="polite">
@@ -97,39 +106,24 @@ export function ChatPanel({ ctl, model, onReviewStoryboard }: { ctl: MographCont
               {ctl.check.pass === 0 ? "first version" : `fix pass ${ctl.check.pass} of ${ctl.check.maxFixPasses}`}
             </div>
           )}
-          {last && !ctl.busy && (
-            <div className="mg-cost" data-testid="mograph-cost" title={`${last.model} via ${last.provider}, ${last.modelCalls} model calls${last.cachedTokens ? `, ${n(last.cachedTokens)} tokens read from cache` : ""}`}>
-              Last generation: {costLine(last)}
-            </div>
-          )}
         </div>
       )}
-      <div className="composer mg-composer">
-        <AutoTextarea
-          ref={boxRef}
-          value={text}
-          maxHeight={220}
-          placeholder={ctl.busy ? "The assistant is working…" : "Describe a video, or a change to this one"}
-          aria-label="Message to the Mograph Assistant"
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              send();
-            }
-          }}
-        />
-        {ctl.busy ? (
-          <button className="stop" onClick={ctl.stop}>
-            Stop
-          </button>
-        ) : (
-          <button className="send" disabled={!text.trim()} onClick={send}>
-            Send
-          </button>
-        )}
-      </div>
-      <div className="mg-model-line">Model: {model || "none selected (pick one at the top right)"}</div>
+      <AssistantComposer
+        className="mg-composer"
+        value={text}
+        onChange={setText}
+        references={references}
+        contentRef={boxRef}
+        placeholder={ctl.busy ? "The assistant is working…" : "Describe a video or a change. @ tags a reference."}
+        ariaLabel="Message to Mograph Suite"
+        busy={ctl.busy}
+        onSend={send}
+        onStop={ctl.stop}
+        attach={{ title: "Add pictures, videos or 3D models to this video's assets", disabled: !ctl.meta, onClick: onAttach }}
+        cost={cost}
+        costTestId="mograph-cost"
+        model={model}
+      />
     </div>
   );
 }

@@ -68,6 +68,23 @@ function textOffsetOfNode(el: HTMLElement, node: Node): number {
  *  the box's first child). Offsets inside a chip clamp to the nearer chip
  *  boundary; boundary offsets anchor beside the chip or in the adjacent
  *  text node. */
+/**
+ * Chromium draws no line for one newline at the very end of a pre-wrap box: the caret after it falls back to the end
+ * of the line before, and what is typed next goes in front of the newline (Shift+Enter, then typing, lost the line
+ * break). A <br> after it gives that empty last line a box to hold the caret. It is no text: the serialized value
+ * (textContent) never sees it.
+ */
+function syncTrailingBreak(el: HTMLElement): void {
+  const wants = (el.textContent ?? "").endsWith("\n");
+  for (const br of Array.from(el.querySelectorAll("br[data-trailing-break]"))) if (!wants || br !== el.lastChild) br.remove();
+  const last = el.lastChild as HTMLElement | null;
+  if (wants && !(last?.nodeName === "BR" && last.dataset.trailingBreak !== undefined)) {
+    const br = document.createElement("br");
+    br.dataset.trailingBreak = "";
+    el.appendChild(br);
+  }
+}
+
 function offsetToRange(el: HTMLElement, offset: number): Range {
   const r = document.createRange();
   let remaining = Math.max(0, offset);
@@ -133,10 +150,14 @@ export const PromptContentEditor = forwardRef<PromptContentHandle, {
   className?: string;
   onChange: (text: string) => void;
   onKeyDown?: (e: React.KeyboardEvent<HTMLDivElement>) => void;
+  /** Called first on a paste; a handler that calls `preventDefault` (it took pasted pictures, say) ends it there. */
+  onPaste?: (e: React.ClipboardEvent<HTMLDivElement>) => void;
   onFocus?: () => void;
   onBlur?: () => void;
   deferExternalWhileFocused?: boolean;
-}>(function PromptContentEditor({ text, placeholder, className, onChange, onKeyDown, onFocus, onBlur, deferExternalWhileFocused }, ref) {
+  /** For assistive technology: what the box is for. */
+  ariaLabel?: string;
+}>(function PromptContentEditor({ text, placeholder, className, onChange, onKeyDown, onPaste, onFocus, onBlur, deferExternalWhileFocused, ariaLabel }, ref) {
   const elRef = useRef<HTMLDivElement | null>(null);
   const dragState = useRef<{ tag: string; pos: number; chip?: HTMLElement } | null>(null);
   const dropPosRef = useRef<number | null>(null);
@@ -293,6 +314,7 @@ export const PromptContentEditor = forwardRef<PromptContentHandle, {
   function commitText() {
     const el = elRef.current;
     if (!el) return;
+    syncTrailingBreak(el);
     const t = el.textContent ?? "";
     if (emitted.current.size > 100) emitted.current.clear();
     emitted.current.add(t);
@@ -558,6 +580,7 @@ export const PromptContentEditor = forwardRef<PromptContentHandle, {
     if (last < t.length) frag.appendChild(document.createTextNode(t.slice(last)));
     else if (prevWasChip) frag.appendChild(document.createTextNode(""));
     el.appendChild(frag);
+    syncTrailingBreak(el);
   }
 
   // External text changes rebuild the box (chips); our own edits leave the DOM
@@ -757,6 +780,7 @@ export const PromptContentEditor = forwardRef<PromptContentHandle, {
         suppressContentEditableWarning
         role="textbox"
         aria-multiline="true"
+        aria-label={ariaLabel}
         data-placeholder={placeholder}
         spellCheck={false}
         // Stop React Flow's pane/node drag handling from stealing pointer
@@ -800,6 +824,8 @@ export const PromptContentEditor = forwardRef<PromptContentHandle, {
           if (handleEditKey(e)) { e.preventDefault(); return; }
         }}
         onPaste={(e) => {
+          onPaste?.(e);
+          if (e.defaultPrevented) return;
           e.preventDefault();
           const t = clipboardText(e.clipboardData);
           if (t) { pushUndo("paste"); insertPastedText(t); }

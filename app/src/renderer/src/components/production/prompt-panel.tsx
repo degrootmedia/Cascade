@@ -1,9 +1,9 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from "react";
-import { composePromptBoxes, parsePromptBoxes, refTagNames } from "../../../../shared/prompt-grammar.js";
-import { resolveRefByTagName } from "../../../../shared/ref-names.js";
+import { useEffect, useRef, type ReactNode } from "react";
+import { composePromptBoxes, parsePromptBoxes } from "../../../../shared/prompt-grammar.js";
 import type { ProductionStyle } from "../../../../shared/ipc.js";
 import { TriplePrompt, type PromptContentHandle } from "../TriplePrompt.js";
-import { RefMediaGlyph, type PromptReference } from "./references.js";
+import type { PromptReference } from "./references.js";
+import { RefTagPreviews, useRefTagMenu, withoutOpenQuery } from "./ref-tag-menu.js";
 import { NodesIcon, RegenerateIcon } from "../icons.js";
 import { SnippetsButton } from "../snippets/SnippetsShelf.js";
 
@@ -36,63 +36,11 @@ export function ReferencePromptEditor({ value, includeBrand, onChange, reference
 }) {
   const internalContentRef = useRef<PromptContentHandle>(null);
   const contentRef = externalContentRef ?? internalContentRef;
-  const [query, setQuery] = useState<string | null>(null);
-  const [selected, setSelected] = useState(0);
-  const [menuPos, setMenuPos] = useState({ left: 0, top: 0 });
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  // Keep the keyboard-highlighted tag visible: the menu is height-capped
-  // (max-height + overflow auto), so arrowing past its window must scroll
-  // the highlight into view. This editor backs every @ tag list (side
-  // panel, node graph, Image Suite), so the fix lands everywhere at once.
-  useEffect(() => {
-    const el = menuRef.current?.querySelector("button.selected") as HTMLElement | null;
-    if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "nearest" });
-  }, [selected, query]);
-  // Live mirrors for the deferred blur cleanup — a stale closure there once
-  // re-composed from an old value and stripped a just-inserted reference block.
+  const tagMenu = useRefTagMenu(references, contentRef);
+  // A live mirror for the deferred blur clean-up: a stale closure there once re-composed from an old value and
+  // stripped a just-inserted reference block.
   const valueRef = useRef(value);
   useEffect(() => { valueRef.current = value; }, [value]);
-  const queryRef = useRef(query);
-  useEffect(() => { queryRef.current = query; }, [query]);
-  const matches = query === null ? [] : references.filter((r) => r.name.toLowerCase().includes(query.toLowerCase()));
-  const tags = refTagNames(value);
-
-  /** Autocomplete tracking lives on the content box only. */
-  function updateQuery(next: string, caret = contentRef.current?.selectionStart ?? next.length) {
-    const before = next.slice(0, caret);
-    const open = before.lastIndexOf("@");
-    const tail = open >= 0 ? before.slice(open + 1) : "";
-    const nextQuery = open >= 0 && !/[\s\[\]]/.test(tail) ? tail : null;
-    setQuery(nextQuery);
-    if (nextQuery !== null && contentRef.current) {
-      // Anchor the menu to the actual caret (accurate with variable-width tag
-      // chips), falling back to the box's top-left corner.
-      const rect = contentRef.current.caretRect?.() ?? contentRef.current.getBoundingClientRect();
-      const left = Math.min(rect.left, window.innerWidth - 220);
-      const top = Math.min(rect.bottom + 4, window.innerHeight - 220);
-      setMenuPos({ left: Math.max(8, left), top: Math.max(8, top) });
-    }
-    setSelected(0);
-  }
-  function choose(ref: PromptReference) {
-    const el = contentRef.current;
-    if (!el) return;
-    // Route the insertion THROUGH the editor so it rides its own commit path
-    // (and caret placement) instead of arriving as an external rebuild — which
-    // is what lets the editor safely defer external changes while focused.
-    el.insertRefTag(ref.name);
-    setQuery(null);
-    requestAnimationFrame(() => el.focus());
-  }
-  function keyDown(e: React.KeyboardEvent<HTMLDivElement>) {
-    if (query !== null && matches.length) {
-      if (e.key === "ArrowDown") { e.preventDefault(); setSelected((n) => (n + 1) % matches.length); return; }
-      if (e.key === "ArrowUp") { e.preventDefault(); setSelected((n) => (n + matches.length - 1) % matches.length); return; }
-      if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); choose(matches[selected]); return; }
-      if (e.key === "Escape") { e.preventDefault(); setQuery(null); return; }
-    }
-    onKeyDown?.(e);
-  }
   return (
     <div className="prod-ref-prompt-editor">
       <TriplePrompt
@@ -111,43 +59,25 @@ export function ReferencePromptEditor({ value, includeBrand, onChange, reference
         brandReadOnly={brandReadOnly}
         deferExternalWhileFocused
         onChange={onChange}
-        onContentChange={updateQuery}
-        onContentKeyDown={keyDown}
+        onContentChange={(next) => tagMenu.update(next)}
+        onContentKeyDown={(e) => {
+          if (!tagMenu.keyDown(e)) onKeyDown?.(e);
+        }}
         onFocus={onFocus}
         onBlur={() => {
           onBlur?.();
           window.setTimeout(() => {
-            if (contentRef.current?.isActive() || queryRef.current === null) return;
+            if (contentRef.current?.isActive() || !tagMenu.isOpen()) return;
             const live = valueRef.current;
-            const liveContent = parsePromptBoxes(live).content;
-            const caret = contentRef.current?.selectionStart ?? liveContent.length;
-            const before = liveContent.slice(0, caret);
-            const open = before.lastIndexOf("@");
-            const tail = open >= 0 ? before.slice(open + 1) : "";
-            if (open >= 0 && !/[\s\[\]]/.test(tail)) {
-              onChange(composePromptBoxes({ ...parsePromptBoxes(live), content: liveContent.slice(0, open) + liveContent.slice(caret) }));
-            }
-            setQuery(null);
+            const boxes = parsePromptBoxes(live);
+            const cut = withoutOpenQuery(boxes.content, contentRef.current?.selectionStart ?? boxes.content.length);
+            if (cut !== null) onChange(composePromptBoxes({ ...boxes, content: cut }));
+            tagMenu.close();
           }, 120);
         }}
       />
-      {query !== null && matches.length > 0 && (
-        <div ref={menuRef} className="prod-ref-autocomplete" style={{ left: menuPos.left, top: menuPos.top }}>
-          {matches.map((r, i) => (
-            <button key={r.id} className={i === selected ? "selected" : ""} onMouseDown={(e) => { e.preventDefault(); choose(r); }}>
-              {r.artwork ? <img src={r.artwork} alt="" /> : <RefMediaGlyph media={r.media} />}<span>@[{r.name}]</span>
-            </button>
-          ))}
-        </div>
-      )}
-      {tags.length > 0 && (
-        <div className="prod-ref-tag-previews">
-          {tags.map((tag, i) => {
-            const ref = resolveRefByTagName(references, tag);
-            return ref ? <span key={`${ref.id}-${i}`} title={`Reference @[${ref.name}]`}>{ref.artwork ? <img src={ref.artwork} alt={ref.name} /> : <RefMediaGlyph media={ref.media} />}@[{ref.name}]</span> : null;
-          })}
-        </div>
-      )}
+      {tagMenu.menu}
+      <RefTagPreviews text={value} references={references} />
     </div>
   );
 }

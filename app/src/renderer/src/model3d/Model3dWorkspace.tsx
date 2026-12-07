@@ -4,18 +4,22 @@
  * picture is the preview its tool rendered. A message can carry pictures for reference (attach, paste or drop).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AutoTextarea } from "../components/AutoTextarea.js";
+import { AssistantComposer } from "../components/AssistantComposer.js";
 import { confirmDestructive } from "../components/ConfirmDialog.js";
 import { Transcript } from "../components/Transcript.js";
-import { AttachFileIcon, XIcon } from "../components/icons.js";
+import { XIcon } from "../components/icons.js";
+import type { PromptContentHandle } from "../components/PromptContentEditor.js";
+import type { PromptReference } from "../components/production/references.js";
 import { hasDraggedFiles } from "../drag-files.js";
 import { applyEvent, clearStreaming } from "../../../shared/chat-events.js";
 import type { ChatAttachment, DisplayItem } from "../../../shared/ipc.js";
-import { MODEL3D_MAX_PICTURES, fileSize, madeByWords, model3dCostLine, originWords, type Model3dCost, type Model3dExternal, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dOwner, type Model3dServer, type Model3dTripo } from "../../../shared/model3d.js";
+import { MODEL3D_MAX_PICTURES, fileSize, madeByWords, model3dCostLine, model3dCostMoney, originWords, type Model3dCost, type Model3dExternal, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dOwner, type Model3dServer, type Model3dTripo } from "../../../shared/model3d.js";
 import type { MographMeta } from "../../../shared/mograph/types.js";
 import { SegmentedToggle } from "../components/SegmentedToggle.js";
 import { isPictureType, toPicture } from "./pictures.js";
 import "./model3d.css";
+
+const NO_REFERENCES: PromptReference[] = [];
 
 const EXAMPLES: Record<Model3dMode, string[]> = {
   forma: [
@@ -132,7 +136,7 @@ function ToMograph({ model, productionId }: { model: Model3dModel; productionId:
 }
 
 /** `canSee`: whether the chosen model takes pictures (undefined while unknown). */
-export function Model3dWorkspace({ productionId, active, model, canSee, onOpenSettings }: { /** The production whose 3D Suite this is. */ productionId: string; active: boolean; model: string; canSee?: boolean; onOpenSettings(): void }) {
+export function Model3dWorkspace({ productionId, active, model, canSee, references = NO_REFERENCES, onOpenSettings }: { /** The production whose 3D Suite this is. */ productionId: string; active: boolean; model: string; canSee?: boolean; /** The production's references, for the chat's @ tags. */ references?: PromptReference[]; onOpenSettings(): void }) {
   const [display, setDisplay] = useState<DisplayItem[]>([]);
   const [costs, setCosts] = useState<Model3dCost[]>([]);
   const [busy, setBusy] = useState(false);
@@ -154,7 +158,7 @@ export function Model3dWorkspace({ productionId, active, model, canSee, onOpenSe
   const [owner, setOwner] = useState<Model3dOwner | null>(null);
   /** Another production's request holds the 3D Suite: this one waits, and may stop it. */
   const elsewhere = busy && owner !== null && owner.productionId !== productionId ? owner : null;
-  const boxRef = useRef<HTMLTextAreaElement>(null);
+  const boxRef = useRef<PromptContentHandle>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const reload = useCallback(async () => {
@@ -371,16 +375,11 @@ export function Model3dWorkspace({ productionId, active, model, canSee, onOpenSe
             </div>
           </div>
         ) : (
-          <Transcript items={display} pictures />
+          <Transcript items={display} pictures references={references} />
         )}
-        {(last || error) && (
+        {error && (
           <div className="m3-status">
-            {error && <div className="m3-error">{error}</div>}
-            {last && !busy && (
-              <div className="m3-cost" data-testid="model3d-cost" title={`${last.model} via ${last.provider}`}>
-                Last request: {model3dCostLine(last)}
-              </div>
-            )}
+            <div className="m3-error">{error}</div>
           </div>
         )}
         {(pictures.length > 0 || pictureNote) && (
@@ -397,54 +396,42 @@ export function Model3dWorkspace({ productionId, active, model, canSee, onOpenSe
             {pictureNote && <span className="m3-dim">{pictureNote}</span>}
           </div>
         )}
-        <div className="composer m3-composer">
-          <input
-            ref={fileRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            multiple
-            hidden
-            data-testid="model3d-picture-input"
-            onChange={(e) => {
-              if (e.target.files) void addPictures(e.target.files);
-              e.target.value = "";
-            }}
-          />
-          <button className="attach" title="Attach pictures for reference" aria-label="Attach pictures for reference" disabled={busy} onClick={() => fileRef.current?.click()}>
-            <AttachFileIcon size={18} className="attach-glyph" />
-          </button>
-          <AutoTextarea
-            ref={boxRef}
-            value={text}
-            maxHeight={220}
-            placeholder={elsewhere ? `3D Suite is working for ${elsewhere.productionName}…` : external ? `The assistant is working for ${external.from}…` : busy ? "The assistant is working…" : "Describe a model, or a change to one"}
-            aria-label="Message to the 3D Assistant"
-            onChange={(e) => setText(e.target.value)}
-            onPaste={(e) => {
-              // A pasted picture (a screenshot, a copied image) is attached; pasted text goes in as usual.
-              const files = [...e.clipboardData.files].filter((f) => isPictureType(f.type));
-              if (!files.length) return;
-              e.preventDefault();
-              void addPictures(files);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                send();
-              }
-            }}
-          />
-          {busy ? (
-            <button className="stop" onClick={() => window.cascade.stopModel3d()}>
-              Stop
-            </button>
-          ) : (
-            <button className="send" disabled={!text.trim() && pictures.length === 0} onClick={send}>
-              Send
-            </button>
-          )}
-        </div>
-        <div className="m3-model-line">Model: {model || "none selected (pick one at the top right)"}</div>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          multiple
+          hidden
+          data-testid="model3d-picture-input"
+          onChange={(e) => {
+            if (e.target.files) void addPictures(e.target.files);
+            e.target.value = "";
+          }}
+        />
+        <AssistantComposer
+          className="m3-composer"
+          value={text}
+          onChange={setText}
+          references={references}
+          contentRef={boxRef}
+          placeholder={elsewhere ? `3D Suite is working for ${elsewhere.productionName}…` : external ? `The assistant is working for ${external.from}…` : busy ? "The assistant is working…" : "Describe a model or a change. @ tags a reference."}
+          ariaLabel="Message to 3D Suite"
+          busy={busy}
+          canSendEmpty={pictures.length > 0}
+          onSend={send}
+          onStop={() => window.cascade.stopModel3d()}
+          attach={{ title: "Attach pictures for reference", disabled: busy, onClick: () => fileRef.current?.click() }}
+          onPaste={(e) => {
+            // A pasted picture (a screenshot, a copied image) is attached; pasted text goes in as usual.
+            const files = [...e.clipboardData.files].filter((f) => isPictureType(f.type));
+            if (!files.length) return;
+            e.preventDefault();
+            void addPictures(files);
+          }}
+          cost={last && !busy ? { line: model3dCostMoney(last), detail: `${model3dCostLine(last)} via ${last.provider}` } : null}
+          costTestId="model3d-cost"
+          model={model}
+        />
       </section>
 
       <section className="m3-gallery" aria-label="3D models">

@@ -18,6 +18,7 @@ import * as sessions from "./sessions.js";
 import { searchSessions } from "./session-search.js";
 import * as agents from "./agents.js";
 import * as productions from "./productions.js";
+import { taggableRefs, type TaggableRef } from "./reference-tags.js";
 import { installProductionHistory, undoProduction, redoProduction, historyState, setNextHistoryMeta } from "./production-history.js";
 import type { HistoryCommitMeta } from "../shared/production-history.js";
 import { nextNumberedRefName, sanitizeReferenceName, suggestSuiteRefName } from "../shared/ref-names.js";
@@ -7136,6 +7137,11 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
   // The surface's own skill lives beside the chat skills folder, not in it, so
   // it is never seeded into the user's skills and Chat's skill list is unchanged.
   const surfaceSkills = app.isPackaged ? path.join(process.resourcesPath, "surface-skills") : path.join(app.getAppPath(), "surface-skills");
+  /** A production's references, for the suites' `@[Name]` tags (read at each message: references change). */
+  const suiteReferences = (productionId: string): TaggableRef[] => {
+    const p = productions.loadProduction(productionId);
+    return p ? taggableRefs(p) : [];
+  };
   mograph = registerMograph({
     handle,
     on,
@@ -7144,6 +7150,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       const meta = productions.getProductionMeta(id);
       return meta ? { name: meta.name, folder: meta.folder } : null;
     },
+    references: suiteReferences,
     send: safeSend,
     mainWindow: () => win,
     provider: () => ({
@@ -7214,6 +7221,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     // A Tripo job spends the user's Tripo Studio credits: a row in the production's expenses (Tripo reports no amount).
     tripoJob: (productionId, label) => ledger.recordModel3dJob(productionId, label),
     mographProduction: (projectId) => mograph?.productionOf(projectId) ?? null,
+    references: suiteReferences,
     provider: () => ({
       id: settings.getProviderId(),
       apiKey: settings.getApiKey(),

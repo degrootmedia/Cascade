@@ -256,6 +256,12 @@ export function tripoJobsWords(jobs: number): string {
 }
 
 /** One line: what a request cost. "$0.0412 · 12,840 tokens in (9,912 from cache), 618 out · 3 model calls · 2 tool calls · claude-…". */
+/** What a request cost, short: "$0.04", "about $0.02 (estimated from list prices) · 1 Tripo job (Tripo Studio credits)". */
+export function model3dCostMoney(c: Model3dCost): string {
+  const money = c.costUsd !== undefined ? (c.estimated ? `about ${formatUsd(c.costUsd)} (estimated from list prices)` : formatUsd(c.costUsd)) : c.credits ? `${n(c.credits)} credits` : "price not reported by this provider";
+  return `${money}${c.tripoJobs ? ` · ${tripoJobsWords(c.tripoJobs)}` : ""}`;
+}
+
 export function model3dCostLine(c: Model3dCost): string {
   const money = c.costUsd !== undefined ? (c.estimated ? `about ${formatUsd(c.costUsd)} (estimated from list prices)` : formatUsd(c.costUsd)) : c.credits ? `${n(c.credits)} credits` : "price not reported by this provider";
   const cache = [c.cachedTokens ? `${n(c.cachedTokens)} from cache` : "", c.cacheWriteTokens ? `${n(c.cacheWriteTokens)} written to cache` : ""].filter(Boolean);

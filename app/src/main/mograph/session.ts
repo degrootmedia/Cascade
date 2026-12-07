@@ -7,7 +7,7 @@
  * After every request it reports what the request cost (tokens, and dollars
  * when the provider prices them) together with the fix passes used.
  */
-import { APP_CONTEXT_MARK, Agent, restoreUserMessages, stopMessages, type AgentEvent, type AgentTool, type ApprovalDecision, type ApprovalRequest, type ChatMessage, type SkillMeta, type Usage } from "@core";
+import { APP_CONTEXT_MARK, Agent, TOOL_IMAGES_TEXT, restoreUserMessages, stopMessages, type AgentEvent, type AgentTool, type ApprovalDecision, type ApprovalRequest, type Attachment, type ChatMessage, type SkillMeta, type Usage } from "@core";
 import type { AgentEventIpc, DisplayItem } from "../../shared/ipc.js";
 import { applyEvent, clearStreaming } from "../../shared/chat-events.js";
 import type { RenderReport } from "../../shared/mograph/check.js";
@@ -31,6 +31,11 @@ export interface MographSessionDeps {
   mcpTools?(): McpToolSet;
   /** Add a file from the project's working folder to its assets, as a drag-in does; the assets it added. */
   importFile?(projectId: string, file: string): Promise<MographAsset[]>;
+  /**
+   * The production references a message tags (`@[Logo]`), brought into the video: what the agent is told of them, and
+   * the pictures a seeing model is shown. Never throws.
+   */
+  tagged?(projectId: string, text: string, vision: boolean): Promise<{ note: string; pictures: Attachment[] }>;
   emit(projectId: string, event: MographEvent): void;
   /** The mograph skill: its instructions, how it is listed, and the tool that loads its reference files. */
   skill(): { instructions: string; metas: SkillMeta[]; readTool: AgentTool | null };
@@ -160,7 +165,10 @@ export function stripImages(history: ChatMessage[]): ChatMessage[] {
     if (!Array.isArray(m.content)) return m;
     const parts = m.content.filter((p) => (p as { type?: string }).type !== "image_url");
     const dropped = m.content.length - parts.length;
-    return dropped ? { ...m, content: [...parts, { type: "text" as const, text: `[${dropped} render screenshot${dropped === 1 ? "" : "s"} shown earlier, not kept]` }] } : m;
+    // The tools' pictures (render screenshots) come back in a message of their own; the person's carry the pictures its tags named.
+    const first = m.content.find((p) => (p as { type?: string }).type === "text") as { text?: string } | undefined;
+    const what = first?.text === TOOL_IMAGES_TEXT ? "render screenshot" : "tagged picture";
+    return dropped ? { ...m, content: [...parts, { type: "text" as const, text: `[${dropped} ${what}${dropped === 1 ? "" : "s"} shown earlier, not kept]` }] } : m;
   }) as ChatMessage[];
 }
 
@@ -426,7 +434,9 @@ export function createMographSessions(deps: MographSessionDeps) {
     let agent: Agent | null = null;
     try {
       agent = ensureAgent(projectId, e);
-      const request = agent.send(`${text}\n\n${projectState(projectId)}`);
+      // The references the message tags are in the video's assets before the agent hears of them (and of the assets).
+      const tagged = deps.tagged ? await deps.tagged(projectId, text, deps.modelHasVision(prov.model)) : { note: "", pictures: [] };
+      const request = agent.send(`${text}${tagged.note ? `\n\n${tagged.note}` : ""}\n\n${projectState(projectId)}`, tagged.pictures.length ? tagged.pictures : undefined);
       // The message is in the history now: save it, so it is not lost if the app closes during the request. Saved
       // as unfinished (replaced when the request ends), so that is how it reads if the app does close.
       const p = store.loadProject(projectId);

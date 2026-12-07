@@ -4,6 +4,8 @@ import DOMPurify from "dompurify";
 import type { DisplayItem } from "../types.js";
 import { callDetail, replyLine, tallyOf } from "../../../shared/usage.js";
 import { AgentHoverCard } from "./AgentIdCard.js";
+import { TagChipsText } from "./production/ref-tag-menu.js";
+import type { PromptReference } from "./production/references.js";
 import cascadeLogoLight from "../assets/brand/cascade-logo-light.svg";
 
 marked.setOptions({ gfm: true, breaks: true });
@@ -31,8 +33,11 @@ function renderMarkdown(text: string): string {
   return DOMPurify.sanitize(html, { FORBID_TAGS: ["style", "form", "input"], FORBID_ATTR: ["style"] });
 }
 
-/** `pictures`: show the pictures tools made without having to open the tool calls. */
-export function Transcript({ items, pureChat = false, pictures = false }: { items: DisplayItem[]; pureChat?: boolean; pictures?: boolean }) {
+/**
+ * `pictures`: show the pictures tools made without having to open the tool calls. `references`: the production's
+ * references, when the person's messages can tag them (the suites): their `@[Name]` tags show as chips.
+ */
+export function Transcript({ items, pureChat = false, pictures = false, references }: { items: DisplayItem[]; pureChat?: boolean; pictures?: boolean; references?: PromptReference[] }) {
   const endRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -77,7 +82,7 @@ export function Transcript({ items, pureChat = false, pictures = false }: { item
                     )}
                   </div>
                 )}
-                {item.text}
+                {references ? <TagChipsText text={item.text} references={references} /> : item.text}
               </div>
             );
           }

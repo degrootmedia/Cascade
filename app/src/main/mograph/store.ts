@@ -463,7 +463,7 @@ function freeAssetName(id: string, name: string): string {
 }
 
 /** What is known about a video, a 3D model or a generated image that the file itself does not say. */
-type FileInfo = Pick<MographAsset, "width" | "height" | "durationMs" | "hasAudio" | "animations" | "prompt">;
+type FileInfo = Pick<MographAsset, "width" | "height" | "durationMs" | "hasAudio" | "animations" | "prompt" | "fromRef">;
 
 /** Copy bytes into the project's assets under a free name; returns the spec path ("assets/x.png"). */
 export function writeAsset(id: string, name: string, bytes: Buffer, info?: FileInfo): string {
@@ -486,8 +486,8 @@ export async function addImported(id: string, sourceName: string, ext: ".mp4" | 
 
 function fileInfo(abs: string): FileInfo {
   try {
-    const { width, height, durationMs, hasAudio, animations, prompt } = JSON.parse(fs.readFileSync(`${abs}.json`, "utf8")) as FileInfo;
-    return { width, height, durationMs, hasAudio, animations, prompt };
+    const { width, height, durationMs, hasAudio, animations, prompt, fromRef } = JSON.parse(fs.readFileSync(`${abs}.json`, "utf8")) as FileInfo;
+    return { width, height, durationMs, hasAudio, animations, prompt, ...(fromRef && typeof fromRef.hash === "string" ? { fromRef } : {}) };
   } catch {
     return {};
   }

@@ -80,6 +80,16 @@ export interface MographAsset {
   animations?: string[];
   /** Images the art generator made: what was asked for. */
   prompt?: string;
+  /** A copy of a production reference a message tagged: which one, and its file's content hash (one copy per file). */
+  fromRef?: MographAssetSource;
+}
+
+export interface MographAssetSource {
+  /** The reference's id and name in the production. */
+  id: string;
+  name: string;
+  /** SHA-256 of the reference's file, hex. */
+  hash: string;
 }
 
 export interface MographExport {

@@ -15,14 +15,19 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { shell } from "electron";
-import type { ApprovalDecision, ApprovalRequest } from "@core";
-import { MODEL3D_MODES, validPictures, type Model3dEvent, type Model3dMode, type Model3dModel, type Model3dView } from "../../shared/model3d.js";
+import type { ApprovalDecision, ApprovalRequest, Attachment } from "@core";
+import { refTagMatches } from "../../shared/prompt-grammar.js";
+import { MODEL3D_MODES, MODEL3D_PICTURES, validPictures, type Model3dEvent, type Model3dMode, type Model3dModel, type Model3dView } from "../../shared/model3d.js";
 import type { ListRates } from "../../shared/usage.js";
+import { referencePictureNamed, tagsIn, type TaggableRef } from "../reference-tags.js";
 import { createModel3dServers } from "./servers.js";
 import { BUSY, createModel3dSession, type Model3dGallery, type Model3dRunRequest, type Model3dRunResult } from "./session.js";
 import { createModel3dStore, type Model3dStore } from "./store.js";
 import { createTripoConnection } from "./tripo-connection.js";
 import { createTripoTools } from "./tripo-tools.js";
+
+/** A tagged picture larger than this is named to the model (the Tripo tools still take it), not shown to it. */
+const MAX_SHOWN_BYTES = 3_500_000;
 
 type Handle = (channel: string, listener: (event: unknown, ...args: any[]) => unknown) => void;
 
@@ -60,6 +65,8 @@ export interface Model3dHostDeps {
   addToMograph(projectId: string, abs: string): Promise<string>;
   /** The production a Mograph video belongs to, or null. */
   mographProduction?(projectId: string): string | null;
+  /** A production's references, for the `@[Name]` tags of a message (none when the production is gone). */
+  references?(productionId: string): TaggableRef[];
   missingKeyMessage(): string;
   log(line: string): void;
 }
@@ -131,8 +138,57 @@ export function registerModel3d(deps: Model3dHostDeps): Model3dHost {
     changed: () => emit({ type: "servers", servers: servers.servers() }),
     log: deps.log,
   });
+  /**
+   * The production references a message tags, for the agent: a picture (a video reference's still) is shown to a
+   * seeing model and named for the Tripo tools, which read it where it is (nothing is copied). A style reference, an
+   * audio reference and one without a picture stay names.
+   */
+  function tagged(productionId: string, text: string, vision: boolean): { note: string; pictures: Attachment[] } {
+    if (!refTagMatches(text).length) return { note: "", pictures: [] };
+    const lines: string[] = [];
+    const pictures: Attachment[] = [];
+    for (const { tag, ref } of tagsIn(text, deps.references?.(productionId) ?? [])) {
+      if (!ref) {
+        lines.push(`${tag} is not one of this production's references.`);
+        continue;
+      }
+      const named = ref.name.toLowerCase() === tag.slice(2, -1).toLowerCase() ? "" : ` (the production's "${ref.name}")`;
+      if (ref.styleTagged) {
+        lines.push(`${tag}${named} is a style reference: follow its look.`);
+        continue;
+      }
+      if (ref.kind === "audio") {
+        lines.push(`${tag}${named} is an audio reference. 3D Suite can't use audio, so it is only a name here.`);
+        continue;
+      }
+      const file = ref.picture;
+      const mime = file ? MODEL3D_PICTURES[path.extname(file).slice(1).toLowerCase()] : undefined;
+      if (!file || !mime) {
+        lines.push(`${tag}${named} has no picture the 3D tools can use (PNG, JPEG or WebP), so it is only a name here.`);
+        continue;
+      }
+      let shown = false;
+      if (vision) {
+        try {
+          const bytes = fs.readFileSync(file);
+          if (bytes.length <= MAX_SHOWN_BYTES) {
+            pictures.push({ dataUrl: `data:${mime};base64,${bytes.toString("base64")}`, name: path.basename(file), mime });
+            shown = true;
+          }
+        } catch (e) {
+          deps.log(`[model3d] could not read a tagged picture: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      const what = ref.kind === "video" ? "the still picture of a video reference" : "a picture";
+      lines.push(`${tag}${named} is ${what} of the production's references${shown ? ", attached to this message" : ""}. A Tripo tool takes it by the name "${path.basename(file)}".`);
+    }
+    return { note: `The production references this message tags:\n${lines.map((l) => `- ${l}`).join("\n")}`, pictures };
+  }
+
   const session = createModel3dSession({
     gallery,
+    tagged,
+    referencePicture: (productionId, name) => referencePictureNamed(deps.references?.(productionId) ?? [], name),
     ...(deps.tripoJob ? { tripoJob: deps.tripoJob } : {}),
     provider: deps.provider,
     modelHasVision: deps.modelHasVision,

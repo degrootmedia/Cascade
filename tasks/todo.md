@@ -95,7 +95,20 @@ Storage (the PA way: working documents in app data, every file in the production
         archive/delete), the ledger's `3d` rows, and `scripts/pa-suites-verify.mjs` 16/16 on the built app (a video's
         files in `<production>/mograph/<title>`, its folder renamed with it; the gallery read from `<production>/3d`
         and served from the production's host).
-- [ ] A4 Reference tags (M)
+- [x] A4 Reference tags (M)
+      - Built: `ReferencePromptEditor` wraps the Style/Content/Brand split, which a chat message must not have, so its @
+        menu moved to `production/ref-tag-menu.tsx` (`useRefTagMenu`, `RefTagPreviews`, `TagChipsText`). The editor
+        and `AssistantComposer` (on `PromptContentEditor`) both use it. Main: `reference-tags.ts` (a production's tags
+        to files), `mograph/tagged.ts` (the copy into assets), the 3D register's `tagged` and Tripo's
+        `referencePicture`. Mograph's attach button adds files to the video's assets.
+      - Found on the way (built app): Shift+Enter at the end of any PA prompt box, then typing, lost the line break
+        (Chromium draws no line for a trailing newline). Fixed in `PromptContentEditor` with a trailing <br> the text
+        never sees.
+      - Left for B2: the "Generation cost" message in Mograph's transcript and the Export tab's cost list (the
+        status line under the composer has the cost now).
+      - Proof: suite-reference-tags (7), assistant-composer (8), prompt-content-editor (+2), mograph-session and
+        model3d-tripo tag tests; pa-suites-verify 21/21 (both composers: @ menu, Enter picks, Shift+Enter, Enter sends,
+        chips with the reference's picture in the transcript).
       - One composer for both suites, `AssistantComposer`, built on `ReferencePromptEditor`:
         - @ menu and chips;
         - Enter sends, but picks the highlighted tag while the menu is open; Shift+Enter makes a new line;

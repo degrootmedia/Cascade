@@ -98,7 +98,10 @@ describe("the 3D Assistant working for a Mograph request", () => {
     expect(formatCost(cost)).toMatch(/^\$0\.12 · 2 Tripo jobs \(Tripo Studio credits\) · 4,000 tokens in/);
     expect(formatCost(costOf(usage, newGenerationState(), "openrouter", "m"))).not.toContain("Tripo");
     await mount(view({ costs: [cost satisfies GenerationCost], display: [{ kind: "user", text: "A chest." }] }));
-    expect(host.querySelector('[data-testid="mograph-cost"]')!.textContent).toBe("Last generation: $0.12 · 2 Tripo jobs (Tripo Studio credits) · 4,000 tokens in, 400 out · 0 fix passes");
+    // Short in the status line under the composer; the whole line on hover.
+    const line = host.querySelector('[data-testid="mograph-cost"]')!;
+    expect(line.textContent).toBe("Last request: $0.12 · 2 Tripo jobs (Tripo Studio credits)");
+    expect(line.getAttribute("title")).toMatch(/^\$0\.12 · 2 Tripo jobs \(Tripo Studio credits\) · 4,000 tokens in, 400 out · 0 fix passes · /);
   });
 });
 

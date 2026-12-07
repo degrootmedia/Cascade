@@ -57,6 +57,7 @@ import { startTripoStandin } from "./fixtures/tripo-standin.mjs";
 import { STANDIN_FBX, TINY_WEBP, TRIPO_TOOL_LIST, tripoStudio } from "./fixtures/tripo-studio-standin.mjs";
 // @ts-expect-error a plain .mjs fixture
 import { checker, texturedCubeGlb } from "./fixtures/textured-glb.mjs";
+import type { TaggableRef } from "../src/main/reference-tags.js";
 
 /** The production the videos belong to (their files go in its folder). */
 const PROD = useTestProduction(dataDir);
@@ -152,7 +153,7 @@ const calledNames = (from: number) => tripoCalls(from).map((c) => c.name);
 
 let roots = 0;
 /** The tab as main wires it, with a mode setting of its own and the Tripo stand-in. */
-async function tab(opts: { mode?: Model3dMode; approve?: (req: ApprovalRequest) => ApprovalDecision; addToMograph?: (id: string, abs: string) => Promise<string>; signedIn?: boolean } = {}) {
+async function tab(opts: { mode?: Model3dMode; approve?: (req: ApprovalRequest) => ApprovalDecision; addToMograph?: (id: string, abs: string) => Promise<string>; signedIn?: boolean; vision?: boolean; references?: (film: string) => TaggableRef[] } = {}) {
   const handlers = new Map<string, (...a: unknown[]) => unknown>();
   const events: Model3dEvent[] = [];
   const asked: ApprovalRequest[] = [];
@@ -166,8 +167,9 @@ async function tab(opts: { mode?: Model3dMode; approve?: (req: ApprovalRequest) 
     root,
     productions: (id: string) => (id === P ? { name: "Test film", folder: path.join(root, "film") } : null),
     provider: () => ({ id: "openrouter", apiKey: "sk-or-test", model: "openai/gpt-test", baseUrl, helperModel: "openai/gpt-test", maxIterations: 20 }),
-    modelHasVision: () => false,
+    modelHasVision: () => opts.vision ?? false,
     modelRates: () => null,
+    ...(opts.references ? { references: (id: string) => (id === P ? opts.references!(path.join(root, "film")) : []) } : {}),
     requestApproval: async (req: ApprovalRequest) => {
       asked.push(req);
       return opts.approve?.(req) ?? "allow";
@@ -293,6 +295,65 @@ describe("Tripo mode: a textured model from words", () => {
     expect(t.asked[0].summary).toMatch(/^Tripo Studio: make robot-toy\.glb from the picture reference-\d+-1\.png \(spends your Tripo Studio credits\)$/);
     expect(t.asked[0].detail).toMatch(/Uploads to your Tripo Studio account: reference-\d+-1\.png \(\d+ KB\)\./);
     await usable(path.join(t.work, "robot-toy.glb"));
+  });
+});
+
+describe("a message's @ tags (2026-12-07, A4)", () => {
+  it("a tagged picture is shown to a seeing model and taken by a Tripo tool by name, read from the production's references (no copy); other tags stay names", async () => {
+    const fox = checker();
+    const t = await tab({
+      mode: "tripo",
+      signedIn: true,
+      vision: true,
+      references: (film) => [
+        { id: "r1", name: "Fox sketch", aliases: ["Fox"], kind: "image", styleTagged: false, picture: path.join(film, "references", "fox.png"), media: null },
+        { id: "r2", name: "Noir", kind: "image", styleTagged: true, picture: path.join(film, "references", "fox.png"), media: null },
+        { id: "r3", name: "Theme", kind: "audio", styleTagged: false, picture: null, media: path.join(film, "references", "theme.mp3") },
+      ],
+    });
+    fs.mkdirSync(path.join(t.root, "film", "references"), { recursive: true });
+    fs.writeFileSync(path.join(t.root, "film", "references", "fox.png"), fox);
+    const from = standin.state.calls.length;
+    let told = "";
+    let shown: unknown[] = [];
+    script = [
+      (body) => {
+        const m = [...body.messages].reverse().find((x) => x.role === "user")!;
+        const parts = m.content as Array<{ type: string; text?: string; image_url?: { url: string } }>;
+        told = parts.find((p) => p.type === "text")!.text!;
+        shown = parts.filter((p) => p.type === "image_url").map((p) => p.image_url!.url);
+        return { calls: [{ name: "tripo_image_to_model", args: { name: "fox-toy", picture: "fox.png" } }] };
+      },
+      { text: "Done." },
+    ];
+    await t.send("Model @[Fox] as a toy, in the mood of @[Noir], to @[Theme] and @[Ghost].");
+    expect(told.split("\n").slice(0, 6)).toEqual([
+      "Model @[Fox] as a toy, in the mood of @[Noir], to @[Theme] and @[Ghost].",
+      "",
+      "The production references this message tags:",
+      `- @[Fox] (the production's "Fox sketch") is a picture of the production's references, attached to this message. A Tripo tool takes it by the name "fox.png".`,
+      "- @[Noir] is a style reference: follow its look.",
+      "- @[Theme] is an audio reference. 3D Suite can't use audio, so it is only a name here.",
+    ]);
+    expect(told).toContain("- @[Ghost] is not one of this production's references.");
+    expect(shown).toEqual([`data:image/png;base64,${fox.toString("base64")}`]);
+    expect(calledNames(from)).toEqual(["tripo_create_image_upload_grant", "tripo_image_to_model", "tripo_get_model_task", "tripo_get_model_asset"]);
+    expect(Buffer.compare(studio.uploads.get(String(tripoCalls(from)[1].args.image_key)).bytes, fox)).toBe(0);
+    expect(fs.existsSync(path.join(t.work, "pictures"))).toBe(false); // read where it is: nothing copied
+    await usable(path.join(t.work, "fox-toy.glb"));
+    // The chat shows the words as written.
+    const { display } = (await t.call("model3d:open", P)) as { display: Array<{ kind: string; text?: string }> };
+    expect(display[0]).toEqual({ kind: "user", text: "Model @[Fox] as a toy, in the mood of @[Noir], to @[Theme] and @[Ghost]." });
+  });
+
+  it("a model that cannot see is told the picture's name, not shown it", async () => {
+    const t = await tab({ mode: "tripo", signedIn: true, references: (film) => [{ id: "r1", name: "Fox", kind: "image", styleTagged: false, picture: path.join(film, "references", "fox.png"), media: null }] });
+    fs.mkdirSync(path.join(t.root, "film", "references"), { recursive: true });
+    fs.writeFileSync(path.join(t.root, "film", "references", "fox.png"), checker());
+    script = [{ text: "Which pose?" }];
+    await t.send("Model @[Fox].");
+    expect(lastUserText(requests[0])).toContain(`- @[Fox] is a picture of the production's references. A Tripo tool takes it by the name "fox.png".`);
+    expect(lastUserText(requests[0])).not.toContain("image_url");
   });
 });
 

@@ -56,6 +56,13 @@ export interface Model3dSessionDeps {
   mode?(): Model3dMode;
   /** The app's Tripo tools (all of Tripo's, in both modes: tripo-tools.ts), empty when Tripo is not connected. */
   tripoTools?(ctx: Model3dTripoToolContext): Record<string, AgentTool>;
+  /**
+   * The production references a message tags (`@[Logo]`): what the agent is told of them, and the pictures a seeing
+   * model is shown. Nothing is copied: a Tripo tool reads a tagged picture where it is (`referencePicture`).
+   */
+  tagged?(productionId: string, text: string, vision: boolean): { note: string; pictures: Attachment[] };
+  /** A picture of a production's references by its file's bare name, or null. */
+  referencePicture?(productionId: string, name: string): string | null;
   emit(event: Model3dEvent): void;
   missingKeyMessage(): string;
   friendlyError(e: unknown): string;
@@ -68,6 +75,8 @@ export interface Model3dTripoToolContext {
   work: string;
   /** The pictures the person attached to messages in this chat, saved for the tools (by name). */
   references: string;
+  /** A picture of the production's references by its file's bare name (a message's `@[Logo]`), read where it is. */
+  referencePicture?(name: string): string | null;
   /** The gallery changed. */
   emitModels(): void;
   /**
@@ -456,6 +465,7 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       deps.tripoTools?.({
         work: g.store.workDir(),
         references: g.store.pictures,
+        ...(deps.referencePicture ? { referencePicture: (name: string) => deps.referencePicture!(g.productionId, name) } : {}),
         emitModels: () => emitModels(g),
         jobStarted: (taskId, label) => {
           if (countedTasks.has(taskId)) return;
@@ -681,7 +691,9 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       // The Tripo tools take the person's pictures by name (a picture to model from, a texture reference).
       const kept = Object.keys(tripo).length && attachments.length ? keepReferences(g, attachments) : [];
       const pictures = kept.length ? `\nThe pictures attached to this message are saved for the Tripo tools as: ${kept.join(", ")}.` : "";
-      const request = used.send(`${text}\n\n${sessionState(models(g), scenes)}${pictures}`, attachments.length ? attachments : undefined);
+      const tagged = deps.tagged?.(productionId, text, deps.modelHasVision(prov.model)) ?? { note: "", pictures: [] };
+      const shown = [...attachments, ...tagged.pictures];
+      const request = used.send(`${text}${tagged.note ? `\n\n${tagged.note}` : ""}\n\n${sessionState(models(g), scenes)}${pictures}`, shown.length ? shown : undefined);
       // The message is in the history now: save it as unfinished, so it is not lost if the app closes meanwhile.
       const started = used.getHistory();
       const p = store.load();

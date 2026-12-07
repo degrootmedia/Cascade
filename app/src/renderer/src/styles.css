@@ -3358,6 +3358,44 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
 .composer .send:disabled { opacity: 0.4; cursor: default; }
 .composer .stop { background: var(--danger); color: var(--on-accent); }
 
+/* The suites' message box (AssistantComposer): an @-tagging box in the composer row, then one status line. */
+.assistant-composer { border-top: 1px solid var(--border); }
+.assistant-composer .composer { padding: 10px 14px 4px; border-top: none; }
+.assistant-composer .composer > .send,
+.assistant-composer .composer > .stop { padding: 0 16px; }
+.assistant-composer-box { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.assistant-composer-text {
+  min-height: 52px;
+  max-height: 220px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  padding: 12px;
+  font-size: 1rem;
+  line-height: 1.4;
+}
+.assistant-status { padding: 0 14px 8px; font-size: 0.72rem; color: var(--text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A person's message in a suite's transcript: each @[Name] tag as the reference's chip. */
+.msg .msg-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px 0 2px;
+  margin: 0 1px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--magic) 20%, transparent);
+  color: var(--magic);
+  border: 1px solid color-mix(in srgb, var(--magic) 50%, transparent);
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  vertical-align: baseline;
+}
+.msg .msg-tag-chip img { width: 16px; height: 16px; object-fit: cover; border-radius: 3px; }
+.msg .msg-tag-chip .prod-ref-chip-ico { display: inline-flex; width: 16px; justify-content: center; }
+.msg .msg-tag-chip.unknown { padding-left: 6px; background: transparent; color: var(--text-dim); border-style: dashed; border-color: var(--border); }
+
 /* ---------- modals ---------- */
 .modal-backdrop {
   position: fixed;

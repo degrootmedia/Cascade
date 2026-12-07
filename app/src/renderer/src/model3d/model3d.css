@@ -14,11 +14,7 @@
 .m3-example { text-align: left; background: var(--bg-raised); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font: inherit; font-size: 0.82rem; line-height: 1.4; cursor: pointer; }
 .m3-example:hover { border-color: var(--accent); }
 .m3-status { border-top: 1px solid var(--border); padding: 6px 14px; display: flex; flex-direction: column; gap: 3px; font-size: 0.8rem; }
-.m3-cost { color: var(--text-dim); font-variant-numeric: tabular-nums; }
 .m3-error { color: var(--danger-soft); }
-.m3-composer.composer { padding: 10px 14px 6px; border-top: 1px solid var(--border); }
-.m3-composer.composer button { padding: 0 16px; }
-.m3-model-line { padding: 0 14px 8px; font-size: 0.72rem; color: var(--text-dim); }
 
 .m3-gallery { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
 .m3-gallery .m3-head { position: sticky; top: 0; background: var(--bg); z-index: 1; }

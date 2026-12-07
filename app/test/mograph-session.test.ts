@@ -997,3 +997,29 @@ describe("storyboard first (Feature #53)", () => {
     });
   });
 });
+
+describe("a message's @ tags (2026-12-07, A4)", () => {
+  it("the agent hears what each tag is, after the person's words, and a seeing model is shown the tagged pictures; the chat keeps the words as written", async () => {
+    const project = store.createProject(PROD, "Tagged");
+    const asked: Array<[string, string, boolean]> = [];
+    const { sessions } = harness([], {
+      modelHasVision: () => true,
+      tagged: async (id, text, vision) => {
+        asked.push([id, text, vision]);
+        return { note: "The production references this message tags:\n- @[Logo] is assets/Logo.png (a picture, 8 x 8), from the production's references.", pictures: [{ dataUrl: "data:image/png;base64,TE9HTw==", name: "Logo.png", mime: "image/png" }] };
+      },
+    });
+    script = [{ text: "Here is a storyboard.", usage: { prompt_tokens: 10, completion_tokens: 10 } }];
+    await sessions.send(project.id, "Animate @[Logo] in.");
+    expect(asked).toEqual([[project.id, "Animate @[Logo] in.", true]]);
+    const parts = requests[0].body.messages[1].content as Array<{ type: string; text?: string }>;
+    expect(parts.find((p) => p.type === "text")?.text).toMatch(/^Animate @\[Logo\] in\.\n\nThe production references this message tags:\n- @\[Logo\] is assets\/Logo\.png/);
+    const sent = JSON.stringify(parts);
+    expect(sent).toContain("data:image/png;base64,TE9HTw==");
+    expect(store.loadProject(project.id).display[0]).toEqual({ kind: "user", text: "Animate @[Logo] in." });
+    // The picture is not kept in the saved history; the words are.
+    const kept = JSON.stringify(store.loadProject(project.id).history);
+    expect(kept).not.toContain("TE9HTw==");
+    expect(kept).toContain("1 tagged picture shown earlier, not kept");
+  });
+});

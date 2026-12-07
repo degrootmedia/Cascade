@@ -143,7 +143,7 @@ describe("requests of the Mograph Assistant on the 3D tab (2026-12-06)", () => {
     const bar = (): HTMLElement | null => container.querySelector('[data-testid="model3d-external"]');
     expect(bar()!.textContent).toBe("Working for Mograph · CaveStartingStop");
     expect(halves().every((b) => b.disabled)).toBe(true);
-    expect((container.querySelector('textarea[aria-label="Message to the 3D Assistant"]') as HTMLTextAreaElement).placeholder).toBe("The assistant is working for Mograph · Cave…");
+    expect((container.querySelector('[role="textbox"][aria-label="Message to 3D Suite"]') as HTMLElement).dataset.placeholder).toBe("The assistant is working for Mograph · Cave…");
     await act(async () => listener!({ type: "external", external: { from: "Mograph · Cave", mode: "tripo", line: "Tripo: text to model job running", started: 1 } }));
     expect(bar()!.textContent).toContain("Tripo: text to model job running");
     await act(async () => (bar()!.querySelector("button") as HTMLButtonElement).click());

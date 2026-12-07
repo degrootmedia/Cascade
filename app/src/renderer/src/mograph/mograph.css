@@ -268,11 +268,7 @@
 .mg-status { border-top: 1px solid var(--border); padding: 6px 14px; display: flex; flex-direction: column; gap: 3px; font-size: 0.8rem; }
 .mg-check.ok { color: var(--ok); }
 .mg-check.warn { color: var(--amber); }
-.mg-cost { color: var(--text-dim); font-variant-numeric: tabular-nums; }
 .mg-progress { color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mg-composer.composer { padding: 10px 14px 6px; border-top: 1px solid var(--border); }
-.mg-composer.composer button { padding: 0 16px; }
-.mg-model-line { padding: 0 14px 8px; font-size: 0.72rem; color: var(--text-dim); }
 
 .mg-assets, .mg-export { padding: 14px; display: flex; flex-direction: column; gap: 10px; outline: none; }
 .mg-assets p, .mg-export p { margin: 0; }

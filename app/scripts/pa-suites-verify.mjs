@@ -14,6 +14,8 @@
  *   5b. its video's document is in app data, tagged with the production; the video's files are in the production's
  *       folder (mograph/<title>), and a rename renames that folder;
  *   6. 3D Suite opens inside the production; the header's Undo is off there;
+ *   5c/6c. each suite's composer: @ tags a production reference as a chip, Enter picks it from the menu, Shift+Enter
+ *       makes a new line, Enter sends, and the transcript shows the tag as the reference's chip;
  *   6b. its gallery is the production's 3d folder, served from the production's media host;
  *   7. reopening the app lands on the production and the tool it was left on;
  *   8. no renderer or main errors.
@@ -125,9 +127,22 @@ try {
 
   /* make a production before the Production Assistant first mounts (its picker reads the list on mount) */
   const parent = path.join(prodParent, "Bright Future"); // the production is made in a folder of its own inside this one
-  await page.evaluate(async (f) => {
-    await window.cascade.createProduction("Bright Future", f);
+  const created = await page.evaluate(async (f) => {
+    const p = await window.cascade.createProduction("Bright Future", f);
+    return { id: p.meta.id, folder: p.meta.folder, refs: p.assets.referencesDir };
   }, parent);
+  /* a reference the suites' @ menus offer: a picture dropped in the references folder, adopted by a rescan */
+  const red = await page.evaluate(() => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 8;
+    const g = c.getContext("2d");
+    g.fillStyle = "#e33";
+    g.fillRect(0, 0, 8, 8);
+    return c.toDataURL("image/png").split(",")[1];
+  });
+  fs.mkdirSync(path.join(created.folder, created.refs), { recursive: true });
+  fs.writeFileSync(path.join(created.folder, created.refs, "Logo.png"), Buffer.from(red, "base64"));
+  await page.evaluate(async (id) => window.cascade.scanReferencesFolder(id), created.id);
 
   /* 2. start page */
   await page.getByRole("tab", { name: "Production Assistant" }).click();
@@ -213,6 +228,34 @@ try {
     check("5b", "renaming the video renames its folder in the production", JSON.stringify(after) === JSON.stringify(["Opening titles"]), after.join(" | "));
   }
 
+  /* 5c. Mograph Suite's composer: @ tags a reference, Enter picks it, Enter sends; the transcript shows a chip */
+  const mgBox = page.locator('.mg-chat [role="textbox"][aria-label="Message to Mograph Suite"]');
+  await mgBox.click();
+  await page.keyboard.type("Animate @Lo");
+  await sleep(200);
+  const mgMenu = (await page.locator(".prod-ref-autocomplete button").allTextContents()).map((t) => t.trim());
+  await page.keyboard.press("Enter");
+  await sleep(200);
+  const mgChip = await mgBox.locator(".prompt-tag-chip").allTextContents();
+  const mgSentEarly = await page.locator(".mg-chat .msg.user").count();
+  check("5c", "Mograph Suite: typing @Lo offers the production's reference; Enter picks it as a chip and sends nothing", JSON.stringify(mgMenu) === JSON.stringify(["@[Logo]"]) && JSON.stringify(mgChip) === JSON.stringify(["@[Logo]"]) && mgSentEarly === 0, `menu: ${mgMenu.join(" | ")}, chip: ${mgChip.join(" | ")}, sent: ${mgSentEarly}`);
+  await page.keyboard.type(" in from the left");
+  await page.keyboard.press("Enter");
+  const mgSent = page.locator(".mg-chat .msg.user .msg-tag-chip");
+  await mgSent.first().waitFor({ timeout: 10_000 }).catch(() => {});
+  const mgShown = await mgSent
+    .first()
+    .evaluate(async (chip) => {
+      const img = chip.querySelector("img");
+      if (img && !img.complete) await new Promise((r) => img.addEventListener("load", r, { once: true }));
+      return { text: chip.textContent, width: img?.naturalWidth ?? 0, message: chip.parentElement.textContent };
+    })
+    .catch(() => null);
+  check("5c", "Mograph Suite: Enter sends; the message shows the tag as the reference's chip (its picture and name)", mgShown?.text === "Logo" && mgShown.width === 8 && mgShown.message === "Animate Logo in from the left", JSON.stringify(mgShown));
+  const mgStatus = (await page.locator(".mg-chat .assistant-status").textContent().catch(() => "")) ?? "";
+  check("5c", "Mograph Suite: one status line under the composer names the model", mgStatus.length > 0, mgStatus);
+  await shot(page, "04b-mograph-composer");
+
   /* a model in the production's 3d folder before 3D Suite opens: a triangle, and its preview */
   fs.mkdirSync(path.join(prodFolder, "3d"), { recursive: true });
   fs.writeFileSync(path.join(prodFolder, "3d", "triangle.obj"), ["v 0 0 0", "v 1 0 0", "v 0 1 0", "f 1 2 3", ""].join("\n"));
@@ -248,6 +291,23 @@ try {
     JSON.stringify(shown),
   );
   await shot(page, "05-3d-suite");
+
+  /* 6c. 3D Suite's composer: the same @ tags; Shift+Enter makes a new line; Enter sends */
+  const m3Box = page.locator('.m3-chat [role="textbox"][aria-label="Message to 3D Suite"]');
+  await m3Box.click();
+  await page.keyboard.type("A toy of @Lo");
+  await sleep(200);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.type("in red");
+  const m3Chip = await m3Box.locator(".prompt-tag-chip").allTextContents();
+  const m3Early = await page.locator(".m3-chat .msg.user").count();
+  check("6c", "3D Suite: @ picks the reference as a chip; Shift+Enter makes a new line and sends nothing", JSON.stringify(m3Chip) === JSON.stringify(["@[Logo]"]) && m3Early === 0, `chip: ${m3Chip.join(" | ")}, sent: ${m3Early}`);
+  await page.keyboard.press("Enter");
+  await page.locator(".m3-chat .msg.user .msg-tag-chip").first().waitFor({ timeout: 10_000 }).catch(() => {});
+  const m3Message = (await page.locator(".m3-chat .msg.user").first().textContent().catch(() => "")) ?? "";
+  check("6c", "3D Suite: Enter sends; the message shows the chip and keeps the new line", m3Message === "A toy of Logo\nin red", JSON.stringify(m3Message));
+  await shot(page, "05b-3d-composer");
 
   /* 7. reopen */
   await quit(run);

@@ -39,9 +39,11 @@ import { useAssetImport } from "./useAssetImport.js";
 import { forgetClosedRows } from "./useClosedRows.js";
 import { useMographProject } from "./useMographProject.js";
 import { VersionsPanel } from "./VersionsPanel.js";
+import type { PromptReference } from "../components/production/references.js";
 
 type SideTab = "chat" | "storyboard" | "assets" | "versions" | "export";
 const noWarnings = (): void => undefined;
+const NO_REFERENCES: PromptReference[] = [];
 
 const isTyping = (t: EventTarget | null): boolean => {
   const el = t as HTMLElement | null;
@@ -83,7 +85,7 @@ export interface PanelUndo {
   redo(): void;
 }
 
-export function MographWorkspace({ productionId, active, model, onUndo }: { /** The production whose videos these are. */ productionId: string; active: boolean; model: string; /** Told the video's Undo/Redo as they change, and null on unmount. */ onUndo?: (u: PanelUndo | null) => void }) {
+export function MographWorkspace({ productionId, active, model, references = NO_REFERENCES, onUndo }: { /** The production whose videos these are. */ productionId: string; active: boolean; model: string; /** The production's references, for the chat's @ tags. */ references?: PromptReference[]; /** Told the video's Undo/Redo as they change, and null on unmount. */ onUndo?: (u: PanelUndo | null) => void }) {
   const ctl = useMographProject(productionId);
   const { spec } = ctl;
   const clock = useMemo(() => createClock(), []);
@@ -679,7 +681,15 @@ export function MographWorkspace({ productionId, active, model, onUndo }: { /** 
           })}
         </nav>
         <div className="mg-side-body" hidden={side !== "chat"}>
-          <ChatPanel ctl={ctl} model={model} onReviewStoryboard={() => setSide("storyboard")} />
+          <ChatPanel
+            ctl={ctl}
+            model={model}
+            references={references}
+            onAttach={() => {
+              if (projectId) files.run(files.show(window.cascade.addMographAssets(projectId)));
+            }}
+            onReviewStoryboard={() => setSide("storyboard")}
+          />
         </div>
         {/* Always here, like the chat, so moves not saved yet and words being typed survive a look at another tab; made anew for each project. */}
         <div className="mg-side-body" hidden={side !== "storyboard"}>

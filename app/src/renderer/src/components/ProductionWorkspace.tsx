@@ -749,6 +749,8 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   // Which references are tag-cited or wired into a node anywhere in the
   // production — drives the in-use badge on Design/moodboard tiles.
   const refUsage = useMemo(() => (prod ? referenceUsage(prod) : undefined), [prod]);
+  /** What the suites' @ menus offer (Mograph Suite, 3D Suite): the production's references, as every prompt's. */
+  const suiteRefs = useMemo(() => (prod ? allPromptRefs(prod) : []), [prod]);
   const seqMemberIds = useMemo(() => {
     const set = new Set<string>();
     for (const s of prod?.shotSequences ?? []) for (const id of s.shotIds) set.add(id);
@@ -5621,12 +5623,12 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
             visit to a page keeps their undo, playhead and running request. */}
         {!detached && mountedSuites.includes("mograph") && (
           <div className="prod-suite-host" hidden={panel !== "mograph"} style={panel !== "mograph" ? { display: "none" } : undefined}>
-            <MographWorkspace productionId={prod.meta.id} active={active && panel === "mograph"} model={model} onUndo={onPanelUndo} />
+            <MographWorkspace productionId={prod.meta.id} active={active && panel === "mograph"} model={model} references={suiteRefs} onUndo={onPanelUndo} />
           </div>
         )}
         {!detached && mountedSuites.includes("model3d") && (
           <div className="prod-suite-host" hidden={panel !== "model3d"} style={panel !== "model3d" ? { display: "none" } : undefined}>
-            <Model3dWorkspace productionId={prod.meta.id} active={active && panel === "model3d"} model={model} canSee={canSee} onOpenSettings={onOpenSettings ?? (() => {})} />
+            <Model3dWorkspace productionId={prod.meta.id} active={active && panel === "model3d"} model={model} canSee={canSee} references={suiteRefs} onOpenSettings={onOpenSettings ?? (() => {})} />
           </div>
         )}
       </div>

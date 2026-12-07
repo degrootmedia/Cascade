@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { TOOL_IMAGES_TEXT } from "@core";
 import { applyPatch } from "../src/shared/mograph/patch.js";
 import { starterSpec, validateSpec, type MographSpec } from "../src/shared/mograph/spec.js";
 import { MAX_FIX_PASSES, type MographAsset } from "../src/shared/mograph/types.js";
@@ -596,10 +597,12 @@ describe("cost readout", () => {
   it("keeps the words of the history but not the screenshots", () => {
     const out = stripImages([
       { role: "user", content: "hi" },
-      { role: "user", content: [{ type: "text", text: "look" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] },
+      { role: "user", content: [{ type: "text", text: TOOL_IMAGES_TEXT }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] },
+      { role: "user", content: [{ type: "text", text: "Animate @[Logo]" }, { type: "image_url", image_url: { url: "data:image/png;base64,BBBB" } }] },
     ] as never);
     expect(JSON.stringify(out)).not.toMatch(/base64/);
-    expect(JSON.stringify(out)).toMatch(/1 render screenshot shown earlier, not kept/);
+    expect(JSON.stringify(out[1])).toMatch(/1 render screenshot shown earlier, not kept/);
+    expect(JSON.stringify(out[2])).toMatch(/1 tagged picture shown earlier, not kept/);
   });
 });
 

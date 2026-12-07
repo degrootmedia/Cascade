@@ -1,0 +1,143 @@
+/**
+ * The message box of the Production Assistant's suites (Mograph Suite, 3D Suite), one for both:
+ *   - type @ to tag a production reference: a chip, as in every prompt of the Production Assistant;
+ *   - Enter sends, or picks the highlighted tag while the @ menu is open; Shift+Enter makes a new line;
+ *   - an attach button, and Stop in place of Send while the assistant works;
+ *   - one status line under the box: what the last request cost, and the model.
+ */
+import { useEffect, useRef, type ReactNode } from "react";
+import { PromptContentEditor, type PromptContentHandle } from "./PromptContentEditor.js";
+import { RefTagPreviews, useRefTagMenu, withoutOpenQuery } from "./production/ref-tag-menu.js";
+import type { PromptReference } from "./production/references.js";
+import { AttachFileIcon } from "./icons.js";
+
+export interface ComposerCost {
+  /** Short: "$0.04", "about $0.02 (estimate) · 1 image". */
+  line: string;
+  /** The whole story, on hover: tokens, calls, the model that ran. */
+  detail: string;
+}
+
+export function AssistantComposer({
+  value,
+  onChange,
+  references,
+  placeholder,
+  ariaLabel,
+  busy,
+  canSendEmpty = false,
+  onSend,
+  onStop,
+  stopTitle,
+  attach,
+  onPaste,
+  cost,
+  costTestId,
+  model,
+  contentRef: externalRef,
+  className,
+  children,
+}: {
+  value: string;
+  onChange(value: string): void;
+  /** The production's references the @ menu offers. */
+  references: PromptReference[];
+  placeholder: string;
+  ariaLabel: string;
+  /** The assistant is working: Stop instead of Send, and Enter sends nothing. */
+  busy: boolean;
+  /** There is something to send besides words (attached pictures), so Send works with an empty box. */
+  canSendEmpty?: boolean;
+  onSend(): void;
+  onStop(): void;
+  stopTitle?: string;
+  attach?: { title: string; disabled?: boolean; onClick(): void };
+  /** Before the box takes a paste as text: call `preventDefault` to take it (pasted pictures). */
+  onPaste?(e: React.ClipboardEvent<HTMLDivElement>): void;
+  /** The last request's cost (none while one runs). */
+  cost?: ComposerCost | null;
+  costTestId?: string;
+  /** The model the next request uses ("" when none is picked). */
+  model: string;
+  /** Drive the box from outside (focus it after an example fills it). */
+  contentRef?: { current: PromptContentHandle | null };
+  className?: string;
+  /** Shown above the box, inside the composer (attached pictures). */
+  children?: ReactNode;
+}) {
+  const internalRef = useRef<PromptContentHandle>(null);
+  const boxRef = externalRef ?? internalRef;
+  const tagMenu = useRefTagMenu(references, boxRef);
+  const valueRef = useRef(value);
+  useEffect(() => {
+    valueRef.current = value;
+  }, [value]);
+  const sendable = !busy && (value.trim() !== "" || canSendEmpty);
+
+  return (
+    <div className={"assistant-composer" + (className ? ` ${className}` : "")}>
+      {children}
+      <div className="composer">
+        {attach && (
+          <button className="attach" title={attach.title} aria-label={attach.title} disabled={attach.disabled} onClick={attach.onClick}>
+            <AttachFileIcon size={18} className="attach-glyph" />
+          </button>
+        )}
+        <div className="assistant-composer-box">
+          <PromptContentEditor
+            ref={boxRef}
+            text={value}
+            placeholder={placeholder}
+            ariaLabel={ariaLabel}
+            className="assistant-composer-text"
+            onChange={(next) => {
+              onChange(next);
+              tagMenu.update(next);
+            }}
+            onPaste={onPaste}
+            onKeyDown={(e) => {
+              if (tagMenu.keyDown(e)) return;
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                // Enter sends; Shift+Enter falls through to the box, which makes a new line.
+                e.preventDefault();
+                if (sendable) onSend();
+              }
+            }}
+            onBlur={() => {
+              // An @query left unfinished is taken out when the box loses focus (not when the menu is clicked).
+              window.setTimeout(() => {
+                if (boxRef.current?.isActive() || !tagMenu.isOpen()) return;
+                const live = valueRef.current;
+                const cut = withoutOpenQuery(live, boxRef.current?.selectionStart ?? live.length);
+                if (cut !== null) onChange(cut);
+                tagMenu.close();
+              }, 120);
+            }}
+          />
+          <RefTagPreviews text={value} references={references} />
+        </div>
+        {busy ? (
+          <button className="stop" onClick={onStop} title={stopTitle}>
+            Stop
+          </button>
+        ) : (
+          <button className="send" disabled={!sendable} onClick={onSend}>
+            Send
+          </button>
+        )}
+      </div>
+      {tagMenu.menu}
+      <div className="assistant-status">
+        {cost && (
+          <>
+            <span data-testid={costTestId} title={cost.detail}>
+              Last request: {cost.line}
+            </span>
+            <span aria-hidden="true"> · </span>
+          </>
+        )}
+        <span className="assistant-status-model">{model ? `Model: ${model}` : "No model picked: choose one at the top right"}</span>
+      </div>
+    </div>
+  );
+}

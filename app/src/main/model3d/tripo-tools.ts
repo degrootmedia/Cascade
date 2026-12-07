@@ -268,7 +268,9 @@ export function createTripoTools(deps: TripoToolsDeps): Record<string, AgentTool
       const abs = path.join(dir, name);
       if (fs.existsSync(abs) && fs.statSync(abs).isFile()) return { abs, type };
     }
-    return null;
+    // A picture of the production's references a message tagged: read where it is, never copied.
+    const tagged = deps.referencePicture?.(name);
+    return tagged ? { abs: tagged, type } : null;
   };
 
   /** One call to Tripo; its structured answer. Tripo's errors come back as TripoSaid, a Stop as Stopped. */

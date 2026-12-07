@@ -43,6 +43,20 @@ vi.mock("../src/renderer/src/components/ConfirmDialog.js", () => ({
     return dialogs.confirm;
   },
 }));
+// The 3D viewer needs WebGL: a stand-in records what it was asked to show.
+const viewers = vi.hoisted(() => ({
+  made: [] as Array<{ url: string; kind: string; disposed: boolean; resets: number }>,
+  fail: null as string | null,
+  animation: null as string | null,
+}));
+vi.mock("../src/renderer/src/model3d/viewer.js", () => ({
+  createModelViewer: async (_host: HTMLElement, url: string, kind: string) => {
+    if (viewers.fail) throw new Error(viewers.fail);
+    const v = { url, kind, disposed: false, resets: 0 };
+    viewers.made.push(v);
+    return { animation: viewers.animation, reset: () => void v.resets++, dispose: () => void (v.disposed = true) };
+  },
+}));
 // Shrinking a picture needs a real canvas: a stand-in gives it back as it came.
 vi.mock("../src/renderer/src/model3d/pictures.js", () => ({
   isPictureType: (t: string) => t.startsWith("image/"),
@@ -75,6 +89,9 @@ beforeEach(() => {
   dialogs.refError = null;
   dialogs.confirms = [];
   dialogs.confirm = true;
+  viewers.made = [];
+  viewers.fail = null;
+  viewers.animation = null;
   view = { display: [], costs: [], busy: false, work: "C:\\film\\3d", mediaBase: "cascade-media://prod-1/3d/", models: [chest, crate], servers: [{ name: "forma", connected: true, toolCount: 4 }], mode: "forma", tripo: { state: "connected", tools: [] }, external: null, owner: null };
   (window as unknown as { cascade: unknown }).cascade = {
     openModel3d: async () => view,
@@ -297,5 +314,53 @@ describe("the attach menu", () => {
     expect(items()[1].title).toBe("This production has no references yet.");
     await act(async () => void items()[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(items()).toEqual([]);
+  });
+});
+
+describe("a model in 3D", () => {
+  const look = (): HTMLElement | null => testId<HTMLElement>("model3d-look");
+  const half = (label: string): HTMLButtonElement => [...look()!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!;
+  const rig: Model3dModel = { stem: "fox", files: [file("fox.obj"), file("fox.gltf"), file("fox.png")], preview: "fox.png", mtimeMs: 3 };
+  const flat: Model3dModel = { stem: "sketch", files: [file("sketch.png"), file("sketch.step")], preview: "sketch.png", mtimeMs: 0 };
+
+  it("Picture or 3D: in 3D the model's .glb is shown to turn and zoom; Reset view puts it back", async () => {
+    await mount();
+    await click(card("chest"));
+    expect(half("Picture").getAttribute("aria-checked")).toBe("true");
+    expect(detail()!.querySelector(".m3-detail-img")).not.toBeNull();
+    await click(half("3D"));
+    expect(detail()!.querySelector(".m3-detail-img")).toBeNull();
+    await vi.waitFor(() => expect(viewers.made).toEqual([{ url: "cascade-media://prod-1/3d/chest.glb?v=1", kind: "glb", disposed: false, resets: 0 }]));
+    const bar = testId<HTMLElement>("model3d-viewer")!.querySelector(".m3-viewer-bar")!;
+    expect(bar.textContent).toBe("Drag to turn · scroll to zoom · right-drag to moveReset view");
+    await click(buttonIn(bar, "Reset view"));
+    expect(viewers.made[0].resets).toBe(1);
+  });
+
+  it("stays in 3D from model to model, the last one let go; a model's animation is named; closing lets it go", async () => {
+    viewers.animation = "Wave";
+    view = { ...view, models: [chest, rig, crate] };
+    await mount();
+    await click(card("chest"));
+    await click(half("3D"));
+    await vi.waitFor(() => expect(viewers.made).toHaveLength(1));
+    await click(card("fox"));
+    // A .gltf before an .obj.
+    await vi.waitFor(() => expect(viewers.made.map((v) => [v.kind, v.disposed])).toEqual([["glb", true], ["gltf", false]]));
+    expect(testId<HTMLElement>("model3d-viewer")!.textContent).toContain("Playing “Wave” · Drag to turn");
+    await click(detail()!.querySelector('button[aria-label="Close"]'));
+    expect(viewers.made[1].disposed).toBe(true);
+  });
+
+  it("a model with no file three.js reads has no 3D; one that fails to load says why", async () => {
+    view = { ...view, models: [chest, flat] };
+    await mount();
+    await click(card("sketch"));
+    expect(look()).toBeNull();
+    viewers.fail = "Unexpected token";
+    await click(card("chest"));
+    await click(half("3D"));
+    await vi.waitFor(() => expect(testId<HTMLElement>("model3d-viewer")!.querySelector(".m3-viewer-msg")!.textContent).toBe("This model could not be shown in 3D: Unexpected token"));
+    expect(buttonIn(testId<HTMLElement>("model3d-viewer")!, "Reset view")!.disabled).toBe(true);
   });
 });

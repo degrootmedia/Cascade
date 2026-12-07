@@ -168,6 +168,10 @@ export type Model3dEvent =
 // made (an upscale). .fbx, .usdz: Tripo's exports for other programs.
 export const MODEL3D_EXTENSIONS = ["glb", "gltf", "png", "webp", "svg", "stl", "step", "3mf", "obj", "blend", "forma", "jpg", "fbx", "usdz"] as const;
 
+/** The model files 3D Suite's viewer shows in 3D (three.js reads them), in the order a model's file is picked. */
+export const MODEL3D_VIEWABLE = ["glb", "gltf", "obj", "stl"] as const;
+export type Model3dViewable = (typeof MODEL3D_VIEWABLE)[number];
+
 /** Pictures attached to one message, at most; the renderer shrinks each to this many pixels on its long side. */
 export const MODEL3D_MAX_PICTURES = 6;
 export const MODEL3D_PICTURE_EDGE = 1568;

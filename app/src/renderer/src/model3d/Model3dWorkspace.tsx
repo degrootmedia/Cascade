@@ -7,7 +7,7 @@
  * One strip across the top holds the setup: the Forma/Tripo toggle, whether Forma is set up and whether Tripo is
  * signed in, each with what to do about it. A model opens in a side panel beside the gallery: its picture, who made
  * it, and what can be done with it (add it to a Mograph video, save its picture as a reference, show it in the
- * folder, rename it, delete it).
+ * folder, rename it, delete it). Picture or 3D: a model with a file three.js reads can be turned and zoomed in 3D.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AssistantComposer } from "../components/AssistantComposer.js";
@@ -20,15 +20,30 @@ import type { PromptReference } from "../components/production/references.js";
 import { hasDraggedFiles } from "../drag-files.js";
 import { applyEvent, clearStreaming } from "../../../shared/chat-events.js";
 import type { ChatAttachment, DisplayItem } from "../../../shared/ipc.js";
-import { MODEL3D_MAX_PICTURES, fileSize, madeByWords, model3dCostLine, model3dCostMoney, modelNameError, originWords, type Model3dCost, type Model3dExternal, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dOwner, type Model3dServer, type Model3dTripo } from "../../../shared/model3d.js";
+import { MODEL3D_MAX_PICTURES, MODEL3D_VIEWABLE, fileSize, madeByWords, model3dCostLine, model3dCostMoney, modelNameError, originWords, type Model3dCost, type Model3dExternal, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dOwner, type Model3dServer, type Model3dTripo, type Model3dViewable } from "../../../shared/model3d.js";
 import type { MographMeta } from "../../../shared/mograph/types.js";
 import { nextNumberedRefName, sanitizeReferenceName } from "../../../shared/ref-names.js";
 import { SegmentedToggle } from "../components/SegmentedToggle.js";
 import { isPictureType, toPicture } from "./pictures.js";
+import { Viewer3d } from "./Viewer3d.js";
 import "./model3d.css";
 
 const NO_REFERENCES: PromptReference[] = [];
 const NO_CATEGORIES: Array<{ id: string; name: string }> = [];
+/** How the side panel shows a model: its preview picture, or the model itself in 3D. */
+type Look = "picture" | "3d";
+const LOOKS = [
+  { id: "picture" as const, label: "Picture", title: "The preview picture its tool made" },
+  { id: "3d" as const, label: "3D", title: "The model itself: drag to turn it, scroll to zoom" },
+];
+/** The file of a model the viewer shows (a .glb first), or null when it has none three.js reads. */
+function viewableFile(model: Model3dModel): { name: string; kind: Model3dViewable; mtimeMs: number } | null {
+  for (const kind of MODEL3D_VIEWABLE) {
+    const f = model.files.find((x) => x.ext === kind);
+    if (f) return { name: f.name, kind, mtimeMs: f.mtimeMs };
+  }
+  return null;
+}
 
 const EXAMPLES: Record<Model3dMode, string[]> = {
   forma: [
@@ -173,6 +188,8 @@ function ModelDetail({
   locked,
   references,
   categories,
+  look,
+  onLook,
   onClose,
   onModels,
 }: {
@@ -180,6 +197,9 @@ function ModelDetail({
   mediaBase: string;
   productionId: string;
   locked: boolean;
+  /** Picture or 3D: the suite keeps the choice from model to model. */
+  look: Look;
+  onLook(look: Look): void;
   references: PromptReference[];
   categories: Array<{ id: string; name: string }>;
   onClose(): void;
@@ -189,6 +209,8 @@ function ModelDetail({
   // (Keyed by the model's name: another model, or a renamed one, starts with no note.)
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const main = model.files.find((f) => f.ext === "glb") ?? model.files[0];
+  const viewable = viewableFile(model);
+  const in3d = look === "3d" && viewable !== null;
 
   const rename = async (): Promise<void> => {
     const name = await askName({ title: "Rename model", initial: model.stem, label: "Its files are renamed too.", confirmLabel: "Rename", validate: modelNameError });
@@ -250,7 +272,14 @@ function ModelDetail({
           ×
         </button>
       </header>
-      {model.preview ? <img className="m3-detail-img" src={fileUrl(mediaBase, model.preview, model.mtimeMs)} alt={`Preview of ${model.stem}`} /> : <div className="m3-noimg">No preview</div>}
+      {viewable && <SegmentedToggle className="m3-look" ariaLabel="Show the model as" testId="model3d-look" choices={LOOKS} active={in3d ? "3d" : "picture"} onSelect={onLook} />}
+      {in3d ? (
+        <Viewer3d url={fileUrl(mediaBase, viewable.name, viewable.mtimeMs)} kind={viewable.kind} name={model.stem} />
+      ) : model.preview ? (
+        <img className="m3-detail-img" src={fileUrl(mediaBase, model.preview, model.mtimeMs)} alt={`Preview of ${model.stem}`} />
+      ) : (
+        <div className="m3-noimg">No preview</div>
+      )}
       {model.made && (
         <span className="m3-dim m3-detail-made" data-testid="model3d-made">
           Made by {madeByWords(model.made)}
@@ -332,6 +361,8 @@ export function Model3dWorkspace({
   const [external, setExternal] = useState<Model3dExternal | null>(null);
   /** The production whose request holds the 3D Suite (one at a time, for every production), or null. */
   const [owner, setOwner] = useState<Model3dOwner | null>(null);
+  /** Picture or 3D in the side panel, kept from model to model. */
+  const [look, setLook] = useState<Look>("picture");
   /** Files are being dragged over the suite: it says what a drop does. */
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
@@ -704,6 +735,8 @@ export function Model3dWorkspace({
                 locked={busy && owner?.productionId === productionId}
                 references={references}
                 categories={categories}
+                look={look}
+                onLook={setLook}
                 onClose={() => setSelected(null)}
                 onModels={(next, show) => {
                   setModels(next);

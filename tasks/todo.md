@@ -262,8 +262,15 @@ B3 3D Suite
       "Tripo: sign in / signed in". Today Forma's tick is in Settings > MCP servers. Done: the strip holds the toggle, Forma's state (ready, not set up with Set up…, error, starting) and Tripo's (Sign in, Sign out, Cancel), and New chat; the empty chat says what is missing for the chosen mode. The gallery's setup panels are gone. (No "3D Suite" title in the strip: the nav names it, as Mograph Suite's header does not repeat its name.)
 - [x] (first pass) Pictures can be dropped anywhere on the suite, not only on the chat column. The attach menu adds
       "Production reference...", which inserts a tag. Done: a drop overlay says what a drop does; the attach button is a menu (AssistantComposer `attach.menuLabel`), and "Production reference…" starts an @ tag so the @ menu lists the references.
-- [ ] Later (bigger): a real 3D viewer to orbit a model before using it, reusing the Mograph stage's three.js loader
-      (`mograph-stage/scene3d.ts`).
+- [x] Later (bigger): a real 3D viewer to orbit a model before using it, reusing the Mograph stage's three.js loader
+      (`mograph-stage/scene3d.ts`). Done: the side panel's "Picture | 3D" toggle (for .glb, .gltf, .obj, .stl) shows
+      the model in 3D: drag to turn, scroll to zoom, right-drag to move, Reset view; a model's own animation plays (its
+      first, in a loop). The loaders moved to `mograph-stage/model-loading.ts`, shared with the Mograph stage (glTF
+      pictures as the page's policy allows, room light); .obj and .stl get a plain grey surface seen from both sides.
+      three.js loads only when a model is first shown in 3D, not with the page.
+      - Proof: model3d-suite-ui (3 new: toggle, error, animation; 17 in all); full suite green; pa-suites-verify 6d
+        in the built app: three.js is not in the page's script, the model covers about a fifth of the canvas, a drag
+        turns it, Reset view gives the same image as before (screenshots 05e/05f).
 
 B4 Image Suite
 - [ ] (first pass) The cost shows once, on the button ("Last quote" goes).

@@ -361,9 +361,9 @@ try {
   await shot(page, "04f-mograph-export-placed");
   check("5e", "the Production Assistant took the change: picking again, the shot has a clip", JSON.stringify(refreshed) === JSON.stringify(["Shot 0100Has a clipThe city at night."]), refreshed.join(" | "));
 
-  /* a model in the production's 3d folder before 3D Suite opens: a triangle, and its preview */
+  /* a model in the production's 3d folder before 3D Suite opens: a small tetrahedron (named "triangle"), and its preview */
   fs.mkdirSync(path.join(prodFolder, "3d"), { recursive: true });
-  fs.writeFileSync(path.join(prodFolder, "3d", "triangle.obj"), ["v 0 0 0", "v 1 0 0", "v 0 1 0", "f 1 2 3", ""].join("\n"));
+  fs.writeFileSync(path.join(prodFolder, "3d", "triangle.obj"), ["v 0 0 0", "v 1 0 0", "v 0 1 0", "v 0 0 1", "f 1 3 2", "f 1 2 4", "f 1 4 3", "f 2 3 4", ""].join("\n"));
   const png = await page.evaluate(() => {
     const c = document.createElement("canvas");
     c.width = c.height = 8;
@@ -440,6 +440,54 @@ try {
   const renamed = fs.readdirSync(path.join(prodFolder, "3d")).filter((f) => !fs.statSync(path.join(prodFolder, "3d", f)).isDirectory()).sort();
   const openName = await page.locator('[data-testid="model3d-detail"] strong').textContent().catch(() => null);
   check("6d", "Rename… renames every file of the model and keeps it open under its new name", JSON.stringify(renamed) === JSON.stringify(["pyramid.obj", "pyramid.png"]) && openName === "pyramid", JSON.stringify({ renamed, openName }));
+  /* the model in 3D: three.js loads only now; a drag turns it, Reset view puts it back */
+  // three.js is not in the page's own script: it loads with the viewer (and the Mograph stage's 3D), on demand.
+  const pageScript = /src="\.\/assets\/(index-[^"]+\.js)"/.exec(fs.readFileSync(path.join(launchDir, "out", "renderer", "index.html"), "utf8"))?.[1];
+  const threeInPage = pageScript ? fs.readFileSync(path.join(launchDir, "out", "renderer", "assets", pageScript), "utf8").includes("THREE.WebGLRenderer") : null;
+  await page.locator('[data-testid="model3d-look"] button', { hasText: "3D" }).click();
+  const canvas3d = page.locator('[data-testid="model3d-viewer"] .m3-viewer-canvas');
+  await canvas3d.locator("canvas").waitFor({ timeout: 15_000 }).catch(() => {});
+  await sleep(500);
+  const first = await canvas3d.screenshot().catch(() => null);
+  await shot(page, "05e-3d-viewer");
+  // How much of the canvas is the model: pixels well away from the viewer's light grey page.
+  const inked = first
+    ? await page.evaluate(async (b64) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${b64}`;
+        await img.decode();
+        const c = document.createElement("canvas");
+        c.width = img.naturalWidth;
+        c.height = img.naturalHeight;
+        const g = c.getContext("2d");
+        g.drawImage(img, 0, 0);
+        const px = g.getImageData(0, 0, c.width, c.height).data;
+        let n = 0;
+        for (let i = 0; i < px.length; i += 4) if (Math.abs(px[i] - 0xf4) + Math.abs(px[i + 1] - 0xf6) + Math.abs(px[i + 2] - 0xf9) > 60) n++;
+        return n / (px.length / 4);
+      }, first.toString("base64"))
+    : 0;
+  const box3d = await canvas3d.boundingBox();
+  if (box3d) {
+    await page.mouse.move(box3d.x + box3d.width / 2, box3d.y + box3d.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box3d.x + box3d.width / 2 + 90, box3d.y + box3d.height / 2 + 20, { steps: 8 });
+    await page.mouse.up();
+  }
+  await sleep(300);
+  const turned = await canvas3d.screenshot().catch(() => null);
+  await shot(page, "05f-3d-viewer-turned");
+  await page.locator('[data-testid="model3d-viewer"] button', { hasText: "Reset view" }).click();
+  await sleep(300);
+  const back = await canvas3d.screenshot().catch(() => null);
+  const viewerMsg = await page.locator('[data-testid="model3d-viewer"] .m3-viewer-msg').textContent().catch(() => null);
+  check(
+    "6d",
+    "Picture | 3D: three.js loads only for 3D; the model draws, a drag turns it, Reset view puts it back",
+    threeInPage === false && inked > 0.03 && !!first && !!turned && !!back && !first.equals(turned) && first.equals(back) && viewerMsg === null,
+    JSON.stringify({ threeInPage, inked: Math.round(inked * 1000) / 1000, first: first?.length, turned: turned?.length, same: first && turned ? first.equals(turned) : null, reset: first && back ? first.equals(back) : null, viewerMsg }),
+  );
+  await page.locator('[data-testid="model3d-look"] button', { hasText: "Picture" }).click();
   await page.locator('[data-testid="model3d-detail"] button[aria-label="Close"]').click();
   /* the attach menu: pictures, or a production reference (the @ menu) */
   await page.locator(".m3-composer button.attach").click();

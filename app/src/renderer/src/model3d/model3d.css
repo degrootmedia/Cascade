@@ -60,6 +60,16 @@
 .m3-icon-btn:hover { border-color: var(--border); color: var(--text); }
 .m3-detail-img { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 4px; background: #f4f6f9; }
 .m3-detail-made { font-size: 0.8rem; }
+.m3-look { align-self: flex-start; }
+/* The model in 3D: a square canvas, turned and zoomed by the pointer. */
+.m3-viewer { position: relative; display: flex; flex-direction: column; gap: 4px; }
+.m3-viewer-canvas { position: relative; width: 100%; aspect-ratio: 1; border-radius: 4px; overflow: hidden; background: #f4f6f9; cursor: grab; touch-action: none; }
+.m3-viewer-canvas:active { cursor: grabbing; }
+.m3-viewer-msg { position: absolute; left: 0; right: 0; top: 45%; text-align: center; font-size: 0.82rem; color: #3b3f45; padding: 0 12px; }
+.m3-viewer-msg.m3-error { color: #b42318; }
+.m3-viewer-bar { display: flex; align-items: center; gap: 8px; font-size: 0.75rem; }
+.m3-viewer-bar .m3-dim { flex: 1; min-width: 0; }
+.m3-viewer-bar .m3-link { margin-left: 0; font-size: 0.78rem; }
 .m3-detail-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .m3-detail-actions button { padding: 5px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-raised); color: var(--text); font: inherit; font-size: 0.82rem; cursor: pointer; }
 .m3-detail-actions button:hover:not(:disabled) { border-color: var(--accent); }

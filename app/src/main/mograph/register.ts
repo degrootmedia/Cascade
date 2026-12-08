@@ -37,6 +37,7 @@ import { svgSize } from "./svg-size.js";
 import { createTaggedImport } from "./tagged.js";
 import { createBringFile, listProductionFiles, type ImageResult } from "./production-files.js";
 import { generateVoiceover, listVoices } from "./voiceover.js";
+import { requestWords, type TrackSuiteJob } from "../suite-jobs.js";
 
 type Handle = (channel: string, listener: (event: unknown, ...args: any[]) => unknown) => void;
 
@@ -72,6 +73,8 @@ export interface MographHostDeps {
   getTtsKey(): string | null;
   setTtsKey(key: string | null): void;
   log(line: string): void;
+  /** Enter a request or an export in the production's Generations, until it ends (suite-jobs.ts). */
+  track?: TrackSuiteJob;
   /** 3D Suite, once it is registered (it is after this): the agent's model3d_make and mograph_add_model. */
   model3d?(): Model3dLink | null;
   /** A production's references, for the `@[Name]` tags of a message (none when the production is gone). */
@@ -544,8 +547,16 @@ export function registerMograph(deps: MographHostDeps): MographHost {
 
   handle("mograph:send", (_e, id: string, text: string) => {
     if (sessions.isBusy(id)) throw new Error("Mograph Suite is still working on the last request.");
-    store.loadProject(id); // a missing project fails here, before anything starts
-    void sessions.send(id, text).catch((err) => deps.log(`mograph send failed: ${err instanceof Error ? err.message : String(err)}`));
+    const p = store.loadProject(id); // a missing project fails here, before anything starts
+    const job = deps.track?.({ productionId: p.productionId, kind: "mograph", label: `${p.title}: ${requestWords(text)}`, itemId: id, model: deps.provider().model, stop: () => sessions.stop(id) });
+    void sessions.send(id, text).then(
+      (end) => job?.end(end),
+      (err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        job?.end({ error: message });
+        deps.log(`mograph send failed: ${message}`);
+      }
+    );
     return true;
   });
   // The request's Stop also denies the approval it waits on (its own, or 3D Suite's working for it), no other.
@@ -680,6 +691,7 @@ export function registerMograph(deps: MographHostDeps): MographHost {
     // Claimed before the first await: a second click must not start a second export.
     const job = { cancelled: false };
     exporting.set(id, job);
+    const tracked = deps.track?.({ productionId: p.productionId, kind: "mographExport", label: `${p.title}${quality === "draft" ? " (draft)" : ""}`, itemId: id, stop: () => void (job.cancelled = true) });
     try {
       const bin = await deps.resolveFfmpeg();
       if (!bin) throw new Error("ffmpeg was not found, so the video cannot be assembled.");
@@ -694,7 +706,11 @@ export function registerMograph(deps: MographHostDeps): MographHost {
           ffmpegBin: bin,
           runFfmpeg: deps.runFfmpeg,
           isCancelled: () => job.cancelled,
-          onProgress: (phase, done, total) => emit(id, { type: "export", phase, done, total }),
+          onProgress: (phase, done, total) => {
+            emit(id, { type: "export", phase, done, total });
+            // Drawing the frames is most of an export; assembling the MP4 is the last bit.
+            if (phase === "frames" && total) tracked?.progress((done / total) * 95);
+          },
           quality: quality === "draft" ? "draft" : "final",
         })
       );
@@ -713,10 +729,12 @@ export function registerMograph(deps: MographHostDeps): MographHost {
       store.addExport(fresh, exp);
       store.saveProject(fresh);
       emit(id, { type: "export", phase: "done", export: exp });
+      tracked?.end();
       return exp;
     } catch (err) {
       const message = job.cancelled ? "Export cancelled." : err instanceof Error ? err.message : String(err);
       emit(id, { type: "export", phase: job.cancelled ? "cancelled" : "error", message });
+      tracked?.end(job.cancelled ? { stopped: true } : { error: message });
       throw new Error(message);
     } finally {
       if (exporting.get(id) === job) exporting.delete(id);

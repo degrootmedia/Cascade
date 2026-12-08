@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { isActiveJobState, jobStateLabel, type JobRecord } from "../../../../shared/ipc.js";
-import { clearFinishedIds, formatElapsed, friendlyModel, jobElapsedMs, jobMediaType, jobMediaTypeIcon, jobMediaTypeLabel, queueFooterText } from "./queue-format.js";
+import { clearFinishedIds, formatElapsed, friendlyModel, isSuiteWork, jobElapsedMs, jobMediaType, jobMediaTypeIcon, jobMediaTypeLabel, queueFooterText } from "./queue-format.js";
 
 /** Active jobs first, then newest first. */
 export function sortQueueJobs(jobs: JobRecord[]): JobRecord[] {
@@ -73,6 +73,7 @@ export function QueuePanel({ jobs, describeTarget, projectName, thumbFor, onOpen
         const thumb = type === "text" ? undefined : thumbFor?.(j);
         const target = describeTarget(j);
         const hasPct = active && typeof j.progress === "number";
+        const suiteWork = isSuiteWork(j.kind);
         return (
           <div key={j.id} className={"prod-queue-row prod-queue-row--" + j.state}>
             <div className="prod-queue-row-open" role="button" tabIndex={0} title="Go to this generation"
@@ -100,11 +101,16 @@ export function QueuePanel({ jobs, describeTarget, projectName, thumbFor, onOpen
               </div>
             </div>
             {j.error && <div className="prod-queue-row-error">{j.error}</div>}
-            {j.state === "cancelled" && (
+            {j.state === "cancelled" && !suiteWork && (
               <div className="prod-queue-row-note">Stopped in Cascade. The provider may still finish it on their side.</div>
             )}
             <div className="prod-queue-row-actions">
-              {active && (
+              {active && suiteWork && (
+                <button onClick={() => act(() => window.cascade.jobsCancel(j.id))} title="Stop it, as the suite's own Stop does">
+                  Stop
+                </button>
+              )}
+              {active && !suiteWork && (
                 <button
                   onClick={() => act(() => window.cascade.jobsCancel(j.id))}
                   title={j.taskId ? "The provider has already accepted this job and may still finish and bill it; this only stops Cascade tracking it." : "Remove from the queue before it starts"}

@@ -25,6 +25,7 @@ import { BUSY, createModel3dSession, type Model3dGallery, type Model3dRunRequest
 import { MODEL_GONE, createModel3dStore, type Model3dStore } from "./store.js";
 import { createTripoConnection } from "./tripo-connection.js";
 import { createTripoTools } from "./tripo-tools.js";
+import { requestWords, type TrackSuiteJob } from "../suite-jobs.js";
 
 /** A tagged picture larger than this is named to the model (the Tripo tools still take it), not shown to it. */
 const MAX_SHOWN_BYTES = 3_500_000;
@@ -42,6 +43,8 @@ export interface Model3dHostDeps {
   productions(productionId: string): { name: string; folder: string } | null;
   /** A Tripo job was started for a production: a row in its expenses. */
   tripoJob?(productionId: string, label: string): void;
+  /** Enter a request in the production's Generations, until it ends (suite-jobs.ts). */
+  track?: TrackSuiteJob;
   provider: Parameters<typeof createModel3dSession>[0]["provider"];
   modelHasVision(model: string): boolean;
   modelRates(model: string): ListRates | null;
@@ -294,7 +297,16 @@ export function registerModel3d(deps: Model3dHostDeps): Model3dHost {
     if (session.isBusy()) return false;
     gallery(id); // a production that is gone fails here, before anything starts
     // The request runs on; its progress and result arrive as events.
-    void session.send(id, text.trim() || "Use the attached pictures as reference.", pictures).catch((err) => deps.log(`[model3d] send failed: ${err instanceof Error ? err.message : String(err)}`));
+    const words = text.trim() || "Use the attached pictures as reference.";
+    const job = deps.track?.({ productionId: id, kind: "model3d", label: requestWords(words), model: deps.provider().model, stop: () => session.stop() });
+    void session.send(id, words, pictures).then(
+      (end) => job?.end(end),
+      (err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        job?.end({ error: message });
+        deps.log(`[model3d] send failed: ${message}`);
+      }
+    );
     return true;
   });
   // The running request's Stop (any production's suite may stop it: one request runs at a time, for every production).

@@ -34,6 +34,7 @@ import { assetPathInFolder } from "./pipeline.js";
 import { resolveProductionFile, classifyCopyImageSource, mediaMenuTargets, type CopyImageTarget } from "./media-menu.js";import { recordBoardEdit, selectBoardFrame, rebaseGenIndex, mergeJobShotNodes, buildEditGenPrompt, getEditNode, editNodeSelection, recordGraphUpscaleGen, shotVideoDir, shotVideoRelPath, writeShotVideo, resolveOutputRef, applyRefToOutput, refreshRefCopyFromFile, setShotSelectedOutput, syncShotGraphOutput, getVideoNode, mediaFiles } from "./pipeline.js";
 import { findGeneration } from "../shared/generations.js";
 import { createJobLedger, currentJobControls, recordProviderTask, resumeRecoveredJobs, runWithJobLedger } from "./jobs.js";
+import { createSuiteJobs } from "./suite-jobs.js";
 import { capabilitiesFor, providerFromModel } from "./providers/capabilities.js";
 import { externalEditorLabel } from "../shared/editor-label.js";
 import { MEDIA_MENU_LABELS } from "../shared/menu-labels.js";
@@ -7171,6 +7172,8 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
   mograph = registerMograph({
     handle,
     on,
+    // Its requests and exports show in the production's Generations.
+    track: createSuiteJobs(jobLedger),
     // Every file of a video goes in its production's folder.
     productions: (id) => {
       const meta = productions.getProductionMeta(id);
@@ -7259,6 +7262,8 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     handle,
     on,
     send: safeSend,
+    // Its requests show in the production's Generations.
+    track: createSuiteJobs(jobLedger),
     root: path.join(app.getPath("userData"), "model3d"),
     // Each production's gallery is <its folder>/3d.
     productions: (id) => {

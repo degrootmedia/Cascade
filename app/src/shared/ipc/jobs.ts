@@ -35,7 +35,12 @@ export type JobKind =
   | "proxies"
   | "assemblyRender"
   | "suite"
-  | "workflow";
+  | "workflow"
+  /** A suite's own work (B1), entered by main as it starts (suite-jobs.ts), not by one IPC call: a Mograph Suite
+   *  request, a Mograph video's MP4 export, a 3D Suite request. */
+  | "mograph"
+  | "mographExport"
+  | "model3d";
 
 /** Lifecycle: queued -> submitting -> running -> fetching -> succeeded.
  *  `failed`, `cancelled` and `succeeded` are final; `interrupted` stays until
@@ -88,6 +93,8 @@ export interface JobRecord {
   origin?: "ui" | "agent";
   /** The IPC channel that started this job — lets the queue panel retry it. */
   channel?: string;
+  /** What a suite's job works on inside the suite (a Mograph video's id), so the queue's row opens it. */
+  itemId?: string;
 }
 
 /** The ledger state for one production: every non-terminal job plus a bounded
@@ -280,6 +287,9 @@ export function jobLabel(kind: JobKind): string {
     assemblyRender: "Rendering animatic to MP4",
     suite: "Generating (Image Suite)",
     workflow: "Running a workflow",
+    mograph: "Mograph Suite request",
+    mographExport: "Exporting a Mograph video",
+    model3d: "3D Suite request",
   };
   return labels[kind];
 }

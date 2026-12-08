@@ -152,6 +152,22 @@ async function mount(props: Partial<Parameters<typeof MographWorkspace>[0]> = {}
   await vi.waitFor(() => expect($('[data-testid="mograph-root"], [data-testid="mograph-start"]')).not.toBeNull());
 }
 
+describe("a Generations row's video", () => {
+  it("opens that video, on the tab that shows its job, once the first load is over", async () => {
+    videos = [view("a", "Metro"), view("b", "Opening titles")];
+    (window as unknown as { cascade: Record<string, unknown> }).cascade.getMographTts = async () => ({ hasKey: false, keyHint: null });
+    const tab = (): string | null => $('.mg-side-tab[aria-selected="true"]')?.textContent ?? null;
+    await mount({ show: { videoId: "b", tab: "export" } });
+    await vi.waitFor(() => expect(calls.filter(([c]) => c === "open").map(([, id]) => id)).toEqual(["a", "b"]));
+    await vi.waitFor(() => expect($('[data-testid="mograph-root"]')!.getAttribute("data-project-id")).toBe("b"));
+    expect(tab()).toBe("Export");
+    // Another row: the same video, its request, on the Assistant tab.
+    await act(async () => root.render(createElement(MographWorkspace, { productionId: "prod-1", active: true, model: "test-model", show: { videoId: "b", tab: "chat" } })));
+    expect(tab()).toBe("Assistant");
+    expect(calls.filter(([c]) => c === "open")).toHaveLength(2);
+  });
+});
+
 describe("a production with no video", () => {
   it("shows one card: the composer, three examples and Start empty; nothing is made on its own", async () => {
     await mount();

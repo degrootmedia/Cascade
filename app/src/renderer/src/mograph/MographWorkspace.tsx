@@ -101,7 +101,7 @@ export interface PanelUndo {
   redo(): void;
 }
 
-export function MographWorkspace({ productionId, active, model, references = NO_REFERENCES, categories = NO_CATEGORIES, brand = null, shots = NO_SHOTS, onUndo }: { /** The production whose videos these are. */ productionId: string; active: boolean; model: string; /** The production's references, for the chat's @ tags. */ references?: PromptReference[]; /** The production's reference categories, for "Save as reference…". */ categories?: Array<{ id: string; name: string }>; /** The production's brand (Design), for "Use production brand"; null: it has none, and the switch is not shown. */ brand?: ProductionBrand | null; /** The production's shots, for the Export tab's "Use in storyboard". */ shots?: PickableShot[]; /** Told the video's Undo/Redo as they change, and null on unmount. */ onUndo?: (u: PanelUndo | null) => void }) {
+export function MographWorkspace({ productionId, active, model, references = NO_REFERENCES, categories = NO_CATEGORIES, brand = null, shots = NO_SHOTS, show = null, onUndo }: { /** A Generations row's video, and the tab that shows its job (each click a new object). */ show?: { videoId: string; tab: "chat" | "export" } | null; /** The production whose videos these are. */ productionId: string; active: boolean; model: string; /** The production's references, for the chat's @ tags. */ references?: PromptReference[]; /** The production's reference categories, for "Save as reference…". */ categories?: Array<{ id: string; name: string }>; /** The production's brand (Design), for "Use production brand"; null: it has none, and the switch is not shown. */ brand?: ProductionBrand | null; /** The production's shots, for the Export tab's "Use in storyboard". */ shots?: PickableShot[]; /** Told the video's Undo/Redo as they change, and null on unmount. */ onUndo?: (u: PanelUndo | null) => void }) {
   const ctl = useMographProject(productionId);
   const { spec } = ctl;
   const clock = useMemo(() => createClock(), []);
@@ -115,6 +115,17 @@ export function MographWorkspace({ productionId, active, model, references = NO_
   const [zoom, setZoom] = useState(1);
   const [graph, setGraph] = useState(false);
   const [side, setSide] = useState<SideTab>("chat");
+  /** The last `show` acted on. */
+  const shownRef = useRef<typeof show>(null);
+  // A Generations row: its video (when it is still in the list), on the tab that shows the job. Once the first load
+  // is over, so the last video opened does not replace it.
+  useEffect(() => {
+    if (!show || show === shownRef.current || ctl.loading) return;
+    shownRef.current = show;
+    if (ctl.meta?.id !== show.videoId && ctl.list.some((m) => m.id === show.videoId)) void ctl.open(show.videoId);
+    setSide(show.tab);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [show, ctl.loading]);
   const [warnings, setWarnings] = useState<string[]>([]);
   /** A quicker preview: no bloom, half the particles. Only the preview; an export chooses for itself. */
   const [draft, setDraft] = useState(false);

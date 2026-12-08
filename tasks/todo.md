@@ -204,11 +204,20 @@ B1 Across all three suites
         Mograph video… lands in the video's assets), 6d (the 3D panel's actions, its right-click, the .obj's reason,
         the model's picture as a shot's frame). Delete… of an export is tested, not run in the built app (it uses
         the real Recycle Bin).
-- [ ] (first pass) Background work is visible:
+- [x] (first pass) Background work is visible:
       - a dot on the suite's nav button while it works;
       - Mograph requests and exports and 3D jobs listed in Generations;
       - clicking one opens the right suite on the right item. Today clicking an Image Suite job there does nothing
         (`ProductionWorkspace.tsx:3013`).
+      - Done: main enters a Mograph request, a Mograph export and a 3D request in the job ledger as they start
+        (`suite-jobs.ts`; new kinds `mograph`, `mographExport`, `model3d`, and `itemId`, the video), and ends them
+        with how they ended (the sessions' `send` now tells: its error, or stopped). Generations names their suite
+        ("Mograph Suite", "Mograph Suite · MP4", "3D Suite"), shows an export's progress, and offers Stop, which
+        stops the work itself. A row opens its suite; a Mograph row opens its video on the Assistant or Export tab
+        (`MographWorkspace` `show`). The nav dots come from the same jobs (`suitesWorking`), Image Suite's too.
+      - Proof: suite-jobs (6, new), mograph-videos-ui (24); full suite green (342 files); pa-suites-verify 43/43
+        (5e the dot while an export runs and gone after; 9 Generations lists the export as Mograph Suite's and its
+        row opens the video's Export tab).
 - [ ] (first pass) Empty states use this production's real references in their examples ("Animate [Logo] in over
       [City night]").
 - [x] (first pass) Undo and Redo in the header act on what is in front:

@@ -100,6 +100,7 @@ export interface JobBeginOptions {
   settings?: unknown;
   origin?: "ui" | "agent";
   channel?: string;
+  itemId?: string;
 }
 
 /** A job's lifecycle controls. */
@@ -319,6 +320,7 @@ export function createJobLedger(deps: JobLedgerDeps = {}): JobLedger {
         ...(opts.settings !== undefined ? { settings: opts.settings } : {}),
         ...(opts.origin ? { origin: opts.origin } : {}),
         ...(opts.channel ? { channel: opts.channel } : {}),
+        ...(opts.itemId ? { itemId: opts.itemId } : {}),
       };
       jobs.set(id, rec);
       persist();

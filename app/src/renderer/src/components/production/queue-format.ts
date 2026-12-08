@@ -2,12 +2,35 @@ import { isActiveJobState, type JobKind, type JobRecord } from "../../../../shar
 
 const VIDEO_KINDS: ReadonlySet<JobKind> = new Set<JobKind>([
   "video", "videoNode", "editVideoNode", "sequenceVideo", "sequenceEditVideo",
-  "recheckVideo", "fetchVideos", "tweenBlock", "stitch", "unstitch",
+  "recheckVideo", "fetchVideos", "tweenBlock", "stitch", "unstitch", "mographExport",
 ]);
 
+/** A suite's own work (a Mograph request or export, a 3D request): main runs it, with no provider task behind it. */
+const SUITE_WORK: ReadonlySet<JobKind> = new Set<JobKind>(["mograph", "mographExport", "model3d"]);
+export const isSuiteWork = (kind: JobKind): boolean => SUITE_WORK.has(kind);
+
+export type SuitePanel = "image" | "mograph" | "model3d";
+/** The suite a job's row opens; null for a shot's job (opened on the storyboard). */
+export function jobSuite(kind: JobKind): SuitePanel | null {
+  if (kind === "suite") return "image";
+  if (kind === "mograph" || kind === "mographExport") return "mograph";
+  if (kind === "model3d") return "model3d";
+  return null;
+}
+/** The suites with work running now, for the dots on their nav buttons. */
+export function suitesWorking(jobs: readonly JobRecord[]): Set<SuitePanel> {
+  const out = new Set<SuitePanel>();
+  for (const j of jobs) {
+    const s = jobSuite(j.kind);
+    if (s && isActiveJobState(j.state)) out.add(s);
+  }
+  return out;
+}
+
 /** Text jobs run on the chat LLM, not an image/video provider (Bug #19:
- *  magic-prompt writing was falling through to "image"). */
-const TEXT_KINDS: ReadonlySet<JobKind> = new Set<JobKind>(["magicPrompts"]);
+ *  magic-prompt writing was falling through to "image"). A suite's request
+ *  runs on it too. */
+const TEXT_KINDS: ReadonlySet<JobKind> = new Set<JobKind>(["magicPrompts", "mograph", "model3d"]);
 
 export type JobMediaType = "image" | "video" | "text";
 
@@ -19,6 +42,8 @@ export function jobMediaType(kind: JobKind): JobMediaType {
 
 /** The row's type label ("Image", "Video", "Text (LLM)"). */
 export function jobMediaTypeLabel(kind: JobKind): string {
+  if (kind === "mograph" || kind === "mographExport") return kind === "mograph" ? "Mograph Suite" : "Mograph Suite · MP4";
+  if (kind === "model3d") return "3D Suite";
   const type = jobMediaType(kind);
   return type === "video" ? "Video" : type === "text" ? "Text (LLM)" : "Image";
 }

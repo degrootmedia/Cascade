@@ -64,7 +64,7 @@ import { resolveSelectedOutput, resolveShotDisplay } from "../../../shared/selec
 import { isContiguousSelection, nextBoardSelection, orderedSelection, type BoardSelectMode } from "../../../shared/board-selection.js";
 import { QueuePanel } from "./production/QueuePanel.js";
 import { useQueueButton } from "./production/useQueueButton.js";
-import { jobOpensNodeView } from "./production/queue-format.js";
+import { jobOpensNodeView, jobSuite, suitesWorking } from "./production/queue-format.js";
 import { jobsToCanvasBusy, type JobRecord } from "../../../shared/ipc.js";
 import { mergeGraphLayoutPatch } from "../../../shared/graph/layout.js";
 import { pickGraphShotPatch } from "../../../shared/graph/shot-patch.js";
@@ -1471,6 +1471,10 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   // mirror — the ledger drives both windows, so no renderer-to-renderer
   // state ever crosses.)
   const [ledgerJobs, setLedgerJobs] = useState<JobRecord[]>([]);
+  /** The suites with work running (a dot on their nav buttons): from the same jobs Generations lists. */
+  const working = useMemo(() => suitesWorking(ledgerJobs), [ledgerJobs]);
+  /** A Generations row asked Mograph Suite for a video, on the tab that shows its job. */
+  const [mographShow, setMographShow] = useState<{ videoId: string; tab: "chat" | "export" } | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
   const queueBtnRef = useRef<HTMLButtonElement>(null);
   const queueBtn = useQueueButton(ledgerJobs);
@@ -3066,8 +3070,15 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     const shot = job.shotId ? prod?.scenes.flatMap((s) => s.shots).find((s) => s.id === job.shotId) : undefined;
     return prod && shot?.artwork ? cascadeMedia(prod.meta.id, shot.artwork) : undefined;
   }
-  /** Take the user to a job's shot/node, switching views as needed. */
+  /** Take the user to a job's shot/node, or its suite (a Mograph job: its video), switching views as needed. */
   function openJob(job: JobRecord) {
+    const suite = jobSuite(job.kind);
+    if (suite) {
+      showPanel(suite);
+      if (suite === "mograph" && job.itemId) setMographShow({ videoId: job.itemId, tab: job.kind === "mographExport" ? "export" : "chat" });
+      setQueueOpen(false);
+      return;
+    }
     if (!job.shotId || !prod) return;
     const exists = prod.scenes.some((s) => s.shots.some((s2) => s2.id === job.shotId));
     if (!exists) return;
@@ -4680,6 +4691,9 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
             <ProdToolIcon panel={t.panel} />
             <span className="prod-step-title">{t.label}</span>
             {t.beta && <span className="prod-beta" aria-label="beta">beta</span>}
+            {(t.panel === "image" || t.panel === "mograph" || t.panel === "model3d") && working.has(t.panel) && (
+              <span className="prod-tool-dot" data-testid={`prod-working-${t.panel}`} role="status" aria-label="Working" title="Working: see Generations" />
+            )}
           </button>
         ))}
       </nav>
@@ -5628,7 +5642,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
             visit to a page keeps their undo, playhead and running request. */}
         {!detached && mountedSuites.includes("mograph") && (
           <div className="prod-suite-host" hidden={panel !== "mograph"} style={panel !== "mograph" ? { display: "none" } : undefined}>
-            <MographWorkspace productionId={prod.meta.id} active={active && panel === "mograph"} model={model} references={suiteRefs} categories={prod.referenceCategories} brand={suiteBrand} shots={suiteShots} onUndo={onPanelUndo} />
+            <MographWorkspace productionId={prod.meta.id} active={active && panel === "mograph"} model={model} references={suiteRefs} categories={prod.referenceCategories} brand={suiteBrand} shots={suiteShots} show={mographShow} onUndo={onPanelUndo} />
           </div>
         )}
         {!detached && mountedSuites.includes("model3d") && (

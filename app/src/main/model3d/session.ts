@@ -627,7 +627,8 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
   }
 
   /** A message of a production's 3D Suite chat. */
-  async function send(productionId: string, text: string, attachments: Attachment[] = []): Promise<void> {
+  /** The person's request; it tells how it ended (its error, or that it was stopped) for Generations. */
+  async function send(productionId: string, text: string, attachments: Attachment[] = []): Promise<{ error: string | null; stopped: boolean }> {
     if (busy) throw new Error(BUSY);
     const g = deps.gallery(productionId);
     const store = g.store;
@@ -662,7 +663,7 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       store.save(s);
       deps.emit({ type: "notice", productionId, text: "Stopped." });
       idle();
-      return;
+      return { error: null, stopped: true };
     }
     const tools = { ...set.tools, ...set.lazy };
     const servers = mcpGroups({ tools, lazy: {} });
@@ -676,13 +677,15 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       store.save(s);
       deps.emit({ type: "notice", productionId, text: nothing });
       idle();
-      return;
+      return { error: nothing, stopped: false };
     }
     usage = emptyTally();
     toolCalls = 0;
     tripoJobs = 0;
     const prov = deps.provider();
+    const stop = aborter;
     let used: Agent | null = null;
+    let failed: string | null = null;
     try {
       used = ensureAgent(g, mode, servers, tools, tripo);
       running = used;
@@ -702,6 +705,7 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       await request;
     } catch (err) {
       const message = err instanceof Error && err.message === "NO_API_KEY" ? deps.missingKeyMessage() : deps.friendlyError(err);
+      failed = message;
       const p = store.load();
       p.display = [...clearStreaming(p.display), { kind: "notice", text: message }];
       store.save(p);
@@ -727,6 +731,7 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
         release();
       }
     }
+    return { error: stop.signal.aborted ? null : failed, stopped: stop.signal.aborted };
   }
 
   /** The suite's Stop: the request that is running, the person's or a run's. */

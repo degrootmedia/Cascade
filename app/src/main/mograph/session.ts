@@ -411,7 +411,8 @@ export function createMographSessions(deps: MographSessionDeps) {
    * reported. With the video built to no board, everything is built and
    * nothing is held.
    */
-  async function send(projectId: string, text: string): Promise<void> {
+  /** A request on the video; it tells how it ended (its error, or that it was stopped) for Generations. */
+  async function send(projectId: string, text: string): Promise<{ error: string | null; stopped: boolean }> {
     const e = entry(projectId);
     if (e.busy) throw new Error("Mograph Suite is still working on the last request.");
     const project = store.loadProject(projectId);
@@ -426,7 +427,9 @@ export function createMographSessions(deps: MographSessionDeps) {
     e.usage = emptyTally();
     deps.emit(projectId, { type: "busy", busy: true });
     const prov = deps.provider();
+    const stop = e.stop;
     let agent: Agent | null = null;
+    let failed: string | null = null;
     try {
       agent = ensureAgent(projectId, e);
       // The references the message tags are in the video's assets before the agent hears of them (and of the assets).
@@ -441,6 +444,7 @@ export function createMographSessions(deps: MographSessionDeps) {
       await request;
     } catch (err) {
       const message = err instanceof Error && err.message === "NO_API_KEY" ? deps.missingKeyMessage() : deps.friendlyError(err);
+      failed = message;
       const p = store.loadProject(projectId);
       p.display = [...clearStreaming(p.display), { kind: "notice", text: message }];
       store.saveProject(p);
@@ -470,6 +474,7 @@ export function createMographSessions(deps: MographSessionDeps) {
         deps.emit(projectId, { type: "busy", busy: false });
       }
     }
+    return { error: stop.signal.aborted ? null : failed, stopped: stop.signal.aborted };
   }
 
   /** The project, when no request is running on it. */

@@ -326,14 +326,16 @@ try {
   check("5d", "From this production lists the reference; dragged onto the preview, it is copied into the video's assets (once) and put in the video", groups.includes("References") && placed.srcs.includes("assets/Logo.png") && placed.assets.filter((a) => /Logo/.test(a)).length === 1, JSON.stringify({ groups, ...placed }));
 
   /* 5e. The Export tab's "Use as clip for shot…": a finished export becomes a shot's clip (a reference video piped to its output) */
-  const exported = await page.evaluate(async () => {
+  // Started without waiting: while it runs, Mograph Suite's nav button has the working dot (its job is in Generations).
+  await page.evaluate(() => {
     const id = document.querySelector('[data-testid="mograph-root"]').dataset.projectId;
-    try {
-      return await window.cascade.exportMograph(id, "draft");
-    } catch (e) {
-      return { error: String(e) };
-    }
+    window.__mgExport = window.cascade.exportMograph(id, "draft").catch((e) => ({ error: String(e) }));
   });
+  const dotWhile = await page.locator('[data-testid="prod-working-mograph"]').waitFor({ timeout: 10_000 }).then(() => true, () => false);
+  await shot(page, "04h-mograph-working-dot");
+  const exported = await page.evaluate(() => window.__mgExport);
+  const dotAfter = await page.locator('[data-testid="prod-working-mograph"]').waitFor({ state: "detached", timeout: 10_000 }).then(() => true, () => false);
+  check("5e", "while the export runs, Mograph Suite's nav button has the working dot; it goes when the export is done", dotWhile && dotAfter && !exported.error, JSON.stringify({ dotWhile, dotAfter, error: exported.error ?? null }));
   await page.locator(".mg-side-tab", { hasText: "Export" }).click();
   const useBtn = page.locator('[data-testid="mograph-use-in-storyboard"]').first();
   await useBtn.waitFor({ timeout: 10_000 }).catch(() => {});
@@ -532,6 +534,29 @@ try {
     JSON.stringify({ editFrom, srcGroups, picked }),
   );
   await page.locator(".suite-prompt-tab", { hasText: "Generate" }).click();
+  /* Generations lists the Mograph export (5e) as Mograph Suite's; its row opens that video on the Export tab */
+  await page.locator(".prod-queue-btn").click();
+  const exportRowEl = page.locator(".prod-queue-row", { hasText: "Opening titles (draft)" }).first();
+  await exportRowEl.waitFor({ timeout: 5_000 }).catch(() => {});
+  const exportJob = {
+    label: (await exportRowEl.locator(".prod-queue-row-label").textContent().catch(() => null))?.trim() ?? null,
+    state: (await exportRowEl.locator(".prod-queue-row-state").textContent().catch(() => null))?.trim() ?? null,
+    meta: (await exportRowEl.locator(".prod-queue-row-meta").textContent().catch(() => null))?.trim() ?? null,
+  };
+  await shot(page, "07e-generations-suite-jobs");
+  await exportRowEl.locator(".prod-queue-row-open").click().catch(() => {});
+  await page.locator('[data-testid="mograph-root"]').waitFor({ state: "visible", timeout: 10_000 }).catch(() => {});
+  const openedTo = await page.evaluate(() => ({
+    panel: document.querySelector("nav.prod-steps button.active")?.getAttribute("data-panel") ?? null,
+    tab: document.querySelector('.mg-side-tab[aria-selected="true"]')?.textContent ?? null,
+    queueOpen: !!document.querySelector(".prod-queue-panel"),
+  }));
+  check(
+    "9",
+    "Generations lists the Mograph export as Mograph Suite's; clicking it opens Mograph Suite on its video's Export tab",
+    exportJob.label === "Opening titles (draft)" && exportJob.state === "Done" && /^Mograph Suite · MP4/.test(exportJob.meta ?? "") && openedTo.panel === "mograph" && openedTo.tab === "Export" && !openedTo.queueOpen,
+    JSON.stringify({ exportJob, openedTo }),
+  );
 
   /* a model in the production's 3d folder before 3D Suite opens: a small tetrahedron (named "triangle"), and its preview */
   fs.mkdirSync(path.join(prodFolder, "3d"), { recursive: true });

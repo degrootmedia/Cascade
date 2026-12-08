@@ -49,7 +49,7 @@ export function model3dExamples(references: readonly PromptReference[], plain: r
   const fromPicture =
     mode === "tripo"
       ? `A 3D model of ${tagOf(a)}, made from its picture: about 40 cm tall, textured like the picture.`
-      : `Use Tripo to make a 3D model of ${tagOf(a)} from its picture, about 40 cm tall.`;
+      : `Build ${tagOf(a)} with Forma, after its picture: its main shapes and proportions, about 40 cm tall.`;
   // Tripo: first, as it is what Tripo does with a picture. Forma: after the shapes Forma builds, before the rest.
   return mode === "tripo" ? [fromPicture, ...plain.slice(0, 2)] : [...plain.slice(0, 2), fromPicture, ...plain.slice(3)];
 }

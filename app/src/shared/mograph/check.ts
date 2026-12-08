@@ -26,11 +26,24 @@ export interface MeasureSample {
   stateHash: string;
 }
 
+/** What kind of problem a finding is: code that acts on a report routes by this, never by the words. */
+export type LayoutCode = "stage-error" | "stage-warning" | "never-visible" | "off-frame" | "text-cut" | "text-overlap" | "no-motion";
+
+/** One problem of a report by its code, with the elements it is about and its words (the same words as in `issues`). */
+export interface LayoutFinding {
+  code: LayoutCode;
+  /** The elements it names (none for the whole video). */
+  ids: string[];
+  text: string;
+}
+
 export interface RenderReport {
   /** Problems that should be fixed. */
   issues: string[];
   /** Instants that were measured, in ms. */
   times: number[];
+  /** The same problems by code, in the same order (the refinement loop reads these). Absent where none were worked out. */
+  findings?: LayoutFinding[];
 }
 
 const MAX_SAMPLES = 60;
@@ -73,7 +86,13 @@ function overlap(a: MeasuredElement, b: MeasuredElement): number {
 }
 
 export function analyzeLayout(spec: MographSpec, samples: MeasureSample[], loadErrors: string[] = []): RenderReport {
-  const issues: string[] = [...loadErrors];
+  const issues: string[] = [];
+  const findings: LayoutFinding[] = [];
+  const add = (code: LayoutCode, ids: string[], text: string): void => {
+    issues.push(text);
+    findings.push({ code, ids, text });
+  };
+  for (const text of loadErrors) add("stage-warning", [], text);
   const { width: W, height: H } = spec.meta;
   const types = new Map(spec.elements.map((e) => [e.id, e.type]));
   const seen = new Map<string, MeasuredElement[]>();
@@ -85,13 +104,13 @@ export function analyzeLayout(spec: MographSpec, samples: MeasureSample[], loadE
     const shown = list.filter((e) => e.opacity > VISIBLE && area(e) > 1);
     if (shown.length === 0) {
       const why = list.every((e) => e.opacity <= VISIBLE) ? "its opacity stays at 0" : "it has no size";
-      issues.push(`"${id}" is never visible: ${why} at every checked instant.`);
+      add("never-visible", [id], `"${id}" is never visible: ${why} at every checked instant.`);
       continue;
     }
     const onStage = shown.filter((e) => e.x < W && e.y < H && e.x + e.w > 0 && e.y + e.h > 0);
     if (onStage.length === 0) {
       const e = shown[0];
-      issues.push(`"${id}" is outside the ${W}x${H} frame whenever it is visible (for example at x=${Math.round(e.x)}, y=${Math.round(e.y)}).`);
+      add("off-frame", [id], `"${id}" is outside the ${W}x${H} frame whenever it is visible (for example at x=${Math.round(e.x)}, y=${Math.round(e.y)}).`);
       continue;
     }
     if (type === "text") {
@@ -99,7 +118,7 @@ export function analyzeLayout(spec: MographSpec, samples: MeasureSample[], loadE
       if (cut.length > onStage.length / 2) {
         const e = cut[0];
         const edges = [e.x < -2 && "left", e.y < -2 && "top", e.x + e.w > W + 2 && "right", e.y + e.h > H + 2 && "bottom"].filter(Boolean).join(" and ");
-        issues.push(`Text "${id}" is cut off at the ${edges} edge (it spans x ${Math.round(e.x)} to ${Math.round(e.x + e.w)}, y ${Math.round(e.y)} to ${Math.round(e.y + e.h)} in a ${W}x${H} frame). Move it, shrink fontSize, or give it a width so it wraps.`);
+        add("text-cut", [id], `Text "${id}" is cut off at the ${edges} edge (it spans x ${Math.round(e.x)} to ${Math.round(e.x + e.w)}, y ${Math.round(e.y)} to ${Math.round(e.y + e.h)} in a ${W}x${H} frame). Move it, shrink fontSize, or give it a width so it wraps.`);
       }
     }
   }
@@ -117,13 +136,13 @@ export function analyzeLayout(spec: MographSpec, samples: MeasureSample[], loadE
         if (reported.has(key)) continue;
         if (overlap(a, b) > 0.3 * Math.min(area(a), area(b))) {
           reported.add(key);
-          issues.push(`Text "${a.id}" and text "${b.id}" overlap at ${s.t} ms. Separate them in space or in time.`);
+          add("text-overlap", [a.id, b.id], `Text "${a.id}" and text "${b.id}" overlap at ${s.t} ms. Separate them in space or in time.`);
         }
       }
   }
 
-  if (samples.length > 1 && samples.every((s) => s.stateHash === samples[0].stateHash)) issues.push("Nothing moves: every checked instant looks the same. Add tracks, or check that keyframe times and values differ.");
-  return { issues, times: samples.map((s) => s.t) };
+  if (samples.length > 1 && samples.every((s) => s.stateHash === samples[0].stateHash)) add("no-motion", [], "Nothing moves: every checked instant looks the same. Add tracks, or check that keyframe times and values differ.");
+  return { issues, times: samples.map((s) => s.t), findings };
 }
 
 /** The report as the text a tool returns to the model. */

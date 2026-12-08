@@ -48,8 +48,9 @@ function entry(id: string, parentId: string | null): SuiteEntry {
 }
 
 describe("SuiteHistoryRail", () => {
-  it("puts a run of tries one level under the image it started from, newest first, never deeper", async () => {
-    const entries = [entry("1", null), entry("2", "1"), entry("3", "2")];
+  it("puts a chain of edits one level under the image it started from, newest first, never deeper", async () => {
+    // 2 is an edit of 1, and 3 an edit of 2.
+    const entries = [entry("1", null), { ...entry("2", "1"), kind: "edit" as const, sourcePath: "out/suite/1.png" }, { ...entry("3", "2"), kind: "edit" as const, sourcePath: "out/suite/2.png" }];
     await act(async () => {
       root!.render(createElement(SuiteHistoryRail, {
         prodId: "p1",
@@ -141,8 +142,6 @@ async function renderPanel(draft: SuiteDraft, onDraftChange: (p: Partial<SuiteDr
       providerName: "OpenArt",
       providerAvailable: true,
       entries: [],
-      branchParent: null,
-      onStartFresh: () => {},
       onSubmit: () => {},
     }));
   });
@@ -249,8 +248,6 @@ describe("SuitePromptPanel queued generations", () => {
         providerName: "OpenArt",
         providerAvailable: true,
         entries: [],
-        branchParent: null,
-        onStartFresh: () => {},
         onSubmit,
       }));
     });

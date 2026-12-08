@@ -163,6 +163,11 @@ export interface ApprovalRequest {
   summary: string;
   /** Full detail for display: file diff, command text, etc. */
   detail: string;
+  /**
+   * The call spends the user's money (a Tripo Studio job): asked every time. The card offers no "Always", and an
+   * "Always" answer counts as once. An agent in autonomous mode asks nothing, so a host never runs paid tools in one.
+   */
+  paid?: boolean;
 }
 
 export type ApprovalDecision =

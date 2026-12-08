@@ -1528,16 +1528,32 @@ body {
 .prod-prompt-drawer-panel > .prod-ref-prompt-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .prod-prompt-drawer-panel > .prod-ref-prompt-editor > textarea { flex: 1; min-height: 0; }
 /* In <body>, at the caret: above the node graph (90 main / 200 detached) and its lightbox (280), below confirm
-   dialogs (300). */
-.prod-ref-autocomplete { position: fixed; z-index: 290; min-width: 190px; max-width: 280px; max-height: 210px; overflow: auto; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+   dialogs (300). The wheel over it sets the picture size (--ref-pic, 28-192 px; ref-tag-menu.tsx): a list at 28,
+   a wider list at 48 (.wide), a grid of tiles from 80 (.grid). It is as wide as its content (max-content), so a menu
+   at the window's right edge is not squeezed: the hook measures it and moves it on screen. The items scroll; the
+   hint under them stays. */
+.prod-ref-autocomplete { --ref-pic: 28px; position: fixed; z-index: 290; display: flex; flex-direction: column; width: max-content; min-width: 190px; max-width: 280px; max-height: 210px; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+.prod-ref-autocomplete.wide { max-width: 320px; max-height: 300px; }
+.prod-ref-autocomplete.grid { max-width: min(720px, calc(100vw - 16px)); max-height: min(560px, calc(100vh - 16px)); }
+.prod-ref-autocomplete-items { min-height: 0; overflow: auto; }
+/* As many tile columns as fit (the menu's max width less its 10px padding and border), but no more than there are
+   matches (--ref-n): an auto-fill grid's max-content counts its tracks, not its tiles, so a few matches would leave a
+   wide empty menu. */
+.prod-ref-autocomplete.grid .prod-ref-autocomplete-items { display: grid; grid-template-columns: repeat(auto-fill, calc(var(--ref-pic) + 12px)); gap: 4px; max-width: min(710px, calc(100vw - 26px), calc(var(--ref-n) * (var(--ref-pic) + 16px) - 4px)); }
 .prod-ref-autocomplete button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 7px; border: 0; border-radius: 5px; background: none; color: var(--text); text-align: left; cursor: pointer; }
+.prod-ref-autocomplete.grid button { flex-direction: column; gap: 5px; min-width: 0; padding: 6px; text-align: center; }
+.prod-ref-autocomplete.grid .prod-ref-autocomplete-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .74rem; }
 .prod-ref-autocomplete button:hover, .prod-ref-autocomplete button.selected { background: var(--accent); color: var(--on-accent); }
-.prod-ref-autocomplete img { width: 28px; height: 28px; object-fit: cover; border-radius: 4px; }
+.prod-ref-autocomplete img:not(.cascade-icon) { flex: none; width: var(--ref-pic); height: var(--ref-pic); object-fit: cover; border-radius: 4px; }
+.prod-ref-autocomplete.grid img:not(.cascade-icon) { border-radius: 6px; }
+.prod-ref-autocomplete-hint { flex: none; margin: 3px -4px -4px; padding: 3px 9px 4px; border-top: 1px solid var(--border); color: var(--text-dim); font-size: .66rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; user-select: none; }
 .prod-ref-tag-previews { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
 
 /* Media references (video/audio) have no thumbnail — show a glyph instead. */
 .prod-ref-chip-ico { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 14px; font-size: 0.62rem; line-height: 1; color: var(--text-dim); }
-.prod-ref-autocomplete .prod-ref-chip-ico { width: 26px; height: 26px; font-size: 0.8rem; }
+.prod-ref-autocomplete .prod-ref-chip-ico { flex: none; width: var(--ref-pic); height: var(--ref-pic); font-size: calc(var(--ref-pic) * .45); }
+.prod-ref-autocomplete .prod-ref-chip-ico .cascade-icon { width: calc(var(--ref-pic) * .43); height: calc(var(--ref-pic) * .43); }
+.prod-ref-autocomplete.grid .prod-ref-chip-ico { border: 1px solid var(--border); border-radius: 6px; }
 .prod-ref-tag-previews span { position: relative; display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 5px; color: var(--text-dim); font-size: .68rem; cursor: help; }
 .prod-ref-tag-previews img { display: none; position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 90; width: 96px; height: 72px; object-fit: cover; border: 1px solid var(--border); border-radius: 5px; box-shadow: 0 5px 16px rgba(0,0,0,.5); }
 .prod-ref-tag-previews span:hover img { display: block; }
@@ -3486,6 +3502,8 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
   overflow-y: auto;
   font-size: 0.85rem;
 }
+/* A paid call (a Tripo Studio job): asked every time. */
+.approval-paid { margin: 10px 0 0; color: var(--warn); font-size: 0.85rem; }
 .modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
 .modal-actions button {
   padding: 8px 14px;
@@ -5833,10 +5851,10 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
 .suite-prompt-tab { flex: 1; background: var(--bg); border: 1px solid var(--border); color: var(--text-dim); border-radius: 6px; padding: 6px; cursor: pointer; font-size: 0.82rem; }
 .suite-prompt-tab.active { color: var(--text); border-color: var(--accent); background: var(--bg-raised); }
 .suite-prompt-tab:disabled { opacity: 0.45; cursor: not-allowed; }
-/* "Starting from [image] · Start fresh": the image the next one goes under in History. */
-.suite-branch-banner { display: flex; align-items: center; gap: 8px; font-size: 0.76rem; color: var(--text-dim); border: 1px dashed var(--border); border-radius: 6px; padding: 5px 8px; }
-.suite-branch-banner img { flex: 0 0 auto; width: 38px; height: 26px; object-fit: cover; border-radius: 4px; border: 1px solid var(--border); }
-.suite-branch-words { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* An empty model box: why, and Refresh beside it. */
+.suite-models-empty { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 0; }
+.suite-models-empty span { flex: 1 1 160px; min-width: 0; }
+.suite-models-empty .prod-btn { flex: 0 0 auto; }
 .suite-prompt .prod-edit-go { margin-top: 4px; }
 
 

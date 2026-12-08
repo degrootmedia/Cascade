@@ -1,6 +1,6 @@
 export { Agent } from "./agent.js";
 export { ChatClient, friendlyApiError, redactSecrets, logChatMetadata, type BalanceEndpoint } from "./chat.js";
-export { LlmError, type LlmErrorKind } from "./llm-error.js";
+export { LlmError, takeUsages, type LlmErrorKind } from "./llm-error.js";
 export {
   ANTHROPIC_API_BASE,
   listAnthropicModels,

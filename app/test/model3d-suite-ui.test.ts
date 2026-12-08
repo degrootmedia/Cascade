@@ -14,7 +14,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Model3dModel, Model3dView } from "../src/shared/model3d.js";
+import type { Model3dModel, Model3dTexturing, Model3dView } from "../src/shared/model3d.js";
 import type { PromptReference } from "../src/renderer/src/components/production/references.js";
 import { Model3dWorkspace } from "../src/renderer/src/model3d/Model3dWorkspace.js";
 import { takePendingSuiteSeed } from "../src/renderer/src/features/suite/suite-handoff.js";
@@ -82,10 +82,16 @@ let root: Root;
 let view: Model3dView;
 let calls: Array<[string, ...unknown[]]>;
 let fail: string | null;
+/** Each model's texturing, as main would check it. */
+let texturing: Record<string, Model3dTexturing>;
+/** What the page read (the gallery, a model's texturing): apart from `calls`, the actions. */
+let reads: Array<[string, ...unknown[]]>;
 
 beforeEach(() => {
   calls = [];
+  reads = [];
   fail = null;
+  texturing = {};
   dialogs.names = [];
   dialogs.name = null;
   dialogs.refs = [];
@@ -125,6 +131,20 @@ beforeEach(() => {
     addModel3dToMograph: async (pid: string, video: string, name: string) => {
       calls.push(["toMograph", pid, video, name]);
       return fail ? { ok: false, error: fail } : { ok: true, rel: `assets/${name}` };
+    },
+    listModel3dModels: async (pid: string) => {
+      reads.push(["models", pid]);
+      return view.models;
+    },
+    model3dTexturing: async (pid: string, stem: string) => {
+      reads.push(["texturing", pid, stem]);
+      return texturing[stem] ?? null;
+    },
+    addModel3dUvs: async (pid: string, stem: string) => {
+      calls.push(["addUvs", pid, stem]);
+      if (fail) throw new Error(`Error invoking remote method 'model3d:addUvs': Error: ${fail}`);
+      texturing[stem] = { ...texturing[stem]!, uvs: "ready", words: "Packed on all 2 parts, no overlap", detail: "" };
+      return texturing[stem];
     },
   };
   document.body.innerHTML = '<div id="host"></div>';
@@ -444,5 +464,117 @@ describe("a model in 3D", () => {
     await click(half("3D"));
     await vi.waitFor(() => expect(testId<HTMLElement>("model3d-viewer")!.querySelector(".m3-viewer-msg")!.textContent).toBe("This model could not be shown in 3D: Unexpected token"));
     expect(buttonIn(testId<HTMLElement>("model3d-viewer")!, "Reset view")!.disabled).toBe(true);
+  });
+});
+
+describe("a model's texturing (2026-12-08: Tripo textures only on the user's request, and only with packed UVs)", () => {
+  const forma: Model3dModel = { stem: "dummy", files: [file("dummy.glb", 5), file("dummy.forma", 5), file("dummy.png", 5)], preview: "dummy.png", mtimeMs: 5, made: { by: "forma" } };
+  const tex = (t: Partial<Model3dTexturing>): Model3dTexturing => ({ uvs: "none", words: "None yet", detail: "", script: true, outside: null, ...t });
+  const block = (): HTMLElement | null => testId<HTMLElement>("model3d-texture");
+  const composer = (): HTMLElement => $<HTMLElement>('[role="textbox"][aria-label="Message to 3D Suite"]')!;
+
+  it("a Forma model without UVs: Add UVs (Forma, free); done, the panel says so and offers Texture with Tripo", async () => {
+    view = { ...view, models: [forma, crate] };
+    texturing.dummy = tex({ detail: "body: no UVs\narm: no UVs" });
+    await mount();
+    await click(card("dummy"));
+    expect(reads).toContainEqual(["texturing", "prod-1", "dummy"]);
+    expect(testId<HTMLElement>("model3d-uvs")!.textContent).toBe("UVsNone yet");
+    expect(testId<HTMLElement>("model3d-uvs")!.title).toBe("body: no UVs\narm: no UVs");
+    expect(block()!.textContent).toContain("With Forma, free. The shape stays exactly as it is.");
+    expect(block()!.querySelector("details.m3-blender-hint")!.textContent).toContain(`In Blender: import dummy.glb, select every part, press Tab for Edit Mode and A to select everything, then UV › Smart UV Project. Export glTF Binary (.glb) over dummy.glb with UVs on and Compression off. Cascade checks it again when you come back to this window.`);
+    expect(testId("model3d-texture-tripo")).toBeNull();
+    await click(testId("model3d-add-uvs"));
+    expect(calls).toContainEqual(["addUvs", "prod-1", "dummy"]);
+    expect(testId<HTMLElement>("model3d-uvs")!.textContent).toBe("UVsPacked on all 2 parts, no overlap");
+    expect(testId<HTMLElement>("model3d-note")!.textContent).toBe("Added packed UVs to dummy with Forma. Its shape is unchanged: it can be textured now.");
+    expect(testId("model3d-add-uvs")).toBeNull();
+    expect(testId("model3d-texture-tripo")!.disabled).toBe(false);
+  });
+
+  it("a Forma model whose parts that share a material overlap: Pack UVs together, and the panel says only the packing ran", async () => {
+    view = { ...view, models: [forma, crate] };
+    texturing.dummy = tex({ uvs: "parts", words: "Parts that share a material overlap each other (95%)" });
+    await mount();
+    await click(card("dummy"));
+    expect(testId<HTMLElement>("model3d-uvs")!.textContent).toBe("UVsParts that share a material overlap each other (95%)");
+    expect(testId<HTMLButtonElement>("model3d-add-uvs")!.textContent).toBe("Pack UVs together");
+    await click(testId("model3d-add-uvs"));
+    expect(calls).toContainEqual(["addUvs", "prod-1", "dummy"]);
+    expect(testId<HTMLElement>("model3d-note")!.textContent).toBe("Packed together the UVs of dummy's parts that share a material. Its shape is unchanged: it can be textured now.");
+  });
+
+  it("Add UVs refused says why in the panel, and the model stays as it was", async () => {
+    view = { ...view, models: [forma] };
+    texturing.dummy = tex({});
+    fail = "dummy's script does not rebuild dummy.glb as it is";
+    await mount();
+    await click(card("dummy"));
+    await click(testId("model3d-add-uvs"));
+    expect(testId<HTMLElement>("model3d-note")!.textContent).toBe("dummy's script does not rebuild dummy.glb as it is");
+    expect(testId<HTMLElement>("model3d-uvs")!.textContent).toBe("UVsNone yet");
+  });
+
+  it("packed UVs: Texture with Tripo… starts a message for the user to finish (nothing is sent)", async () => {
+    view = { ...view, models: [forma] };
+    texturing.dummy = tex({ uvs: "ready", words: "Packed on all 2 parts, no overlap" });
+    await mount();
+    await click(card("dummy"));
+    const go = testId("model3d-texture-tripo")!;
+    expect(go.textContent).toBe("Texture with Tripo…");
+    expect(go.disabled).toBe(false);
+    await click(go);
+    await vi.waitFor(() => expect(composer().textContent).toBe("Texture dummy with Tripo: "));
+    expect(calls).toEqual([]);
+  });
+
+  it("Texture with Tripo… is off while Tripo is signed out, and says why", async () => {
+    view = { ...view, models: [forma], tripo: { state: "signed-out" } };
+    texturing.dummy = tex({ uvs: "ready", words: "Packed, no overlap" });
+    await mount();
+    await click(card("dummy"));
+    expect(testId("model3d-texture-tripo")!.disabled).toBe(true);
+    expect(testId("model3d-texture-tripo")!.title).toBe("Sign in to Tripo first (at the top of 3D Suite).");
+  });
+
+  it("changed outside Cascade (UVs packed in Blender): no Add UVs, Refine off with the reason; packed, it can be textured", async () => {
+    view = { ...view, models: [forma] };
+    texturing.dummy = tex({ uvs: "ready", words: "Packed, no overlap", outside: { by: "Khronos glTF Blender I/O v5.2.3" } });
+    await mount();
+    await click(card("dummy"));
+    expect(testId<HTMLElement>("model3d-outside")!.textContent).toBe("Changed outside Cascade (written by Khronos glTF Blender I/O v5.2.3).");
+    expect(testId("model3d-refine")!.disabled).toBe(true);
+    expect(testId("model3d-refine")!.title).toContain("A refinement loop rebuilds the model from that script, so it would undo the change.");
+    expect(testId("model3d-add-uvs")).toBeNull();
+    expect(testId("model3d-texture-tripo")!.disabled).toBe(false);
+  });
+
+  it("no script and no UVs (an imported model): the Blender steps, no Add UVs", async () => {
+    view = { ...view, models: [crate] };
+    texturing.crate = tex({ script: false });
+    await mount();
+    await click(card("crate"));
+    expect(testId("model3d-add-uvs")).toBeNull();
+    expect(testId<HTMLElement>("model3d-blender-hint")!.textContent).toBe(
+      "It has no Forma script, so Forma cannot add UVs. In Blender: import crate.glb, select every part, press Tab for Edit Mode and A to select everything, then UV › Smart UV Project. Export glTF Binary (.glb) over crate.glb with UVs on and Compression off. Cascade checks it again when you come back to this window."
+    );
+  });
+
+  it("the window coming back reads the gallery again, and a changed .glb is checked again", async () => {
+    view = { ...view, models: [forma] };
+    texturing.dummy = tex({ script: true });
+    await mount();
+    await click(card("dummy"));
+    const checks = (): number => reads.filter(([c]) => c === "texturing").length;
+    expect(checks()).toBe(1);
+    // Blender wrote dummy.glb: a newer file.
+    view = { ...view, models: [{ ...forma, files: [file("dummy.glb", 9), file("dummy.forma", 5), file("dummy.png", 5)], mtimeMs: 9 }] };
+    texturing.dummy = tex({ uvs: "ready", words: "Packed, no overlap", outside: {} });
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await act(async () => {});
+    expect(reads).toContainEqual(["models", "prod-1"]);
+    expect(checks()).toBe(2);
+    expect(testId<HTMLElement>("model3d-uvs")!.textContent).toBe("UVsPacked, no overlap");
+    expect(testId<HTMLElement>("model3d-outside")!.textContent).toBe("Changed outside Cascade.");
   });
 });

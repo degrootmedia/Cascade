@@ -1,0 +1,129 @@
+/* The refinement loop panel (components/refine/), in 3D Suite's model panel and Mograph Suite's Refine tab. Classes are
+   its own (rf-), so nothing here matches another view's selectors. It lives in narrow side columns (about 230 to 520 px)
+   at any window scale: one column, every row wraps, long words break, pictures shrink to fit. */
+.rf-panel { display: flex; flex-direction: column; gap: 10px; min-width: 0; font-size: 0.84rem; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+.rf-panel p { margin: 0; }
+.rf-dim { color: var(--text-dim); }
+.rf-error { color: var(--danger-soft); }
+.rf-note { color: var(--amber); }
+.rf-spacer { flex: 1; }
+.rf-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.rf-sub { margin: 6px 0 0; font-size: 0.75rem; font-weight: 600; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.04em; }
+.rf-mini { margin: 4px 0 2px; font-size: 0.74rem; font-weight: 600; color: var(--text-dim); }
+
+.rf-btn { background: var(--bg-raised); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; font: inherit; font-size: 0.82rem; line-height: 1.3; cursor: pointer; text-align: center; max-width: 100%; white-space: normal; }
+.rf-btn:hover:not(:disabled) { border-color: var(--accent); }
+.rf-btn:disabled { opacity: 0.5; cursor: default; }
+.rf-btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.rf-btn.primary:hover:not(:disabled) { opacity: 0.9; }
+.rf-btn.danger { color: var(--danger-soft); border-color: color-mix(in srgb, var(--danger-soft) 55%, var(--border)); }
+.rf-link { background: none; border: none; color: var(--accent); font: inherit; font-size: 0.8rem; padding: 2px 4px; cursor: pointer; }
+.rf-link:disabled { color: var(--text-dim); cursor: default; }
+.rf-link.danger { color: var(--danger-soft); }
+.rf-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+/* Fields: a label over its input; the limits in as many columns as fit. */
+.rf-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 0.76rem; color: var(--text-dim); }
+.rf-field.rf-inline { flex-direction: row; align-items: center; gap: 6px; }
+.rf-field input, .rf-field select, .rf-field textarea, .rf-edit textarea { width: 100%; min-width: 0; background: var(--bg-inset); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 4px 6px; font: inherit; font-size: 0.84rem; }
+.rf-field.rf-inline select { width: auto; max-width: 100%; }
+.rf-field textarea, .rf-edit textarea { resize: vertical; line-height: 1.4; }
+.rf-field input:focus, .rf-field select:focus, .rf-field textarea:focus, .rf-edit textarea:focus { outline: none; border-color: var(--accent); }
+.rf-field.rf-bad input { border-color: var(--danger-soft); }
+/* The brief: a prompt box with the @ menu (tags show as chips), about five lines tall, growing to twelve. */
+.rf-brief-box { min-height: calc(5 * 1.4em + 10px); max-height: calc(12 * 1.4em + 10px); background: var(--bg-inset); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 4px 6px; font-size: 0.84rem; line-height: 1.4; }
+.rf-brief-box:focus { border-color: var(--accent); }
+
+/* Goal pictures: thumbnails with their names, each removable; "Add picture…" opens a list of the references. */
+.rf-goal { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 0.76rem; }
+.rf-goal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text-dim); }
+.rf-goal-add { position: relative; }
+.rf-goal-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; display: flex; flex-direction: column; min-width: 200px; max-width: 280px; max-height: 260px; overflow-y: auto; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); }
+.rf-goal-menu button { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border: none; border-radius: 5px; background: none; color: var(--text); font: inherit; font-size: 0.82rem; text-align: left; cursor: pointer; }
+.rf-goal-menu button:hover, .rf-goal-menu button:focus-visible { background: var(--bg-hover); outline: none; }
+.rf-goal-menu img { width: 36px; height: 36px; object-fit: cover; border-radius: 4px; flex: none; }
+.rf-goal-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
+.rf-goal-list li { position: relative; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.rf-goal-list img, .rf-goal-missing { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-inset); }
+.rf-goal-missing { display: flex; align-items: center; justify-content: center; color: var(--text-dim); font-size: 1.2rem; }
+.rf-goal-gone .rf-goal-name { color: var(--warn); }
+.rf-goal-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.rf-goal-remove { position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; padding: 0; border: none; border-radius: 50%; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 0.9rem; line-height: 20px; cursor: pointer; }
+.rf-goal-remove:hover, .rf-goal-remove:focus-visible { background: var(--danger-soft); outline: none; }
+.rf-setup { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.rf-setup fieldset { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
+.rf-setup legend { padding: 0 4px; font-size: 0.76rem; font-weight: 600; color: var(--text-dim); }
+.rf-limit-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; }
+.rf-choice { display: flex; flex-direction: column; gap: 4px; }
+.rf-choice label, .rf-check { display: flex; align-items: flex-start; gap: 6px; font-size: 0.82rem; cursor: pointer; }
+.rf-choice input, .rf-check input { flex: none; width: auto; margin: 3px 0 0; }
+
+/* The estimate, and how each kind of cost is known. */
+.rf-estimate { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border-radius: 8px; background: var(--bg-inset); }
+.rf-costs { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 3px; font-size: 0.76rem; }
+.rf-costs li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; }
+.rf-how { color: var(--text-dim); }
+.rf-how.exact { color: var(--ok); }
+.rf-how.capped { color: var(--amber); }
+
+/* A loop: where it is, what it used, the newest candidate, then the history. */
+.rf-loop { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.rf-status { display: flex; flex-direction: column; gap: 3px; }
+.rf-status-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.rf-chip { font-size: 0.72rem; border: 1px solid var(--border); border-radius: 999px; padding: 0 8px; color: var(--text-dim); white-space: nowrap; }
+.rf-chip.running { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
+.rf-chip.waiting, .rf-chip.interrupted { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 55%, var(--border)); }
+.rf-chip.accepted { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, var(--border)); }
+.rf-meters { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px; margin: 0; }
+.rf-meters > div { min-width: 0; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; }
+.rf-meters dt { font-size: 0.72rem; color: var(--text-dim); }
+.rf-meters dd { margin: 0; font-variant-numeric: tabular-nums; }
+.rf-newest, .rf-wait, .rf-end { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); }
+.rf-ask { font-weight: 600; }
+.rf-critique { display: flex; flex-direction: column; gap: 2px; padding-left: 8px; border-left: 2px solid color-mix(in srgb, var(--amber) 60%, var(--border)); }
+.rf-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; }
+.rf-progress { list-style: none; margin: 0; padding: 6px 8px; border-radius: 6px; background: var(--bg-inset); font-size: 0.76rem; color: var(--text-dim); display: flex; flex-direction: column; gap: 2px; }
+.rf-progress li:last-child { color: var(--text); }
+.rf-more summary { cursor: pointer; color: var(--text-dim); font-size: 0.8rem; }
+.rf-more[open] { display: flex; flex-direction: column; gap: 4px; }
+.rf-brief { white-space: pre-wrap; }
+
+.rf-history { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.rf-cand { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel); }
+.rf-cand.best { border-color: color-mix(in srgb, var(--ok) 60%, var(--border)); }
+.rf-cand.current { box-shadow: inset 3px 0 0 var(--accent); }
+.rf-cand.worse, .rf-cand.blocked, .rf-cand.failed { background: color-mix(in srgb, var(--danger-soft) 5%, var(--bg-panel)); }
+.rf-cand-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.rf-cand-id { margin-left: auto; font-size: 0.72rem; }
+.rf-badge { font-size: 0.7rem; line-height: 1.5; border-radius: 4px; padding: 0 6px; border: 1px solid var(--border); white-space: nowrap; }
+.rf-badge.best { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 55%, var(--border)); }
+.rf-badge.current { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
+.rf-verdict { font-weight: 600; }
+.rf-cand.worse .rf-verdict, .rf-cand.blocked .rf-verdict, .rf-cand.failed .rf-verdict { color: var(--danger-soft); }
+.rf-cand.promoted .rf-verdict { color: var(--ok); }
+.rf-cand.held .rf-verdict { color: var(--amber); }
+.rf-pics { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px; align-items: start; }
+.rf-pics > .rf-link { grid-column: 1 / -1; justify-self: start; }
+.rf-pic { display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-width: 0; padding: 2px; background: none; border: 1px solid transparent; border-radius: 5px; color: var(--text-dim); font: inherit; font-size: 0.68rem; cursor: zoom-in; text-align: center; }
+.rf-pic:hover, .rf-pic.on { border-color: var(--accent); }
+.rf-pic img:not(.cascade-icon) { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 3px; background: #f4f6f9; }
+/* The caption is as wide as its tile, never its text: a long one ends in an ellipsis (the full words are the tile's title). */
+.rf-pic span { display: block; align-self: stretch; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Video frames are 16:9. */
+.rf-pics.frames { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
+.rf-pics.frames .rf-pic img:not(.cascade-icon) { aspect-ratio: 16 / 9; }
+.rf-zoom { margin: 0; display: flex; flex-direction: column; gap: 3px; }
+.rf-zoom img:not(.cascade-icon) { display: block; width: 100%; height: auto; max-height: 420px; object-fit: contain; border-radius: 4px; background: #f4f6f9; }
+.rf-zoom figcaption { display: flex; align-items: center; gap: 6px; font-size: 0.76rem; color: var(--text-dim); }
+.rf-cand-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+.rf-cand-actions .rf-btn { padding: 3px 8px; font-size: 0.78rem; }
+
+/* What loops learn. */
+.rf-rules { display: flex; flex-direction: column; gap: 6px; min-width: 0; border-top: 1px solid var(--border); padding-top: 8px; }
+.rf-rule-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.rf-rule { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
+.rf-rule.off .rf-rule-text { color: var(--text-dim); text-decoration: line-through; }
+.rf-prov { font-size: 0.74rem; }
+.rf-rule-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.rf-edit { display: flex; flex-direction: column; gap: 6px; }
+.rf-intro { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }

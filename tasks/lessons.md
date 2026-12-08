@@ -149,7 +149,7 @@ store tests. Each entry below: what happened, what to do instead, how you can te
 
 ## The dev app owns app/out - build somewhere else to verify
 - Happened: `npm run dev` was running out of `app/out` while a change needed the built-app gates; `npm run build` would have rewritten the main and preload bundles under the running app (2026-12-03).
-- Do: check for a running Electron first (`Get-CimInstance Win32_Process -Filter "Name='electron.exe'"`). If one is running from `app/`, build to a side folder and launch that: `npx electron-vite build --outDir _verify-build`, add `_verify-build/package.json` (`name`, `version`, `"main": "main/index.js"`), copy `app/skills` and `app/surface-skills` into it (the unpackaged app reads bundled skills from `app.getAppPath()`), then pass `--app _verify-build` to the check: `scripts/anthropic-verify.mjs`, `scripts/mograph-verify.mjs` and `scripts/ui-verify.mjs` all take it (since 2026-12-03). `_*` is gitignored; delete the folder afterwards.
+- Do: check for a running Electron first (`Get-CimInstance Win32_Process -Filter "Name='electron.exe'"`). If one is running from `app/`, build to a side folder and launch that: `npx electron-vite build --outDir _verify-build`, add `_verify-build/package.json` (`name`, `version`, `"main": "main/index.js"`), copy `app/skills` and `app/surface-skills` into it (the unpackaged app reads bundled skills from `app.getAppPath()`), and `app/src/main/model3d/tripo.md` to `_verify-build/src/main/model3d/` (3D Suite reads it there unpackaged; without it Tripo mode says "The 3D skill file for Tripo is missing", 2026-12-08), then pass `--app _verify-build` to the check: `scripts/anthropic-verify.mjs`, `scripts/mograph-verify.mjs` and `scripts/ui-verify.mjs` all take it (since 2026-12-03). `_*` is gitignored; delete the folder afterwards.
 - Tell: `out/main/index.js` has the same timestamp as the running `electron.exe`'s start time. Also remember the dev renderer hot-reloads source edits while main and preload stay old, so the running app is half-updated until it is restarted.
 
 ## Show a secret by allowlist, never by pattern
@@ -272,6 +272,9 @@ store tests. Each entry below: what happened, what to do instead, how you can te
 - Happened: (2026-12-06) `mograph-verify.mjs` with no `--scale` was taken as the 100% run; this display is at 150%, so both runs were at 1.5 (the full-window screenshots were both 1629x1076). The first explicit `--scale 1` run found a defect the two others had missed.
 - Do: always pass `--scale 1` and `--scale 1.5` explicitly; read the "Display scale" line (devicePixelRatio) that report.json now records.
 - Tell: equal full-window screenshot sizes across two runs that were meant to differ.
+- Again: (2026-12-08) `page.setViewportSize` sent over CDP to the Electron window silently sets devicePixelRatio back to 1. A script started with `--scale 1.5` that resizes this way therefore runs at 1 after the resize. `refine-verify.mjs` found this. `pa-suites-verify.mjs` (lines 133, 205, 905) and `model3d-verify.mjs` (line 320) still call it, so their 1.5 runs were really at 1 from that point on.
+- Do (sizes): set the window size via the BrowserWindow (or CDP `Emulation.setDeviceMetricsOverride` with `deviceScaleFactor` equal to the launch scale), never with `page.setViewportSize`. After every resize, check that `devicePixelRatio` equals `--scale`.
+- Fixed: (2026-12-08) `pa-suites-verify.mjs` resizes with `setSize` (`setDeviceMetricsOverride`, `deviceScaleFactor: 0`, which keeps the window's own scale), and its check 6i asserts `devicePixelRatio` equals `--scale`. `model3d-verify.mjs` still calls `setViewportSize`.
 
 ## Nothing placed inside a scrolling list may be what its auto-scroll scrolls into
 - Happened: (2026-12-06) holding a timeline row over the last row near the bottom edge: the drop hint, drawn inside the list, made it 22 px taller; the drag's auto-scroll scrolled into that space, the row left the pointer, the hint went away, the list snapped back. The drop target flipped between "refused" and none every few frames, so a drop there had a random result (an intermittent e2e timeout).
@@ -312,6 +315,7 @@ store tests. Each entry below: what happened, what to do instead, how you can te
 - Happened: (2026-12-06) a Python heredoc that inserted TypeScript with `\n` and `\r?\n` wrote real line breaks into `script.ts`; typecheck caught it ("Unterminated string literal"). The same pattern had worked minutes earlier, so the cause was the quoting path, not the code. Again the same day with `node -e '...'` from Git Bash: Windows argument parsing turned `\\r\\n` inside the script into a real carriage return and line break in a test file (vitest then found "no tests").
 - Do: insert code that contains `\n`, `\d` or a regex through the Write or Edit tool, or put the script in a file written with Write and run that; never inline it in `node -e` or a heredoc. After any scripted edit, run typecheck (or `node --check`) and grep the escapes before going on.
 - Tell: a TS error about an unterminated string or template right after a scripted edit. Guard: typecheck in the gate.
+- Again: (2026-12-08) a Python heredoc turned `\\n` into real line breaks in a test string, a verify script's expected brief and a Mograph assert; and a scripted multi-file `str.replace` stopped on its first miss (the file's line endings differed). Both were redone with the Edit tool. The rule holds for every scripted edit, not only for escapes: the Edit tool, one exact replacement at a time.
 
 ## A request that waits before its agent runs must re-check what changed meanwhile
 - Happened: (2026-12-06) the 3D tab's send now waits for its own servers to start. A restart during that wait reset the agent with `stale` (the session was busy), so the request then ran on the old agent, whose tools pointed at the closed process; and Stop during the wait found no agent to stop. Both were caught by tests written for the restart rules.
@@ -388,6 +392,7 @@ store tests. Each entry below: what happened, what to do instead, how you can te
 - Do: reintroduce the bug with a one-line edit (and edit it back), so the only difference is the fix; change file text with the edit tool only.
 - Tell: a red run whose failures are not the ones the test was written for.
 - Again: (2026-12-06, Tripo for Mograph) a test block was appended to `model3d-tripo.test.ts` with `cat >> <<EOF`. A heredoc append is a shell edit too: add the block with the edit tool, after the file's last `});`.
+- Again: (2026-12-08, refinement loops) `sed -i` added `await` in front of `approvePass` calls in `refine-blender.test.ts`. The result was right (LF kept), but it was still a shell edit. A small edit repeated in several places is also an edit-tool job (`replace_all`).
 
 ## An agent believes its tool list: a wrapped service is only what the wrapper offers
 - Happened: (2026-12-06) the 3D Assistant told the user "Tripo can't create a model from a text description here; its tool only paints textures". The app had offered 1 of Tripo's 39 tools in Forma mode (2 in Tripo mode), and its instructions said "Tripo Studio paints textures". The agent reported its own world truthfully; the user read it as a fact about Tripo.
@@ -420,3 +425,48 @@ store tests. Each entry below: what happened, what to do instead, how you can te
 - Happened: (2026-12-08) "Switch account" set `prompt=login` on the authorization URL. The built-app check showed Tripo's first sign-in already carried `prompt=consent`: the MCP SDK adds it with `offline_access`, and OpenID Connect requires it for a refresh token. Overwriting it would have left a switched account with no refresh token, signed out again within the hour. The unit tests missed it: their stand-in asked for no `offline_access`, so nothing was there to overwrite.
 - Do: before setting a query parameter on a URL a library built, read what it already holds. `prompt` and `scope` are space-separated lists: add the value (`prompt=login consent`). Test with the scopes the real vendor gets.
 - Tell: `searchParams.set(...)` on a URL that came from someone else's code.
+
+## Steps the user follows in another program are proven by running them
+- Happened: (2026-12-08) 3D Suite's Blender hint, written from memory, said "UV › Smart UV Project and UV › Pack Islands". Running the steps in Blender 5.2 headless (import the .glb, every part in Edit Mode, Smart UV Project, export over it) showed that Smart UV Project already packs the islands of every selected part, and that Pack Islands is in the UV Editor's menu, not the 3D Viewport's. The hint also skipped Edit Mode, without which there is no UV menu at all. The same words were copied into four places (the panel, two agent refusals, a thrown error).
+- Do: before UI text or an agent message tells the user how to do something in another program, run those steps in that program (headless, scripted) and write only what was run, in that version's menu names. Keep the steps in one shared string (`blenderUvSteps` in `shared/model3d.ts`) and check that the file they produce passes Cascade's own check. Guard: `scripts/model3d-tripo-verify.mjs` check 4d.
+- Tell: a menu path for another program with no run behind it, or the same instructions written out in more than one place.
+
+## A pointer check on something that resizes aims at the edge that stays put
+- Happened: (2026-12-08) the built-app check of the @ menu's wheel zoom put the pointer 40 px below the menu's top. The menu opens above the caret with its bottom edge fixed, so each size step moved the top. After two notches the pointer was outside the menu, the third notch scrolled the chat behind it, and three notches gave 80 px instead of 128 px. Unit tests could not see this, since they fire wheel events at the element.
+- Do: in a pointer check on something that grows or shrinks, aim at the edge anchored to what it is placed by (here the caret: the bottom edge when above the box, the top when below), and read the result after every step.
+- Tell: a zoom or resize check that loses some steps and not others.
+
+## A vendor behaviour measured in one setup is not proof for another
+- Happened: (2026-12-08) the UV gate let a Forma model's parts share one 0-1 square because "Tripo paints one texture per part". That was measured only on models Tripo had unwrapped itself, never on a multi-part model carrying our own UVs, and the paid run that would have shown it never ran. The user found every part's UVs filling the same square: if Tripo bakes one texture, each part paints over the others.
+- Do: when a design depends on how a vendor treats our input, either test that exact input or pick the option that works whichever way the vendor behaves (here, pack all parts into one square). Write down which of the two you did.
+- Tell: a rule whose reason starts with "the vendor does X", where X was seen in a different setup from the one the rule allows.
+
+## Don't show a structure the data doesn't have
+- Happened: (2026-12-08) Image Suite filed every new image under whichever image was selected, so a fresh Generate showed up as a "variation" in a tree, with a "Starting from / Start fresh" banner to explain the filing.
+- Do: put an item under a parent only when it was made from that parent (an Edit's or Upscale's source). Work the parent out from the item's own fields, not from the UI state at submit time.
+- Tell: a banner or button that exists only to explain or undo where something was filed.
+
+## A panel you can open from anywhere loads its own data
+- Happened: (2026-12-08) Image Suite opens from any step, but its model list was loaded only on steps 2 and 3. Opened from elsewhere, it showed no models until a provider switch fired the reload.
+- Do: a tool panel fetches what it needs when it opens, and shows loading and empty states with a Refresh. It must not depend on a parent's fetch being gated by step or page.
+- Tell: "switch away and back and it works".
+
+## Playwright's fill() is not typing, in a rich prompt box
+- Happened: (2026-12-08) the refine setup's brief became a rich prompt box (contenteditable with tag chips). The built-app check filled it with `fill()`, which goes through `insertText` and drops line breaks, so the brief arrived as one line, the judge's defect cited R2, which no longer existed, and the loop stopped after pass 0 with "Nothing concrete is left to correct". A person typing (Enter) or pasting keeps the lines: the box inserts the breaks itself.
+- Do: in a built-app check, write into a contenteditable prompt box as a person does (`fill("")`, then `pressSequentially`, or a paste event), and read the box's text back before going on (`writeBrief` in `scripts/refine-verify.mjs`).
+- Tell: a multi-line value that arrives as one line only in the built-app run.
+
+## Every path that sends a picture to a model gets the same size cap
+- Happened: (2026-12-08, found by review) goal pictures were capped at 3.5 MB on the way to the reviser, but the judge read each file whole. A 6 MB reference would have made every judge call fail and the loop stop, with no warning in the setup.
+- Do: put the limit where the picture enters (Start shrinks a large one to a JPEG as it copies it), and guard each sender as well (`goalForJudge`, `goalForReviser`), so a picture that cannot be shrunk is named, not sent.
+- Tell: a size check on one call site of a picture that two calls send.
+
+## A copied file keeps its old time on Windows
+- Happened: (2026-12-08) the stale-picture check meant to "export" a new .glb over a model by copying another .glb over it. `fs.copyFileSync` (CopyFileW) keeps the source's modification time, so the "new" .glb would have looked older than its picture.
+- Do: when a test or check needs a file written now, write its bytes (`writeFileSync(dst, readFileSync(src))`), or set the time with `utimesSync`.
+- Tell: a time-based check that passes or fails depending on how old the source file was.
+
+## "Works either way" must count the cost in each case
+- Happened: (2026-12-08) the plan said packing every part's UVs into one square "is right in both cases" (one texture for the model, or one per part). It was correct in both cases, but in the second it cost the small parts nearly all of their texture: Tripo bakes one texture per part and material, and the dummy's targets kept under 1% of theirs. The paid run found it, after the change was built.
+- Do: when a design is said to be safe under every possible behaviour of a tool you can't see, write down what it costs under each one (resolution, time, money), not only whether it is correct. If one case costs a lot, measure which case it is first, or design for the cheap path of each (here: pack by material).
+- Tell: "it works either way" with no number next to "either".

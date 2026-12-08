@@ -20,6 +20,7 @@ import {
   normalizeSuiteSession,
   pruneSuiteSession,
   SUITE_ENTRY_CAP,
+  suiteSourceParentId,
   type SuiteEntry,
 } from "../src/shared/ipc/suite.js";
 import { loadSuiteSession, saveSuiteSession, removeSuiteEntry, upsertSuiteEntry, uniqueSuiteRel, imageExtFor } from "../src/main/suite.js";
@@ -221,6 +222,51 @@ describe("pruneSuiteSession", () => {
   it("leaves a session within the cap untouched", () => {
     const s = { version: 1 as const, entries: [entry("1")], selectedId: "1", draft: emptySuiteSession().draft };
     expect(pruneSuiteSession(s)).toBe(s);
+  });
+
+  it("keeps an image an edit was made from; a Generate an older suite filed under an image does not keep it", () => {
+    const pad = (i: number) => `e${String(i).padStart(4, "0")}`;
+    const many = (second: Partial<SuiteEntry>) => {
+      const entries = Array.from({ length: SUITE_ENTRY_CAP + 2 }, (_, i) => entry(pad(i)));
+      entries[1] = { ...entries[1], ...second };
+      return pruneSuiteSession({ version: 1, entries, selectedId: null, draft: emptySuiteSession().draft }).entries.map((e) => e.id);
+    };
+    // e0001 is an edit of e0000: e0000 stays while e0001 does; the next oldest leaves go.
+    const edited = many({ kind: "edit", sourcePath: "out/suite/e0000.png" });
+    expect(edited).toContain("e0000");
+    expect(edited).not.toContain("e0001");
+    expect(edited).not.toContain("e0002");
+    // e0001 is a Generate filed under e0000 by the selection (stored parentId only): e0000 is a leaf like any other.
+    const filed = many({ parentId: "e0000" });
+    expect(filed).not.toContain("e0000");
+    expect(filed).not.toContain("e0001");
+    expect(filed).toContain("e0002");
+  });
+});
+
+describe("suiteSourceParentId: the suite image an entry was made from", () => {
+  const entries = [entry("1"), entry("2", { kind: "edit", sourcePath: "out/suite/1.png" }), entry("3", { kind: "upscale", sourcePath: "out\\suite\\2.png" })];
+  it("an Edit or Upscale of a suite image: that image (whatever the path's slashes)", () => {
+    expect(suiteSourceParentId(entries[1]!, entries)).toBe("1");
+    expect(suiteSourceParentId(entries[2]!, entries)).toBe("2");
+  });
+  it("a Generate never has one, even with a stored parent; an edit of a reference or a frame has none", () => {
+    expect(suiteSourceParentId(entry("4", { parentId: "1", sourcePath: "out/suite/1.png" }), entries)).toBeNull();
+    expect(suiteSourceParentId(entry("5", { kind: "edit", sourceRefId: "r1" }), entries)).toBeNull();
+    expect(suiteSourceParentId(entry("6", { kind: "edit", sourcePath: "boards/0100/shot-0100-a.jpg" }), entries)).toBeNull();
+  });
+  it("never itself", () => {
+    expect(suiteSourceParentId(entry("7", { kind: "edit", sourcePath: "out/suite/7.png" }), [entry("7", { kind: "edit", sourcePath: "out/suite/7.png" })])).toBeNull();
+  });
+  it("a file name freed by a deletion and given to a later picture: the later picture is not the older edit's source (2026-12-08)", () => {
+    // A (Suite.png) was edited into E, then deleted; G, made later, got the name Suite.png again.
+    const later = [entry("20", { kind: "edit", sourcePath: "out/suite/Suite.png" }), entry("30", { outputPath: "out/suite/Suite.png" })];
+    expect(suiteSourceParentId(later[0]!, later)).toBeNull();
+    // An edit of G made after it is G's.
+    const edit = entry("40", { kind: "edit", sourcePath: "out/suite/Suite.png" });
+    expect(suiteSourceParentId(edit, [...later, edit])).toBe("30");
+    // An entry being made now (no time yet): the newest picture of that name.
+    expect(suiteSourceParentId({ id: "new", kind: "edit", sourcePath: "out/suite/Suite.png" }, [entry("10", { outputPath: "out/suite/Suite.png" }), ...later])).toBe("30");
   });
 });
 

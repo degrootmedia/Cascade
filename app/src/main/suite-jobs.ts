@@ -9,7 +9,7 @@ import type { JobLedger } from "./jobs.js";
 
 export interface SuiteJobStart {
   productionId: string;
-  kind: Extract<JobKind, "mograph" | "mographExport" | "model3d">;
+  kind: Extract<JobKind, "mograph" | "mographExport" | "model3d" | "refine3d" | "refineMograph">;
   /** What the row says it is ("Opening titles: Animate the logo in"). */
   label: string;
   /** What it works on inside the suite (a Mograph video's id): the row opens it. */

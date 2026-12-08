@@ -21,7 +21,12 @@ export type SuiteMode = "generate" | "edit" | "upscale";
 export interface SuiteEntry {
   /** Stable uuid (renderer-generated). */
   id: string;
-  /** Branch parent entry id; null for a root entry. */
+  /**
+   * The suite image this one was made from: an Edit's or Upscale's source, when that source is a suite image
+   * (`suiteSourceParentId`). Null for a Generate, and for an edit of a reference or a frame. History and pruning work
+   * it out from `sourcePath` rather than trusting this field: files written before 2026-12-08 hold the image that was
+   * selected at submit time here, which was only filing.
+   */
   parentId: string | null;
   kind: SuiteMode;
   /** ISO timestamp. */
@@ -98,8 +103,6 @@ export type SuiteExportTarget = "references";
  *  default). */
 export interface SuiteGenerateRequest {
   kind: SuiteMode;
-  /** Branch parent when replaying an entry; null for a new root. */
-  parentId?: string | null;
   model: string;
   resolution: string;
   aspectRatio?: ImageGenAspectRatio;
@@ -138,6 +141,26 @@ export interface SuiteFrameResult {
 /** Upper bound on stored entries per production — oldest leaf entries are
  *  pruned first so a long-running suite can't grow the session file forever. */
 export const SUITE_ENTRY_CAP = 500;
+
+const samePath = (a: string, b: string): boolean => a.replace(/\\/g, "/") === b.replace(/\\/g, "/");
+
+/**
+ * The suite image an entry was made from, or null: the entry (not itself) whose output is this entry's `sourcePath`.
+ * A Generate never has one, whatever was selected when it was made, and neither does an edit of a reference or a frame
+ * (its source is not in the suite). The one rule for History, pruning and the parent `suite:generate` records.
+ * The source was made before the entry (`createdAt` absent: the entry is being made now): a file name freed by a
+ * deletion and given to a later picture does not make that picture the parent of an older edit.
+ */
+export function suiteSourceParentId(entry: Pick<SuiteEntry, "id" | "kind" | "sourcePath"> & { createdAt?: string }, entries: readonly SuiteEntry[]): string | null {
+  if (entry.kind === "generate" || !entry.sourcePath) return null;
+  let source: SuiteEntry | null = null;
+  for (const e of entries) {
+    if (e.id === entry.id || !e.outputPath || !samePath(e.outputPath, entry.sourcePath)) continue;
+    if (entry.createdAt !== undefined && e.createdAt > entry.createdAt) continue;
+    if (!source || e.createdAt > source.createdAt) source = e;
+  }
+  return source?.id ?? null;
+}
 
 /** The empty draft the suite starts from (also the seed fallback). */
 export function emptySuiteDraft(): SuiteDraft {
@@ -300,8 +323,10 @@ export function pruneSuiteSession(session: SuiteSession): SuiteSession {
   if (session.entries.length <= SUITE_ENTRY_CAP) return session;
   const order = [...session.entries].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const kept = new Set(session.entries.map((e) => e.id));
+  // Each entry's parent by what it was made from (never by the stored, possibly selection-made `parentId`).
+  const parentOf = new Map(session.entries.map((e) => [e.id, suiteSourceParentId(e, session.entries)]));
   const remainingChildren = (id: string): boolean =>
-    session.entries.some((c) => c.parentId === id && kept.has(c.id));
+    session.entries.some((c) => parentOf.get(c.id) === id && kept.has(c.id));
   // Repeat passes: removing a leaf can turn its parent into one.
   let changed = true;
   while (kept.size > SUITE_ENTRY_CAP && changed) {

@@ -5,6 +5,7 @@
  * Tripo Studio's tools as the live server answered them (fixtures/tripo-studio-standin.mjs), and a local server
  * playing the model on the OpenAI-compatible wire.
  */
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as net from "node:net";
@@ -40,13 +41,14 @@ vi.mock("electron", () => ({
 
 import type { AgentTool, ApprovalDecision, ApprovalRequest } from "@core";
 import { registerModel3d } from "../src/main/model3d/register.js";
-import { NO_TRIPO, NO_TRIPO_FOR, WAITING, createModel3dSession, formaTripo, tripoIntro, type Model3dTripoToolContext } from "../src/main/model3d/session.js";
+import { scriptText } from "../src/main/model3d/script.js";
+import { FORMA_MODE_TRIPO, FORMA_RUN, NO_TRIPO, NO_TRIPO_FOR, WAITING, createModel3dSession, formaTripo, tripoIntro, type Model3dTripoToolContext } from "../src/main/model3d/session.js";
 import { P, galleryOf, storeAt } from "./model3d-test-gallery.js";
 import { TRIPO_DEFAULT_FACES, TRIPO_JOBS, TRIPO_MODEL, TRIPO_PLUMBING, TRIPO_READS, createTripoTools, scrub } from "../src/main/model3d/tripo-tools.js";
 import { createTripoConnection } from "../src/main/model3d/tripo-connection.js";
 import { glbBounds, isMeshoptGlb } from "../src/main/model3d/glb-plain.js";
 import { loadModelFile, readGlb } from "../src/main/mograph/model-import.js";
-import { model3dCostLine, type Model3dEvent, type Model3dMode, type Model3dView } from "../src/shared/model3d.js";
+import { model3dCostLine, type Model3dAsk, type Model3dEvent, type Model3dMode, type Model3dView } from "../src/shared/model3d.js";
 import { createMographSessions } from "../src/main/mograph/session.js";
 import * as mgStore from "../src/main/mograph/store.js";
 import { useTestProduction } from "./mograph-test-production.js";
@@ -57,6 +59,8 @@ import { startTripoStandin } from "./fixtures/tripo-standin.mjs";
 import { STANDIN_FBX, TINY_WEBP, TRIPO_TOOL_LIST, tripoStudio } from "./fixtures/tripo-studio-standin.mjs";
 // @ts-expect-error a plain .mjs fixture
 import { checker, texturedCubeGlb } from "./fixtures/textured-glb.mjs";
+// @ts-expect-error a plain .mjs fixture
+import { glbOfBoxes } from "./fixtures/standin-3d.mjs";
 import type { TaggableRef } from "../src/main/reference-tags.js";
 
 /** The production the videos belong to (their files go in its folder). */
@@ -240,6 +244,58 @@ describe("the Forma/Tripo mode", () => {
   });
 });
 
+describe("what was asked, kept with each model (2026-12-08)", () => {
+  it("a saved model records the chat's messages up to the one that saved it, with their attached pictures (saved once, by content); New chat starts again; a model without a record gets the chat before a tool call first worked on its file", async () => {
+    const t = await tab({ mode: "forma" });
+    const png = checker();
+    const picture = { name: "dummy-side.png", mime: "image/png", dataUrl: `data:image/png;base64,${png.toString("base64")}` };
+    // The words that asked, then the message that made the model (as in 4521 Rolltek: "Try again, but use Forma instead").
+    script = [{ text: "Which engine?" }];
+    await t.send("@[Crash Test Dummy] Create this crash test dummy in an A-Pose", [picture]);
+    script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1,1,1)", out: ["crash-test-dummy-forma.glb"], scene: true } }] }, { text: "Built it." }];
+    await t.send("Try again, but use Forma instead");
+    const attached = expect.stringMatching(/^3d\/pictures\/attached-[0-9a-f]{12}\.png$/);
+    const asked = (await t.call("model3d:asked", P, "crash-test-dummy-forma")) as Model3dAsk[];
+    expect(asked).toEqual([
+      { text: "@[Crash Test Dummy] Create this crash test dummy in an A-Pose", pictures: [{ name: "dummy-side.png", path: attached }] },
+      { text: "Try again, but use Forma instead", pictures: [] },
+    ]);
+    // The attached picture is in the production's folder, as sent, and written once however often it is read.
+    const file = path.join(t.root, "film", asked[0]!.pictures[0]!.path!);
+    expect(fs.readFileSync(file).equals(png)).toBe(true);
+    const written = fs.statSync(file).mtimeMs;
+    await t.call("model3d:asked", P, "crash-test-dummy-forma");
+    expect(fs.statSync(file).mtimeMs).toBe(written);
+    expect(fs.readdirSync(path.dirname(file)).filter((f) => f.startsWith("attached-"))).toHaveLength(1);
+    // The gallery's record is what the call returned.
+    const view = (await t.call("model3d:open", P)) as Model3dView;
+    expect(view.models.find((m) => m.stem === "crash-test-dummy-forma")!.made!.asked).toEqual(asked);
+    // New chat: the next model's record starts with the new chat; the dummy keeps its own.
+    await t.call("model3d:clear", P);
+    script = [{ calls: [{ name: "forma__eval", args: { code: "b = box(2,1,1)", out: ["bench.glb"], scene: true } }] }, { text: "A bench." }];
+    await t.send("A bench.");
+    expect(await t.call("model3d:asked", P, "bench")).toEqual([{ text: "A bench.", pictures: [] }]);
+    expect(await t.call("model3d:asked", P, "crash-test-dummy-forma")).toEqual(asked);
+    // A model saved before records kept what was asked: the chat's messages before the first tool call that worked on
+    // its model file. Not named in this chat: nothing. Only its script read by name: nothing either (a chat started
+    // after the model was made says nothing of what was asked for it).
+    fs.copyFileSync(path.join(t.work, "bench.glb"), path.join(t.work, "old-lamp.glb"));
+    expect(await t.call("model3d:asked", P, "old-lamp")).toEqual([]);
+    script = [{ calls: [{ name: "model3d_read_script", args: { name: "old-lamp" } }] }, { text: "It has no script." }];
+    await t.send("What is old-lamp's script?");
+    expect(await t.call("model3d:asked", P, "old-lamp")).toEqual([]);
+    script = [{ calls: [{ name: "forma__eval", args: { code: "# look at old-lamp.glb", scene: true } }] }, { text: "It is a lamp." }];
+    await t.send("Make old-lamp brighter.");
+    expect(await t.call("model3d:asked", P, "old-lamp")).toEqual([
+      { text: "A bench.", pictures: [] },
+      { text: "What is old-lamp's script?", pictures: [] },
+      { text: "Make old-lamp brighter.", pictures: [] },
+    ]);
+    // A name is matched whole: "lamp" is not "old-lamp".
+    expect(await t.call("model3d:asked", P, "lamp")).toEqual([]);
+  }, 30_000);
+});
+
 describe("Tripo mode: a textured model from words", () => {
   it("one approved call: Tripo HD 3.1 makes it textured; an ordinary .glb and Tripo's .webp preview land in the gallery; the cost line counts the job", async () => {
     const t = await tab({ mode: "tripo", signedIn: true });
@@ -349,6 +405,24 @@ describe("a message's @ tags (2026-12-07, A4)", () => {
     expect(display[0]).toEqual({ kind: "user", text: "Model @[Fox] as a toy, in the mood of @[Noir], to @[Theme] and @[Ghost]." });
   });
 
+  it("in Forma mode a tagged picture is what Forma builds after; its name is for a texture later, not a Tripo model (2026-12-08)", async () => {
+    const t = await tab({ mode: "forma", signedIn: true, vision: true, references: (film) => [{ id: "r1", name: "Dummy", kind: "image", styleTagged: false, picture: path.join(film, "references", "dummy.png"), media: null }] });
+    fs.mkdirSync(path.join(t.root, "film", "references"), { recursive: true });
+    fs.writeFileSync(path.join(t.root, "film", "references", "dummy.png"), checker());
+    let told = "";
+    script = [
+      (body) => {
+        const m = [...body.messages].reverse().find((x) => x.role === "user")!;
+        told = (m.content as Array<{ type: string; text?: string }>).find((p) => p.type === "text")!.text!;
+        return { text: "Building it with Forma." };
+      },
+    ];
+    await t.send("A crash test dummy like @[Dummy].");
+    expect(told).toContain(`- @[Dummy] is a picture of the production's references, attached to this message. Build the shape with Forma after it; when the user asks for a texture, Tripo's texturing can take it by the name "dummy.png".`);
+    expect(told).not.toContain("A Tripo tool takes it");
+    expect(toolNames(0)).not.toContain("tripo_image_to_model");
+  }, 30_000);
+
   it("a model that cannot see is told the picture's name, not shown it", async () => {
     const t = await tab({ mode: "tripo", signedIn: true, references: (film) => [{ id: "r1", name: "Fox", kind: "image", styleTagged: false, picture: path.join(film, "references", "fox.png"), media: null }] });
     fs.mkdirSync(path.join(t.root, "film", "references"), { recursive: true });
@@ -361,7 +435,7 @@ describe("a message's @ tags (2026-12-07, A4)", () => {
 });
 
 describe("Forma mode: a Forma model textured through Tripo Studio's MCP (upload, import, texture)", () => {
-  it("Tripo's tools are offered beside Forma's once signed in, and not before; the instructions say which", async () => {
+  it("Tripo's texturing tools only, once signed in, and not before; the instructions say texturing waits for the user (2026-12-08)", async () => {
     const out = await tab({ mode: "forma" });
     script = [{ text: "Hello." }];
     await out.send("Hi.");
@@ -373,9 +447,13 @@ describe("Forma mode: a Forma model textured through Tripo Studio's MCP (upload,
     const t = await tab({ mode: "forma", signedIn: true });
     script = [{ text: "Hello." }];
     await t.send("Hi.");
-    expect(toolNames(0)).toContain("tripo_texture_model");
+    expect(toolNames(0).filter((n) => n.startsWith("tripo_")).sort()).toEqual([...FORMA_MODE_TRIPO].sort());
+    expect(toolNames(0)).toContain("model3d_add_uvs");
     expect(toolNames(0).some((n) => n.startsWith("forma__"))).toBe(true);
     expect(systemOf(0)).toContain(formaTripo(true));
+    expect(systemOf(0)).toContain("Use them only when the user's latest message asks for a texture, never on your own.");
+    // The Tripo skill is Tripo mode's: it would tell the agent to make models with Tripo.
+    expect(systemOf(0)).not.toContain("TRIPO SKILL");
     // Two Forma processes start here (about 1 s each alone): the whole suite's load took it past 5 s once.
   }, 30_000);
 
@@ -400,6 +478,9 @@ describe("Forma mode: a Forma model textured through Tripo Studio's MCP (upload,
     expect(t.asked[0].summary).toBe("Tripo Studio: texture crate.glb as crate-textured.glb (spends your Tripo Studio credits)");
     expect(t.asked[0].detail).toMatch(/Uploads to your Tripo Studio account: crate\.glb \(\d+ KB\), imported first: one more Tripo job\./);
     expect(t.asked[0].detail).toContain("Saved in the gallery as crate-textured.glb, at crate's own size and place.");
+    // Packed UVs, checked before anything was uploaded; a paid card (asked every time, no "Always").
+    expect(t.asked[0].detail.split("\n")[0]).toBe("UVs: Packed, no overlap (Tripo paints onto them)");
+    expect(t.asked[0].paid).toBe(true);
 
     const out = path.join(t.work, "crate-textured.glb");
     await usable(out);
@@ -462,20 +543,21 @@ const OFFERED = [
   "tripo_uv_unwrap",
 ];
 
-describe("all of Tripo in both modes (2026-12-06: the agent said Tripo could only paint textures)", () => {
-  it("Forma mode, signed in: every Tripo job and account list beside Forma's, and instructions that say Tripo makes models too", async () => {
+describe("the toggle decides (2026-12-08: Forma was selected, yet the agent made the model with Tripo)", () => {
+  it("Forma mode, signed in, and the user names Tripo: still only Tripo's texturing tools; the instructions say to switch the toggle", async () => {
     const t = await tab({ mode: "forma", signedIn: true });
-    script = [{ text: "Hello." }];
+    script = [{ text: "Switch to Tripo for that." }];
     await t.send("Use Tripo to generate a 1990s Soviet gas mask.");
     const names = toolNames(0);
-    expect(names.filter((n) => n.startsWith("tripo_")).sort()).toEqual(OFFERED);
+    expect(names.filter((n) => n.startsWith("tripo_")).sort()).toEqual([...FORMA_MODE_TRIPO].sort());
+    for (const maker of ["tripo_text_to_model", "tripo_image_to_model", "tripo_multiview_to_model", "tripo_rig_model", "tripo_retarget_model"]) expect(names).not.toContain(maker);
     expect(names.some((n) => n.startsWith("forma__"))).toBe(true);
-    // The Tripo skill comes with its tools; nothing says Tripo only paints.
-    expect(systemOf(0)).toContain("TRIPO SKILL");
-    expect(systemOf(0)).not.toMatch(/Tripo Studio paints textures/);
+    expect(systemOf(0)).toContain("Forma builds every model in this mode, whatever the request or its pictures");
+    expect(systemOf(0)).toContain("Here Tripo does not make, reshape, rig or animate models, even when the user names it: for that the user switches the toggle above the chat to Tripo, so say so.");
+    expect(systemOf(0)).not.toContain("TRIPO SKILL");
   }, 30_000);
 
-  it("Tripo mode, signed in: the same Tripo tools, and no Forma", async () => {
+  it("Tripo mode, signed in: all of Tripo's tools, and no Forma", async () => {
     const t = await tab({ mode: "tripo", signedIn: true });
     script = [{ text: "Hello." }];
     await t.send("Hi.");
@@ -524,6 +606,60 @@ describe("the Tripo tools, called directly", () => {
     // A model of the user's Tripo account by its id; the copy's default name says where it came from.
     expect(refusal(set.tripo_texture_model, { model: "01a24df7-0b55-7000-8000-000000000001", prompt_text: "x" })).toBeNull();
     expect(set.tripo_rig_model.describe!({ model: "chest", topology: "biped" }, "").summary).toBe("Tripo Studio: rig chest.glb as chest-rigged.glb (spends your Tripo Studio credits)");
+  });
+
+  it("texturing takes a gallery model only with packed UVs: refused before the user is asked or anything is uploaded, with the way to get them (2026-12-08)", async () => {
+    const { set, ctx, jobs } = await tools();
+    const texture = set.tripo_texture_model;
+    const from = standin.state.calls.length;
+    // No UVs, no script (an imported model): Blender's steps.
+    fs.writeFileSync(path.join(ctx.work, "bare.glb"), texturedCubeGlb({ uvs: "none" }));
+    expect(refusal(texture, { model: "bare", prompt_text: "x" })).toBe(
+      "bare.glb is not ready for texturing (UVs: none yet): Cascade sends a model for texturing only with packed UVs, the parts that share a material together in one square (it has no Forma script to rebuild it from). The user packs them by hand. In Blender: import bare.glb, select every part, press Tab for Edit Mode and A to select everything, then UV › Smart UV Project. Export glTF Binary (.glb) over bare.glb with UVs on and Compression off. Cascade checks it again."
+    );
+    // Each face over the whole square: they overlap, so not packed.
+    fs.writeFileSync(path.join(ctx.work, "faces.glb"), texturedCubeGlb({ uvs: "faces" }));
+    expect(refusal(texture, { model: "faces", prompt_text: "x" })).toMatch(/^faces\.glb is not ready for texturing \(UVs: overlapping on crate \(\d+%\)\)/);
+    // Two parts of one material, each over the whole square (Forma's unwrap, 2026-12-08): refused, though each is fine
+    // alone. Of two materials, the same layout is ready (each material has its own texture).
+    fs.writeFileSync(path.join(ctx.work, "pair.glb"), glbOfBoxes([["body", { w: 1, d: 1, h: 1, x: 0, y: 0, z: 0.5, uv: true, material: "paint" }], ["lid", { w: 1, d: 1, h: 0.1, x: 0, y: 0, z: 1.05, uv: true, material: "paint" }]]));
+    expect(refusal(texture, { model: "pair", prompt_text: "x" })).toMatch(/^pair\.glb is not ready for texturing \(UVs: parts that share a material overlap each other \(\d+%\)\): Cascade sends a model for texturing only with packed UVs, the parts that share a material together in one square \(it has no Forma script to rebuild it from\)\. The user packs them by hand\. In Blender: import pair\.glb, select every part/);
+    fs.writeFileSync(path.join(ctx.work, "own.glb"), glbOfBoxes([["body", { w: 1, d: 1, h: 1, x: 0, y: 0, z: 0.5, uv: true }], ["lid", { w: 1, d: 1, h: 0.1, x: 0, y: 0, z: 1.05, uv: true }]]));
+    expect(refusal(texture, { model: "own", prompt_text: "x" })).toBeNull();
+    // A Forma model with its script (written with this .glb): Add UVs first.
+    const formaGlb = texturedCubeGlb({ uvs: "none" });
+    fs.writeFileSync(path.join(ctx.work, "dummy.glb"), formaGlb);
+    fs.writeFileSync(path.join(ctx.work, "dummy.forma"), scriptText({ stem: "dummy", files: ["dummy.glb"], blocks: ["crate = box(1,1,1)"], unsure: false, partial: false, at: new Date(), glbSha: createHash("sha256").update(formaGlb).digest("hex") }));
+    expect(refusal(texture, { model: "dummy", prompt_text: "x" })).toBe(
+      'dummy.glb is not ready for texturing (UVs: none yet): Cascade sends a model for texturing only with packed UVs, the parts that share a material together in one square. Add them with Forma first (free; the shape stays exactly as it is): model3d_add_uvs in Forma mode, or the "Add UVs" button in the model\'s panel. Then texture it.'
+    );
+    // The run refuses too (an agent that skips the check): nothing reached Tripo, no job.
+    const out = await texture.run({ model: "bare", prompt_text: "x" }, "");
+    expect(typeof out === "string" ? out : out.text).toMatch(/not ready for texturing/);
+    expect(standin.state.calls.length).toBe(from);
+    expect(jobs).toEqual([]);
+    // By its Tripo id (sent before, say), a gallery model is checked just the same (2026-12-08, found by review).
+    const ledgerFile = path.join(path.dirname(ctx.work), "tripo-models.json");
+    const sha = (b: Buffer): string => createHash("sha256").update(b).digest("hex");
+    const [early, now] = ["01a24df7-0b55-7000-8000-00000000000a", "01a24df7-0b55-7000-8000-00000000000b"];
+    fs.writeFileSync(ledgerFile, JSON.stringify({ [sha(formaGlb)]: early }));
+    expect(refusal(texture, { model: early, prompt_text: "x" })).toMatch(/^(bare|dummy)\.glb is not ready for texturing \(UVs: none yet\)/);
+    // Packed in Blender and exported over the Forma model's .glb: changed outside Cascade, and now it may go.
+    fs.writeFileSync(path.join(ctx.work, "dummy.glb"), texturedCubeGlb());
+    expect(refusal(texture, { model: "dummy", prompt_text: "x" })).toBeNull();
+    // The id Tripo has for the file as it was (no other file in the gallery has those bytes now) is refused: its UVs cannot be checked.
+    fs.rmSync(path.join(ctx.work, "bare.glb"));
+    expect(refusal(texture, { model: early, prompt_text: "x" })).toMatch(/^the Tripo model 01a24df7-\S+ was made from a gallery file that has changed since, or is not in this gallery: Cascade cannot check its UVs/);
+    // The id of the packed file is the gallery model, its UVs on the card.
+    fs.writeFileSync(ledgerFile, JSON.stringify({ [sha(formaGlb)]: early, [sha(texturedCubeGlb())]: now }));
+    const byId = texture.describe!({ model: now, prompt_text: "x" }, "");
+    expect(byId.summary).toBe("Tripo Studio: texture dummy.glb as dummy-textured.glb (spends your Tripo Studio credits)");
+    expect(byId.detail.split("\n")[0]).toBe("UVs: Packed, no overlap (Tripo paints onto them)");
+    const card = texture.describe!({ model: "dummy", prompt_text: "Satin tan vinyl." }, "");
+    expect(card.paid).toBe(true);
+    expect(card.detail.split("\n")[0]).toBe("UVs: Packed, no overlap (Tripo paints onto them)");
+    // Another job is paid too: no "Always".
+    expect(set.tripo_text_to_model.describe!({ name: "b", prompt_text: "x" }, "").paid).toBe(true);
   });
 
   it("a job that fails in Tripo says so; asked again with the same words, a new job runs (Tripo hands a used key's failed job back forever)", async () => {
@@ -945,18 +1081,23 @@ describe("the Mograph Assistant asks the 3D Assistant (runFor)", () => {
   }, 30_000);
 
   it("Forma builds it (the tab's toggle): recorded as Forma's for the project; the tab's own Forma models are recorded without one", async () => {
-    const t = await tab({ mode: "forma" });
+    // Signed in: a Forma run still has no Tripo (2026-12-08).
+    const t = await tab({ mode: "forma", signedIn: true });
     script = [{ calls: [{ name: "forma__eval", args: { code: "a = box(1,1,1)", out: ["crate.glb", "crate.png"], scene: true } }] }, { text: "A crate, 1 m." }];
     const r = await t.host.runFor({ productionId: P, brief: "A crate.", from: cave });
     expect(r).toMatchObject({ ok: true, text: "A crate, 1 m.", tripoJobs: 0 });
     expect(r.models.map((m) => m.stem)).toEqual(["crate"]);
-    expect(systemOf(0)).toContain(formaTripo(false));
+    // A Forma run has no Tripo at all: its model is delivered untextured (2026-12-08).
+    expect(systemOf(0)).toContain(FORMA_RUN);
+    expect(toolNames(0).filter((n) => n.startsWith("tripo_"))).toEqual([]);
+    expect(lastUserText(requests[0])).toContain("Build it with Forma, untextured: texturing waits for the user in 3D Suite.");
     expect(lastUserText(requests[0])).not.toContain("Make it with");
     script = [{ calls: [{ name: "forma__eval", args: { code: "b = box(2,1,1)", out: ["bench.glb"], scene: true } }] }, { text: "A bench." }];
     await t.send("A bench.");
     const view = (await t.call("model3d:open", P)) as Model3dView;
-    expect(view.models.find((m) => m.stem === "crate")!.made).toMatchObject({ by: "forma", for: cave });
-    expect(view.models.find((m) => m.stem === "bench")!.made).toEqual({ by: "forma", at: expect.any(String) });
+    // Each record keeps what was asked (2026-12-08): the run's request, and the tab's chat message.
+    expect(view.models.find((m) => m.stem === "crate")!.made).toMatchObject({ by: "forma", for: cave, asked: [{ text: "A crate.", pictures: [] }] });
+    expect(view.models.find((m) => m.stem === "bench")!.made).toEqual({ by: "forma", at: expect.any(String), asked: [{ text: "A bench.", pictures: [] }] });
   }, 30_000);
 
   it("a run builds on an empty Forma scene of its own: the tab's scene is emptied only when the run uses Forma, and the tab's next message says so (2026-12-06, found by review)", async () => {
@@ -966,7 +1107,7 @@ describe("the Mograph Assistant asks the 3D Assistant (runFor)", () => {
     const bench = fs.readFileSync(path.join(t.work, "bench.forma"), "utf8");
     // A run that only asks Tripo leaves the tab's scene as it was.
     script = [{ calls: [{ name: "tripo_text_to_model", args: { name: "lamp", prompt_text: "A brass lamp." } }] }, { text: "Made lamp." }];
-    expect(await t.host.runFor({ productionId: P, brief: "A lamp.", engine: "forma", from: cave })).toMatchObject({ ok: true });
+    expect(await t.host.runFor({ productionId: P, brief: "A lamp.", engine: "tripo", from: cave })).toMatchObject({ ok: true });
     requests.length = 0;
     script = [{ text: "Still the bench." }];
     await t.send("What is in the scene?");
@@ -1007,6 +1148,8 @@ describe("the Mograph Assistant asks the 3D Assistant (runFor)", () => {
     const key = String(tripoCalls(from).find((c) => c.name === "tripo_image_to_model")!.args.image_key);
     expect(Buffer.compare(studio.uploads.get(key).bytes, png)).toBe(0);
     await usable(path.join(t.work, "logo-3d.glb"));
+    // Its record keeps the request and the picture, as saved for it (2026-12-08).
+    expect(r.models[0]!.made!.asked).toEqual([{ text: "The logo as a 3D object.", pictures: [{ name: expect.stringMatching(/^reference-\d+-1\.png$/), path: expect.stringMatching(/^3d\/pictures\/reference-\d+-1\.png$/) }] }]);
   });
 
   it("Tripo asked for but not signed in: no model call, and the answer says where to sign in", async () => {

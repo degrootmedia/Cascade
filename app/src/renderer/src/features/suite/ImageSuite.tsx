@@ -64,6 +64,8 @@ export function ImageSuite({
   providerName,
   providerAvailable,
   upscaleUnavailable = false,
+  modelsLoading = false,
+  onRefreshModels,
   seed,
   onSeedConsumed,
 }: {
@@ -73,6 +75,10 @@ export function ImageSuite({
   models: OpenArtModelChoice[];
   providerName: string;
   providerAvailable: boolean;
+  /** The provider's models are being loaded again (the suite reloads them each time it opens). */
+  modelsLoading?: boolean;
+  /** Run the provider's model discovery again, then reload (the empty state's Refresh). */
+  onRefreshModels?: () => void;
   /** The active provider has no upscale path (OpenArt MCP) — Upscale mode is
    *  disabled with an explanatory hint. */
   upscaleUnavailable?: boolean;
@@ -89,7 +95,6 @@ export function ImageSuite({
   const busy = gen.running;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [branchParentId, setBranchParentId] = useState<string | null>(null);
   const [rechecking, setRechecking] = useState(false);
   /** The image whose "Use as frame for shot…" picker is open. */
   const [framing, setFraming] = useState<SuiteEntry | null>(null);
@@ -122,11 +127,12 @@ export function ImageSuite({
   // Prime the per-model param-default cache once.
   useEffect(() => { void primeModelParamDefaults(); }, []);
 
-  // The upscale capability list (probe ∪ `image:upscale` surface assignments),
-  // refreshed when the Model Customizer changes provider/surfaces.
+  // The upscale capability list (probe ∪ `image:upscale` surface assignments):
+  // loaded each time the suite opens (it mounts then), and again when the Model
+  // Customizer changes provider/surfaces or main finishes a model discovery.
   useEffect(() => {
     let live = true;
-    const api = window.cascade as { imageUpscaleModels?: () => Promise<string[]> };
+    const api = window.cascade as { imageUpscaleModels?: () => Promise<string[]>; onModelsChanged?: (cb: () => void) => () => void };
     if (typeof api.imageUpscaleModels !== "function") return () => { live = false; };
     const load = () => {
       void api.imageUpscaleModels!()
@@ -135,7 +141,12 @@ export function ImageSuite({
     };
     load();
     window.addEventListener("cascade:media-provider-changed", load);
-    return () => { live = false; window.removeEventListener("cascade:media-provider-changed", load); };
+    const offModels = typeof api.onModelsChanged === "function" ? api.onModelsChanged(load) : undefined;
+    return () => {
+      live = false;
+      window.removeEventListener("cascade:media-provider-changed", load);
+      offModels?.();
+    };
   }, [prodId]);
 
   // Load the production's session whenever the project changes.
@@ -143,7 +154,6 @@ export function ImageSuite({
     let live = true;
     setError(null);
     setSchema(null);
-    setBranchParentId(null);
     setLoaded(false);
     void window.cascade.loadSuiteSession(prodId).then((s) => {
       if (!live) return;
@@ -152,7 +162,6 @@ export function ImageSuite({
       const pending = seedRef.current;
       seedRef.current = null;
       setSession({ ...normalized, draft: suiteDraftForMode(pending ? applySuiteSeed(normalized.draft, pending) : normalized.draft) });
-      setBranchParentId(normalized.selectedId);
       setLoaded(true);
     });
     return () => { live = false; };
@@ -173,7 +182,6 @@ export function ImageSuite({
       draft: suiteDraftForMode(applySuiteSeed(s.draft, seed)),
     }));
     if (isSourceHandoff) {
-      setBranchParentId(null);
       setNotice(seed.sourcePath
         ? `Editing from ${seed.sourcePath.split(/[\\/]/).pop() ?? "the handed-off frame"}.`
         : "Editing from the selected reference.");
@@ -219,7 +227,6 @@ export function ImageSuite({
   const selected = useMemo(() => entries.find((e) => e.id === session.selectedId) ?? null, [entries, session.selectedId]);
   useEffect(() => setCanvasStatus(null), [session.selectedId]);
   const shots = useMemo(() => pickableShots(prod), [prod]);
-  const branchParent = useMemo(() => entries.find((e) => e.id === branchParentId) ?? null, [entries, branchParentId]);
   const promptRefs = useMemo(() => allPromptRefs(prod), [prod]);
   const media = useCallback((rel: string) => cascadeMedia(prodId, rel), [prodId]);
   // The canvas wipe pair: a selected edit's resolved source vs its result.
@@ -308,9 +315,10 @@ export function ImageSuite({
     // empty value would let the provider fall back to the production's
     // Step-3 model (a different surface, possibly a foreign vendor id).
     const model = resolveSuiteModel(d.model, resolveSuiteSurfacePool(models, d.mode, upscaleModelIds));
+    // No parent is sent: main files an Edit or Upscale under the suite image it was made from, and a Generate at
+    // the top of History, whatever is selected (suiteSourceParentId).
     const req: SuiteGenerateRequest = {
       kind: d.mode,
-      parentId: branchParentId,
       model,
       resolution: d.resolution,
       prompt: d.mode === "upscale" ? "" : submitPrompt,
@@ -339,15 +347,13 @@ export function ImageSuite({
             ? { ...s, selectedId: entry.id, draft: replay }
             : { ...s, entries: [...s.entries, entry], selectedId: entry.id, draft: replay };
         });
-        setBranchParentId(entry.id);
       } catch (e) {
         setError(String(e).replace(/^Error:\s*/, ""));
       }
     });
-  }, [prodId, branchParentId, quotedCredits, models, upscaleModelIds]);
+  }, [prodId, quotedCredits, models, upscaleModelIds]);
 
   const selectEntry = useCallback((id: string) => {
-    setBranchParentId(id);
     const entry = sessionRef.current.entries.find((e) => e.id === id);
     // Replay is exact: the whole draft comes from the entry, so nothing from
     // the previously shown draft (aspect, source, params, style pick) leaks
@@ -394,7 +400,6 @@ export function ImageSuite({
     try {
       const next = await window.cascade.deleteSuiteEntry(prodId, id);
       setSession(next);
-      setBranchParentId((b) => (b === id ? null : b));
     } catch (e) {
       setError(String(e).replace(/^Error:\s*/, ""));
     }
@@ -521,10 +526,10 @@ export function ImageSuite({
         providerName={providerName}
         providerAvailable={providerAvailable}
         upscaleUnavailable={upscaleUnavailable}
+        modelsLoading={modelsLoading}
+        {...(onRefreshModels ? { onRefreshModels } : {})}
         entries={entries}
         shown={selected}
-        branchParent={branchParent}
-        onStartFresh={() => setBranchParentId(null)}
         onSubmit={() => void submit()}
       />
       {framing && (

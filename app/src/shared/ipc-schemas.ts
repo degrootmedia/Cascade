@@ -13,6 +13,7 @@ import { normalizeCanvasBusy } from "./ipc/window.js";
 import { normalizeGraphSource } from "./ipc/camera-grid.js";
 import { isGraphShotPatchField } from "./graph/shot-patch.js";
 import { SHOT_ID_RE, STORYBOARD_LIMITS } from "./mograph/storyboard.js";
+import { REFINE_GOAL_MAX } from "./refine/types.js";
 
 function isString(v: unknown): v is string {
   return typeof v === "string";
@@ -102,7 +103,105 @@ function checkArgCount(args: unknown[], n: number, what: string): void {
   if (args.length !== n) throw new Error(`IPC validation: ${what} takes ${n} argument${n === 1 ? "" : "s"}`);
 }
 
+/** A refinement loop's candidate ("c0", "c3"). */
+function checkCandidateId(v: unknown): void {
+  if (!isString(v) || !/^c\d{1,3}$/.test(v)) throw new Error("IPC validation: candidate id is not valid");
+}
+/** A learned constraint's or a suggestion's id: letters and digits only. */
+function checkShortId(v: unknown, what: string): void {
+  if (!isString(v) || !/^[a-z0-9]{1,40}$/i.test(v)) throw new Error(`IPC validation: ${what} is not valid`);
+}
+const REFINE_BACKENDS = new Set(["forma", "blender", "mograph"]);
+function checkRefineBackend(v: unknown): void {
+  if (!isString(v) || !REFINE_BACKENDS.has(v)) throw new Error("IPC validation: refinement backend is not valid");
+}
+/** Limits are cleaned by normalizeLimits in main; here: a plain object of numbers, booleans and short strings. */
+function checkLimitsShape(v: unknown): void {
+  if (v === undefined || v === null) return;
+  if (typeof v !== "object" || Array.isArray(v)) throw new Error("IPC validation: limits must be an object");
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    if (k.length > 40 || !(typeof x === "number" || typeof x === "boolean" || (typeof x === "string" && x.length <= 20))) throw new Error("IPC validation: a limit is not valid");
+  }
+}
+function checkRefineRequest(v: unknown, start: boolean): void {
+  if (!v || typeof v !== "object") throw new Error("IPC validation: refinement request must be an object");
+  const r = v as Record<string, unknown>;
+  checkMographId(r.productionId, "production id");
+  checkRefineBackend(r.backend);
+  checkLimitsShape(r.limits);
+  if (r.judgeModel !== undefined) checkText(r.judgeModel, "judge model", 200);
+  if (r.goalPictures !== undefined && (typeof r.goalPictures !== "number" || !Number.isInteger(r.goalPictures) || r.goalPictures < 0 || r.goalPictures > REFINE_GOAL_MAX)) throw new Error("IPC validation: goal pictures must be a count");
+  if (!start) return;
+  checkText(r.brief, "brief", 20_000, 1);
+  // Goal pictures: a reference by name, or a picture by its path inside the production's folder (main checks the file).
+  if (r.goal !== undefined) {
+    if (!Array.isArray(r.goal) || r.goal.length > REFINE_GOAL_MAX) throw new Error(`IPC validation: at most ${REFINE_GOAL_MAX} goal pictures`);
+    for (const g of r.goal as unknown[]) {
+      const p = (g && typeof g === "object" ? g : {}) as Record<string, unknown>;
+      checkText(p.name, "goal picture name", 300, 1);
+      if (p.path !== undefined && !(isString(p.path) && p.path.length <= 1000 && isProductionRelative(p.path))) throw new Error("IPC validation: a goal picture's path must be inside the production");
+    }
+  }
+  const s = r.subject as Record<string, unknown> | undefined;
+  if (!s || typeof s !== "object") throw new Error("IPC validation: refinement subject must be an object");
+  checkText(s.id, "subject id", 500, 1);
+  // A subject id names a gallery model, a video or the Blender scene: never a path.
+  if (/[\\/:*?"<>|\0]|^\.\.?$/.test(s.id as string)) throw new Error("IPC validation: subject id is not valid");
+  checkText(s.label, "subject label", 500, 1);
+  if (s.detail !== undefined && (typeof s.detail !== "object" || s.detail === null || Object.values(s.detail).some((x) => typeof x !== "string" || x.length > 2000))) throw new Error("IPC validation: subject detail is not valid");
+}
+const refineLoopOnly = (args: unknown[]): void => checkMographId(args[0], "loop id");
+
 const validators: Record<string, (args: unknown[]) => void> = {
+  // Refinement loops: a loop id is the document store's `<time>-<random>` form, like a Mograph video's.
+  "refine:list": (args) => checkMographId(args[0], "production id"),
+  "refine:get": refineLoopOnly,
+  "refine:estimate": (args) => checkRefineRequest(args[0], false),
+  "refine:start": (args) => checkRefineRequest(args[0], true),
+  "refine:stop": refineLoopOnly,
+  "refine:approvePass": refineLoopOnly,
+  "refine:resolveHeld": (args) => {
+    checkMographId(args[0], "loop id");
+    if (typeof args[1] !== "boolean") throw new Error("IPC validation: use must be true or false");
+  },
+  "refine:resume": refineLoopOnly,
+  "refine:restore": (args) => {
+    checkMographId(args[0], "loop id");
+    checkCandidateId(args[1]);
+  },
+  "refine:accept": (args) => {
+    checkMographId(args[0], "loop id");
+    checkCandidateId(args[1]);
+    if (args[2] !== "replace" && args[2] !== "new") throw new Error("IPC validation: accept must be replace or new");
+  },
+  "refine:continue": (args) => {
+    checkMographId(args[0], "loop id");
+    checkLimitsShape(args[1]);
+    if (args[2] !== undefined) checkText(args[2], "brief", 20_000);
+    if (args[3] !== undefined) checkCandidateId(args[3]);
+  },
+  "refine:saveSuggestion": (args) => {
+    checkMographId(args[0], "loop id");
+    checkShortId(args[1], "suggestion id");
+    if (args[2] !== undefined) checkText(args[2], "rule", 2000, 1);
+  },
+  "refine:dismissSuggestion": (args) => {
+    checkMographId(args[0], "loop id");
+    checkShortId(args[1], "suggestion id");
+  },
+  "refine:updateConstraint": (args) => {
+    checkShortId(args[0], "rule id");
+    const p = args[1] as Record<string, unknown> | undefined;
+    if (!p || typeof p !== "object") throw new Error("IPC validation: the change must be an object");
+    if (p.text !== undefined) checkText(p.text, "rule", 2000, 1);
+    if (p.active !== undefined && typeof p.active !== "boolean") throw new Error("IPC validation: active must be true or false");
+    if (p.backends !== undefined && (!Array.isArray(p.backends) || p.backends.some((b) => !REFINE_BACKENDS.has(b as string)))) throw new Error("IPC validation: backends are not valid");
+  },
+  "refine:deleteConstraint": (args) => checkShortId(args[0], "rule id"),
+  "refine:setConstraintScope": (args) => {
+    checkShortId(args[0], "rule id");
+    if (args[1] !== "project" && args[1] !== "all") throw new Error("IPC validation: scope must be project or all");
+  },
   // A video belongs to a production (an id of the same store form).
   "mograph:list": (args) => checkMographId(args[0], "production id"),
   // The 3D Suite's channels name the production whose suite asks (its gallery and chat).
@@ -132,6 +231,30 @@ const validators: Record<string, (args: unknown[]) => void> = {
   "model3d:toMograph": (args) => {
     checkMographId(args[0], "production id");
     checkMographId(args[1]);
+  },
+  "model3d:models": (args) => checkMographId(args[0], "production id"),
+  "model3d:texturing": (args) => {
+    checkArgCount(args, 2, "model3d texturing");
+    checkMographId(args[0], "production id");
+    checkText(args[1], "model name", 200, 1);
+  },
+  "model3d:addUvs": (args) => {
+    checkArgCount(args, 2, "model3d add UVs");
+    checkMographId(args[0], "production id");
+    checkText(args[1], "model name", 200, 1);
+  },
+  "model3d:asked": (args) => {
+    checkArgCount(args, 2, "model3d asked");
+    checkMographId(args[0], "production id");
+    checkText(args[1], "model name", 200, 1);
+  },
+  "model3d:savePreview": (args) => {
+    checkArgCount(args, 5, "model3d save picture");
+    checkMographId(args[0], "production id");
+    checkText(args[1], "model name", 200, 1);
+    if (!(args[2] instanceof ArrayBuffer) || args[2].byteLength === 0 || args[2].byteLength > 20_000_000) throw new Error("IPC validation: the picture must be 1 byte to 20 MB of raw bytes");
+    if (args[3] !== "png" && args[3] !== "webp" && args[3] !== "jpg") throw new Error("IPC validation: the picture's format is png, webp or jpg");
+    if (typeof args[4] !== "number" || !Number.isFinite(args[4])) throw new Error("IPC validation: the model file's time must be a number");
   },
   "mograph:create": (args) => {
     checkMographId(args[0], "production id");

@@ -64,8 +64,9 @@ OpenArt) → **4 Animatic** (timing, voiceover, music, video) → **5 Export**.
 | Job ledger | `app/src/main/jobs.ts` + `shared/ipc/jobs.ts` | The main-process job ledger (brief recommendation 3): one authoritative lifecycle per generation — `begin`→running, `succeed`/`fail`→terminal, recorded by the `handle()` IPC wrapper itself (`jobForChannel` maps the generation channels + args to `{kind, shotId, nodeId}`), so a generation cannot ship without a job record. Renderers request `production:jobsSnapshot` on open and subscribe to `production:jobsChanged` (broadcast to ALL windows — the ledger, not a peer relay, is the busy source; the canvas busy display is the union of the ledger's running jobs + the local `GenerationQueue`). Non-terminal jobs persist to `userData/jobs.json`; a crash leaves them `interrupted` — visible and recoverable (paired with the `pendingImageGen`/`pendingVideoGen` recheck affordances), never an indefinite spinner. Phase 4 removed the peer `canvas:busyChanged` publish + main relay entirely (the legacy channel entry stays for the contract guard); the ledger is the only cross-window busy source. |
 | Media registry | `shared/media-registry.ts` + `main/media.ts` (exposed as `mediaFiles` in `pipeline.ts`) | The media file registry + ONE file service (brief recommendation 1, transitional form): each generated/adopted/imported file gets a stable id in `Production.media` (`MediaEntry {id, path, kind, origin, state}` — the path is ALWAYS the current one; a move re-points it, never the id). `mediaFiles` is the single door for files — `register` (idempotent per path; every write choke point calls it: `writeBoardFrame`/`writeShotVideo`/`writeSequenceVideo`/`writeStyleFrame`/`importBoard*`/`saveGenerationAsReference`/camera-grid sheet + cutouts), `moveFile` (fs rename + registry re-point; null on failure so an interrupted adoption leaves the old path + registry recoverable), `removeFile` (unlink + terminal `deleted`, pruned by `normalize`), `markMissing`, `remapPaths` (folder-level moves follow: outdated archive/restore, renumber — only paths that actually landed —, the legacy layout migrations), and `bootstrap` (load-time: upsert every `productionMediaRefs` path, present/missing from disk, prune unreferenced entries — run on the cached doc before the clone so ids stay stable across loads). The registry is main-owned (`applyRendererState` fresh-wins) and drives the storyboard's explicit **"missing file"** badge instead of a silently blank frame. Path fields remain the transport until Phase 4 swaps them to media ids. |
 | Mograph Suite | `app/src/shared/mograph/` + `app/src/main/mograph/` + `app/src/renderer/src/mograph/` + `app/src/renderer/src/mograph-stage/` + `app/surface-skills/mograph/` | Motion graphics and software demo videos, a tool of the Production Assistant (its nav, beside Image Suite; beta). Each video belongs to a production: its document is `userData/mograph-videos/<id>.json` (spec, versions, transcript, costs, its production and folder name), its files are in `<production>/mograph/<video>/`, its exports and stills in `<production>/out/mograph/`, served at `cascade-media://mograph-<id>/…`. It has its own IPC (`mograph:*`, fragment `shared/ipc-channels/mograph.ts`) and its own agent tools, and takes from the production only what it is given: references (for @ tags), brand, shots, Image Suite's pictures and 3D models. The panel stays mounted once opened (`keepMounted`) and can pop out into the detached window. Requests and exports enter the job ledger (`createSuiteJobs`). **One timeline spec** (`shared/mograph/spec.ts`, versioned JSON, `validateSpec`/`loadSpec`) is the single source of truth for the agent, the editor and the renderer; the agent writes specs, never JavaScript. **One timeline core** (`timeline.ts`: a paused Anime.js timeline over plain state objects, `compileTimeline`/`snapshotAt`) drives every renderer; renderers only apply state. **One stage page** (`mograph-stage.html`: `stage.ts` + `render2d.ts`, and `render3d.ts`/`scene3d.ts` fetched only when a spec has 3D elements) is loaded by the editor in an iframe and by the recorder in a hidden window, so the preview and the recording are the same pixels. Agent tools (`main/mograph/tools.ts`) take a small host seam, which IS the test surface: every write goes validate -> save as a version -> render -> measure -> report, and the fix-pass limit (`MAX_FIX_PASSES`, first write + 3) is enforced there, not asked for in the prompt. `mograph_build_explainer` (`shared/mograph/templates.ts`) builds a whole spec from a scene list. The render check (`shared/mograph/check.ts`) measures at even instants plus every keyframe time. Edit operations are pure (`ops.ts`, `gizmo.ts`, `diff.ts`, `patch.ts`, `playback.ts`, `history`), so the editor is tested without a window. The skill (`app/surface-skills/mograph/SKILL.md`) is the agent's system prompt; its `references/` are loaded on demand with `read_skill`. It lives outside `app/skills/` on purpose: it is not seeded into the user's skills and is not offered to Chat. End-to-end check of the built app: `app/scripts/mograph-verify.mjs`. |
-| 3D Suite | `app/src/main/model3d/` + `app/src/renderer/src/model3d/` + `app/src/shared/model3d.ts` | 3D props, set pieces and product mock-ups for a production (its nav; beta), made by an agent through Forma (the 3D MCP servers ticked "3D Suite" in Settings, the suite's own processes: `servers.ts`) or Tripo (an account sign-in: `tripo-*.ts`). Each production has its own gallery (`<production>/3d/`, `MODEL3D_DIR`, served by the production's media host) and its own chat (`store.ts`); one request runs at a time, for whichever production asked (`session.ts`). Tripo's sign-in and its record of which file is which Tripo model belong to the user's account. It never reads or writes chats, production documents, Mograph videos or the node graph. A model opens in a side panel with the shared result actions (a .glb or .gltf can go into a Mograph video); Picture or 3D loads three.js only when asked. |
-| What the suites share | `renderer/src/components/production/prod-view.ts`, `ResultActions.tsx`, `ref-tag-menu.tsx`, `reference-examples.tsx`, `components/AssistantComposer.tsx`, `main/suite-jobs.ts` | Image Suite, Mograph Suite and 3D Suite inside the Production Assistant. The nav (`PROD_TOOLS`): pages on the left, tools on the right, no numbers (people go back and forth); `undoOwner` says who answers Undo (Mograph's video, nothing in 3D, the production elsewhere). One set of result actions (`ResultActionBar` and `resultMenuItems`), the same as buttons and first on right-click: Use in… · Save as reference… · Edit in Image Suite · Show in folder · Rename… · Delete…. One composer (`AssistantComposer`: @ tags as chips, Enter sends or picks, Shift+Enter makes a new line, Stop, one status line with the cost and the model) and one @ menu (`useRefTagMenu`: rendered in <body>, so it works in the zoomed node graph too; an unfinished `@query` is cleared on blur by where it was typed; an `@` inside a word is not a tag), used by every prompt box. Suite work in Generations (`createSuiteJobs`: a Mograph request or export and a 3D request enter the job ledger, Stop there stops the work, and the nav shows a dot on a suite with work running). Empty states name the production's own references. |
+| 3D Suite | `app/src/main/model3d/` + `app/src/renderer/src/model3d/` + `app/src/shared/model3d.ts` | 3D props, set pieces and product mock-ups for a production (its nav; beta), made by an agent through Forma (the 3D MCP servers ticked "3D Suite" in Settings, the suite's own processes: `servers.ts`) or Tripo (an account sign-in: `tripo-*.ts`). Each production has its own gallery (`<production>/3d/`, `MODEL3D_DIR`, served by the production's media host) and its own chat (`store.ts`); one request runs at a time, for whichever production asked (`session.ts`). Tripo's sign-in and its record of which file is which Tripo model belong to the user's account. It never reads or writes chats, production documents, Mograph videos or the node graph. A model opens in a side panel with the shared result actions (a .glb or .gltf can go into a Mograph video); Picture or 3D loads three.js only when asked. The Forma/Tripo toggle is a switch in code (`buildAgent`): in Forma mode the agent has no Tripo tool that makes or reshapes a model, only `FORMA_MODE_TRIPO` (texturing) and `model3d_add_uvs`; a Mograph run in Forma gets no Tripo at all. Texturing (`texturing.ts`, `glb-stats.ts`): only when the user asks (the panel's Texture block: "Add UVs", "Texture with Tripo…"), only a model with packed UVs (the gate in `tripo_texture_model`'s `check()`, before any upload), and every Tripo job's card is a paid one. Add UVs rebuilds a Forma model from its script, unwraps it, packs the UVs of parts that share a material together (`uv-pack.ts`, also run after every Forma export in `scripted()`) and replaces the .glb only once the result checks out; a .glb changed outside Cascade (its hash no longer the one its `.forma` records) is never rebuilt from the script. Each saved model records what was asked for it (`note()`, `askedOf`); a stale picture is drawn again in the page (`picture-redraw.ts`) and written by `model3d:savePreview` (refused while a request of the production runs; the page waits and tries again). |
+| Refinement loops | `app/src/shared/refine/` + `app/src/main/refine/` (+ `backends/forma.ts`, `blender.ts`, `mograph.ts`) + `app/src/renderer/src/components/refine/` | An opt-in, bounded evaluate-and-correct loop over a Forma model or a Blender scene (3D Suite) or a Mograph video: revise → checkpoint → capture fixed views or frames → deterministic checks → a separate judge call → promote or put the best back → repeat. Every decision that needs no I/O is a pure rule in `shared/refine/` (`gate.ts` promotion order, `stop.ts` stopping rules, `correction.ts` scoped requests, `blast.ts` blast radius, `constraints.ts` learned rules); `main/refine/controller.ts` runs loops, saves one document per loop after every step (`userData/refine-loops/`, counted calls saved at once) and owns the user's actions, one at a time per loop. Every tool the reviser gets goes through `tool-gate.ts` (counted, refused over the cap or after Stop, classified; irreversible and unknown calls ask on a one-time card; a paid call is saved before it starts and never started twice). A backend (`backend.ts`) works on a copy in `<production>/refine/<loop>/` and holds its subject for the run (3D Suite claimed, Blender's tools held for Chat and Mograph, the video busy); the user's own model, .blend or video is written only by Accept (Replace asks a card, and refuses when the original changed since the loop began). Goal pictures (`main/refine/goal.ts`): found by main (a path inside the production, or a reference by tag name), copied at Start, attached to every revision (`ReviseRequest.pictures`, named instead to a model that cannot see), first in every judge call (`JudgePicture` goal set, `GOAL_RULE`), counted by the estimate. Tests: `refine-rules`, `refine-controller` (a scripted fake backend), `refine-forma` (real MCP manager + `forma-standin.mjs` parts mode), `refine-blender` (`blender-standin.mjs`), `refine-mograph` (fake stage), `refine-panel` (jsdom); built app: `scripts/refine-verify.mjs --scale 1` / `--scale 1.5`. |
+| What the suites share | `renderer/src/components/production/prod-view.ts`, `ResultActions.tsx`, `ref-tag-menu.tsx`, `reference-examples.tsx`, `components/AssistantComposer.tsx`, `main/suite-jobs.ts` | Image Suite, Mograph Suite and 3D Suite inside the Production Assistant. The nav (`PROD_TOOLS`): pages on the left, tools on the right, no numbers (people go back and forth); `undoOwner` says who answers Undo (Mograph's video, nothing in 3D, the production elsewhere). One set of result actions (`ResultActionBar` and `resultMenuItems`), the same as buttons and first on right-click: Use in… · Save as reference… · Edit in Image Suite · Show in folder · Rename… · Delete…. One composer (`AssistantComposer`: @ tags as chips, Enter sends or picks, Shift+Enter makes a new line, Stop, one status line with the cost and the model) and one @ menu (`useRefTagMenu`: rendered in <body>, so it works in the zoomed node graph too; an unfinished `@query` is cleared on blur by where it was typed; an `@` inside a word is not a tag; the wheel over it steps the pictures through 28-192 px, a grid from 80 px, remembered on this computer, and Shift+wheel scrolls it), used by every prompt box. Suite work in Generations (`createSuiteJobs`: a Mograph request or export and a 3D request enter the job ledger, Stop there stops the work, and the nav shows a dot on a suite with work running). Empty states name the production's own references. |
 
 ## Core domain terms
 
@@ -118,9 +119,15 @@ OpenArt) → **4 Animatic** (timing, voiceover, music, video) → **5 Export**.
 - **Image Suite** — the Production Assistant's dedicated image
   generation/editing/upscaling panel (a tool in its nav, beside Mograph Suite
   and 3D Suite, not a top-level view). It runs against the workspace's open production and keeps
-  its own non-destructive timeline: every submit is a new `SuiteEntry`
-  (branching from the selected entry via `parentId`), outputs live in
-  `<outDir>/suite/`. Its three modes (`SuiteMode` = `generate` | `edit` |
+  its own non-destructive timeline: every submit is a new `SuiteEntry`, outputs
+  live in `<outDir>/suite/`. History is a tree only where one picture was made
+  from another: an Edit or Upscale of a suite picture sits under that picture
+  (`suiteSourceParentId`: the entry whose output is its source, made before it;
+  worked out when History is drawn, never from what was selected), and a
+  Generate is always a new top-level row. Each time the suite opens, and when
+  the media provider changes while it is open, it reads the provider, whether
+  it is available, and its models again (an empty model box offers Refresh,
+  which re-runs the provider's model discovery). Its three modes (`SuiteMode` = `generate` | `edit` |
   `upscale`) each draw from their own model pool: generate/edit from their
   `image:generate`/`image:edit` surfaces, upscale from the capability list
   (`imageUpscaleModels` — the provider's live upscale probe ∪ the user's
@@ -131,7 +138,7 @@ OpenArt) → **4 Animatic** (timing, voiceover, music, video) → **5 Export**.
   style): picking one mirrors its prompt text into the draft's Style paragraph
   (read-only preview) and `suite:generate` applies full cohesion — the style
   frame is uploaded at reference 0 and the shared LOOK clause prepended, exactly
-  like storyboard generation. The history rail is a flat newest-first list.
+  like storyboard generation.
 - **Mograph Suite** — a tool of the Production Assistant (beta; it was the
   top-level Mograph Assistant), for a production's videos: prompt -> the agent
   writes a timeline spec -> the artist fine-tunes
@@ -151,6 +158,65 @@ OpenArt) → **4 Animatic** (timing, voiceover, music, video) → **5 Export**.
   3D Assistant): an agent makes 3D models for the production through Forma or
   Tripo, into the production's `3d` folder. A model can be a shot's frame (its
   picture), a reference, or an asset of a Mograph video.
+- **Packed UVs** — what a model needs before Cascade sends it to Tripo for
+  texturing: every part has UVs, all inside the 0-1 square, overlapping on at
+  most 0.5% of what they cover, not collapsed (at most 5% of a part's UV
+  triangles without area), and the parts that share a material packed together
+  in one square (they overlap each other on at most 0.5%: `GlbStats.uvShared`).
+  A texture belongs to a material: Tripo bakes one per part and material
+  (measured on a paid job, 2026-12-08), so parts of different materials may each
+  fill the whole square. Forma's `unwrap()` gives each part the whole square, so
+  Cascade packs the UVs of parts that share a material together itself, one
+  square per material (`uv-pack.ts`, by material since UV pack 2: only the UV
+  numbers change, the same file always packs the same way). It runs after every
+  Forma export and in Add UVs ("Pack UVs together" for a model whose parts that
+  share a material overlap). Blender's Smart UV Project with every part selected
+  packs them all into one square, which passes too. A Tripo model id is checked
+  as the gallery model it is.
+- **What was asked** — kept with each gallery model the 3D chat saves
+  (`Model3dMade.asked`): the user's messages up to the one that saved it, since
+  the last New chat (at most 6 messages, 4,000 characters), each with the
+  pictures attached to it (saved in `3d/pictures/`). A refinement loop's brief
+  and goal pictures start from it.
+- **Stale picture** — a gallery model's picture older than its model file by
+  more than a minute (a .glb exported over it): the suite draws it again from
+  the .glb with three.js (`picture-redraw.ts`, `model3d:savePreview`), one at a
+  time, when the gallery is read (opening, after a request, window focus).
+  "Refresh picture" on a picture's right-click draws it now.
+- **Changed outside Cascade** — a gallery .glb that is no longer the one its
+  Forma script wrote (another program exported over it, e.g. Blender to pack
+  its UVs). Nothing that rebuilds from the script (Add UVs, a refinement loop)
+  runs on it.
+- **Paid card** — the approval card of a call that spends the user's credits
+  (`ApprovalRequest.paid`): asked every time, no "Always allow", Deny focused.
+- **Refinement loop** — an opt-in run that keeps improving one subject (a Forma
+  model, a Blender scene, a Mograph video) against a written brief, in at most
+  N passes (default 3) within time, money, token, tool-call and paid-job limits
+  enforced by code. Started only by the user's click (a suite's agent may open
+  the setup, filled in).
+- **Goal pictures** — up to 6 pictures of what a loop's result should look like
+  (references tagged in the brief, pictures attached in the 3D chat, or added
+  in the setup). Start copies them into the loop's folder (`<loop>/goal/`,
+  shrunk to a JPEG when too large to send), so a resume, a Continue or a
+  deleted reference keeps them. Every revision request carries them, and the
+  judge sees them first, not scored, with a rule: shape, proportions, pose and
+  parts count; their lighting, photo texture and background do not.
+- **Candidate** — what one pass made (`c1`, `c2`…; `c0` is the starting point),
+  with its checkpoint, pictures, checks and score. **Best**: the candidate the
+  working copy returns to after anything but a promotion; Stop keeps it.
+- **Unit** — the smallest part a loop corrects on its own: a Forma part, a
+  Blender top-level object, a Mograph shot (else folder). Found by code, with
+  dependencies; units that passed must stay unchanged in a pass.
+- **Hard check / soft check** — deterministic checks of a candidate. A failed
+  hard check blocks promotion whatever the judge says (it is not judged); a soft
+  one only becomes a defect.
+- **Judge** — a separate one-shot model call that scores the best and the
+  candidate side by side against the brief's lines (R1…), the learned
+  constraints (C1…) and the checks; a defect must cite one of them. Its default
+  model is the builder's own (it then grades its own work, and the panel says so).
+- **Learned constraint** — a rule a loop suggests from a promoted correction or a
+  unit that kept failing; saved by the user for one production, or (asked on a
+  card) for every production on this computer.
 - **Reference Moodboard** — the Production Assistant's PureRef-style canvas of
   every custom reference (a step-content panel beside Image Suite and Expenses,
   opened from the workspace's right-hand tab cluster). Nodes reuse the sidebar's

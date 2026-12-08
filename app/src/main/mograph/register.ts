@@ -30,7 +30,10 @@ import { buildStillArgs, convertClip, isVideoFile, VIDEO_EXTENSIONS } from "./cl
 import { createImageMaker, type ArtHost } from "./image-maker.js";
 import { isModelFile, loadModelFile, MODEL_EXTENSIONS } from "./model-import.js";
 import { captureFrame, clipSound, EXPORT_DIR_PREFIX, exportVideo, renderCheck, sweepStaleExportDirs } from "./render.js";
-import { createMographSessions, storyboardEvent, surfaceSkill, type Model3dLink } from "./session.js";
+import { createMographSessions, REFINE_HOLDS, storyboardEvent, surfaceSkill, type Model3dLink } from "./session.js";
+import type { RefineEvent } from "../../shared/refine/types.js";
+import type { RefineBackend } from "../refine/backend.js";
+import { createMographRefineBackend, openSetupEvent } from "../refine/backends/mograph.js";
 import { createStageWindow } from "./stage-window.js";
 import * as store from "./store.js";
 import { svgSize } from "./svg-size.js";
@@ -86,6 +89,8 @@ export interface MographHostDeps {
   /** "Use in storyboard": the export file becomes the shot's clip (a reference video piped to its output); the
    *  production is saved and every window told. The shot's number and the reference's name. */
   pipeToShot?(productionId: string, shotId: string, file: string, name: string): { shot: string; reference: string };
+  /** Tell the page about the refinement loops (the agent's "open the loop's setup" tool). Absent: no such tool. */
+  refineEvent?(e: RefineEvent): void;
 }
 
 const MAX_ASSET_BYTES = 30 * 1024 * 1024;
@@ -120,6 +125,8 @@ export interface MographHost {
   productionOf(id: string): string | null;
   /** A production was archived or deleted: its videos stop what they are doing and their documents go with it. */
   productionRemoved(productionId: string, mode: "archive" | "delete"): void;
+  /** The refinement loop's backend for these videos (refine/backends/mograph.ts). */
+  refineBackend: RefineBackend;
   dispose(): void;
 }
 
@@ -509,6 +516,38 @@ export function registerMograph(deps: MographHostDeps): MographHost {
     friendlyError: friendly,
     log: deps.log,
     ...(deps.model3d ? { model3d: deps.model3d, addModelFile } : {}),
+    // The agent opens the refinement loop's setup, filled in; starting one stays the user's click.
+    ...(deps.refineEvent ? { openRefinement: (projectId: string, o: { brief: string; maxPasses?: number }) => deps.refineEvent!(openSetupEvent(store.loadProject(projectId), o)) } : {}),
+  });
+
+  /** Why a video is busy, in words: a refinement loop holds it, or else `words`. */
+  const busyWords = (id: string, words: string): string => (sessions.held(id) ? REFINE_HOLDS : words);
+
+  const refineBackend = createMographRefineBackend({
+    withStage: (fn) => stage.withStage(fn),
+    decodePng: (png) => {
+      const img = nativeImage.createFromBuffer(png);
+      const { width, height } = img.getSize();
+      // Electron's raw bitmap is BGRA: turned into RGBA for the frame measurements.
+      const rgba = Buffer.from(img.toBitmap());
+      for (let i = 0; i + 3 < rgba.length; i += 4) {
+        const b = rgba[i];
+        rgba[i] = rgba[i + 2];
+        rgba[i + 2] = b;
+      }
+      return { width, height, rgba };
+    },
+    // The judge and the panel see a smaller JPEG of each frame.
+    picture: (png) => {
+      const img = nativeImage.createFromBuffer(png);
+      const small = img.getSize().width > 960 ? img.resize({ width: 960, quality: "good" }) : img;
+      return { bytes: small.toJPEG(85), ext: "jpg" };
+    },
+    assets: assetsOf,
+    sessions,
+    ...(deps.brand ? { brand: deps.brand } : {}),
+    builderModel: () => deps.provider().model || null,
+    log: deps.log,
   });
 
   /** The videos of the production `id` belongs to. */
@@ -536,7 +575,7 @@ export function registerMograph(deps: MographHostDeps): MographHost {
   });
   handle("mograph:setUseBrand", (_e, id: string, on: boolean) => !store.setUseBrand(id, on).brandOff);
   handle("mograph:delete", (_e, id: string) => {
-    if (sessions.isBusy(id) || exporting.has(id)) throw new Error("This video is busy. Stop the assistant or the export first.");
+    if (sessions.isBusy(id) || exporting.has(id)) throw new Error(busyWords(id, "This video is busy. Stop the assistant or the export first."));
     if (importing.has(id)) throw new Error("A clip is still being added to this video. Delete it when that is done.");
     if (images.isMaking(id)) throw new Error("Images are still being made for this video. Delete it when they have arrived.");
     const productionId = store.loadProject(id).productionId;
@@ -546,7 +585,7 @@ export function registerMograph(deps: MographHostDeps): MographHost {
   });
 
   handle("mograph:send", (_e, id: string, text: string) => {
-    if (sessions.isBusy(id)) throw new Error("Mograph Suite is still working on the last request.");
+    if (sessions.isBusy(id)) throw new Error(busyWords(id, "Mograph Suite is still working on the last request."));
     const p = store.loadProject(id); // a missing project fails here, before anything starts
     const job = deps.track?.({ productionId: p.productionId, kind: "mograph", label: `${p.title}: ${requestWords(text)}`, itemId: id, model: deps.provider().model, stop: () => sessions.stop(id) });
     void sessions.send(id, text).then(
@@ -565,7 +604,7 @@ export function registerMograph(deps: MographHostDeps): MographHost {
   handle("mograph:saveSpec", (_e, id: string, baseRev: number, raw: MographSpec): MographSaveResult => {
     const p = store.loadProject(id);
     const refuse = (error: string): MographSaveResult => ({ ok: false, error, rev: p.rev, spec: p.spec });
-    if (sessions.isBusy(id)) return refuse("The assistant is changing this video. Your edit was not saved; try again when it has finished.");
+    if (sessions.isBusy(id)) return refuse(busyWords(id, "The assistant is changing this video. Your edit was not saved; try again when it has finished."));
     if (baseRev !== p.rev) return refuse("The video changed while you were editing. Showing the current version.");
     // The voiceover belongs to the app, whatever the editor's copy says.
     const candidate: Record<string, unknown> = { ...(raw as unknown as Record<string, unknown>) };
@@ -586,7 +625,7 @@ export function registerMograph(deps: MographHostDeps): MographHost {
   });
   handle("mograph:getVersion", (_e, id: string, versionId: string) => store.loadProject(id).versions.find((v) => v.id === versionId) ?? null);
   handle("mograph:revert", (_e, id: string, versionId: string) => {
-    if (sessions.isBusy(id)) throw new Error("The assistant is changing this video. Try again when it has finished.");
+    if (sessions.isBusy(id)) throw new Error(busyWords(id, "The assistant is changing this video. Try again when it has finished."));
     const p = store.loadProject(id);
     const needed = needsStoryboard(p);
     const board = p.storyboard;
@@ -775,7 +814,7 @@ export function registerMograph(deps: MographHostDeps): MographHost {
   async function voiceover(id: string, voiceId: string): Promise<VoiceoverOutcome> {
     const key = deps.getTtsKey();
     if (!key) throw new Error("Add your ElevenLabs API key first.");
-    if (sessions.isBusy(id)) throw new Error("The assistant is changing this video. Try again when it has finished.");
+    if (sessions.isBusy(id)) throw new Error(busyWords(id, "The assistant is changing this video. Try again when it has finished."));
     const bin = await deps.resolveFfmpeg();
     if (!bin) throw new Error("ffmpeg was not found, so the voiceover cannot be assembled.");
     const before = store.loadProject(id);
@@ -815,6 +854,7 @@ export function registerMograph(deps: MographHostDeps): MographHost {
       }
       store.removeProductionVideos(productionId, mode);
     },
+    refineBackend,
     dispose: () => {
       // The app is closing: an export in progress stops instead of running on without a window.
       closing = true;

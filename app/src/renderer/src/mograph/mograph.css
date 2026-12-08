@@ -2,7 +2,9 @@
    except black/white washes over the video well, which read the same in every theme. (What a track is marked
    with is in the video's spec: COLOR_TAGS, as --tag.) */
 
-.mg-root { display: flex; flex: 1; min-height: 0; min-width: 0; background: var(--bg); color: var(--text); }
+/* At least as tall as its parts' minimums: in a window too short for them, the page around it scrolls to the rest
+   instead of cutting the timeline off. */
+.mg-root { display: flex; flex: 1; min-height: min-content; min-width: 0; background: var(--bg); color: var(--text); }
 .mg-loading { align-items: center; justify-content: center; color: var(--text-dim); }
 .mg-dim { color: var(--text-dim); font-size: 0.85rem; }
 .mg-warn { color: var(--amber); font-size: 0.85rem; }

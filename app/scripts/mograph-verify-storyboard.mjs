@@ -18,6 +18,7 @@
  *     and no console errors on any page.
  */
 import * as path from "node:path";
+import { composerBox, newVideo, openAnotherVideo, openVideo, renameVideo, titleShown, typeIn } from "./mograph-verify-objects.mjs";
 
 /** Where the app's project state begins in a user's message (APP_CONTEXT_MARK in core/src/compact.ts). */
 export const APP_CONTEXT_MARK = "[Project state, added by the app]";
@@ -126,7 +127,7 @@ export const BOARD_SKILLS = ["motion:motion-graphics", "motion:motion-design"];
  * for every other request.
  */
 export function storyboardStep(body, use, usage, { board = () => ({}), isBrief = () => true, tryFirst = null, proposeFirst = false } = {}) {
-  if (!systemOf(body).includes("You are the Mograph Assistant")) return null;
+  if (!systemOf(body).includes("You are the Mograph Suite assistant")) return null;
   const req = requestOf(body);
   if (!req || !req.board.startsWith("Storyboard: none yet.") || !isBrief(req.words)) return null;
   const propose = () => use("mograph_propose_storyboard", storyboardFor(req.words, board(req.words) ?? {}));
@@ -207,8 +208,8 @@ async function buildStarted(page, id, costsBefore, timeoutMs = 30_000) {
 export async function sendPrompt(page, text) {
   const { id, state } = await boardOn(page);
   const before = state === "needed" ? (await viewOf(page, id)).costs.length : 0;
-  const box = page.locator(".mg-composer textarea");
-  await box.fill(text);
+  const box = composerBox(page);
+  await typeIn(page, box, text);
   await box.press("Enter");
   if (state !== "needed") return;
   const v = await requestEnded(page, id, before);
@@ -340,7 +341,7 @@ export async function verifyStoryboard(h) {
   const status = () => page.locator('[data-testid="mograph-storyboard-status"]').textContent();
   const pageState = async () => (await boardOn(page)).state;
   const selectedSide = () => page.evaluate(() => document.querySelector('.mg-side-tab[aria-selected="true"] .mg-side-tab-name')?.textContent ?? "");
-  const heading = () => page.evaluate(() => document.querySelector(".mg-head h2")?.textContent ?? "");
+  const heading = () => titleShown(page);
   const until = async (fn, ms = 10_000) => {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) {
       const v = await fn();
@@ -363,11 +364,8 @@ export async function verifyStoryboard(h) {
   const lastTurn = (kind) => boardTurns.filter((t) => t.kind === kind).at(-1);
 
   /* A fresh project: the starter title card, with no storyboard yet. */
-  const had = new Set((await page.evaluate(() => window.cascade.listMographs())).map((m) => m.id));
-  await page.locator(".mg-new").click();
-  await page.waitForFunction((n) => document.querySelectorAll(".mg-projects li").length === n, had.size + 1, { timeout: 10_000 });
-  await sleep(800);
-  const id = (await page.evaluate(() => window.cascade.listMographs())).find((m) => !had.has(m.id)).id;
+  const id = await newVideo(page, "Lumen");
+  await sleep(300);
   await sideTab(page, "Assistant").click();
   const fresh = await project(page, id);
   const shownFirst = await boardOn(page);
@@ -375,8 +373,8 @@ export async function verifyStoryboard(h) {
 
   /* The brief: the stand-in tries to write the spec first and is refused, proposes before reading the motion skills
      and is refused, reads them, then proposes three shots. */
-  await page.locator(".mg-composer textarea").fill(BRIEF);
-  await page.locator(".mg-composer textarea").press("Enter");
+  await typeIn(page, composerBox(page), BRIEF);
+  await composerBox(page).press("Enter");
   const proposed = await requestEnded(page, id, fresh.costs.length);
   const asked = modelRequests();
   const brief = lastTurn("brief");
@@ -405,38 +403,33 @@ export async function verifyStoryboard(h) {
 
   /* The pause blocks nothing: the editor, the project list and the other views all work while the board waits. */
   const editable = (await page.locator('[data-testid="mograph-length"]').isEnabled()) && !(await page.evaluate(() => document.querySelector(".mg-notices")?.textContent ?? "")).includes("Editing is paused");
-  await page.locator(".mg-projects li.active .mg-project").dblclick();
-  const rename = page.locator('form[role="dialog"][aria-label="Rename video"] input.name-prompt-input');
-  await rename.fill("Lumen draft");
-  await rename.press("Enter");
+  // (Renamed and opened from the header's videos menu; the production's own pages are a nav click away.)
+  await renameVideo(page, "Lumen draft");
   const renamed = await until(async () => (await heading()) === "Lumen draft");
-  await page.locator(".mg-projects li:not(.active) .mg-project").first().click();
-  const away = await until(async () => {
-    const h2 = await heading();
-    return h2 && h2 !== "Lumen draft" ? h2 : null;
-  });
-  await page.locator(".mg-project", { hasText: "Lumen draft" }).click();
+  const away = await openAnotherVideo(page).catch(() => null);
+  await openVideo(page, "Lumen draft").catch(() => {});
   const back = await until(async () => (await heading()) === "Lumen draft");
   const view = (name) => page.getByRole("tab", { name, exact: true }).first();
   await view("Chat").click();
   await sleep(600);
   const chatShown = (await view("Chat").getAttribute("aria-selected")) === "true" && !(await page.locator('[data-testid="mograph-root"]').isVisible());
   await view("Production Assistant").click();
+  await page.locator("nav.prod-steps button", { hasText: /^Storyboard$/ }).click();
   await sleep(600);
-  const productionShown = (await view("Production Assistant").getAttribute("aria-selected")) === "true";
-  await view("Mograph Assistant (beta)").click();
+  const productionShown = (await view("Production Assistant").getAttribute("aria-selected")) === "true" && (await page.locator("nav.prod-steps button.active").textContent())?.trim() === "Storyboard" && !(await page.locator('[data-testid="mograph-root"]').isVisible());
+  await page.locator('nav.prod-steps button[data-panel="mograph"]').click();
   await page.locator('[data-testid="mograph-root"]').waitFor({ timeout: 10_000 });
   await sleep(600);
   const stillWaiting = await pageState();
   await sideTab(page, "Assistant").click();
-  const composerFree = await page.locator(".mg-composer textarea").isEnabled();
+  const composerFree = await composerBox(page).isEditable();
   const waitingLine = page.locator('[data-testid="mograph-storyboard-waiting"]');
   const waitingText = (await waitingLine.count()) ? ((await waitingLine.textContent()) ?? "") : "";
   if (waitingText) await waitingLine.getByRole("button", { name: "Review" }).click();
   const reviewOpens = !!(await until(async () => (await selectedSide()) === "Storyboard", 3000));
   check(
     C,
-    "the pause blocks nothing: the editor is not read-only, the video can be renamed, another video opened, Chat and Production opened, with no model call",
+    "the pause blocks nothing: the editor is not read-only, the video can be renamed, another video opened, Chat and the production's own pages opened, with no model call",
     editable && !!renamed && !!away && !!back && chatShown && productionShown && stillWaiting === "proposed" && composerFree && modelRequests() === asked,
     `editable ${editable}; renamed ${!!renamed}; opened "${away}" and came back ${!!back}; Chat ${chatShown}, Production ${productionShown}; still ${stillWaiting}; model requests meanwhile: ${modelRequests() - asked}`
   );
@@ -459,8 +452,10 @@ export async function verifyStoryboard(h) {
 
   /* Changes asked for in words: the assistant proposes revision 3 with the same ids. */
   const words = "Put the hook shot first again, and let the last shot read: Lumen, out now";
-  await page.locator('[data-testid="mograph-storyboard-changes"]').fill(words);
-  await page.locator('[data-testid="mograph-storyboard-request"]').click();
+  // (The Storyboard tab's box is the Assistant's composer now: its button keeps the words "Request changes".)
+  const changes = page.locator('[data-testid="mograph-storyboard-changes"]');
+  await typeIn(page, changes.locator('[role="textbox"]'), words);
+  await changes.locator("button.send", { hasText: "Request changes" }).click();
   const v3 = await requestEnded(page, id, v2?.costs.length ?? 0);
   const r3 = v3.storyboard?.revisions.at(-1);
   check(
@@ -556,10 +551,11 @@ export async function verifyStoryboard(h) {
   );
   const cost = v6.costs.at(-1);
   // (The cost line is under the Assistant tab's chat; its text is there while another tab shows.)
+  // (The cost shows once, in the composer's status line; its tooltip has the whole line, fix passes included.)
   const costLine = page.locator('[data-testid="mograph-cost"]');
   await costLine.waitFor({ state: "attached", timeout: 5000 }).catch(() => {});
-  const costText = ((await costLine.textContent().catch(() => "")) ?? "").trim();
-  check(C, "the fix-pass loop worked: the cost line counts one fix pass, with no problem left", cost?.fixPasses === 1 && cost.issuesLeft === 0 && / · 1 fix pass$/.test(costText), costText || "no cost line");
+  const costText = ((await costLine.getAttribute("title").catch(() => "")) ?? "").trim();
+  check(C, "the fix-pass loop worked: the cost line counts one fix pass, with no problem left", cost?.fixPasses === 1 && cost.issuesLeft === 0 && / · 1 of 3 fix passes · /.test(costText), costText || "no cost line");
   await until(async () => /^Approved \(revision 4\)$/.test(((await status()) ?? "").trim()), 5000);
   await panelShot("104-storyboard-approved");
 

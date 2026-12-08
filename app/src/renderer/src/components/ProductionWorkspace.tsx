@@ -1477,6 +1477,13 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   const working = useMemo(() => suitesWorking(ledgerJobs), [ledgerJobs]);
   /** A Generations row asked Mograph Suite for a video, on the tab that shows its job. */
   const [mographShow, setMographShow] = useState<{ videoId: string; tab: "chat" | "export" } | null>(null);
+  /** The nav scrolls sideways in a narrow window: the page or tool in front is scrolled into it (the suites sit at
+   *  the far end, where a narrow window cuts them off). */
+  const navRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = navRef.current?.querySelector("button.active");
+    if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [panel, prod?.currentStep]);
   /** Mograph Suite is popped out (this production's, into the detached window): this window shows where it went. */
   const mographAway = !detached && detachedWindow?.open === true && detachedWindow.target === "mograph" && detachedWindow.productionId === prod?.meta.id;
   const [queueOpen, setQueueOpen] = useState(false);
@@ -4690,7 +4697,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
 
       {/* The pages on the left (places, not a sequence: no numbers), the tools on
           the right, Expenses last (prod-view.ts). */}
-      <nav className="prod-steps">
+      <nav className="prod-steps" ref={navRef}>
         {STEPS.map(({ n, title, desc }) => (
           <button
             key={n}

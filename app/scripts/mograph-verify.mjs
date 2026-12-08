@@ -1,5 +1,5 @@
 /**
- * End-to-end check of the Mograph Assistant in the BUILT app, with an isolated
+ * End-to-end check of Mograph Suite (in a production of the Production Assistant) in the BUILT app, with an isolated
  * profile, a local stand-in for the model API and one for the voice service
  * (no real keys, no network). Drives the real UI with Playwright over CDP:
  *
@@ -58,10 +58,10 @@ import { verifyCurves } from "./mograph-verify-curves.mjs";
 import { verifyDrops } from "./mograph-verify-drop.mjs";
 import { verifyLayers } from "./mograph-verify-layers.mjs";
 import { answerMetro, verifyLibs } from "./mograph-verify-libs.mjs";
-import { verifyObjects } from "./mograph-verify-objects.mjs";
+import { composerBox, newVideo, openVideo, titleShown, typeIn, verifyObjects } from "./mograph-verify-objects.mjs";
 import { verifyPanel } from "./mograph-verify-panel.mjs";
 import { answerParent, verifyParent } from "./mograph-verify-parent.mjs";
-import { BOARD_BRIEF, answerBoard, asBrief, briefOf, holdStill, sendPrompt as sendThroughBoard, storyboardStep, verifyStoryboard } from "./mograph-verify-storyboard.mjs";
+import { BOARD_BRIEF, answerBoard, asBrief, briefOf, holdStill, sendPrompt as sendThroughBoard, splitWords, storyboardStep, verifyStoryboard } from "./mograph-verify-storyboard.mjs";
 import { answerText, verifyText } from "./mograph-verify-text.mjs";
 import { verifyZoomFold } from "./mograph-verify-zoom.mjs";
 
@@ -230,7 +230,7 @@ function boardFor(words) {
 }
 function respond(body) {
   const usage = (i, o) => ({ input_tokens: i, output_tokens: o });
-  if (!systemOf(body).includes("You are the Mograph Assistant")) {
+  if (!systemOf(body).includes("You are the Mograph Suite assistant")) {
     if (!body?.tools?.length) return { blocks: [{ type: "text", text: "Chat check" }], usage: usage(30, 4) };
     seen.chat.push(body);
     return { blocks: [{ type: "text", text: "Chat is still here, answering as before." }], usage: usage(900, 12) };
@@ -242,17 +242,19 @@ function respond(body) {
   const board = storyboardStep(body, use, usage, { board: boardFor });
   if (board) return board;
   const turn = turnOf(asBrief(body));
-  if (/a price tag that follows a moving van/.test(turn.text)) return answerParent(turn, use, usage, systemOf(body));
-  if (/^Change the title to/.test(turn.text)) return answerText(turn, use, usage, systemOf(body));
-  if (/kites/.test(turn.text)) return answerKites(turn, use, usage);
-  if (/Metro 2033/.test(turn.text)) return answerMetro(turn, use, usage);
-  if (/Northwind/.test(turn.text)) {
+  // Routed on the user's own words, never on the project state the app adds under them (which names 3D Suite).
+  const words = splitWords(turn.text).words;
+  if (/a price tag that follows a moving van/.test(words)) return answerParent(turn, use, usage, systemOf(body));
+  if (/^Change the title to/.test(words)) return answerText(turn, use, usage, systemOf(body));
+  if (/kites/.test(words)) return answerKites({ ...turn, text: words }, use, usage);
+  if (/Metro 2033/.test(words)) return answerMetro({ ...turn, text: words }, use, usage);
+  if (/Northwind/.test(words)) {
     seen.title.push({ body, turn });
     if (turn.results.length === 0) return { blocks: [{ type: "text", text: "I'll build this as a title card." }, use("mograph_set_spec", { spec: titleSpec })], usage: usage(5200, 640) };
     if (turn.results.length === 1) return { blocks: [use("mograph_patch_spec", { ops: [{ op: "replace", path: "/elements/2/props/x", value: 240 }] })], usage: usage(6400, 70) };
     return { blocks: [{ type: "text", text: "**Approach:** explainer, because this is a title card with no real software in it.\n**What it shows:** the name fades up, a line draws under it, then the tagline appears.\n**Length:** 4 s, 1280 × 720, 30 fps.\n**Still wrong:** nothing.\nDrag the keyframes in the timeline to retime it, or ask for changes." }], usage: usage(6900, 90) };
   }
-  if (/screenshot/i.test(turn.text)) {
+  if (/screenshot/i.test(words)) {
     seen.demo.push({ body, turn });
     if (turn.results.length === 0) return { blocks: [use("mograph_list_assets", {})], usage: usage(5300, 30) };
     if (turn.results.length === 1) {
@@ -262,7 +264,7 @@ function respond(body) {
     }
     return { blocks: [{ type: "text", text: "**Approach:** screenshots, because the project has a real screenshot of the app.\n**What it shows:** the whole window, then a zoom to the Send button, which is ringed and clicked.\n**Length:** 5 s.\n**Still wrong:** nothing." }], usage: usage(7200, 80) };
   }
-  if (/\b3D\b/.test(turn.text)) {
+  if (/\b3D\b/.test(words)) {
     seen.three.push({ body, turn });
     // As the skill says: load the 3D reference first, then write the scene from it.
     if (turn.results.length === 0) return { blocks: [use("read_skill", { name: "mograph", file: "references/spec-3d.md" })], usage: usage(5300, 40) };
@@ -274,7 +276,7 @@ function respond(body) {
     }
     return { blocks: [{ type: "text", text: "**Approach:** three, because the request is for 3D shapes and a camera move.\n**What it shows:** a cube and a ring pop in and turn while the camera arcs around them; a title fades in.\n**Length:** 5 s.\n**Still wrong:** nothing." }], usage: usage(9600, 80) };
   }
-  if (/explain/i.test(turn.text)) {
+  if (/explain/i.test(words)) {
     seen.explainer.push({ body, turn });
     // As the skill says: read the explainer reference, then give the template tool a scene list.
     if (turn.results.length === 0) return { blocks: [use("read_skill", { name: "mograph", file: "references/explainer.md" })], usage: usage(5300, 40) };
@@ -445,7 +447,13 @@ function comparePngs(page, a, b, region) {
     { a64: a.toString("base64"), b64: b.toString("base64"), region }
   );
 }
-const outFile = (id, file) => path.join(userData, "mographs", id, "out", file);
+/** The production the videos belong to (made before the Production Assistant first opens), in a folder of its own. */
+const prodParent = path.join(scratch, "productions");
+let production = null;
+/** Exports and frames: the production's out/mograph. */
+const outFile = (id, file) => path.join(production.folder, "out", "mograph", file);
+/** A video's own files: <production>/mograph/<its folder>, named in its document in app data. */
+const videoDir = (id) => path.join(production.folder, "mograph", JSON.parse(fs.readFileSync(path.join(userData, "mograph-videos", `${id}.json`), "utf8")).folder);
 
 let run;
 let exportedCopy = null;
@@ -470,9 +478,9 @@ try {
   await page.locator(".settings-modal .modal-actions button.primary").click();
   await page.locator(".settings-modal").waitFor({ state: "detached", timeout: 5000 });
 
-  /* ---------- the three tabs ---------- */
+  /* ---------- the two tabs: Mograph Suite is inside the Production Assistant ---------- */
   const tabNames = await page.locator(".view-tabs [role=tab]").allTextContents();
-  check("2", "Mograph Assistant is a third tab after Chat and Production Assistant", JSON.stringify(tabNames.map((t) => t.trim())) === JSON.stringify(["Chat", "Production Assistant", "Mograph Assistant (beta)"]), tabNames.join(" | "));
+  check("2", "the top bar has two tabs, Chat and Production Assistant (Mograph Suite is inside a production)", JSON.stringify(tabNames.map((t) => t.trim())) === JSON.stringify(["Chat", "Production Assistant"]), tabNames.join(" | "));
   await page.locator(".composer textarea").first().waitFor({ timeout: 10_000 });
   await sleep(600);
   // A real screenshot of real software: this app's own Chat view. It becomes the demo's source pixels.
@@ -484,12 +492,21 @@ try {
   const sendBox = await page.locator(".composer .send, .composer button").last().boundingBox();
   demoTarget = { x: Math.round(sendBox.x * dpr), y: Math.round(sendBox.y * dpr), width: Math.round(sendBox.width * dpr), height: Math.round(sendBox.height * dpr) };
 
-  await tab(page, "Mograph Assistant (beta)").click();
+  // A production, made before the Production Assistant first opens (its picker reads the list when it mounts).
+  production = await page.evaluate(async (f) => (await window.cascade.createProduction("Verify Mograph", f)).meta, path.join(prodParent, "Verify Mograph"));
+  await tab(page, "Production Assistant").click();
+  await page.locator(".prod-card-open", { hasText: "Verify Mograph" }).first().click();
+  await page.locator("nav.prod-steps").waitFor({ timeout: 10_000 });
+  await page.locator('nav.prod-steps button[data-panel="mograph"]').click();
+  await page.locator('[data-testid="mograph-start"]').waitFor({ timeout: 15_000 });
+  const list00 = await page.evaluate((id) => window.cascade.listMographs(id), production.id);
+  await shot(page, "02a-mograph-start-card");
+  await newVideo(page, "Northwind");
   await page.locator('[data-testid="mograph-timeline"]').waitFor({ timeout: 15_000 });
   await sleep(800);
   await shot(page, "02-mograph-first-open");
-  const list0 = await page.evaluate(() => window.cascade.listMographs());
-  check("2", "the first visit opens a starter project that already plays", list0.length === 1 && !!stageFrame(page), `${list0.length} project(s)`);
+  const list0 = await page.evaluate((id) => window.cascade.listMographs(id), production.id);
+  check("2", "Mograph Suite opens in the production with no video of its own; Start empty, once named, opens a starter video that already plays", list00.length === 0 && list0.length === 1 && !!stageFrame(page), `${list00.length} video(s) before, ${list0.length} after`);
   const pid = list0[0].id;
 
   /* ---------- 1. prompt -> spec -> render check -> fix pass -> cost ---------- */
@@ -501,7 +518,8 @@ try {
   const t = seen.title;
   const firstReq = t[0]?.body;
   const toolNames = (firstReq?.tools ?? []).map((x) => x.name).sort();
-  check("2", "the Mograph agent has its own tools and none of Chat's (no file, shell or media tools)", toolNames.length >= 6 && toolNames.every((n) => n.startsWith("mograph_") || n === "read_skill"), toolNames.join(", "));
+  // (model3d_make is Mograph's own too: it asks the production's 3D Suite for a model.)
+  check("2", "the Mograph agent has its own tools and none of Chat's (no file, shell or media tools)", toolNames.length >= 6 && toolNames.every((n) => n.startsWith("mograph_") || n === "read_skill" || n === "model3d_make"), toolNames.join(", "));
   check("4", "the agent runs on the mograph skill: schema, approach table and fix-pass rule are in its instructions", /## 2\. Choosing the approach/.test(systemOf(firstReq)) && /"version": 1/.test(systemOf(firstReq)) && /at most 3 fix passes/.test(systemOf(firstReq)), `${systemOf(firstReq).length} characters of instructions`);
   check("1", "the first spec was saved and rendered, and the render check found the real fault in it", /^Saved \(first version of this request\)/.test(t[1]?.turn.results[0] ?? "") && /Text "tagline" is cut off at the right edge/.test(t[1]?.turn.results[0] ?? ""), (t[1]?.turn.results[0] ?? "").split("\n").find((l) => /cut off/.test(l)) ?? "no such line");
   check("1", "render screenshots went back to the model with the check (it can see images)", (t[1]?.turn.images ?? 0) >= 2, `${t[1]?.turn.images ?? 0} screenshots attached to the first result`);
@@ -513,7 +531,8 @@ try {
   const cost = p1.costs[p1.costs.length - 1];
   check("9", "a cost readout follows the generation: dollars, tokens in and out, model calls, fix passes", !!cost && cost.modelCalls === 3 && cost.inputTokens === 18500 && cost.outputTokens === 800 && cost.fixPasses === 1 && typeof cost.costUsd === "number" && cost.costUsd > 0 && /\$\d/.test(costText), `${costText.trim()} | ${status.replace(costText, "").trim()}`);
   const transcript = (await page.locator(".mg-chat").textContent()) ?? "";
-  check("4", "the agent states which approach it picked and why, and the transcript shows the cost line", /Approach:\s*explainer, because/.test(transcript) && /Generation cost: \$/.test(transcript));
+  // The cost shows once, in the status line under the composer (no "Generation cost" message in the transcript).
+  check("4", "the agent states which approach it picked and why; the cost shows once, in the composer's status line, not in the transcript", /Approach:\s*explainer, because/.test(transcript) && !/Generation cost/.test(transcript) && /^Last request: \$\d/.test(costText.trim()), costText.trim());
   // The render itself: what the preview shows is what was asked for.
   await scrubTo(page, 3000, 4000);
   const rendered = await stageFrame(page).evaluate(() => {
@@ -599,11 +618,8 @@ try {
   await page.locator('[data-testid="mograph-loop-clear"]').click();
 
   /* ---------- 3. a demo on real pixels ---------- */
-  await page.locator(".mg-new").click();
-  await page.waitForFunction(() => document.querySelectorAll(".mg-projects li").length === 2, null, { timeout: 10_000 });
-  await sleep(600);
-  const list1 = await page.evaluate(() => window.cascade.listMographs());
-  const did = list1.find((m) => m.id !== pid).id;
+  const did = await newVideo(page, "Sending a message");
+  await sleep(100);
   const assets = await page.evaluate(({ id, data }) => window.cascade.addMographAssetData(id, "cascade-chat.png", data), { id: did, data: `data:image/png;base64,${productShot.toString("base64")}` });
   check("8", "a real screenshot is added to the project as an asset, with its pixel size", assets.length === 1 && assets[0].rel === "assets/cascade-chat.png" && assets[0].width > 400, `${assets[0]?.rel} ${assets[0]?.width}x${assets[0]?.height}`);
   await sendPrompt(page, "Make a short demo from my screenshot: show the whole window, then zoom to the Send button, ring it and click it.");
@@ -645,7 +661,7 @@ try {
   await page.locator('[data-testid="mograph-vo-cost"]').waitFor({ timeout: 60_000 });
   const pv = await project(page, did);
   const tts = voiceRequests.filter((r) => r.method === "POST");
-  const voFile = path.join(userData, "mographs", did, "assets", "voiceover.m4a");
+  const voFile = path.join(videoDir(did), "assets", "voiceover.m4a");
   check("9", "each narration line is spoken by the voice service and assembled into one track", tts.length === 2 && tts.every((r) => r.keyOk) && JSON.parse(tts[0].body).text === "This is the chat." && pv.spec.voiceover?.file === "assets/voiceover.m4a" && fs.existsSync(voFile) && fs.statSync(voFile).size > 2000, `${tts.length} requests; voiceover.m4a ${fs.existsSync(voFile) ? fs.statSync(voFile).size : 0} bytes; ${(await page.locator('[data-testid="mograph-vo-cost"]').textContent())?.trim()}`);
 
   /* ---------- 5. record and export ---------- */
@@ -673,10 +689,8 @@ try {
 
   /* ---------- 5b. a three.js scene renders and records ---------- */
   const canvasesIn2d = await stageFrame(page).evaluate(() => document.querySelectorAll("canvas").length);
-  await page.locator(".mg-new").click();
-  await page.waitForFunction(() => document.querySelectorAll(".mg-projects li").length === 3, null, { timeout: 10_000 });
-  await sleep(600);
-  const tid = (await page.evaluate(() => window.cascade.listMographs())).find((m) => m.id !== pid && m.id !== did).id;
+  const tid = await newVideo(page, "Built in 3D");
+  await sleep(100);
   await page.locator(".mg-side-tab", { hasText: "Assistant" }).click();
   await sendPrompt(page, "Make a 5-second 3D scene: a cube and a ring turning on a dark floor, with a slow camera move and a title.");
   await page.waitForFunction(() => /three, because/.test(document.querySelector(".mg-chat")?.textContent ?? ""), null, { timeout: 90_000 });
@@ -715,10 +729,8 @@ try {
   await page.locator(".mg-side-tab", { hasText: "Assistant" }).click();
 
   /* ---------- 5c. an explainer from scene templates ---------- */
-  await page.locator(".mg-new").click();
-  await page.waitForFunction(() => document.querySelectorAll(".mg-projects li").length === 4, null, { timeout: 10_000 });
-  await sleep(600);
-  const eid = (await page.evaluate(() => window.cascade.listMographs())).find((m) => ![pid, did, tid].includes(m.id)).id;
+  const eid = await newVideo(page, "How sync works");
+  await sleep(100);
   await sendPrompt(page, "Explain how sync works in a few short scenes, with narration.");
   await page.waitForFunction(() => /explainer, because the request/.test(document.querySelector(".mg-chat")?.textContent ?? ""), null, { timeout: 90_000 });
   await page.locator(".mg-composer .send").waitFor({ timeout: 30_000 });
@@ -792,8 +804,7 @@ try {
   await page.keyboard.press("Escape");
 
   /* ---------- 5e. versions: compare and go back ---------- */
-  await page.locator(".mg-project", { hasText: "Northwind" }).click();
-  await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent === "Northwind", null, { timeout: 10_000 });
+  await openVideo(page, "Northwind");
   await sleep(1200);
   // An edit of the artist's own, made after the assistant's last version: move the title 80 px right.
   await scrubTo(page, 3000, 4000);
@@ -843,10 +854,10 @@ try {
     window.addEventListener("keydown", (e) => window.__leaked.push(e.key));
     window.addEventListener("keyup", (e) => window.__leaked.push(`up:${e.key}`));
   });
-  await page.locator(".mg-head").click();
+  await page.locator('[data-testid="mograph-facts"]').click();
   for (const key of ["Control+z", "Control+y", "Space", "Space", "Delete", "Backspace", "ArrowRight", "Home"]) await page.keyboard.press(key);
   const leakedEditor = (await page.evaluate(() => window.__leaked)).filter((k) => !/^(up:)?Control$/.test(k));
-  await page.locator(".mg-composer textarea").click();
+  await composerBox(page).click();
   await page.keyboard.type("a ");
   await page.keyboard.press("Backspace");
   await page.keyboard.press("Backspace");
@@ -907,8 +918,7 @@ try {
   }
 
   /* ---------- 5h. resolution and frame rate ---------- */
-  await page.locator(".mg-project", { hasText: "How sync works" }).click();
-  await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent === "How sync works", null, { timeout: 10_000 });
+  await openVideo(page, "How sync works");
   await sleep(600);
   const beforeRes = await project(page, eid);
   await page.locator('[data-testid="mograph-resolution"]').selectOption("1080");
@@ -931,8 +941,7 @@ try {
   await sleep(1100);
   check("6", "and undo puts the resolution back", JSON.stringify((await project(page, eid)).spec) === JSON.stringify(beforeRes.spec));
 
-  await page.locator(".mg-project", { hasText: "Built in 3D" }).click();
-  await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent === "Built in 3D", null, { timeout: 10_000 });
+  await openVideo(page, "Built in 3D");
   await sleep(800);
   await page.locator('[data-testid="mograph-resolution"]').selectOption("1080");
   await page.locator('[data-testid="mograph-fps"]').selectOption("60");
@@ -968,11 +977,8 @@ try {
     fs.writeFileSync(png, await page.locator('[data-testid="mograph-stage"]').screenshot());
     return numbersIn(png, "crop=iw:ih/5:0:ih*0.4,")[0];
   };
-  const earlier = new Set((await page.evaluate(() => window.cascade.listMographs())).map((m) => m.id));
-  await page.locator(".mg-new").click();
-  await page.waitForFunction((n) => document.querySelectorAll(".mg-projects li").length === n, earlier.size + 1, { timeout: 10_000 });
-  await sleep(700);
-  const cid = (await page.evaluate(() => window.cascade.listMographs())).find((m) => !earlier.has(m.id)).id;
+  const cid = await newVideo(page, "Numbered clip");
+  await sleep(200);
   await page.locator(".mg-side-tab", { hasText: "Assets" }).click();
   // Drop the file on the panel, as from a folder window: a real file with a real path.
   await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<input type="file" id="verify-file" multiple style="position:fixed;opacity:0">'));
@@ -1092,12 +1098,11 @@ try {
   await verifyDrops({ page, check, shot, sleep, project, scratch, ffmpegBin });
 
   /* ---------- 5l. animation libraries: GSAP, Lottie, particles, post-processing ---------- */
-  await verifyLibs({ page, check, shot, sleep, project, stageFrame, sendPrompt, stillAt, dropFiles, scrubTo, outDir, scratch, ffmpegBin, userData, problems, expectedLog });
+  await verifyLibs({ page, check, shot, sleep, project, stageFrame, sendPrompt, stillAt, dropFiles, scrubTo, outDir, scratch, ffmpegBin, userData, problems, expectedLog, outFile });
 
   /* ---------- 5m. storyboard first: the shot list, approved, before any spec ---------- */
   await verifyStoryboard({ page, check, shot, shots, project, outDir, problems, modelRequests: () => stub.requests.length });
-  await page.locator(".mg-project", { hasText: "Built in 3D" }).click();
-  await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent === "Built in 3D", null, { timeout: 10_000 });
+  await openVideo(page, "Built in 3D");
 
   /* ---------- 6. the other two surfaces ---------- */
   // Give the chat a folder, as a user working on files has: its tools only exist with one.
@@ -1113,26 +1118,42 @@ try {
   await page.locator(".msg.assistant", { hasText: "Chat is still here, answering as before." }).waitFor({ timeout: 60_000 });
   const chatReq = seen.chat[seen.chat.length - 1];
   const chatTools = (chatReq?.tools ?? []).map((x) => x.name);
-  check("6", "Chat still answers, with its own tools and instructions and nothing of Mograph's", chatTools.includes("read_file") && !chatTools.some((n) => n.startsWith("mograph_")) && !/Mograph/i.test(systemOf(chatReq)), `${chatTools.length} tools (read_file: ${chatTools.includes("read_file")}), ${chatTools.filter((n) => n.startsWith("mograph_")).length} named mograph_*; mentions of Mograph in its instructions: ${(systemOf(chatReq).match(/mograph/gi) ?? []).length}`);
+  // Chat's skill list names Mograph Suite once: the 3d:forma skill's line says its .glb can go into a Mograph video.
+  // Nothing else of Mograph's may be there (its instructions, its skill, its tools).
+  const chatSystem = systemOf(chatReq);
+  const mographLines = chatSystem.split("\n").filter((l) => /mograph/i.test(l));
+  const mographElsewhere = mographLines.filter((l) => !l.startsWith("- 3d:forma: "));
+  check("6", "Chat still answers, with its own tools and instructions and nothing of Mograph's", chatTools.includes("read_file") && !chatTools.some((n) => n.startsWith("mograph_")) && mographElsewhere.length === 0, `${chatTools.length} tools (read_file: ${chatTools.includes("read_file")}), ${chatTools.filter((n) => n.startsWith("mograph_")).length} named mograph_*; lines of its instructions that name Mograph: ${mographLines.length}, besides the 3d:forma skill's: ${mographElsewhere.length}${mographElsewhere.length ? ` ("${mographElsewhere[0].slice(0, 120)}")` : ""}`);
   await shot(page, "11-chat-after");
   await tab(page, "Production Assistant").click();
+  await page.locator("nav.prod-steps").waitFor({ timeout: 10_000 }).catch(() => {});
+  await page.locator("nav.prod-steps button", { hasText: /^Script$/ }).click().catch(() => {});
   await sleep(1500);
-  check("6", "Production Assistant opens as before", (await page.locator('[data-testid="mograph-root"]').isVisible()) === false && (await tab(page, "Production Assistant").getAttribute("aria-selected")) === "true");
+  // Mograph Suite is a tool of the production now: the Production Assistant opens on the production, and its own pages show without the suite.
+  const paOpen = { selected: await tab(page, "Production Assistant").getAttribute("aria-selected"), nav: await page.locator("nav.prod-steps").isVisible(), active: await page.locator("nav.prod-steps button.active").textContent().catch(() => null), mograph: await page.locator('[data-testid="mograph-root"]').isVisible() };
+  check("6", "Production Assistant opens as before, on the production; its pages show without Mograph Suite", paOpen.selected === "true" && paOpen.nav && paOpen.active?.trim() === "Script" && paOpen.mograph === false, JSON.stringify(paOpen));
   await shot(page, "12-production-after");
-  const dirs = fs.readdirSync(userData);
-  const productions = fs.existsSync(path.join(userData, "productions")) ? fs.readdirSync(path.join(userData, "productions")).filter((f) => f.endsWith(".json")).length : 0;
-  check("6", "Mograph keeps its projects in its own folder and adds nothing to the user's skills", dirs.includes("mographs") && !fs.existsSync(path.join(userData, "skills", "mograph")) && !fs.existsSync(path.join(userData, "skills", "surface-skills")), `mographs/ holds ${fs.readdirSync(path.join(userData, "mographs")).filter((f) => f.endsWith(".json")).length} projects; productions written by Mograph: ${productions}`);
+  const videoDocs = fs.existsSync(path.join(userData, "mograph-videos")) ? fs.readdirSync(path.join(userData, "mograph-videos")).filter((f) => f.endsWith(".json")) : [];
+  const videoFolders = fs.existsSync(path.join(production.folder, "mograph")) ? fs.readdirSync(path.join(production.folder, "mograph")) : [];
+  const listedVideos = await page.evaluate((id) => window.cascade.listMographs(id), production.id);
+  check(
+    "6",
+    "Mograph keeps its videos' documents in app data (mograph-videos), their files in the production's folder, and adds nothing to the user's skills",
+    videoDocs.length === listedVideos.length && videoFolders.length === listedVideos.length && !fs.existsSync(path.join(userData, "mographs")) && !fs.existsSync(path.join(userData, "skills", "mograph")) && !fs.existsSync(path.join(userData, "skills", "surface-skills")),
+    `mograph-videos/ holds ${videoDocs.length} documents for the ${listedVideos.length} videos listed; <production>/mograph holds ${videoFolders.length} folders`
+  );
 
   // The view is remembered, and the app still quits (the hidden recorder window must not keep it alive).
-  await tab(page, "Mograph Assistant (beta)").click();
+  await page.locator('nav.prod-steps button[data-panel="mograph"]').click();
+  await page.locator('[data-testid="mograph-root"]').waitFor({ timeout: 10_000 });
   await sleep(500);
   await quit(run);
   run = await launch();
   await run.page.locator('[data-testid="mograph-timeline"]').waitFor({ timeout: 15_000 });
   await sleep(1200);
-  const reopened = await run.page.evaluate(() => ({ selected: document.querySelector('.view-tab[aria-selected="true"]')?.textContent?.trim(), title: document.querySelector(".mg-head h2")?.textContent, chat: document.querySelector(".mg-chat")?.textContent ?? "" }));
+  const reopened = await run.page.evaluate(() => ({ selected: document.querySelector('.view-tabs [role=tab][aria-selected="true"]')?.textContent?.trim(), panel: document.querySelector("nav.prod-steps button.active")?.getAttribute("data-panel") ?? null, title: document.querySelector('[data-testid="mograph-video-menu"] .mg-video-title')?.textContent, chat: document.querySelector(".mg-chat")?.textContent ?? "" }));
   const canvasAfterRestart = await stageFrame(run.page).evaluate(() => document.querySelectorAll("canvas[data-mograph3d]").length);
-  check("2", "after a restart the app reopens on Mograph with the same project, its conversation and its 3D preview", reopened.selected === "Mograph Assistant (beta)" && reopened.title === "Built in 3D" && /three, because/.test(reopened.chat) && canvasAfterRestart === 1, `${reopened.selected} / ${reopened.title}`);
+  check("2", "after a restart the app reopens on the production's Mograph Suite with the same video, its conversation and its 3D preview", reopened.selected === "Production Assistant" && reopened.panel === "mograph" && reopened.title === "Built in 3D" && /three, because/.test(reopened.chat) && canvasAfterRestart === 1, `${reopened.selected} / ${reopened.panel} / ${reopened.title}`);
   await shot(run.page, "13-after-restart");
   await quit(run);
   run = null;

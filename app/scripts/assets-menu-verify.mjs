@@ -1,6 +1,7 @@
 /**
- * The right-click menu on the Mograph Assistant's Assets tab and on the 3D Assistant's gallery, in the BUILT app,
- * with real right-clicks on every kind of tile (picture, SVG, video, 3D model, Lottie; a 3D model's preview).
+ * The right-click menu on Mograph Suite's Assets tab and on 3D Suite's gallery (both inside a production of the
+ * Production Assistant), in the BUILT app, with real right-clicks on every kind of tile (picture, SVG, video, 3D model,
+ * Lottie; a 3D model's preview).
  *
  * The menu is native (main builds it with Menu.popup), so the page cannot see it. The main process is reached through
  * Node's inspector (`--inspect`): there Menu.popup is recorded instead of shown, and each recorded item's click() runs.
@@ -108,12 +109,14 @@ function writeGlb(file) {
 const glb = path.join(scratch, "tri.glb");
 writeGlb(glb);
 
-/* ---------- the 3D tab's working folder: one model the assistant made (a .glb, its preview, its script) ---------- */
-const work = path.join(userData, "model3d", "work");
-fs.mkdirSync(work, { recursive: true });
-writeGlb(path.join(work, "valve.glb"));
-spawnSync(ffmpegBin, ["-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=0x777777:s=640x480", "-frames:v", "1", path.join(work, "valve.png")]);
-fs.writeFileSync(path.join(work, "valve.forma"), "# valve\n");
+/* ---------- 3D Suite's gallery is the production's 3d folder: one model the assistant made (a .glb, its preview, its script) ---------- */
+/** Written once the production exists (the app makes its folder). */
+function writeModel(work) {
+  fs.mkdirSync(work, { recursive: true });
+  writeGlb(path.join(work, "valve.glb"));
+  spawnSync(ffmpegBin, ["-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=0x777777:s=640x480", "-frames:v", "1", path.join(work, "valve.png")]);
+  fs.writeFileSync(path.join(work, "valve.forma"), "# valve\n");
+}
 
 /* ---------- Node's inspector on the main process ---------- */
 async function inspector() {
@@ -292,7 +295,13 @@ async function tryMenu(page, where, target, expectations) {
     }
     const pos = (await menuItems(i)).findIndex((m) => m.label === item.label);
     await main.evaluate(`globalThis.__menuProbe.menus[${i}].items[${pos}].click()`);
-    const want = expectations[item.label];
+    await judge(where, item.label, expectations[item.label]);
+  }
+}
+
+/** After a menu item was chosen: wait for what it does at the OS edge and check it is `want` ({ reveal }, { open }, { save }, { copy }). */
+async function judge(where, label, want) {
+  {
     let evs = [];
     for (let t = 0; t < 40; t++) {
       await sleep(150);
@@ -327,8 +336,42 @@ async function tryMenu(page, where, target, expectations) {
       detail = `clipboard ${size.width}x${size.height} (expected ${want.copy.width}x${want.copy.height}), ${how}`;
     }
     if (boxes.length) detail += `; message box: ${boxes.map((b) => `"${b.title}: ${b.message}"`).join(", ")}`;
-    observed.push({ where, item: item.label, events: evs });
-    check("item", `${where} > ${item.label}`, ok, detail);
+    observed.push({ where, item: label, events: evs });
+    check("item", `${where} > ${label}`, ok, detail);
+  }
+}
+
+/**
+ * The same for a menu the page draws itself (a suite result's right-click: its actions, then the picture's own items):
+ * right-click `target` as a person does; the menu must list exactly `listed`; then each item of `expectations` is
+ * chosen in turn, and what it does is caught at the OS edge as above. (The other items open the suite's own pickers
+ * and dialogs: pa-suites-verify.mjs drives those.)
+ */
+async function tryPageMenu(page, where, target, listed, expectations) {
+  await target.scrollIntoViewIfNeeded();
+  const nativeBefore = await menuCount();
+  const menu = page.locator(".session-context-menu");
+  const rightClick = async () => {
+    if (await menu.count()) await page.keyboard.press("Escape");
+    const b = await target.boundingBox();
+    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2, { button: "right" });
+    return menu.waitFor({ timeout: 2000 }).then(() => true, () => false);
+  };
+  let shown = 0;
+  for (let i = 0; i < 5; i++) if (await rightClick()) shown++;
+  const labels = (await menu.locator(".ctx-item").allTextContents()).map((t) => t.trim());
+  const natives = await menuCount();
+  check("menu", `${where}: the menu appears on every right-click (the page's own, not the native one)`, shown === 5 && natives === nativeBefore, `${shown}/5; native menus meanwhile: ${natives - nativeBefore}; items: ${labels.join(" | ") || "none"}`);
+  check("menu", `${where}: the menu offers exactly the expected items`, JSON.stringify(labels) === JSON.stringify(listed), `got [${labels.join(", ")}], expected [${listed.join(", ")}]`);
+  await page.keyboard.press("Escape");
+  for (const [label, want] of Object.entries(expectations)) {
+    await clearEvents();
+    if (!(await rightClick())) {
+      check("item", `${where} > ${label}`, false, "the menu did not appear");
+      continue;
+    }
+    await menu.locator(".ctx-item", { hasText: label }).first().click();
+    await judge(where, label, want);
   }
 }
 
@@ -355,13 +398,25 @@ try {
   await page.locator(".settings-modal .modal-actions button.primary").click();
   await page.locator(".settings-modal").waitFor({ state: "detached", timeout: 5000 });
 
-  /* ---------- Mograph Assistant: the Assets tab ---------- */
-  await page.getByRole("tab", { name: "Mograph Assistant (beta)", exact: true }).first().click();
+  /* ---------- a production, made before the Production Assistant first opens (its picker reads the list then) ---------- */
+  const production = await page.evaluate(async (f) => (await window.cascade.createProduction("Assets menu", f)).meta, path.join(scratch, "productions", "Assets menu"));
+  await page.getByRole("tab", { name: "Production Assistant", exact: true }).first().click();
+  await page.locator(".prod-card-open", { hasText: "Assets menu" }).first().click();
+  await page.locator("nav.prod-steps").waitFor({ timeout: 10_000 });
+
+  /* ---------- Mograph Suite: the Assets tab ---------- */
+  await page.locator('nav.prod-steps button[data-panel="mograph"]').click();
+  await page.locator('[data-testid="mograph-start"]').waitFor({ timeout: 20_000 });
+  // A production starts with no video: Start empty, named.
+  await page.locator('[data-testid="mograph-start-empty"]').click();
+  await page.locator('form.modal[aria-label="Name the new video"] input.name-prompt-input').fill("Menu check");
+  await page.locator('form.modal[aria-label="Name the new video"] button[type="submit"]').click();
   await page.locator('[data-testid="mograph-timeline"]').waitFor({ timeout: 20_000 });
   await page.locator(".mg-side-tab", { hasText: "Assets" }).click();
   await page.locator(".mg-assets").waitFor({ timeout: 5000 });
-  const id = await page.evaluate(() => localStorage.getItem("cascade.mograph.project"));
-  const projectDir = path.join(userData, "mographs", id);
+  const id = await page.locator('[data-testid="mograph-root"]').getAttribute("data-project-id");
+  // The video's files: <production>/mograph/<its folder>, named in its document in app data.
+  const projectDir = path.join(production.folder, "mograph", JSON.parse(fs.readFileSync(path.join(userData, "mograph-videos", `${id}.json`), "utf8")).folder);
 
   // The files, dropped from a folder onto the empty part of the Assets tab (DevTools drag input, as verify-drop does).
   const cdp = await page.context().newCDPSession(page);
@@ -436,8 +491,10 @@ try {
   }
   await shot(page, "02-mograph-after-menus");
 
-  /* ---------- 3D Assistant: the gallery ---------- */
-  await page.getByRole("tab", { name: "3D Assistant (beta)", exact: true }).first().click();
+  /* ---------- 3D Suite: the gallery (the production's 3d folder) ---------- */
+  const work = path.join(production.folder, "3d");
+  writeModel(work);
+  await page.locator('nav.prod-steps button[data-panel="model3d"]').click();
   const card = page.locator('.m3-card[data-stem="valve"] img');
   await card.waitFor({ timeout: 20_000 });
   await page.waitForFunction(() => [...document.querySelectorAll(".m3-card img")].every((i) => i.complete && i.naturalWidth > 0), null, { timeout: 20_000 }).catch(() => undefined);
@@ -452,7 +509,21 @@ try {
   await page.locator('.m3-card[data-stem="valve"]').click();
   const detail = page.locator('[data-testid="model3d-detail"] img');
   await detail.waitFor({ timeout: 5000 });
-  await tryMenu(page, "3D gallery > the open model's preview", detail, m3);
+  // The open model's picture has the suites' result menu: the model's actions first (what is off is left out: the
+  // production has no shots), then the picture's own items; "Show in folder" shows the model's file, so the picture's
+  // "Open file folder" is left out.
+  await tryPageMenu(
+    page,
+    "3D gallery > the open model's preview",
+    detail,
+    ["Add to Mograph video…", "Save as reference…", "Edit in Image Suite", "Show in folder", "Rename…", "Delete…", "Send to assembly folder", "Save image as…", "Copy image", "Edit externally"],
+    {
+      "Show in folder": { reveal: path.join(work, "valve.glb") },
+      "Save image as…": { save: preview },
+      "Copy image": { copy: { width: 640, height: 480 } },
+      "Edit externally": { open: preview },
+    }
+  );
   await shot(page, "03-model3d-gallery");
 
   /* ---------- regression: a production's picture keeps its menu (same main code, production host) ---------- */

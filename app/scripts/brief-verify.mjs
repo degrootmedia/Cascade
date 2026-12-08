@@ -39,6 +39,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { composerBox, newVideo, typeIn } from "./mograph-verify-objects.mjs";
 import { approveInUi, requestEnded, storyboardStep } from "./mograph-verify-storyboard.mjs";
 
 const require = createRequire(import.meta.url);
@@ -153,7 +154,7 @@ function respond(body) {
     oneOffs++;
     return { blocks: [{ type: "text", text: /Name this chat/.test(wire) ? "Underground brief" : "Built the Underground piece and revised it as asked: darker shots, slower fades." }], usage: usage(2000, 60) };
   }
-  const surface = system.includes("You are the Mograph Assistant") ? "mograph" : "chat";
+  const surface = system.includes("You are the Mograph Suite assistant") ? "mograph" : "chat";
   const turn = turnOf(body);
   sent.push({ n: sent.length + 1, surface, briefWhole: wire.includes(inJson(BRIEF)), shot5: wire.includes(inJson(SHOT5)), messages: body.messages.length, asked: turn.text.split("\n")[0].slice(0, 60) });
   // Storyboard first (#53): the brief on the new video gets a storyboard of its five shots (and the request stops there);
@@ -221,12 +222,14 @@ const tab = (page, name) => page.getByRole("tab", { name, exact: true }).first()
 /** Chat's transcript (the Mograph panel has one of its own). */
 const CHAT = ".transcript:not(.mg-chat .transcript)";
 const view = (page, id) => page.evaluate((pid) => window.cascade.openMograph(pid), id);
+/** The agent's last answer in a Mograph transcript (the cost of a request is on the status line, not in the transcript). */
+const lastAnswer = (v) => v.display.filter((d) => d.kind === "assistant" && !d.text.startsWith("Generation cost:")).at(-1)?.text;
 /** Send to a Mograph project and wait until the request is over (each request adds a cost line). */
 async function mographTurn(page, id, text, viaUi) {
   const before = (await view(page, id)).costs.length;
   if (viaUi) {
-    const box = page.locator(".mg-composer textarea");
-    await box.fill(text);
+    const box = composerBox(page);
+    await typeIn(page, box, text);
     await box.press("Enter");
   } else {
     await page.evaluate(([pid, t]) => window.cascade.sendMograph(pid, t), [id, text]);
@@ -257,13 +260,15 @@ async function openNotice(page, scope) {
 const mainLog = () => {
   try { return fs.readFileSync(path.join(userData, "main.log"), "utf8"); } catch { return ""; }
 };
-const projectFile = (id) => path.join(userData, "mographs", `${id}.json`);
+/** A video's document: in app data, its files in the production's folder. */
+const projectFile = (id) => path.join(userData, "mograph-videos", `${id}.json`);
 const summary = (surface) => {
   const s = sent.filter((r) => r.surface === surface);
   return { requests: s.length, briefWhole: s.filter((r) => r.briefWhole).length, shot5: s.filter((r) => r.shot5).length, firstWithout: s.find((r) => !r.briefWhole)?.n ?? null };
 };
 
 let run;
+let production = null;
 let pid = "";
 let legacyId = "";
 try {
@@ -288,9 +293,16 @@ try {
   check("0", "the compaction threshold is set to 30,000 tokens (prompt caching on)", context.compactAtK === 30 && context.promptCache === true, JSON.stringify(context));
 
   /* ---------- 1. Mograph: the brief, then revisions until compacted ---------- */
-  await tab(page, "Mograph Assistant (beta)").click();
+  // Mograph Suite is inside a production: one made before the Production Assistant first opens (its picker reads the
+  // list then), opened, and its first video named (a production starts with none).
+  production = await page.evaluate(async (f) => (await window.cascade.createProduction("Underground", f)).meta, path.join(userData, "productions-folder", "Underground"));
+  await tab(page, "Production Assistant").click();
+  await page.locator(".prod-card-open", { hasText: "Underground" }).first().click();
+  await page.locator("nav.prod-steps").waitFor({ timeout: 10_000 });
+  await page.locator('nav.prod-steps button[data-panel="mograph"]').click();
+  await page.locator('[data-testid="mograph-start"]').waitFor({ timeout: 15_000 });
+  pid = await newVideo(page, "Underground brief");
   await page.locator('[data-testid="mograph-timeline"]').waitFor({ timeout: 15_000 });
-  pid = (await page.evaluate(() => window.cascade.listMographs()))[0].id;
   // Storyboard first (#53): the brief gets a storyboard, approved in the Storyboard tab as a user does; then the video is built to it.
   const boarded = await mographTurn(page, pid, BRIEF, true);
   const shotTimes = (boarded.storyboard?.revisions.at(-1)?.shots ?? []).map((s) => `${s.id} ${s.startMs}-${s.endMs}`).join(", ");
@@ -305,7 +317,7 @@ try {
   const mgChat = (await page.locator(".mg-chat").textContent()) ?? "";
   check("1", "Mograph: the chat shows the whole brief, shot 5 included", mgChat.includes(SHOT5));
   check("1", "Mograph: every model request of the session had the whole brief, word for word", mg.briefWhole === mg.requests, `${mg.briefWhole} of ${mg.requests} requests${mg.firstWithout ? `; first without it: request ${mg.firstWithout}` : ""}`);
-  check("1", "Mograph: at the end of the session the agent still knows shot 5 (0:08-0:10)", mgChat.includes(`From your brief, shot 5 (0:08-0:10): ${SHOT5}`), (final.display.filter((d) => d.kind === "assistant").at(-2)?.text ?? "").slice(0, 120));
+  check("1", "Mograph: at the end of the session the agent still knows shot 5 (0:08-0:10)", mgChat.includes(`From your brief, shot 5 (0:08-0:10): ${SHOT5}`), (lastAnswer(final) ?? "").slice(0, 120));
   check("3", "Mograph: the session was long enough to be compacted", beforeQuestion > 0, `${beforeQuestion} compaction requests`);
   const mgNotice = await openNotice(page, ".mg-chat");
   check("3", "Mograph: the chat says what was compacted, and the notes are behind Show details", !!mgNotice && /^To save space, \d+ earlier steps were replaced by notes\. All \d+ of your messages are kept word for word\./.test(mgNotice.text) && mgNotice.detail.includes("Built the Underground piece"), mgNotice ? mgNotice.text : "no compaction notice in the chat");
@@ -361,7 +373,7 @@ try {
   check("4", "main.log has counts, not what anyone wrote", !/Shot 5|stencil|Torn paper|paper grain/.test(log));
 
   // A project as the old version left the metro one: the brief gone from its history, still in its chat.
-  legacyId = (await page.evaluate(() => window.cascade.createMograph("Old Underground"))).id;
+  legacyId = (await page.evaluate((id) => window.cascade.createMograph(id, "Old Underground"), production.id)).id;
   await quit(run);
   run = null;
   const old = JSON.parse(fs.readFileSync(projectFile(legacyId), "utf8"));
@@ -382,16 +394,17 @@ try {
   /* ---------- 5. after a restart ---------- */
   run = await launch();
   page = run.page;
-  await tab(page, "Mograph Assistant (beta)").click();
+  await tab(page, "Production Assistant").click();
+  await page.locator('nav.prod-steps button[data-panel="mograph"]').click();
   await page.locator('[data-testid="mograph-timeline"]').waitFor({ timeout: 15_000 });
   const n0 = sent.length;
   const again = await mographTurn(page, pid, `${QUESTION} (after a restart)`, false);
   check("5", "after a restart, the long project's next request still has the whole brief", sent.slice(n0).every((r) => r.briefWhole) && sent.length > n0, `${sent.slice(n0).filter((r) => r.briefWhole).length} of ${sent.length - n0}`);
-  check("5", "after a restart, the agent still knows shot 5", (again.display.filter((d) => d.kind === "assistant").at(-2)?.text ?? "").includes("From your brief, shot 5"));
+  check("5", "after a restart, the agent still knows shot 5", (lastAnswer(again) ?? "").includes("From your brief, shot 5"));
   const n1 = sent.length;
   const healed = await mographTurn(page, legacyId, `${QUESTION} (old project)`, false);
   check("5", "a project compacted by the old version gets the brief back from its chat", sent.slice(n1).every((r) => r.briefWhole) && sent.length > n1, `${sent.slice(n1).filter((r) => r.briefWhole).length} of ${sent.length - n1} requests had it`);
-  check("5", "… and the agent can answer about shot 5 again", (healed.display.filter((d) => d.kind === "assistant").at(-2)?.text ?? "").includes("From your brief, shot 5"));
+  check("5", "… and the agent can answer about shot 5 again", (lastAnswer(healed) ?? "").includes("From your brief, shot 5"));
   check("5", "main.log says the old project's history was given back the user's messages", mainLog().includes(`[mograph ${legacyId}] gave the history back the user's messages an earlier compaction removed`));
   await tab(page, "Production Assistant").click();
   await sleep(1500);

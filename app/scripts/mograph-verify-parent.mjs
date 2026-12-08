@@ -25,7 +25,7 @@
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { openNew } from "./mograph-verify-objects.mjs";
+import { newVideo, openNew, openVideo } from "./mograph-verify-objects.mjs";
 
 const W = 1280;
 
@@ -244,8 +244,7 @@ export async function verifyParent(h) {
     diffs.every((d, i) => d.size === "1280x720" && (d.differing === 0 || (h.displayScale !== "1" && d.maxDiff <= 3 && inDot(d, i)))),
     diffs.map((d, i) => `${times[i]} ms: ${d.size}, ${d.differing} pixels differ (largest ${d.maxDiff})${d.box ? ` at x ${d.box.x0}-${d.box.x1}, y ${d.box.y0}-${d.box.y1} (the dot: ${fmt(previewA[i].dot)})` : ""}`).join("; ")
   );
-  await page.locator(".mg-project", { hasText: /^Parents$/ }).click();
-  await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent === "Parents", null, { timeout: 10_000 });
+  await openVideo(page, "Parents");
   await sleep(800);
   await page.locator(".mg-side-tab", { hasText: "Export" }).click();
   await page.locator('[data-testid="mograph-export"]').click();
@@ -460,11 +459,8 @@ export async function verifyParent(h) {
   );
 
   /* ---------- the assistant ---------- */
-  const had = new Set((await page.evaluate(() => window.cascade.listMographs())).map((m) => m.id));
-  await page.locator(".mg-new").click();
-  await page.waitForFunction((n) => document.querySelectorAll(".mg-projects li").length === n, had.size + 1, { timeout: 10_000 });
-  await sleep(1200);
-  const did = (await page.evaluate(() => window.cascade.listMographs())).find((m) => !had.has(m.id)).id;
+  const did = await newVideo(page, "Price tag");
+  await sleep(700);
   const turnsBefore = parentTurns.length;
   await sendPrompt(page, "Make a short scene: a price tag that follows a moving van");
   for (let i = 0; i < 120 && !elOf(await specOf(did), "price"); i++) await sleep(250);

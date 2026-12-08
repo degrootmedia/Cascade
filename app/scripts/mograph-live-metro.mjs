@@ -1,5 +1,5 @@
 /**
- * Live check of the storyboard-first Mograph Assistant on the REAL profile, with the user's own Metro 2033 brief:
+ * Live check of the storyboard-first Mograph Suite on the REAL profile, with the user's own Metro 2033 brief:
  * the user's model, art generator and accounts. SPENDS REAL CREDITS: about $2-4 of model use and up to about
  * 110 OpenArt credits (the pre-storyboard run of this brief cost $0.97 plus 7 images for 108 credits, then $1.04
  * and $1.73); with --until board about $0.10-0.30 and no OpenArt credits. Close Cascade first: two clients
@@ -18,13 +18,15 @@
  *
  * Steps: preflight (build, nothing running, sha256 of the source project's JSON and files, main.log offset);
  * launch on the real profile and listen for console errors on every window, the hidden stage window included;
- * wait for the art generator; create "Live check: Metro 2033 storyboard <stamp>"; copy only "Ref 1.webp" and
+ * wait for the art generator; create "Live check: Metro 2033 storyboard <stamp>" (a video of the user's production
+ * "Live checks", made in tasks/live-productions/ when they have none of that name); copy only "Ref 1.webp" and
  * "Ref 2.webp" into it through the app; send the brief (the first message of project mx9pl6lj-g45iyv, read from
  * its JSON); brief phase: a storyboard is proposed and no spec is written; then the change (or the reorder);
  * then Approve and the build; collect tools per phase, read_skill calls, images, costs, the reply, the spec, the
  * approved storyboard, stills (two taken again in reverse order and compared byte for byte) and main.log; close
  * like a user; judge (scripts/mograph-judge.mjs). Every permission the app asks for is refused and written down.
- * The source project is never opened. The new project stays in the user's Mograph list.
+ * The source project is never opened: it is one of Mograph's projects of before (userData/mographs/), which the app
+ * leaves as they are and no longer lists. The new video stays in the production.
  * Output: tasks/screenshots/<stamp>-mograph-live-metro/ (report.json, summary.md, stills, storyboards, spec).
  * Exit 1 on any failed FAIL check or a run that broke off; 2 when the preflight refuses.
  */
@@ -36,6 +38,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { boardLength, failed, formatChecks, judgeSpec, liveChecks, loadMographLib, markdownTable, verdict } from "./mograph-judge.mjs";
+import { composerBox, liveProduction, openInProduction, typeIn } from "./mograph-verify-objects.mjs";
 
 const require = createRequire(import.meta.url);
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -52,7 +55,10 @@ const CHANGE_NOTE = "In shot 4 let the pocket watch land last; keep everything e
 /** The tools the storyboard gate refuses before approval. */
 const GATED = ["mograph_set_spec", "mograph_patch_spec", "mograph_build_explainer", "mograph_generate_images"];
 const WRITES = ["mograph_set_spec", "mograph_patch_spec", "mograph_build_explainer"];
-const STORE_KEY = "cascade.mograph.project";
+/** What the app remembers as open: the production, and each production's last Mograph video. */
+const STORE_KEYS = (productionId) => ["cascade.lastProduction", `cascade.mograph.project.${productionId}`];
+/** The production the video goes into (Mograph Suite's videos belong to one). */
+const PRODUCTION = "Live checks";
 /** main.log lines that are errors (as scripts/mograph-verify.mjs reads them). */
 const LOG_ERROR = /\[renderer:error\]|uncaughtException|unhandledRejection|ERROR /;
 const CAP_MIN = { brief: 15, changes: 15, approval: 20 };
@@ -68,6 +74,7 @@ const EXPECTED_COST = UNTIL_BOARD ? BOARD_COST : "about $2-4 of model use and up
 const SKIPPED_UNTIL_BOARD = "Stopped after the brief phase (--until board): no change request, no approval, no spec, no images, no stills. Skipped: changes (or reorder), spec-after-approval, render-check, the spec judge (folders, timings, hook, hold, eases, style, palette, avoid-*), hook-pixels, hold-pixels, stills-repeat.";
 const launchDir = path.resolve(appDir, arg("--app", "."));
 const profile = path.join(process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming"), "cascade-app");
+/** Mograph's projects of before: where the source project is (read, never opened). */
 const mographs = path.join(profile, "mographs");
 const sourceJson = path.join(mographs, `${SOURCE_ID}.json`);
 const sourceDir = path.join(mographs, SOURCE_ID);
@@ -187,7 +194,9 @@ const x = {}; // the measurements liveChecks reads
 let page;
 let browser;
 let id = null;
-let savedProject;
+let production = null;
+/** The keys of STORE_KEYS as they were before the run, to put back. */
+let savedKeys = null;
 let fatal = null;
 const phaseStarts = [];
 
@@ -316,7 +325,6 @@ run: try {
   if (!page) throw new Error("App window not found.");
   watchAll();
   await page.waitForLoadState("domcontentloaded");
-  savedProject = await page.evaluate((k) => localStorage.getItem(k), STORE_KEY);
   let models = [];
   for (let i = 0; i < 60 && !models.length; i++) {
     models = await page.evaluate(() => window.cascade.listOpenArtModels()).catch(() => []);
@@ -325,8 +333,11 @@ run: try {
   if (!models.length) throw new Error("The art generator selected in Settings is not connected (no models listed).");
   console.log(`Art generator connected, ${models.length} models.`);
 
-  // 2. The project, with the two references only.
-  id = (await page.evaluate((t) => window.cascade.createMograph(t), title)).id;
+  // 2. The video, in the production, with the two references only.
+  production = await liveProduction(page, PRODUCTION, path.resolve(appDir, "../tasks/live-productions"));
+  report.production = { id: production.id, folder: production.folder };
+  savedKeys = await page.evaluate((keys) => keys.map((k) => [k, localStorage.getItem(k)]), STORE_KEYS(production.id));
+  id = (await page.evaluate(([pr, t]) => window.cascade.createMograph(pr, t), [production.id, title])).id;
   report.id = id;
   let assets = [];
   for (const name of REFERENCES) {
@@ -338,13 +349,10 @@ run: try {
   x.specAtCreate = atCreate.spec;
   report.versionsAtCreate = atCreate.versions;
 
-  // 3. Open it (the app opens the project named in localStorage; never the source).
-  await page.evaluate(([k, v]) => localStorage.setItem(k, v), [STORE_KEY, id]);
-  await page.reload();
-  await page.waitForLoadState("domcontentloaded");
-  await page.locator('.view-tabs [role="tab"]', { hasText: "Mograph Assistant" }).click();
-  await page.locator(".mg-project").filter({ hasText: title }).first().click();
-  await page.waitForFunction(([t, pid]) => document.querySelector(".mg-head h2")?.textContent === t && document.querySelector('[data-testid="mograph-root"]')?.getAttribute("data-project-id") === pid, [title, id], { timeout: 20_000 });
+  // 3. Open it: the production in the Production Assistant, Mograph Suite in its nav, on the video named in
+  // localStorage (never the source, which the app does not list).
+  await openInProduction(page, production.id, "mograph", id);
+  await page.waitForFunction(([t, pid]) => document.querySelector('[data-testid="mograph-video-menu"] .mg-video-title')?.textContent === t && document.querySelector('[data-testid="mograph-root"]')?.getAttribute("data-project-id") === pid, [title, id], { timeout: 20_000 });
   const gate = await page.locator('[data-testid="mograph-root"]').getAttribute("data-storyboard");
   if (gate !== "needed") report.notes.push(`data-storyboard was "${gate}" before the brief, not "needed".`);
   if ((await view(id)).display.length) throw new Error("The new project already has a transcript.");
@@ -352,8 +360,8 @@ run: try {
   // 4. Phase brief.
   await sideTab("Assistant");
   phaseStarts.push({ phase: "brief", display: 0, costs: 0 });
-  const box = page.locator(".mg-composer textarea");
-  await box.fill(brief);
+  const box = composerBox(page);
+  await typeIn(page, box, brief);
   await box.press("Enter");
   const r1 = await waitRequest("brief", 0);
   report.phases.push({ name: "brief", seconds: r1.seconds, ended: r1.ended });
@@ -374,8 +382,9 @@ run: try {
   if (exercise === "changes") {
     phaseStarts.push({ phase: "changes", display: p1.display.length, costs: p1.costs.length });
     await sideTab("Storyboard");
-    await panel().locator('[data-testid="mograph-storyboard-changes"]').fill(CHANGE_NOTE);
-    await panel().locator('[data-testid="mograph-storyboard-request"]').click();
+    const changes = panel().locator('[data-testid="mograph-storyboard-changes"]');
+    await typeIn(page, changes.locator('[role="textbox"]'), CHANGE_NOTE);
+    await changes.locator("button.send", { hasText: "Request changes" }).click();
     const r2 = await waitRequest("changes", p1.costs.length);
     report.phases.push({ name: "changes", seconds: r2.seconds, ended: r2.ended });
     p2 = r2.p;
@@ -438,7 +447,7 @@ run: try {
     const times = [...new Set([0, 500, 1000, ...approved.shots.map((s) => Math.round((s.startMs + s.endMs) / 2)), D - 1000, D - 750, D - 50])].filter((t) => t >= 0 && t < D).sort((a, b) => a - b);
     const take = async (t) => {
       const r = await page.evaluate(([pid, ms]) => window.cascade.exportMographFrame(pid, ms), [id, t]);
-      return readOr(path.join(mographs, id, "out", r.file));
+      return readOr(path.join(production.folder, "out", "mograph", r.file));
     };
     const stills = {};
     for (const t of times) {
@@ -469,13 +478,16 @@ let final = null;
 try {
   if (id && page) {
     final = await view(id);
-    report.costReadout = ((await page.locator('[data-testid="mograph-cost"]').first().textContent({ timeout: 2000 }).catch(() => "")) ?? "").trim();
+    // The status line says the last request's cost; its tooltip has the whole line.
+    const cost = page.locator('[data-testid="mograph-cost"]').first();
+    report.costReadout = `${((await cost.textContent({ timeout: 2000 }).catch(() => "")) ?? "").trim()} | ${(await cost.getAttribute("title", { timeout: 2000 }).catch(() => "")) ?? ""}`;
   }
 } catch (e) {
   report.notes.push(`Could not read the project at the end: ${e.message}`);
 }
-// Put back the project the app had open, then close it as a user would: a kill can lose what Chromium has not written.
-await page?.evaluate(([k, v]) => (v === null || v === undefined ? localStorage.removeItem(k) : localStorage.setItem(k, v)), [STORE_KEY, savedProject ?? null]).catch(() => report.notes.push("Could not restore localStorage."));
+// Put back the production and video the app had open, then close it as a user would: a kill can lose what Chromium
+// has not written.
+if (savedKeys) await page?.evaluate((pairs) => pairs.forEach(([k, v]) => (v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v))), savedKeys).catch(() => report.notes.push("Could not restore localStorage."));
 await page?.evaluate(() => window.close()).catch(() => undefined);
 if ((await Promise.race([exited.then(() => "exited"), sleep(20_000)])) !== "exited") {
   report.notes.push("The app did not close by itself and was stopped.");

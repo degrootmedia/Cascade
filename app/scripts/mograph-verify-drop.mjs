@@ -9,7 +9,7 @@ import * as path from "node:path";
 
 export async function verifyDrops({ page, check, shot, sleep, project, scratch, ffmpegBin }) {
   const cdp = await page.context().newCDPSession(page);
-  const id = await page.evaluate(() => localStorage.getItem("cascade.mograph.project"));
+  const id = await page.locator('[data-testid="mograph-root"]').getAttribute("data-project-id"); // the video open in the editor
   const center = async (l) => {
     const b = await l.boundingBox();
     return { x: b.x + b.width / 2, y: b.y + b.height / 2 };

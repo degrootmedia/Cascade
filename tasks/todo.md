@@ -133,7 +133,18 @@ Storage (the PA way: working documents in app data, every file in the production
         `skills/3d/forma.md:28,35`).
       - Chat's routing text (`production-tools.ts:894`) points to "Mograph Suite in the Production Assistant".
       - Approval cards name their source: "Mograph Suite · <video>".
-- [ ] A7 Proof
+- [x] A7 Proof
+      - Done: the tests were written with each phase (they failed first there). The 19 scripts that clicked the old
+        tabs open the suites from the PA now (shared helpers in `mograph-verify-objects.mjs`: `liveProduction`,
+        `openInProduction`, `composerBox`, `typeIn`). Found by mograph-verify check 18 at 720x600: the suite cut off
+        its timeline. `.prod-body--suite` scrolls now, the folder name is one line, the header and nav are thinner
+        on short windows, and the nav scrolls its active button into view. Independent review (10 findings): 8 fixed,
+        see the Review below. CONTEXT.md has Mograph Suite, 3D Suite and what the suites share.
+      - Proof: mograph-verify 277/278 (A9 only: an export after stills differs by 35 pixels of up to 3/255 in one
+        frame; recorder nondeterminism, `stage-window.ts` unchanged on this branch). mograph-verify-mcp 5/5,
+        assets-menu-verify 48/48, brief-verify 22/22, model3d-verify 12/12, model3d-tripo-verify 8/8.
+        pa-suites-verify 49/49 at 150% and at 100% (before the review fixes; see the Review for the last run, with
+        6h: app zoom in and out). The live scripts (`*-live*.mjs`) were syntax-checked only: they spend keys and credits.
       - Tests fail first:
         - view state;
         - store paths per production;
@@ -381,6 +392,30 @@ Build order (each phase ends with its tests and gates green):
 8. B4 Image Suite.
 9. B1 cross-suite: actions, background work, empty states, @ in the node graph.
 10. A7 built-app proof, review, CONTEXT.md.
+
+## Review (2026-12-07)
+
+- All of Part A and Part B is built, phase by phase, each with its tests and the built-app check green.
+- Last run, on the final build: full suite 345 files, 4003 tests; pa-suites-verify 50/50 (with 6h: app zoom in and out,
+  screenshots `08-zoom-in` and `08-zoom-out`). Zoomed in (889 px wide) the side panel's tab names are cut short
+  ("Assist…"); everything stays reachable.
+- Independent review of `master...HEAD`, high effort, 10 findings:
+  - Fixed: approval cards did not show in the popped-out Mograph Suite window (they show on both windows now, and
+    answering on one takes it off the other). A Tripo sign-in could hold the shared loopback port for 10 minutes so
+    any other sign-in failed (a newer sign-in takes the port over now; the older one ends as cancelled), and
+    `listening` could reject unhandled. Tripo deliveries could overwrite gallery files the user had not agreed to
+    replace (a split's later pictures, a .jpg for a .png, a second model, and a model's preview over a picture of its
+    name): those take the next free "-2" now, and a picture of the name counts as taken. Two videos with one title
+    wrote frames over each other in `out/mograph` (named after their folders now, "Intro" and "Intro (2)"). Export
+    progress saved the ledger on every frame (only on a new percent now). `requestWords` could split an emoji.
+  - Fixed as nits: a Tripo sign-in during a connection on the stored sign-in could open two browser tabs; the read
+    tools hashed every gallery model on each call (cached by size and time now).
+  - Checked, not a bug today: Chat's Stop with a replaced agent. Every path that replaces a running chat's agent stops
+    it first, so its card is already withdrawn; Stop now stops the request's own agent as well, as a guard.
+  - By decision: old Mograph and 3D data is not listed.
+- Left as they are: "Step N" wording in the agent tool descriptions (`production-tools.ts`) and the film skill;
+  mograph-verify A9 (recorder nondeterminism, before this branch); 720x600 with the graph open scrolls 13 px; the
+  popped-out window reads the chat model once, and undo history does not carry over a pop-out.
 
 # Approval cards: a Stop closes its own card, and no other (2026-12-06)
 

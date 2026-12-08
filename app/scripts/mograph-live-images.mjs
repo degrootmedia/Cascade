@@ -1,5 +1,5 @@
 /**
- * Live check of the Mograph Assistant's images, on the REAL profile: the user's
+ * Live check of Mograph Suite's images, on the REAL profile: the user's
  * own model, art generator and accounts. SPENDS REAL CREDITS. Close Cascade
  * first (two clients refreshing one OAuth token would sign each other out).
  *
@@ -13,14 +13,17 @@
  *
  * Storyboard first (#53): each brief goes to a new video, so it first gets a
  * storyboard; the script approves it in the Storyboard tab, as the artist does,
- * and then waits for the build. Every permission the app asks for is refused, and written down. The projects
- * stay in the user's Mograph list. Output: tasks/screenshots/<timestamp>-mograph-live/.
+ * and then waits for the build. Every permission the app asks for is refused, and written down. Mograph Suite is a
+ * tool of a production: the videos go into the user's production "Live checks" (made in
+ * tasks/live-productions/ when they have none of that name) and stay there. Output:
+ * tasks/screenshots/<timestamp>-mograph-live/.
  */
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { composerBox, liveProduction, openInProduction, typeIn, waitTitle } from "./mograph-verify-objects.mjs";
 import { approveInUi } from "./mograph-verify-storyboard.mjs";
 
 const require = createRequire(import.meta.url);
@@ -57,6 +60,10 @@ if (!wanted.length) {
   process.exit(2);
 }
 const outDir = path.resolve(appDir, "../tasks/screenshots", `${new Date().toISOString().replace(/[:.]/g, "-")}-mograph-live`);
+/** The production the videos go into (Mograph Suite's videos belong to one). */
+const PRODUCTION = "Live checks";
+/** Where it is made (in a folder of its name) when the user has none of that name. */
+const productionParent = path.resolve(appDir, "../tasks/live-productions");
 fs.mkdirSync(outDir, { recursive: true });
 
 const env = { ...process.env, CASCADE_DEBUG_PORT: port };
@@ -86,12 +93,11 @@ try {
 
   for (const key of wanted) {
     const { title, prompt, judge } = SCENARIOS[key];
-    const id = (await page.evaluate((t) => window.cascade.createMograph(t), title)).id;
-    await page.reload();
-    await page.locator('.view-tabs [role="tab"]', { hasText: "Mograph Assistant" }).click();
-    await page.locator(".mg-project", { hasText: title }).first().click();
-    await page.waitForFunction((t) => document.querySelector(".mg-head h2")?.textContent === t, title, { timeout: 15_000 });
-    const box = page.locator(".mg-composer textarea");
+    const production = await liveProduction(page, PRODUCTION, productionParent);
+    const id = (await page.evaluate(({ p, t }) => window.cascade.createMograph(p, t), { p: production.id, t: title })).id;
+    await openInProduction(page, production.id, "mograph", id);
+    await waitTitle(page, title, 15_000);
+    const box = composerBox(page);
     const refused = [];
     const started = Date.now();
     /** Wait for the request just started to end (at most 12 minutes), refusing every permission it asks for. */
@@ -107,7 +113,7 @@ try {
         await sleep(1000);
       }
     };
-    await box.fill(prompt);
+    await typeIn(page, box, prompt);
     await box.press("Enter");
     await finish();
     // Storyboard first (#53): a new video's brief gets a storyboard and stops. Approve it in the Storyboard tab, as

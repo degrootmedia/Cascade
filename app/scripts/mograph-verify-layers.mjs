@@ -3,7 +3,7 @@
  * Colors, finding the selected object, picking through a stack in the preview,
  * deselecting, and dragging tracks into another order. Real mouse and keyboard.
  */
-import { openNew } from "./mograph-verify-objects.mjs";
+import { composerBox, openAnotherVideo, openNew, openVideo, typeIn } from "./mograph-verify-objects.mjs";
 
 const card = (id, x, y, fill, more = {}) => ({ id, type: "shape", shape: "rect", props: { x, y, width: 400, height: 300, fill }, ...more });
 /** Three overlapping cards (their shared middle is at 640, 360), two small shapes filed in a folder, and a group with two things in it. */
@@ -111,20 +111,20 @@ export async function verifyLayers(h) {
   await page.keyboard.press(".");
   check("15", "the highlight goes by itself, and the period beside the letters does the same", faded === "" && (await found()) === "dot-a");
   await sleep(2100);
-  const box = page.locator(".mg-composer textarea");
+  const box = composerBox(page);
   await box.click();
   await numpadPeriod();
   await page.keyboard.press(".");
-  const typed = [await box.inputValue(), await found()];
-  await box.fill("");
-  await page.locator(".mg-head").click();
+  const typed = [(await box.textContent()) ?? "", await found()];
+  await typeIn(page, box, "");
+  await page.locator('[data-testid="mograph-facts"]').click();
   await page.keyboard.press("Escape");
   await timeline.evaluate((v) => v.scrollTo(0, 0));
   await numpadPeriod();
   const idle = [await found(), await timeline.evaluate((v) => v.scrollLeft + v.scrollTop)];
   check("15", "in a text field it types a period, and with nothing selected it does nothing", typed.join("|") === "..|" && idle.join("|") === "|0", JSON.stringify({ typed, idle }));
   await page.getByLabel("Timeline zoom").fill("1");
-  await page.locator(".mg-head").click();
+  await page.locator('[data-testid="mograph-facts"]').click();
 
   /* ---------- clicking the same spot again goes down the pile ---------- */
   const selected = async () => {
@@ -225,7 +225,9 @@ export async function verifyLayers(h) {
   const lane = await state();
   await clickAt(-30);
   const under = await state();
-  await page.locator(".mg-project", { hasText: "Layers" }).click();
+  // (Opened again, as a click on it in the old list of videos did: from the header's menu, by way of another video.)
+  await openAnotherVideo(page);
+  await openVideo(page, "Layers");
   await row("red").waitFor({ timeout: 10_000 });
   check("15", "in the timeline, a click on a track's lane clears its keyframes only; a click under the last track deselects everything", lane === "red|1|0|0" && under === "|0|0|0", `${lane}, then ${under}`);
 

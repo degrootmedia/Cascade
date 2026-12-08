@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as path from "node:path";
+import { newVideo } from "./mograph-verify-objects.mjs";
 
 /** Start the stand-in. The app must run in `cwd` with `settings` in its profile. */
 export async function startArt(dir, ffmpegBin) {
@@ -91,12 +92,7 @@ export function answerKites(turn, use, usage) {
 
 export async function verifyImages(h) {
   const { page, check, shot, sleep, project, art, sendPrompt, stageFrame, scrubTo } = h;
-  await page.evaluate(() => window.cascade.createMograph("Kites"));
-  await page.reload();
-  await page.locator('.view-tabs [role="tab"]', { hasText: "Mograph Assistant" }).click();
-  await page.locator(".mg-project", { hasText: "Kites" }).click();
-  await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent === "Kites", null, { timeout: 10_000 });
-  const id = (await page.evaluate(() => window.cascade.listMographs())).find((p) => p.title === "Kites").id;
+  const id = await newVideo(page, "Kites");
   const idle = () => page.locator(".mg-composer .send").waitFor({ timeout: 60_000 });
   const asked = page.locator(".approval-detail");
 

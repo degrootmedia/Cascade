@@ -57,13 +57,104 @@ function writeCrate(dir, ffmpegBin) {
   fs.writeFileSync(path.join(dir, "crate.gltf"), JSON.stringify(gltf));
 }
 
+/* ---------- Mograph Suite inside the Production Assistant: its videos belong to the open production ---------- */
+
+/** The production open in the Production Assistant (the one Mograph Suite's videos belong to). */
+export const openProductionId = (page) => page.evaluate(() => localStorage.getItem("cascade.lastProduction"));
+/** The open production's videos. */
+export const videosOf = (page) => page.evaluate(() => window.cascade.listMographs(localStorage.getItem("cascade.lastProduction")));
+/** The open video's title, as Mograph Suite's header shows it (the videos menu's button). */
+export const titleShown = (page) => page.evaluate(() => document.querySelector('[data-testid="mograph-video-menu"] .mg-video-title')?.textContent ?? "");
+/** Wait until the header shows the video `title`. */
+export const waitTitle = (page, title, timeout = 10_000) => page.waitForFunction((t) => document.querySelector('[data-testid="mograph-video-menu"] .mg-video-title')?.textContent === t, title, { timeout });
+/** One of the header menu's videos, by its whole title. */
+const videoItem = (page, title) => page.locator('.mg-video-list [role="menuitemradio"]').filter({ hasText: new RegExp(`^${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) });
+
+/**
+ * "New video" in Mograph Suite's header (or "Start empty" on the start card of a production with none), named `title`
+ * when it asks; the new video's id once the editor shows it.
+ */
+export async function newVideo(page, title) {
+  const had = new Set((await videosOf(page)).map((m) => m.id));
+  const start = page.locator('[data-testid="mograph-start-empty"]');
+  await ((await start.isVisible()) ? start : page.locator('[data-testid="mograph-new-video"]')).click();
+  const form = page.locator('form.modal[aria-label="Name the new video"]');
+  await form.locator("input.name-prompt-input").fill(title);
+  await form.locator('button[type="submit"]').click();
+  await waitTitle(page, title);
+  await page.waitForTimeout(500);
+  return (await videosOf(page)).find((m) => !had.has(m.id)).id;
+}
+
+/** Open the production's video `title` from the header's menu. */
+export async function openVideo(page, title) {
+  await page.locator('[data-testid="mograph-video-menu"]').click();
+  await videoItem(page, title).first().click();
+  await waitTitle(page, title);
+}
+
+/** Open another of the production's videos than the one shown (the first in the header's menu); its title. */
+export async function openAnotherVideo(page) {
+  const here = await titleShown(page);
+  await page.locator('[data-testid="mograph-video-menu"]').click();
+  await page.locator('.mg-video-list [role="menuitemradio"][aria-checked="false"]').first().click();
+  await page.waitForFunction((t) => { const s = document.querySelector('[data-testid="mograph-video-menu"] .mg-video-title')?.textContent; return !!s && s !== t; }, here, { timeout: 10_000 });
+  return titleShown(page);
+}
+
+/** Rename the open video from the header's menu ("Rename this video…"). */
+export async function renameVideo(page, title) {
+  await page.locator('[data-testid="mograph-video-menu"]').click();
+  await page.locator(".mg-video-list button", { hasText: "Rename this video…" }).click();
+  const form = page.locator('form.modal[aria-label="Rename video"]');
+  await form.locator("input.name-prompt-input").fill(title);
+  await form.locator('button[type="submit"]').click();
+}
+
+/**
+ * For the live scripts, on the user's own profile: their production `name` (made in a folder of that name inside
+ * `parent` if they have none of that name), as its meta.
+ */
+export const liveProduction = (page, name, parent) =>
+  page.evaluate(async ({ name, parent }) => (await window.cascade.listProductions()).find((m) => m.name === name) ?? (await window.cascade.createProduction(name, parent)).meta, { name, parent });
+
+/**
+ * Open a tool of the production `productionId` in the Production Assistant ("mograph", "model3d"), on a profile that
+ * may have had another production open: it is remembered as the open one (with `videoId`, Mograph Suite's video), the
+ * window reloads (the picker reads the list as it opens), and the Production Assistant opens on it.
+ */
+export async function openInProduction(page, productionId, panel, videoId) {
+  await page.evaluate(({ productionId, videoId }) => {
+    localStorage.setItem("cascade.lastProduction", productionId);
+    if (videoId) localStorage.setItem(`cascade.mograph.project.${productionId}`, videoId);
+  }, { productionId, videoId });
+  await page.reload();
+  await page.waitForLoadState("domcontentloaded");
+  await page.getByRole("tab", { name: "Production Assistant", exact: true }).first().click();
+  await page.locator("nav.prod-steps").waitFor({ timeout: 15_000 });
+  await page.locator(`nav.prod-steps button[data-panel="${panel}"]`).click();
+}
+
+/** The Assistant tab's composer box (a contenteditable textbox, not a textarea). */
+export const composerBox = (page) => page.locator('.mg-composer [role="textbox"]');
+/**
+ * Put `text` in a composer box as typed words (replacing what is there); the box keeps the focus. Line by line, with
+ * Shift+Enter between, as a person types it: Chromium's insertText makes a newline a paragraph, which the box's text
+ * drops.
+ */
+export async function typeIn(page, box, text) {
+  await box.click();
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Delete");
+  for (const [i, line] of text.split("\n").entries()) {
+    if (i) await page.keyboard.press("Shift+Enter");
+    if (line) await page.keyboard.insertText(line);
+  }
+}
+
 /** A new project with a spec of ours, opened in the editor. */
 export async function openNew(page, spec) {
-  const had = new Set((await page.evaluate(() => window.cascade.listMographs())).map((m) => m.id));
-  await page.locator(".mg-new").click();
-  await page.waitForFunction((n) => document.querySelectorAll(".mg-projects li").length === n, had.size + 1, { timeout: 10_000 });
-  await page.waitForTimeout(500);
-  const id = (await page.evaluate(() => window.cascade.listMographs())).find((m) => !had.has(m.id)).id;
+  const id = await newVideo(page, spec.meta.title);
   await page.evaluate(
     async ({ id, spec }) => {
       const saved = await window.cascade.saveMographSpec(id, (await window.cascade.openMograph(id)).rev, spec);
@@ -72,7 +163,9 @@ export async function openNew(page, spec) {
     },
     { id, spec }
   );
-  await page.waitForFunction((t) => document.querySelector(".mg-head h2")?.textContent === t, spec.meta.title, { timeout: 10_000 });
+  // (The header has the title from the start: wait for the timeline to list the spec instead of the starter card.)
+  const first = spec.elements.find((e) => !e.parent && !["title", "rule"].includes(e.id)) ?? spec.elements[0];
+  await page.waitForFunction(({ el, folder }) => !!document.querySelector(folder ? `[data-folder="${folder}"]` : `[data-object="${el}"]`), { el: first.id, folder: first.folder ?? null }, { timeout: 10_000 });
   await page.waitForTimeout(700);
   return id;
 }
@@ -86,7 +179,6 @@ export async function verifyObjects(h) {
     for (let i = 0; i < times; i++) await page.locator('[data-testid="prod-undo"]').click();
     await sleep(1100);
   };
-  const titleIs = (title) => page.waitForFunction((t) => document.querySelector(".mg-head h2")?.textContent === t, title, { timeout: 10_000 });
 
   /* ---------- a tidy timeline ---------- */
   const id = await openNew(page, scene);
@@ -118,12 +210,8 @@ export async function verifyObjects(h) {
   const filed = await specOf(id);
   await shot(page, "28-timeline-folder");
   await button("Collapse folder Background").click();
-  const projects = page.locator(".mg-projects li");
-  const here = await projects.evaluateAll((items) => items.findIndex((li) => li.matches(".active")));
-  await projects.nth(here === 0 ? 1 : 0).locator(".mg-project").click();
-  await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent !== "Morning", null, { timeout: 10_000 });
-  await projects.nth(here).locator(".mg-project").click();
-  await titleIs("Morning");
+  await openAnotherVideo(page);
+  await openVideo(page, "Morning");
   await sleep(700);
   const listed = await page.locator("[data-folder], [data-object]").evaluateAll((els) => els.map((el) => el.dataset.folder ?? el.dataset.object));
   const inFolder = filed.elements.filter((e) => e.folder === "Background").map((e) => e.id);

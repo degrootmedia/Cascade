@@ -392,7 +392,9 @@ body {
   min-width: 120px;
 }
 .prod-name:hover, .prod-name:focus { border-color: var(--border); background: var(--bg-panel); outline: none; }
-.prod-folder { color: var(--text-dim); font-size: 0.8rem; word-break: break-all; flex: 1; min-width: 200px; }
+/* One line, cut with an ellipsis (the whole path on hover): a long path must not make the header two or three rows
+   tall, which a suite's editor pays for at small windows. */
+.prod-folder { color: var(--text-dim); font-size: 0.8rem; flex: 1 1 0; min-width: 60px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .prod-shotcount {
   color: var(--text-dim);
   font-size: 0.8rem;
@@ -439,6 +441,10 @@ body {
 .prod-step.active { color: var(--text); border-color: var(--accent); background: var(--bg-raised); box-shadow: 0 0 0 2px var(--accent); }
 
 .prod-body { flex: 1; min-height: 0; overflow-y: auto; }
+/* Short windows: tighter header and nav, so a suite's editor fits (Mograph Suite with its graph at 1078 × 698). */
+@media (max-height: 760px) {
+  .prod-header, .prod-steps { padding-top: 6px; padding-bottom: 6px; }
+}
 .prod-panel { padding: 20px 24px 40px; max-width: 1100px; margin: 0 auto; }
 .prod-storyboard-panel { max-width: none; }
 /* Design keeps the centered panel column; the bottom "Panel width" slider
@@ -5813,7 +5819,8 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
 @media (prefers-reduced-motion: reduce) { .prod-tool-dot { animation: none; } }
 /* Mograph Suite and 3D Suite fill the body (their own panes scroll), and stay
    mounted hidden while another page or tool shows. */
-.prod-body--suite { overflow: hidden; display: flex; flex-direction: column; }
+/* A suite's editor fills the body; in a window too short for it, the body scrolls to the rest (never cut off). */
+.prod-body--suite { overflow: hidden auto; display: flex; flex-direction: column; }
 .prod-suite-host { flex: 1; min-height: 0; min-width: 0; display: flex; }
 /* A suite popped out into its own window: its place here says where it went. */
 .prod-suite-away { margin: auto; max-width: 420px; padding: 24px 28px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-raised); text-align: center; }

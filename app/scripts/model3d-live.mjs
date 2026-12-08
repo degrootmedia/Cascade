@@ -1,5 +1,5 @@
 /**
- * Live check of the 3D Assistant (beta) on the REAL profile (2026-12-06, the Forma evaluation): the user's own model
+ * Live check of 3D Suite (beta) on the REAL profile (2026-12-06, the Forma evaluation): the user's own model
  * and the Forma MCP server from the user's mcp.json. SPENDS REAL MODEL CREDITS: two props and one deliberate bad
  * input by default (--only picks others, door among them), each in a fresh chat so that every cost line is one generation (expect about $1-3 in all on Opus).
  * Close Cascade first.
@@ -7,9 +7,11 @@
  *   npm run build
  *   node scripts/model3d-live.mjs --spend [--only valve,product,bad,door] [--app <dir>] [--port 9349]
  *
- * What it changes in the profile: ticks "3D" for the server named forma (Settings > MCP servers), and leaves the
- * models in <profile>/model3d/work and the last chat in the 3D tab. Every approval for a forma tool is allowed once
- * per session ("Allow all forma tools"); anything else the app asks for is denied and written down.
+ * What it changes in the profile: ticks "3D" for the server named forma (Settings > MCP servers), puts 3D Suite's
+ * toggle on Forma, and leaves the models and the last chat in 3D Suite of the production "Live checks" (3D Suite is
+ * a tool of a production; that one is made in tasks/live-productions/ when the user has none of that name), its
+ * models in <production>/3d. Every approval for a forma tool is allowed once per session ("Allow all forma tools");
+ * anything else the app asks for is denied and written down.
  * Output: tasks/screenshots/<stamp>-model3d-live/ (report.json, summary.md, screenshots, copies of the models).
  * Exit 1 on a run that broke off or on any console error; 2 when the preflight refuses.
  */
@@ -19,6 +21,7 @@ import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { liveProduction, openInProduction, typeIn } from "./mograph-verify-objects.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -42,7 +45,9 @@ const port = arg("--port", "9349");
 const launchDir = path.resolve(appDir, arg("--app", "."));
 const profile = path.join(process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming"), "cascade-app");
 const logFile = path.join(profile, "main.log");
-const work = path.join(profile, "model3d", "work");
+/** The production the models go into (3D Suite is one of its tools), and its 3D gallery's folder. */
+const PRODUCTION = "Live checks";
+let work = "";
 const CAP_MIN = 12;
 
 // ---- preflight -------------------------------------------------------------------
@@ -109,16 +114,25 @@ try {
   if (!before.includes("forma")) await page.evaluate((names) => window.cascade.setMcpModel3d(names), [...before, "forma"]);
   report.notes.push(`3D servers before: ${JSON.stringify(before)}; now: ${JSON.stringify(await page.evaluate(() => window.cascade.getMcpModel3d()))}`);
 
-  await page.getByRole("tab", { name: "3D Assistant (beta)", exact: true }).first().click();
+  const production = await liveProduction(page, PRODUCTION, path.resolve(appDir, "../tasks/live-productions"));
+  work = path.join(production.folder, "3d");
+  report.production = { id: production.id, folder: production.folder };
+  await openInProduction(page, production.id, "model3d");
   await page.locator('[data-testid="model3d-workspace"]').waitFor({ timeout: 15_000 });
-  await page.locator('[data-testid="model3d-servers"]', { hasText: /forma · \d+ tools/ }).waitFor({ timeout: 60_000 });
+  // Forma's run: the setup strip's toggle on Forma (one switch for every production), and Forma ready with its tools.
+  const formaHalf = page.locator('[data-testid="model3d-mode"] [role="radio"]', { hasText: "Forma" });
+  if ((await formaHalf.getAttribute("aria-checked")) !== "true") {
+    report.notes.push("3D Suite's toggle was on Tripo: put on Forma.");
+    await formaHalf.click();
+  }
+  await page.locator('[data-testid="model3d-forma"][title*="forma · "]', { hasText: "Forma: ready" }).waitFor({ timeout: 60_000 });
 
   for (const name of runs) {
-    const view0 = await page.evaluate(() => window.cascade.clearModel3d());
+    const view0 = await page.evaluate((id) => window.cascade.clearModel3d(id), production.id);
     await sleep(500);
     const filesBefore = new Set(fs.existsSync(work) ? fs.readdirSync(work) : []);
     const t0 = Date.now();
-    await page.locator(".m3-composer textarea").fill(BRIEFS[name]);
+    await typeIn(page, page.locator('.m3-composer [role="textbox"]'), BRIEFS[name]);
     await page.locator(".m3-composer .send").click();
     const approvals = [];
     let done = false;
@@ -136,11 +150,11 @@ try {
         await sleep(300);
         continue;
       }
-      const v = await page.evaluate(() => window.cascade.openModel3d());
+      const v = await page.evaluate((id) => window.cascade.openModel3d(id), production.id);
       done = !v.busy && v.costs.length > view0.costs.length;
       if (!done) await sleep(1500);
     }
-    const v = await page.evaluate(() => window.cascade.openModel3d());
+    const v = await page.evaluate((id) => window.cascade.openModel3d(id), production.id);
     const cost = v.costs.at(-1);
     const tools = v.display.filter((d) => d.kind === "tool").map((d) => ({ name: d.name, isError: !!d.isError, args: d.args.length > 4000 ? `${d.args.slice(0, 4000)}…` : d.args, result: (d.result ?? "").slice(0, 2500) }));
     const reply = v.display.filter((d) => d.kind === "assistant" && !d.text.startsWith("Generation cost:")).map((d) => d.text).join("\n\n");
@@ -152,7 +166,7 @@ try {
       await page.locator(`.m3-card[data-stem="${stem}"]`).click().catch(() => {});
       await sleep(800);
       await shot(page, `${name}-gallery`);
-      await page.locator('[data-testid="model3d-detail"] button', { hasText: "Close" }).click().catch(() => {});
+      await page.locator('[data-testid="model3d-detail"] button[aria-label="Close"]').click().catch(() => {});
     }
     const run = { name, brief: BRIEFS[name], finished: done, seconds: Math.round((Date.now() - t0) / 1000), cost, approvals, tools, newFiles, reply };
     report.runs.push(run);
@@ -178,7 +192,7 @@ report.mainLogModel3d = log.split("\n").filter((l) => /model3d|forma/i.test(l)).
 report.broke = broke;
 fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify(report, null, 2));
 const usd = (c) => (c?.costUsd != null ? `$${c.costUsd.toFixed(3)}` : "n/a");
-const lines = [`# 3D Assistant live run ${stamp}`, "", "| run | time | cost | tokens in (cached) | out | model calls | tool calls | files |", "|---|---|---|---|---|---|---|---|"];
+const lines = [`# 3D Suite live run ${stamp}`, "", "| run | time | cost | tokens in (cached) | out | model calls | tool calls | files |", "|---|---|---|---|---|---|---|---|"];
 for (const r of report.runs) lines.push(`| ${r.name} | ${r.seconds}s | ${usd(r.cost)} | ${r.cost?.inputTokens ?? ""} (${r.cost?.cachedTokens ?? ""}) | ${r.cost?.outputTokens ?? ""} | ${r.cost?.modelCalls ?? ""} | ${r.cost?.toolCalls ?? ""} | ${r.newFiles.join(", ")} |`);
 lines.push("", `Model: ${report.runs[0]?.cost?.model ?? "?"} via ${report.runs[0]?.cost?.provider ?? "?"}`, `Denied: ${report.denied.join("; ") || "nothing"}`, `Console/page errors: ${report.problems.length}`, `main.log errors: ${report.mainLogErrors.length}`, broke ? `Broke off: ${broke.split("\n")[0]}` : "Finished.");
 fs.writeFileSync(path.join(outDir, "summary.md"), `${lines.join("\n")}\n`);

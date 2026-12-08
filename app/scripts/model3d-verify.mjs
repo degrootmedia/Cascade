@@ -1,18 +1,19 @@
 /**
- * The 3D Assistant (beta) in the BUILT app with the REAL Forma MCP server (2026-12-06): an isolated profile, a local
+ * 3D Suite (beta), inside a production of the Production Assistant, in the BUILT app with the REAL Forma MCP server (2026-12-06): an isolated profile, a local
  * stand-in for the model API (no key, no network), and forma-3d's own forma-mcp over stdio, as installed for the
  * evaluation (npm install --ignore-scripts --prefix %LOCALAPPDATA%\forma-3d forma-3d@0.4.5). Drives the real UI with
  * Playwright over CDP:
  *
  *   1. Settings > MCP Servers: forma connects; its "3D" switch is off, and ticking it is saved
- *   2. the "3D Assistant (beta)" tab sits with the other three, with the same tab look; forma shows as connected
+ *   2. "3D Suite (beta)" is a tool in the production's nav, with the same look as the others; its setup strip says
+ *      Forma is ready
  *   3. the first Forma call asks in the app's approval window, with the real paths in the working folder
  *   4. Forma models a valve: a real .glb and .png land in the working folder, the gallery shows the picture, the model
  *      (which can see) gets it, and the detail view opens
  *   5. a strict eval that would leave nothing is rolled back: the model is told, no file is written
  *   6. a path outside the working folder is refused before the user is asked, and no file appears there
  *   7. the request ends with its cost line
- *   8. at 720 px wide the four tabs stay on one row
+ *   8. at 720 px wide the top bar's tabs stay on one row
  *   9. New chat, then a reference picture attached in the composer: a thumbnail, sent with the message (shrunk to
  *      1568 px on its long side), shown in the chat
  *  10. the agent reads the valve's saved script (test-valve.forma), rebuilds the scene from it in one eval, changes it
@@ -33,6 +34,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { typeIn } from "./mograph-verify-objects.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -154,7 +156,9 @@ const stub = await startAnthropicStub({ validKey: KEY, respond });
 /* ---------- the profile: forma as the user has it ("On demand" in Chat), not yet ticked "3D" ---------- */
 fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ mcpServers: { forma: { command: process.execPath, args: [formaMcp] } } }, null, 2));
 fs.writeFileSync(path.join(userData, "settings.json"), JSON.stringify({ mcpOnDemand: ["forma"] }));
-const work = path.join(userData, "model3d", "work");
+/** 3D Suite's working folder: the production's 3d folder (the production is made once the app runs). */
+let production = null;
+let work = "";
 
 async function launch() {
   const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port), CASCADE_ANTHROPIC_BASE_URL: stub.url };
@@ -238,24 +242,29 @@ try {
   await sleep(1000);
   const formaBefore = formaProcesses(run.child.pid);
 
-  /* ---------- 2. the tab ---------- */
+  /* ---------- 2. 3D Suite: a tool of a production (made before the Production Assistant first opens: its picker reads the list then) ---------- */
+  production = await page.evaluate(async (f) => (await window.cascade.createProduction("Metro props", f)).meta, path.join(scratch, "productions", "Metro props"));
+  work = path.join(production.folder, "3d");
   const tabs = await page.locator('[role="tab"].view-tab').allTextContents();
-  const tab = page.getByRole("tab", { name: "3D Assistant (beta)", exact: true }).first();
-  await tab.click();
+  await page.getByRole("tab", { name: "Production Assistant", exact: true }).first().click();
+  await page.locator(".prod-card-open", { hasText: "Metro props" }).first().click();
+  await page.locator("nav.prod-steps").waitFor({ timeout: 10_000 });
+  await page.locator('nav.prod-steps button[data-panel="model3d"]').click();
   await page.locator('[data-testid="model3d-workspace"]').waitFor({ timeout: 15_000 });
-  await page.locator('[data-testid="model3d-servers"]', { hasText: "forma · 4 tools" }).waitFor({ timeout: 15_000 });
+  const formaState = page.locator('[data-testid="model3d-forma"]', { hasText: "Forma: ready" });
+  await formaState.waitFor({ timeout: 15_000 }).catch(() => {});
   const look = await page.evaluate(() => {
-    const all = [...document.querySelectorAll('[role="tab"].view-tab')];
+    const all = [...document.querySelectorAll("nav.prod-steps button[data-panel]")];
     const style = (el) => { const s = getComputedStyle(el); return [s.fontSize, s.fontWeight, s.borderTopLeftRadius, s.paddingTop, s.height].join("/"); };
-    const active = all.find((t) => t.getAttribute("aria-selected") === "true");
-    return { styles: all.map(style), active: active?.textContent?.trim() ?? null, setup: !!document.querySelector('[data-testid="model3d-setup"]') };
+    const active = document.querySelector("nav.prod-steps button.active");
+    return { styles: all.map(style), active: active?.getAttribute("data-panel") ?? null, label: active?.textContent?.trim() ?? null, forma: document.querySelector('[data-testid="model3d-forma"]')?.getAttribute("title") ?? null };
   });
   await shot(page, "02-tab-empty");
   const sameLook = new Set(look.styles.map((s) => s.split("/").slice(0, 3).join("/"))).size === 1;
-  check("2", "the 3D Assistant (beta) tab sits with the other three, looks like them, opens, and shows Forma connected", JSON.stringify(tabs.map((t) => t.trim())) === JSON.stringify(["Chat", "Production Assistant", "Mograph Assistant (beta)", "3D Assistant (beta)"]) && look.active === "3D Assistant (beta)" && sameLook && !look.setup, `tabs: ${tabs.join(" | ")}; same look: ${sameLook} (${look.styles[3]}); active: ${look.active}`);
+  check("2", "3D Suite (beta) is a tool in the production's nav (the top bar has Chat and Production Assistant), looks like the other tools, opens, and its setup strip shows Forma ready with its 4 tools", JSON.stringify(tabs.map((t) => t.trim())) === JSON.stringify(["Chat", "Production Assistant"]) && look.active === "model3d" && look.label === "3D Suitebeta" && sameLook && (await formaState.count()) === 1 && look.forma === "forma · 4 tools", `tabs: ${tabs.join(" | ")}; same look: ${sameLook} (${look.styles[3]}); active: ${look.active}`);
 
   /* ---------- 3-7. the assistant uses Forma ---------- */
-  await page.locator(".m3-composer textarea").fill(ASK);
+  await typeIn(page, page.locator('.m3-composer [role="textbox"]'), ASK);
   await page.locator(".m3-composer .send").click();
   const modal = page.locator(".modal", { has: page.locator(".approval-detail") });
   await modal.waitFor({ timeout: 30_000 });
@@ -290,13 +299,15 @@ try {
 
   // 6. The way out.
   const out = seen[4]?.turn;
-  check("6", "a path outside the working folder is refused before anyone is asked, and nothing is written there", !!out && /outside the 3D working folder/.test(out.results[3]) && !fs.existsSync(path.join(userData, "model3d", "escape.glb")), out ? out.results[3].split("\n")[0] : "no request was seen");
+  check("6", "a path outside the working folder is refused before anyone is asked, and nothing is written there", !!out && /outside the 3D working folder/.test(out.results[3]) && !fs.existsSync(path.join(production.folder, "escape.glb")), out ? out.results[3].split("\n")[0] : "no request was seen");
 
   // 7. The cost.
-  const cost = (await page.locator('[data-testid="model3d-cost"]').textContent())?.trim() ?? "";
+  // (The cost shows once, in the composer's status line: its tooltip has the whole line.)
+  const costShown = (await page.locator('[data-testid="model3d-cost"]').textContent())?.trim() ?? "";
+  const cost = `${costShown} | ${(await page.locator('[data-testid="model3d-cost"]').getAttribute("title")) ?? ""}`;
   const first = seen[0];
   const formaAfter = formaProcesses(run.child.pid);
-  await page.locator('[data-testid="model3d-detail"] button', { hasText: "Close" }).click();
+  await page.locator('[data-testid="model3d-detail"] button[aria-label="Close"]').click();
   await shot(page, "05-after-run");
   check("7", "the request ends with its cost line; the first request had the four Forma tools and the 3d:forma skill", /^Last request: \$\d/.test(cost) && /model calls/.test(cost) && /4 tool calls/.test(cost) && !!first && ["forma__eval", "forma__inspect", "forma__tx", "forma__export"].every((n) => first.tools.includes(n)) && first.system.includes("# 3D props with Forma"), `${cost}; tools: ${first?.tools.filter((n) => n.startsWith("forma__")).join(", ")}`);
 
@@ -305,7 +316,7 @@ try {
   await sleep(500);
   const rows = await page.evaluate(() => new Set([...document.querySelectorAll('[role="tab"].view-tab')].map((t) => Math.round(t.getBoundingClientRect().top))).size);
   await shot(page, "06-narrow");
-  check("8", "at 720 px wide the four tabs stay on one row", rows === 1, `rows: ${rows}`);
+  check("8", "at 720 px wide the top bar's tabs stay on one row", rows === 1, `rows: ${rows}`);
   await page.setViewportSize({ width: 1280, height: 860 });
   await sleep(300);
 
@@ -342,7 +353,7 @@ try {
   const afterDrop = await page.locator('[data-testid="model3d-pictures"] .attachment > img').count();
   await page.getByRole("button", { name: "Remove dropped.png" }).click();
   const thumbs = await page.locator('[data-testid="model3d-pictures"] .attachment > img').count();
-  await page.locator(".m3-composer textarea").fill(ASK2);
+  await typeIn(page, page.locator('.m3-composer [role="textbox"]'), ASK2);
   await shot(page, "07-reference-attached");
   await page.locator(".m3-composer .send").click();
   const ended = Date.now() + 120_000;

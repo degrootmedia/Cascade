@@ -1,5 +1,5 @@
 /**
- * The Mograph Assistant with an MCP server, in the BUILT app (2026-12-06): an isolated profile, a local stand-in for
+ * Mograph Suite (in a production of the Production Assistant) with an MCP server, in the BUILT app (2026-12-06): an isolated profile, a local stand-in for
  * the model API, and a stand-in of the Blender MCP server over stdio (test/fixtures/mcp-standin.mjs). No real keys,
  * no network, no Blender. Drives the real UI with Playwright over CDP:
  *
@@ -24,6 +24,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as THREE from "three";
+import { composerBox, newVideo, typeIn } from "./mograph-verify-objects.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -219,12 +220,17 @@ try {
   await page.locator(".settings-modal .modal-actions button.primary").click();
   await page.locator(".settings-modal").waitFor({ state: "detached", timeout: 5000 });
 
-  /* ---------- 2-5. the Mograph Assistant uses Blender ---------- */
-  await page.getByRole("tab", { name: "Mograph Assistant (beta)", exact: true }).first().click();
+  /* ---------- 2-5. Mograph Suite uses Blender: in a production of the Production Assistant, made before it first opens ---------- */
+  const production = await page.evaluate(async (f) => (await window.cascade.createProduction("Verify MCP", f)).meta, path.join(scratch, "productions", "Verify MCP"));
+  await page.getByRole("tab", { name: "Production Assistant", exact: true }).first().click();
+  await page.locator(".prod-card-open", { hasText: "Verify MCP" }).first().click();
+  await page.locator("nav.prod-steps").waitFor({ timeout: 10_000 });
+  await page.locator('nav.prod-steps button[data-panel="mograph"]').click();
+  await page.locator('[data-testid="mograph-start"]').waitFor({ timeout: 15_000 });
+  const pid = await newVideo(page, "Logo"); // (a production starts with no video: Start empty, named)
   await page.locator('[data-testid="mograph-timeline"]').waitFor({ timeout: 15_000 });
   await sleep(800);
-  const pid = (await page.evaluate(() => window.cascade.listMographs()))[0].id;
-  await page.locator(".mg-composer textarea").fill(ASK);
+  await typeIn(page, composerBox(page), ASK);
   await page.locator(".mg-composer .send").click();
 
   // 3. The approval window, over the Mograph tab.
@@ -244,7 +250,8 @@ try {
   check("2", "an 'On demand' server named in the message: its tools and mograph_import_file are in the request, and the instructions say how its files reach the video", !!first && ["Blender__look", "Blender__export_glb", "Blender__get_scene_info", "mograph_import_file"].every((n) => first.tools.includes(n)) && first.system.includes("MCP servers: Blender (only once the user asks for it by name)") && first.system.includes("- Blender: Activated only on request"), first ? `${first.tools.filter((n) => n.includes("__") || n === "mograph_import_file").join(", ")}` : "no request was seen");
 
   // 4. The picture: on the card, in the working folder, sent to the model.
-  const work = path.join(userData, "mographs", pid, "work");
+  // The video's working folder: <production>/mograph/<its folder>/work.
+  const work = path.join(production.folder, "mograph", JSON.parse(fs.readFileSync(path.join(userData, "mograph-videos", `${pid}.json`), "utf8")).folder, "work");
   const savedPictures = fs.existsSync(path.join(work, "cascade-images")) ? fs.readdirSync(path.join(work, "cascade-images")) : [];
   const cardPictures = await page.locator(".mg-chat .tool-images img").evaluateAll((l) => l.filter((i) => i.complete && i.naturalWidth > 0).map((i) => `${i.naturalWidth}x${i.naturalHeight}`));
   await shot(page, "03-chat-with-blender-picture");

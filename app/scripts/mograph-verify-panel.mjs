@@ -60,17 +60,22 @@ export async function verifyPanel(h) {
       const pr = p.getBoundingClientRect();
       if (p.scrollWidth > p.clientWidth + 1) out.push(`the panel's content is ${p.scrollWidth} px in ${p.clientWidth}`);
       for (const e of p.querySelectorAll("input[type=number]")) if (e.scrollWidth > e.clientWidth + 1) out.push(`${e.value} does not fit its field`);
+      // In a window too short for the editor's parts, the production's body scrolls to the rest: cut off is what
+      // cannot be reached.
       const ws = document.querySelector(".mg-lower").getBoundingClientRect();
-      if (ws.bottom > innerHeight + 1 || document.documentElement.scrollHeight > innerHeight + 1) out.push("the editor is taller than the window");
+      const body = document.querySelector(".prod-body");
+      const reach = body ? body.scrollHeight - body.clientHeight - body.scrollTop : 0;
+      if (ws.bottom > innerHeight + 1 + reach || document.documentElement.scrollHeight > innerHeight + 1) out.push("the editor is taller than the window, and nothing scrolls to the rest");
       for (const e of p.querySelectorAll("input, select, button, strong, svg")) {
         const r = e.getBoundingClientRect();
         if (r.left < pr.left || r.right > pr.right) out.push(`${e.tagName} ${e.textContent.slice(0, 20)} is cut off`);
       }
       // A row that is pointed at shows its menus: its name is still there to click.
       for (const e of document.querySelectorAll(".mg-tl-el")) if (e.getBoundingClientRect().width < 20) out.push(`the name ${e.textContent} is only ${e.getBoundingClientRect().width} px wide`);
-      const boxes = [".mg-projects", ".mg-timeline", ".mg-props", ".mg-side"].map((s) => [s, document.querySelector(s).getBoundingClientRect()]);
+      // (No list of videos on the left any more: they are a menu in the header.)
+      const boxes = [".mg-timeline", ".mg-props", ".mg-side"].map((s) => [s, document.querySelector(s).getBoundingClientRect()]);
       for (let i = 1; i < boxes.length; i++) if (boxes[i][1].left < boxes[i - 1][1].right - 1) out.push(`${boxes[i][0]} is over ${boxes[i - 1][0]}`);
-      if (boxes[1][1].width < 180) out.push(`the timeline is only ${boxes[1][1].width} px wide`);
+      if (boxes[0][1].width < 180) out.push(`the timeline is only ${boxes[0][1].width} px wide`);
       const stage = document.querySelector(".mg-stages").getBoundingClientRect();
       if (stage.height < 90) out.push(`the preview is only ${stage.height} px high`);
       return out;
@@ -102,14 +107,16 @@ export async function verifyPanel(h) {
     await page.setViewportSize({ width, height });
     if ((await graphToggle.getAttribute("aria-pressed")) !== String(!!graph)) await graphToggle.click();
     await sleep(500);
-    await page.locator('[data-testid="mograph-timeline"]').evaluate((v) => v.scrollTo(0, 0));
+    // (The production's body is scrolled back too: in a window too short for the editor it scrolls, like the timeline.)
+    const home = () => page.evaluate(() => [document.querySelector('[data-testid="mograph-timeline"]'), document.querySelector(".prod-body")].forEach((v) => v?.scrollTo(0, 0)));
+    await home();
     const before = await layout();
     const moved = [];
     const cut = [];
     for (const [what, select] of selections) {
       await select();
       await sleep(250);
-      await page.locator('[data-testid="mograph-timeline"]').evaluate((v) => v.scrollTo(0, 0));
+      await home();
       if ((await layout()) !== before) moved.push(what);
       for (const c of await sticksOut()) cut.push(`${what}: ${c}`);
       if (what === "a keyframe") await shot(page, `70-panel-${width}${graph ? "-graph" : ""}`);

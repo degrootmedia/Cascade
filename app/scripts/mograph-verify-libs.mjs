@@ -15,6 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as zlib from "node:zlib";
+import { newVideo, openVideo, waitTitle } from "./mograph-verify-objects.mjs";
 import { holdStill } from "./mograph-verify-storyboard.mjs";
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -257,14 +258,11 @@ export function answerMetro(turn, use, usage) {
 }
 
 export async function verifyLibs(h) {
-  const { page, check, shot, sleep, project, stageFrame, sendPrompt, stillAt, dropFiles, scrubTo, outDir, scratch, ffmpegBin, userData, problems } = h;
-  const titleIs = (title) => page.waitForFunction((t) => document.querySelector(".mg-head h2")?.textContent === t, title, { timeout: 15_000 });
+  const { page, check, shot, sleep, project, stageFrame, sendPrompt, stillAt, dropFiles, scrubTo, outDir, scratch, ffmpegBin, userData, problems, outFile } = h;
+  const titleIs = (title) => waitTitle(page, title, 15_000);
   const openNew = async (spec) => {
-    const had = new Set((await page.evaluate(() => window.cascade.listMographs())).map((m) => m.id));
-    await page.locator(".mg-new").click();
-    await page.waitForFunction((n) => document.querySelectorAll(".mg-projects li").length === n, had.size + 1, { timeout: 10_000 });
-    await sleep(500);
-    const id = (await page.evaluate(() => window.cascade.listMographs())).find((m) => !had.has(m.id)).id;
+    // Named something else first, so the header shows when the spec (and its title) has reached the editor.
+    const id = await newVideo(page, `${spec.meta.title} (new)`);
     const saved = await page.evaluate(
       async ({ id, spec }) => {
         const saved = await window.cascade.saveMographSpec(id, (await window.cascade.openMograph(id)).rev, spec);
@@ -287,7 +285,7 @@ export async function verifyLibs(h) {
     await sleep(200);
   };
   const exportOf = (id, quality) => page.evaluate(({ id, quality }) => window.cascade.exportMograph(id, quality), { id, quality });
-  const fileOf = (id, file) => path.join(userData, "mographs", id, "out", file);
+  const fileOf = outFile; // the production's out/mograph
   /** One line per frame of a video: the fingerprint of its decoded picture. */
   const frameHashes = (file) => (spawnSync(ffmpegBin, ["-v", "error", "-i", file, "-f", "framemd5", "-"], { encoding: "utf8", maxBuffer: 1 << 26 }).stdout ?? "").split("\n").filter((l) => /^\d/.test(l)).map((l) => l.split(",").pop().trim());
   /**
@@ -502,8 +500,7 @@ export async function verifyLibs(h) {
   const nAgain = await stillAt(nid, 900);
   fs.writeFileSync(path.join(outDir, "narrowing-900ms.png"), nFirst);
   check("A9", "a frame does not depend on where the playhead was before: 0.9 s is the same picture first and after a visit to 2.5 s, where the text wraps into more lines", same(nFirst, nAgain), `${nFirst.length} and ${nAgain.length} bytes`);
-  await page.locator(".mg-project", { hasText: "Tween kinds" }).first().click();
-  await titleIs("Tween kinds");
+  await openVideo(page, "Tween kinds");
   await show(3500, 6000);
   await shot(page, "51-tween-kinds");
 
@@ -730,12 +727,7 @@ export async function verifyLibs(h) {
   /* ---------- A10: both Metro scenes through the assistant ---------- */
   const idle = () => page.locator(".mg-composer .send").waitFor({ timeout: 120_000 });
   const ask = async (title, prompt) => {
-    await page.evaluate((t) => window.cascade.createMograph(t), title);
-    await page.reload();
-    await page.locator('.view-tabs [role="tab"]', { hasText: "Mograph Assistant" }).click();
-    await page.locator(".mg-project", { hasText: title }).click();
-    await titleIs(title);
-    const id = (await page.evaluate(() => window.cascade.listMographs())).find((p) => p.title === title).id;
+    const id = await newVideo(page, title);
     await sendPrompt(page, prompt);
     await page.locator(".mg-composer .stop").waitFor({ timeout: 10_000 });
     await idle();

@@ -22,6 +22,7 @@
  *       makes a new line, Enter sends, and the transcript shows the tag as the reference's chip;
  *   6b. its gallery is the production's 3d folder, served from the production's media host;
  *   6g. the node graph's prompt boxes: @ opens the same reference menu, at the caret, above the zoomed canvas;
+ *   6h. the app's zoom in and out with Mograph Suite in front: its nav button in view, nothing sideways, all reachable;
  *   5g. Pop out: Mograph Suite in a window of its own, this window saying where it went; its events reach the
  *       window; Bring it back here;
  *   7. reopening the app lands on the production and the tool it was left on;
@@ -863,6 +864,37 @@ try {
   check("6g", "node graph: an @query left unfinished is gone once the box loses focus; the chip stays", leftMenu.map((t) => t.trim()).includes("@[Triangle prop]") && !afterBlur.includes("@Tri") && afterBlur.includes("@[Logo]"), JSON.stringify({ leftMenu, afterBlur }));
   await page.locator(".prod-graph-overlay button", { hasText: /^Close$/ }).first().click();
   await sleep(300);
+
+  /* 6h. the app's own zoom (Ctrl+= / Ctrl+-), in and out, with Mograph Suite in front: the tool's nav button is in view,
+     nothing scrolls sideways, and the editor's lower part is in the window or the body scrolls to it */
+  await page.locator('nav.prod-steps button[data-panel="mograph"]').click();
+  await page.locator('[data-testid="mograph-root"]').waitFor({ timeout: 10_000 }).catch(() => {});
+  const zoomed = {};
+  for (const [name, delta] of [["in", 2], ["out", -4]]) {
+    await page.evaluate((d) => window.cascade.zoomPageBy(d), delta);
+    await sleep(900);
+    zoomed[name] = await page.evaluate(() => {
+      const nav = document.querySelector("nav.prod-steps").getBoundingClientRect();
+      const active = document.querySelector("nav.prod-steps button.active")?.getBoundingClientRect();
+      const lower = document.querySelector(".mg-lower")?.getBoundingClientRect();
+      const body = document.querySelector(".prod-body");
+      return {
+        width: innerWidth,
+        navActiveInView: !!active && active.left >= nav.left - 1 && active.right <= nav.right + 1,
+        sideways: document.documentElement.scrollWidth > innerWidth + 1,
+        reachable: !!lower && lower.bottom <= innerHeight + 1 + (body.scrollHeight - body.clientHeight),
+      };
+    });
+    await shot(page, `08-zoom-${name}`);
+  }
+  await page.evaluate(() => window.cascade.zoomPageBy(2));
+  await sleep(600);
+  check(
+    "6h",
+    "app zoom in and out: Mograph Suite's nav button stays in view, nothing scrolls sideways, and the whole editor can be reached",
+    ["in", "out"].every((k) => zoomed[k].navActiveInView && !zoomed[k].sideways && zoomed[k].reachable) && zoomed.in.width < zoomed.out.width,
+    JSON.stringify(zoomed),
+  );
   await page.locator('nav.prod-steps button[data-panel="model3d"]').click(); // check 7 reopens on the tool left open
   await sleep(300);
 

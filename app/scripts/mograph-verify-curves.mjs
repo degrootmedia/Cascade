@@ -86,7 +86,7 @@ export async function verifyCurves(h) {
   check("16", "the graph's playhead is at the timeline's: after scrubbing, zoomed and scrolled, and while playing", Math.max(...apart, Math.abs(zoomed - zoomedGraph), Math.abs(running - runningGraph)) < 1 && lined < 1.5, `apart by ${[...apart, zoomed - zoomedGraph, running - runningGraph].map((n) => Math.abs(n).toFixed(2)).join(", ")} px; a keyframe and its marker by ${lined.toFixed(2)} px`);
 
   /* ---------- dragging a keyframe ---------- */
-  await page.locator(".mg-head").click();
+  await page.locator('[data-testid="mograph-facts"]').click();
   await page.keyboard.press("Escape"); // nothing selected: the graph keeps the property it showed
   await scrubTo(page, 2000, 4000);
   const before = await specOf();
@@ -208,7 +208,7 @@ export async function verifyCurves(h) {
   await page.keyboard.press("Escape");
   await marker(1, 0).click();
   await page.locator(".mg-inspector .mg-field", { hasText: "Value" }).locator("input").fill("0");
-  await page.locator(".mg-head").click();
+  await page.locator('[data-testid="mograph-facts"]').click();
   await sleep(600);
   await propertyName("scale").click();
   await sleep(300);

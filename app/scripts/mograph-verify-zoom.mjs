@@ -6,7 +6,7 @@
  * Keys sent this way do not reach the main process's own shortcuts (`before-input-event`: Ctrl+minus is the page
  * zoom), so the page zoom on Ctrl+numpad minus is not checked here, only that the page leaves that key alone.
  */
-import { openNew } from "./mograph-verify-objects.mjs";
+import { composerBox, openNew, typeIn } from "./mograph-verify-objects.mjs";
 
 const DURATION = 8000;
 const box = (id, more = {}) => ({ id, type: "shape", shape: "rect", props: { x: 60, y: 60, width: 120, height: 120, fill: "#3366cc" }, ...more });
@@ -41,7 +41,7 @@ export async function verifyZoomFold(h) {
   const id = await openNew(page, scene);
   const timeline = page.locator('[data-testid="mograph-timeline"]');
   const slider = page.getByLabel("Timeline zoom");
-  const blur = () => page.locator(".mg-head").click();
+  const blur = () => page.locator('[data-testid="mograph-facts"]').click();
 
   /** Where the playhead is in the view (px from its left edge), how wide the names and the lanes are, and the scroll. */
   const geo = () =>
@@ -241,15 +241,15 @@ export async function verifyZoomFold(h) {
   await openAgain();
 
   // Typing in a field, with the pointer over the timeline: they type.
-  const field = page.locator(".mg-composer textarea");
+  const field = composerBox(page);
   await field.click();
   await overLanes(0.5);
   await numpad("-");
   await numpad("+");
-  const typed = await field.inputValue();
+  const typed = (await field.textContent()) ?? "";
   const whileTyping = await rows();
   await shot(page, "67-numpad-while-typing");
-  await field.fill("");
+  await typeIn(page, field, "");
   await blur();
   check("56", "while typing in a field they type a minus and a plus, and the timeline stays as it was", typed === "-+" && allOpen(whileTyping), `typed "${typed}"`);
   await openAgain();

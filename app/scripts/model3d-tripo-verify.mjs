@@ -1,24 +1,26 @@
 /**
- * The 3D Assistant's Forma/Tripo toggle and Tripo Studio in the BUILT app (2026-12-06): an isolated profile, a local
+ * 3D Suite's Forma/Tripo toggle and Tripo Studio in the BUILT app (2026-12-06): an isolated profile, a local
  * stand-in for the model API, the REAL Forma MCP server (as model3d-verify.mjs installs it), and a local stand-in of
  * Tripo Studio's hosted MCP and OAuth servers (test/fixtures/tripo-standin.mjs with tripo-studio-standin.mjs; the app
  * is pointed at it with CASCADE_TRIPO_MCP_URL, which main takes only for a 127.0.0.1 address). Drives the real UI with
- * Playwright over CDP:
+ * Playwright over CDP. 3D Suite and Mograph Suite are tools of a production (the Production Assistant's nav); the
+ * script makes one before the Production Assistant first opens:
  *
- *   1. the Forma/Tripo toggle sits in the 3D tab's header and looks like the top bar's media toggle (the same pill and
- *      halves, computed style by computed style)
- *   2. Tripo mode while signed out: the sign-in panel; "Sign in to Tripo" signs in (OAuth with PKCE and a state), no
- *      local install anywhere
+ *   1. the Forma/Tripo toggle sits in 3D Suite's setup strip and looks like the top bar's media toggle (the same pill
+ *      and halves, computed style by computed style)
+ *   2. Tripo mode while signed out: the strip says so and the empty chat asks for the sign-in; the strip's "Sign in"
+ *      signs in (OAuth with PKCE and a state), no local install anywhere
  *   3. Tripo mode: "make a treasure chest" -> one approval naming the credits -> Tripo makes it -> an ordinary .glb
  *      and the .webp preview in the gallery, the preview shown; the cost line counts the Tripo job
  *   4. Forma mode: the real Forma models a crate, then Tripo textures it (upload, import, texture): crate-textured.glb
  *      at the crate's own size
- *   5. "Add to Mograph project" for both models; in the Mograph tab both are assets with a three.js picture, and
+ *   5. "Add to Mograph video…" for both models; in Mograph Suite both are assets with a three.js picture, and
  *      placed in the video both draw in the preview and in a recorded frame (the textured checker's colours)
- *   6. the Mograph Assistant asks the 3D Assistant (model3d_make): the same Tripo approval, the Mograph status row and
- *      the 3D tab's bar say what it does, the .glb lands in the project's assets and in the 3D gallery with the chips
- *      "Tripo" and "Mograph · <project>", the 3D chat does not show it, and Mograph's cost line counts the Tripo job
- *   7. no console errors
+ *   6. Mograph Suite asks 3D Suite (model3d_make): the same Tripo approval, the Mograph status row and 3D Suite's
+ *      bar say what it does, the .glb lands in the video's assets and in the 3D gallery with the chips "Tripo" and
+ *      "Mograph Suite · <video>", the 3D chat does not show it, and Mograph's cost line counts the Tripo job
+ *   7. two approval cards at once wait in turn; each Stop takes its own
+ *   8. no console errors
  *
  *   npm run build                       (first; or build elsewhere and pass --app)
  *   node scripts/model3d-tripo-verify.mjs [--app <dir>] [--out ../tasks/screenshots] [--port 9346] [--forma <forma-mcp.mjs>]
@@ -33,6 +35,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { typeIn, waitTitle } from "./mograph-verify-objects.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -142,9 +145,9 @@ const ASK_FORMA = "Model a wooden crate, 40 cm on each side, and texture it.";
 const CRATE = ['units("mm")', 'crate = box(400, 400, 400) | mat("wood", color=(0.55, 0.38, 0.2), roughness=0.8)'].join("\n");
 const ASK_MOGRAPH = "Put a brass desk lamp in the scene.";
 const LAMP = "A vintage brass desk lamp with a green glass shade.";
-/** The 3D Assistant's message for a request of the Mograph Assistant (model3d/session.ts runMessage). */
-const FROM_MOGRAPH = "This request comes from the Mograph Assistant";
-/** Two requests that each wait on an approval card (check 7): the 3D tab's Tripo job, Mograph's page capture. */
+/** 3D Suite's message for a request of Mograph Suite (model3d/session.ts runMessage). */
+const FROM_MOGRAPH = "This request comes from Mograph Suite";
+/** Two requests that each wait on an approval card (check 7): 3D Suite's Tripo job, Mograph's page capture. */
 const HOLD_3D = "Make a paper lantern.";
 const HOLD_MOGRAPH = "Capture the pricing page.";
 const seen = { tripo: [], forma: [], mograph: [], run: [], hold: [] };
@@ -152,7 +155,7 @@ function respond(body) {
   const turn = turnOf(body);
   const n = turn.results.length;
   const tools = (body.tools ?? []).map((t) => t.name);
-  // First: the 3D Assistant working for the Mograph Assistant (its message quotes the brief, not the user's words).
+  // First: 3D Suite working for Mograph Suite (its message quotes the brief, not the user's words).
   if (turn.text.includes(FROM_MOGRAPH)) {
     seen.run.push({ tools, system: systemOf(body), turn });
     if (n === 0) return { blocks: [use("tripo_text_to_model", { name: "brass-lamp", prompt_text: LAMP })], usage: usage(3000, 60) };
@@ -194,7 +197,9 @@ const tripo = await startTripoStandin({ tools, extra });
 /* ---------- the profile: Forma ticked "3D", nothing of Tripo ---------- */
 fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ mcpServers: { forma: { command: process.execPath, args: [formaMcp] } } }, null, 2));
 fs.writeFileSync(path.join(userData, "settings.json"), JSON.stringify({ mcpModel3d: ["forma"] }));
-const work = path.join(userData, "model3d", "work");
+/** The production (made in the run) and its 3D gallery's folder. */
+let production = null;
+let work = "";
 
 async function launch() {
   const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port), CASCADE_ANTHROPIC_BASE_URL: stub.url, CASCADE_TRIPO_MCP_URL: tripo.url };
@@ -307,7 +312,14 @@ try {
   await page.locator(".settings-modal").waitFor({ state: "detached", timeout: 5000 });
 
   /* ---------- 1. the toggle, beside the top bar's ---------- */
-  await page.getByRole("tab", { name: "3D Assistant (beta)", exact: true }).first().click();
+  // 3D Suite is a tool of a production: one made before the Production Assistant first opens (its picker reads the
+  // list then), opened, and 3D Suite chosen in its nav.
+  production = await page.evaluate(async (f) => (await window.cascade.createProduction("Cave scene", f)).meta, path.join(scratch, "productions", "Cave scene"));
+  work = path.join(production.folder, "3d");
+  await page.getByRole("tab", { name: "Production Assistant", exact: true }).first().click();
+  await page.locator(".prod-card-open", { hasText: "Cave scene" }).first().click();
+  await page.locator("nav.prod-steps").waitFor({ timeout: 10_000 });
+  await page.locator('nav.prod-steps button[data-panel="model3d"]').click();
   await page.locator('[data-testid="model3d-workspace"]').waitFor({ timeout: 15_000 });
   const toggle = page.locator('[data-testid="model3d-mode"]');
   await toggle.waitFor({ timeout: 10_000 });
@@ -332,32 +344,36 @@ try {
       top: { pill: pill(top), active: half(find(top, true)), idle: half(find(top, false) ?? find(transport, false)), role: top.getAttribute("role"), halves: halves(top).length },
     };
   });
-  await shot(page, "01-toggle-in-header", page.locator(".m3-chat .m3-head"));
+  await shot(page, "01-toggle-in-strip", page.locator('[data-testid="model3d-setup"]'));
   await shot(page, "01b-top-bar-toggle", page.locator('.media-toggle[aria-label="Media generation provider"]'));
   await shot(page, "01c-tab-forma");
   const same = (a, b, keys) => keys.every((k) => JSON.stringify(a[k]) === JSON.stringify(b[k]));
   const pillSame = same(looks.mine.pill, looks.top.pill, ["display", "radius", "border", "background", "padding", "gap"]);
   const activeSame = same(looks.mine.active, looks.top.active, ["font", "radius", "padding", "color", "background", "border", "shadow"]);
   const idleSame = same(looks.mine.idle, looks.top.idle, ["font", "radius", "padding", "color", "background", "border", "shadow"]);
-  check("1", "the Forma/Tripo toggle in the 3D tab's header looks like the top bar's media toggle: same pill, same chosen half, same other half (computed styles)", pillSame && activeSame && idleSame && looks.mine.role === "radiogroup" && JSON.stringify(looks.mine.labels) === '["Forma","Tripo"]', `pill ${pillSame}, chosen half ${activeSame}, other half ${idleSame}; ${JSON.stringify(looks.mine.active)} vs ${JSON.stringify(looks.top.active)}`);
+  check("1", "the Forma/Tripo toggle in 3D Suite's setup strip looks like the top bar's media toggle: same pill, same chosen half, same other half (computed styles)", pillSame && activeSame && idleSame && looks.mine.role === "radiogroup" && JSON.stringify(looks.mine.labels) === '["Forma","Tripo"]', `pill ${pillSame}, chosen half ${activeSame}, other half ${idleSame}; ${JSON.stringify(looks.mine.active)} vs ${JSON.stringify(looks.top.active)}`);
 
   /* ---------- 2. Tripo mode, signed out; the sign-in ---------- */
   await toggle.getByRole("radio", { name: /Tripo/ }).click();
-  await page.locator('[data-testid="model3d-tripo-setup"]').waitFor({ timeout: 10_000 });
-  const mode = (await page.evaluate(() => window.cascade.openModel3d())).mode;
-  const panel = ((await page.locator('[data-testid="model3d-tripo-setup"]').textContent()) ?? "").replace(/\s+/g, " ").trim();
+  // Signed out, the strip says so (its Sign in button and tooltip say how) and the empty chat asks for the sign-in.
+  const missing = page.locator('[data-testid="model3d-missing"]', { hasText: "Sign in to Tripo" });
+  await missing.waitFor({ timeout: 10_000 });
+  const mode = (await page.evaluate((id) => window.cascade.openModel3d(id), production.id)).mode;
+  const strip = page.locator('[data-testid="model3d-tripo"]');
+  const stripText = `${((await strip.textContent()) ?? "").trim()} (${await strip.getAttribute("title")})`;
+  const panel = `${stripText} | ${((await missing.textContent()) ?? "").replace(/\s+/g, " ").trim()}`;
   const before = { regs: tripo.state.registrations.length, calls: tripo.state.calls.length };
   await shot(page, "02-tripo-signed-out");
   await page.locator('[data-testid="model3d-tripo-signin"]').click();
-  await page.locator('[data-testid="model3d-tripo"]', { hasText: "tripo · signed in" }).waitFor({ timeout: 30_000 });
-  await page.locator('[data-testid="model3d-tripo-setup"]').waitFor({ state: "detached", timeout: 10_000 });
+  await page.locator('[data-testid="model3d-tripo"]', { hasText: "Tripo: signed in" }).waitFor({ timeout: 30_000 });
+  await page.locator('[data-testid="model3d-missing"]').waitFor({ state: "detached", timeout: 10_000 });
   const auth = tripo.state.authorizations.at(-1) ?? {};
   await shot(page, "03-tripo-signed-in");
   check(
     "2",
-    "Tripo mode while signed out shows the sign-in (nothing to install, no request to Tripo before it); the button signs in with OAuth: one client registration, PKCE S256, a random state, offline_access",
-    mode === "tripo" && /Sign in to Tripo/.test(panel) && /nothing to install/.test(panel) && before.regs === 0 && before.calls === 0 && tripo.state.registrations.length === 1 && auth.code_challenge_method === "S256" && (auth.state ?? "").length >= 32 && /offline_access/.test(auth.scope ?? ""),
-    `mode ${mode}; panel: "${panel.slice(0, 120)}"; registrations ${tripo.state.registrations.length}; challenge ${auth.code_challenge_method}; state ${(auth.state ?? "").length} chars; scope ${auth.scope}`
+    "Tripo mode while signed out: the setup strip says so and the chat asks for the sign-in (nothing to install, no request to Tripo before it); the strip's Sign in signs in with OAuth: one client registration, PKCE S256, a random state, offline_access",
+    mode === "tripo" && /^Tripo: signed outSign in/.test(stripText) && /Sign in to Tripo/.test(panel) && /nothing to install/.test(panel) && before.regs === 0 && before.calls === 0 && tripo.state.registrations.length === 1 && auth.code_challenge_method === "S256" && (auth.state ?? "").length >= 32 && /offline_access/.test(auth.scope ?? ""),
+    `mode ${mode}; strip and chat: "${panel.slice(0, 260)}"; registrations ${tripo.state.registrations.length}; challenge ${auth.code_challenge_method}; state ${(auth.state ?? "").length} chars; scope ${auth.scope}`
   );
 
   /* ---------- 3. Tripo makes a textured model from words ---------- */
@@ -374,7 +390,7 @@ try {
     return c.toDataURL("image/webp").split(",")[1];
   });
   studio.preview = Buffer.from(webp, "base64");
-  await page.locator(".m3-composer textarea").fill(ASK_TRIPO);
+  await typeIn(page, page.locator('.m3-composer [role="textbox"]'), ASK_TRIPO);
   await page.locator(".m3-composer .send").click();
   const askedTripo = await approveUntil(page, async () => (await page.locator('[data-testid="model3d-cost"]').count()) > 0 && seen.tripo.length >= 2, () => "Allow once");
   await page.locator(".m3-composer .send").waitFor({ timeout: 30_000 });
@@ -383,7 +399,12 @@ try {
   await chestCard.waitFor({ timeout: 15_000 });
   const chestPicture = await pictureSize(chestCard.locator("img"));
   const chest = glbJson(path.join(work, "treasure-chest.glb"));
-  const costTripo = ((await page.locator('[data-testid="model3d-cost"]').textContent()) ?? "").trim();
+  // The status line says the last request's cost; its tooltip has the whole line.
+  const costLine = async (id) => {
+    const el = page.locator(`[data-testid="${id}"]`);
+    return `${((await el.textContent()) ?? "").trim()} | ${(await el.getAttribute("title")) ?? ""}`;
+  };
+  const costTripo = await costLine("model3d-cost");
   const firstTripo = seen.tripo[0];
   const resultTripo = seen.tripo[1]?.turn.results[0] ?? "";
   await shot(page, "04-tripo-chest");
@@ -409,7 +430,7 @@ try {
   await toggle.getByRole("radio", { name: /Forma/ }).click();
   await page.waitForFunction(() => document.querySelector('[data-testid="model3d-mode"] .media-half.active')?.textContent?.includes("Forma"), null, { timeout: 5000 });
   const tripoCalls = tripo.state.calls.length;
-  await page.locator(".m3-composer textarea").fill(ASK_FORMA);
+  await typeIn(page, page.locator('.m3-composer [role="textbox"]'), ASK_FORMA);
   await page.locator(".m3-composer .send").click();
   const askedForma = await approveUntil(page, async () => seen.forma.length >= 3 && !(await page.locator(".m3-composer .stop").count()), (h3) => (/forma:/.test(h3) ? "Allow all forma tools this session" : "Allow once"), 300_000);
   await page.locator(".m3-composer .send").waitFor({ timeout: 60_000 });
@@ -419,7 +440,7 @@ try {
   const [b0, b1] = [crate ? bounds(crate) : null, textured ? bounds(textured) : null];
   const fits = !!b0 && !!b1 && [0, 1, 2].every((k) => Math.abs(b0.min[k] - b1.min[k]) < 1e-4 && Math.abs(b0.max[k] - b1.max[k]) < 1e-4);
   const formaNames = tripo.state.calls.slice(tripoCalls).map((c) => c.name);
-  const costForma = ((await page.locator('[data-testid="model3d-cost"]').textContent()) ?? "").trim();
+  const costForma = await costLine("model3d-cost");
   const crateCard = page.locator('.m3-card[data-stem="crate-textured"]');
   await crateCard.waitFor({ timeout: 15_000 });
   await crateCard.click();
@@ -443,28 +464,32 @@ try {
     `crate by ${crate?.asset?.generator}: ${b0 ? fmt(b0) : "none"}; textured: ${b1 ? fmt(b1) : "none"}; Tripo calls: ${formaNames.join(", ")}; asked: ${askedForma.map((a) => a.h3).join(" | ")}; ${costForma}`
   );
 
-  /* ---------- 5. Add to Mograph project, and the three.js path ---------- */
-  const project = await page.evaluate(() => window.cascade.createMograph("Tripo check"));
+  /* ---------- 5. Add to Mograph video, and the three.js path ---------- */
+  const project = await page.evaluate((id) => window.cascade.createMograph(id, "Tripo check"), production.id);
   const pid = project.id;
   const added = [];
   for (const stem of ["crate-textured", "treasure-chest"]) {
-    // Open the model afresh: its "Add to Mograph project" reads the project list when it opens.
+    // Open the model afresh, then "Use in… ▾" → "Add to Mograph video…": the picker lists the production's videos.
     const card = page.locator(`.m3-card[data-stem="${stem}"]`);
     if (await card.evaluate((c) => c.classList.contains("selected"))) await card.click();
     await card.click();
-    const box = page.locator('[data-testid="model3d-to-mograph"]');
-    await box.locator("select").waitFor({ timeout: 10_000 });
-    await box.locator("select").selectOption(pid);
-    await box.getByRole("button", { name: "Add to Mograph project" }).click();
-    await box.locator(".m3-dim, .m3-error").last().waitFor({ timeout: 60_000 });
-    added.push(((await box.textContent()) ?? "").replace(/\s+/g, " ").trim());
+    const detail = page.locator('[data-testid="model3d-detail"]');
+    await detail.locator('[data-testid="result-use"]').click();
+    await detail.locator('[data-testid="model3d-to-mograph"]').click();
+    const picker = page.locator('[data-testid="mograph-video-picker"]');
+    await picker.locator(`button[data-video="${pid}"]`).click();
+    // The picker closes when the model is in; an error stays in it.
+    await Promise.race([picker.waitFor({ state: "detached", timeout: 60_000 }), picker.locator('[role="alert"]').waitFor({ timeout: 60_000 })]).catch(() => {});
+    if (await picker.count()) {
+      added.push(`error: ${((await picker.textContent()) ?? "").replace(/\s+/g, " ").trim()}`);
+      await picker.getByRole("button", { name: "Cancel" }).click();
+    } else added.push(((await detail.locator('[data-testid="model3d-note"]').textContent()) ?? "").replace(/\s+/g, " ").trim());
     await shot(page, `06-added-${stem}`);
   }
   const assets = (await page.evaluate((id) => window.cascade.openMograph(id), pid)).assets.filter((a) => a.kind === "model");
-  // The Mograph tab: the project, its Assets, both placed in the video.
-  await page.getByRole("tab", { name: "Mograph Assistant (beta)", exact: true }).first().click();
-  await page.locator(".mg-projects li", { hasText: "Tripo check" }).first().click();
-  await page.waitForFunction(() => document.querySelector(".mg-head h2")?.textContent === "Tripo check", null, { timeout: 15_000 });
+  // Mograph Suite, in the production's nav: the video (its only one, so it opens), its Assets, both placed in it.
+  await page.locator('nav.prod-steps button[data-panel="mograph"]').click();
+  await waitTitle(page, "Tripo check", 15_000);
   await page.locator(".mg-side-tab", { hasText: "Assets" }).click();
   const thumbs = await page
     .waitForFunction(
@@ -500,7 +525,7 @@ try {
   }
   const spec = (await page.evaluate((id) => window.cascade.openMograph(id), pid)).spec;
   const frame = await page.evaluate(({ id }) => window.cascade.exportMographFrame(id, 0), { id: pid });
-  const recordedFile = path.join(userData, "mographs", pid, "out", frame.file);
+  const recordedFile = path.join(production.folder, "out", "mograph", frame.file);
   const recorded = fs.existsSync(recordedFile) ? await checkerPixels(page, fs.readFileSync(recordedFile)) : null;
   if (recorded) {
     fs.copyFileSync(recordedFile, path.join(outDir, "09-mograph-recorded-frame.png"));
@@ -509,21 +534,22 @@ try {
   const drawn = (p) => p && p.orange > 200 && p.blue > 200;
   check(
     "5",
-    "both models go into a Mograph project from the 3D tab; Mograph lists them with a three.js picture, and placed in the video they draw with their texture in the preview and in a recorded frame",
-    added.every((t) => /Added to “Tripo check” \(assets\/(crate-textured|treasure-chest)\.glb\)/.test(t)) &&
-      assets.length === 2 &&
+    "both models go into a Mograph video from 3D Suite; Mograph lists them with a three.js picture, and placed in the video they draw with their texture in the preview and in a recorded frame",
+    added.length === 2 &&
+      added.every((t) => /^(crate-textured|treasure-chest) is in the assets of the Mograph video “Tripo check” now, ready to place\.$/.test(t)) &&
+      JSON.stringify(assets.map((a) => a.rel).sort()) === JSON.stringify(["assets/crate-textured.glb", "assets/treasure-chest.glb"]) &&
       Array.isArray(thumbs) &&
       thumbColours.length === 2 &&
       thumbColours.every(drawn) &&
       spec.elements.filter((e) => e.type === "model").length === 2 &&
       placed.every((p) => drawn(p.onScreen)) &&
       drawn(recorded),
-    `added: ${added.map((t) => t.replace(/^.*?Added/, "Added")).join(" | ")}; assets ${assets.map((a) => a.rel).join(", ")}; thumbnails ${JSON.stringify(thumbs)} ${JSON.stringify(thumbColours)}; placed ${JSON.stringify(placed)}; recorded ${JSON.stringify(recorded)}`
+    `added: ${added.join(" | ")}; assets ${assets.map((a) => a.rel).join(", ")}; thumbnails ${JSON.stringify(thumbs)} ${JSON.stringify(thumbColours)}; placed ${JSON.stringify(placed)}; recorded ${JSON.stringify(recorded)}`
   );
 
-  /* ---------- 6. the Mograph Assistant asks the 3D Assistant ---------- */
+  /* ---------- 6. Mograph Suite asks 3D Suite ---------- */
   await page.locator(".mg-side-tab", { hasText: "Assistant" }).click();
-  await page.locator(".mg-composer textarea").fill(ASK_MOGRAPH);
+  await typeIn(page, page.locator('.mg-composer [role="textbox"]'), ASK_MOGRAPH);
   await page.locator(".mg-composer .send").click();
   const progress = new Set();
   let external = null;
@@ -532,7 +558,7 @@ try {
     async () => {
       const line = await page.locator('[data-testid="mograph-progress"]').textContent({ timeout: 100 }).catch(() => null);
       if (line) progress.add(line.trim());
-      external ??= (await page.evaluate(() => window.cascade.openModel3d())).external;
+      external ??= (await page.evaluate((id) => window.cascade.openModel3d(id), production.id)).external;
       return seen.mograph.length >= 2 && !(await page.locator(".mg-composer .stop").count());
     },
     () => "Allow once"
@@ -540,12 +566,12 @@ try {
   await sleep(800);
   await shot(page, "10-mograph-after-model3d-make");
   const lampAssets = (await page.evaluate((id) => window.cascade.openMograph(id), pid)).assets.filter((a) => a.rel === "assets/brass-lamp.glb" && a.kind === "model");
-  const costMograph = ((await page.locator('[data-testid="mograph-cost"]').textContent()) ?? "").trim();
+  const costMograph = await costLine("mograph-cost");
   const mographFirst = seen.mograph[0];
   const runFirst = seen.run[0];
   const told = seen.mograph[1]?.turn.results[0] ?? "";
-  // The 3D tab: the lamp with its chips; the chat does not show the request.
-  await page.getByRole("tab", { name: "3D Assistant (beta)", exact: true }).first().click();
+  // 3D Suite: the lamp with its chips; the chat does not show the request.
+  await page.locator('nav.prod-steps button[data-panel="model3d"]').click();
   const lampCard = page.locator('.m3-card[data-stem="brass-lamp"]');
   await lampCard.waitFor({ timeout: 15_000 });
   const chips = await lampCard.locator(".m3-chip").allTextContents();
@@ -553,20 +579,20 @@ try {
   await shot(page, "11-3d-gallery-chips", page.locator(".m3-gallery"));
   check(
     "6",
-    "the Mograph Assistant asks the 3D Assistant (model3d_make): one Tripo approval in the same words; the Mograph status row and the 3D tab's bar say what it does; the .glb lands in the project's assets and in the 3D gallery as Tripo's for the project; the 3D chat does not show it; Mograph's cost line counts the Tripo job",
+    "Mograph Suite asks 3D Suite (model3d_make): one Tripo approval in the same words; the Mograph status row and 3D Suite's bar say what it does; the .glb lands in the video's assets and in the 3D gallery as Tripo's for the video; the 3D chat does not show it; Mograph's cost line counts the Tripo job",
     !!mographFirst?.tools.includes("model3d_make") &&
       mographFirst.tools.includes("mograph_add_model") &&
-      /3D Assistant \(model3d_make\): the 3D tab's toggle is on Forma/.test(mographFirst.turn.text) &&
+      /3D Suite \(model3d_make\): 3D Suite's toggle is on Forma/.test(mographFirst.turn.text) &&
       /treasure-chest \(Tripo \(text to model\)\)/.test(mographFirst.turn.text) &&
       onlyTripo(runFirst?.tools) &&
-      runFirst.turn.text.includes('for the motion-graphics project "Tripo check"') &&
+      runFirst.turn.text.includes('for the motion-graphics video "Tripo check"') &&
       askedMograph.length === 1 &&
       /Tripo Studio: make brass-lamp\.glb from words \(spends your Tripo Studio credits\)/.test(askedMograph[0].h3) &&
-      [...progress].some((l) => l.startsWith("3D Assistant · ")) &&
-      external?.from === "Mograph · Tripo check" &&
+      [...progress].some((l) => l.startsWith("3D Suite · ")) &&
+      external?.from === "Mograph Suite · Tripo check" &&
       lampAssets.length === 1 &&
       /Added to the assets:\nassets\/brass-lamp\.glb/.test(told) &&
-      JSON.stringify(chips) === JSON.stringify(["Tripo", "Mograph · Tripo check"]) &&
+      JSON.stringify(chips) === JSON.stringify(["Tripo", "Mograph Suite · Tripo check"]) &&
       !chat.includes(FROM_MOGRAPH) &&
       !chat.includes("brass-lamp") &&
       /1 Tripo job \(Tripo Studio credits\)/.test(costMograph),
@@ -580,27 +606,27 @@ try {
     for (const until = Date.now() + ms; Date.now() < until; await sleep(100)) if (await cond()) return true;
     return false;
   };
-  await page.locator(".m3-composer textarea").fill(HOLD_3D);
+  await typeIn(page, page.locator('.m3-composer [role="textbox"]'), HOLD_3D);
   await page.locator(".m3-composer .send").click();
   const lanternUp = await within(async () => (await cardText()).includes("paper-lantern"));
-  // With a card up, can the 3D tab's Stop be clicked? (Recorded: the card's backdrop covers the window.)
+  // With a card up, can 3D Suite's Stop be clicked? (Recorded: the card's backdrop covers the window.)
   const stopUnderCard = await page.evaluate(() => {
     const b = document.querySelector(".m3-composer .stop");
     if (!b) return "no Stop button";
     const r = b.getBoundingClientRect();
     return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b ? "clickable" : "covered by the card";
   });
-  // Mograph asks too, while the 3D tab's card is up (the IPC its Send button uses).
+  // Mograph asks too, while 3D Suite's card is up (the IPC its Send button uses).
   const sentMograph = await page.evaluate(({ id, text }) => window.cascade.sendMograph(id, text), { id: pid, text: HOLD_MOGRAPH });
   const mographAsked = await within(async () => seen.hold.some((h) => h.turn.text.includes(HOLD_MOGRAPH)));
   await sleep(1500);
   const firstStays = (await cards.count()) === 1 && (await cardText()).includes("paper-lantern");
   await shot(page, "12-two-cards-first-shown");
-  // The 3D tab's Stop (its button's IPC): its card leaves at once, and Mograph's comes up.
+  // 3D Suite's Stop (its button's IPC): its card leaves at once, and Mograph's comes up.
   await page.evaluate(() => window.cascade.stopModel3d());
   const captureUp = await within(async () => (await cards.count()) === 1 && (await cardText()).includes("example.com/pricing"), 5000);
   await shot(page, "13-mograph-card-after-3d-stop");
-  const idle3d = await within(async () => !(await page.evaluate(() => window.cascade.openModel3d())).busy);
+  const idle3d = await within(async () => !(await page.evaluate((id) => window.cascade.openModel3d(id), production.id)).busy);
   // Mograph's Stop: its card leaves, and none is left.
   await page.evaluate((id) => window.cascade.stopMograph(id), pid);
   const noCard = await within(async () => (await cards.count()) === 0, 5000);
@@ -609,7 +635,7 @@ try {
   const lanternMade = fs.existsSync(path.join(work, "paper-lantern.glb"));
   check(
     "7",
-    "two approval cards at once wait in turn (the second does not replace the first); the 3D tab's Stop takes its own card off the screen and Mograph's comes up; Mograph's Stop takes that one; nothing either asked for ran",
+    "two approval cards at once wait in turn (the second does not replace the first); 3D Suite's Stop takes its own card off the screen and Mograph's comes up; Mograph's Stop takes that one; nothing either asked for ran",
     lanternUp && sentMograph && mographAsked && firstStays && captureUp && idle3d && noCard && idleMograph && !lanternMade,
     `lantern card ${lanternUp}; Stop with a card up: ${stopUnderCard}; Mograph sent ${sentMograph}, asked ${mographAsked}; first card stays ${firstStays}; Mograph's card after the 3D Stop ${captureUp}; 3D idle ${idle3d}; no card after Mograph's Stop ${noCard}; Mograph idle ${idleMograph}; lantern made ${lanternMade}`
   );

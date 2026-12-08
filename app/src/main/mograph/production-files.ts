@@ -90,8 +90,9 @@ const isFile = (abs: string | null): abs is string => {
   }
 };
 
-/** The production's files a video can use, each with what the Assets tab shows of it, newest results first. */
-export function listProductionFiles(deps: ProductionFilesDeps, productionId: string): Array<ProductionMediaItem & { source: ProductionFile }> {
+/** The production's files a video can use, each with what the Assets tab shows of it, newest results first
+ *  (`imageLimit` of Image Suite's: the Assets tab's list stops at 60; finding one by its key looks at them all). */
+export function listProductionFiles(deps: ProductionFilesDeps, productionId: string, imageLimit = MAX_IMAGE_RESULTS): Array<ProductionMediaItem & { source: ProductionFile }> {
   const folder = deps.folder(productionId);
   if (!folder) return [];
   /** A file of the production, as its media host serves it (null outside its folder). */
@@ -114,7 +115,7 @@ export function listProductionFiles(deps: ProductionFilesDeps, productionId: str
     if (!isFile(file)) continue;
     out.push({ key: `model:${m.stem}`, group: "models", name: m.stem, kind: "model", thumb: served(m.preview ? deps.modelFile(productionId, m.preview) : null), source: { id: `model:${m.stem}`, name: m.stem, kind: "model", file } });
   }
-  for (const r of deps.imageResults(productionId).slice(0, MAX_IMAGE_RESULTS)) {
+  for (const r of deps.imageResults(productionId).slice(0, imageLimit)) {
     if (!isFile(r.file) || !IMAGE_FILE.test(r.file)) continue;
     const name = titleFrom(r.prompt) || path.basename(r.file, path.extname(r.file));
     out.push({ key: `image:${r.id}`, group: "images", name, kind: "image", thumb: served(r.file), source: { id: `image:${r.id}`, name, kind: "image", file: r.file } });

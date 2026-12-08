@@ -2944,6 +2944,44 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
 .ctx-item.danger { color: var(--danger); }
 .ctx-item.danger:hover { background: var(--bg-panel); }
 
+/* A suite result's actions (ResultActions.tsx): the suite's own buttons in a row; "Use in… ▾" opens its places in
+   a small menu under it, drawn like the right-click menu. The 3D panel's row styles every button in it, so the menu's
+   items undo that. */
+.result-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.result-use { position: relative; display: inline-flex; }
+.result-use-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 30;
+  min-width: 200px;
+  padding: 4px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  display: flex;
+  flex-direction: column;
+}
+.suite-canvas-actions .result-use-menu { left: auto; right: 0; }
+.result-actions .result-use-menu button {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.85rem;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.result-actions .result-use-menu button:hover:not(:disabled) { background: var(--bg-panel); }
+.result-actions .result-use-menu button:disabled { opacity: 0.5; cursor: default; }
+
 .transcript { flex: 1; overflow-y: auto; padding: 24px 10%; display: flex; flex-direction: column; gap: 14px; }
 .empty { margin: auto; text-align: center; color: var(--text-dim); }
 .empty-brand { display: block; height: 40px; width: auto; margin: 0 auto 12px; }
@@ -5693,9 +5731,9 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
 @keyframes suite-spin { to { transform: rotate(360deg); } }
 
 .suite-canvas-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
-.suite-canvas-title { font-weight: 600; font-size: 0.82rem; }
+.suite-canvas-title { font-weight: 600; font-size: 0.82rem; white-space: nowrap; }
 .suite-canvas-status { margin: 0; padding: 6px 12px; border-bottom: 1px solid var(--border); font-size: 0.8rem; color: var(--text-dim); }
-.suite-canvas-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.suite-canvas-actions { display: flex; flex: 1; min-width: 0; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .suite-canvas-body { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: flex; align-items: center; justify-content: center; position: relative; }
 .suite-canvas-busy { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; background: rgba(0,0,0,0.35); color: var(--text); z-index: 5; }
 .suite-canvas-figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 100%; }

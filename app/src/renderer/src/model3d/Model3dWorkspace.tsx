@@ -6,8 +6,9 @@
  *
  * One strip across the top holds the setup: the Forma/Tripo toggle, whether Forma is set up and whether Tripo is
  * signed in, each with what to do about it. A model opens in a side panel beside the gallery: its picture, who made
- * it, and what can be done with it (add it to a Mograph video, save its picture as a reference, show it in the
- * folder, rename it, delete it). Picture or 3D: a model with a file three.js reads can be turned and zoomed in 3D.
+ * it, and what can be done with it, as in the other suites (ResultActions): use it in a Mograph video or its picture
+ * as a shot's frame, save its picture as a reference, edit its picture in Image Suite, show it in the folder, rename
+ * it, delete it. Picture or 3D: a model with a file three.js reads can be turned and zoomed in 3D.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AssistantComposer } from "../components/AssistantComposer.js";
@@ -17,10 +18,15 @@ import { Transcript } from "../components/Transcript.js";
 import { XIcon } from "../components/icons.js";
 import type { PromptContentHandle } from "../components/PromptContentEditor.js";
 import type { PromptReference } from "../components/production/references.js";
+import { ResultActionBar, resultMenuItems, type ResultActionSpec } from "../components/production/ResultActions.js";
+import { MographVideoPicker } from "../components/production/MographVideoPicker.js";
+import { ShotPicker, type PickableShot } from "../components/production/ShotPicker.js";
+import { GenerationMenu, useGenerationMenu } from "../components/generation-menu.js";
+import { openImageSuite } from "../features/suite/suite-handoff.js";
 import { hasDraggedFiles } from "../drag-files.js";
 import { applyEvent, clearStreaming } from "../../../shared/chat-events.js";
 import type { ChatAttachment, DisplayItem } from "../../../shared/ipc.js";
-import { MODEL3D_MAX_PICTURES, MODEL3D_VIEWABLE, fileSize, madeByWords, model3dCostLine, model3dCostMoney, modelNameError, originWords, type Model3dCost, type Model3dExternal, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dOwner, type Model3dServer, type Model3dTripo, type Model3dViewable } from "../../../shared/model3d.js";
+import { MODEL3D_DIR, MODEL3D_MAX_PICTURES, MODEL3D_VIEWABLE, fileSize, madeByWords, model3dCostLine, model3dCostMoney, modelNameError, originWords, type Model3dCost, type Model3dExternal, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dOwner, type Model3dServer, type Model3dTripo, type Model3dViewable } from "../../../shared/model3d.js";
 import type { MographMeta } from "../../../shared/mograph/types.js";
 import { nextNumberedRefName, sanitizeReferenceName } from "../../../shared/ref-names.js";
 import { SegmentedToggle } from "../components/SegmentedToggle.js";
@@ -30,6 +36,7 @@ import "./model3d.css";
 
 const NO_REFERENCES: PromptReference[] = [];
 const NO_CATEGORIES: Array<{ id: string; name: string }> = [];
+const NO_SHOTS: PickableShot[] = [];
 /** How the side panel shows a model: its preview picture, or the model itself in 3D. */
 type Look = "picture" | "3d";
 const LOOKS = [
@@ -124,62 +131,9 @@ const fileUrl = (base: string, name: string, mtimeMs: number): string => `${base
 const clean = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
 
 /**
- * "Add to Mograph video": the model's .glb goes into a Mograph video's assets through Mograph Suite's own import
- * (checked, packed, its picture drawn with three.js), ready to place as a 3D object.
- */
-function ToMograph({ model, productionId }: { model: Model3dModel; productionId: string }) {
-  const file = model.files.find((f) => f.ext === "glb") ?? model.files.find((f) => f.ext === "gltf");
-  const [projects, setProjects] = useState<MographMeta[] | null>(null);
-  const [target, setTarget] = useState("");
-  const [working, setWorking] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
-  useEffect(() => {
-    if (!file) return;
-    let live = true;
-    void window.cascade.listMographs(productionId).then((list) => {
-      if (!live) return;
-      setProjects(list);
-      setTarget((t) => t || list[0]?.id || "");
-    });
-    return () => {
-      live = false;
-    };
-  }, [file, productionId]);
-  if (!file) return null;
-  const add = async (): Promise<void> => {
-    setWorking(true);
-    setResult(null);
-    const r = await window.cascade.addModel3dToMograph(productionId, target, file.name);
-    setWorking(false);
-    const title = projects?.find((p) => p.id === target)?.title ?? "the video";
-    setResult(r.ok ? { ok: true, text: `Added to “${title}” (${r.rel}). Place it from Mograph Suite's Assets.` } : { ok: false, text: r.error });
-  };
-  return (
-    <div className="m3-to-mograph" data-testid="model3d-to-mograph">
-      {projects && projects.length === 0 ? (
-        <span className="m3-dim">No Mograph video yet: make one in this production's Mograph Suite to add this model to it.</span>
-      ) : (
-        <>
-          <select aria-label="Mograph video" value={target} onChange={(e) => setTarget(e.target.value)} disabled={!projects || working}>
-            {(projects ?? []).map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.title}
-              </option>
-            ))}
-          </select>
-          <button onClick={() => void add()} disabled={!target || working}>
-            {working ? "Adding…" : "Add to Mograph video"}
-          </button>
-        </>
-      )}
-      {result && <span className={result.ok ? "m3-dim" : "m3-error"}>{result.text}</span>}
-    </div>
-  );
-}
-
-/**
- * A model, beside the gallery: its picture, who made it, what can be done with it, and its files. `locked`: a
- * request of this production is running (it may be writing the model's files), so Rename and Delete wait.
+ * A model, beside the gallery: its picture, who made it, what can be done with it (the result actions of every
+ * suite, also on the picture's right-click), and its files. `locked`: a request of this production is running (it
+ * may be writing the model's files), so Rename and Delete wait.
  */
 function ModelDetail({
   model,
@@ -188,6 +142,7 @@ function ModelDetail({
   locked,
   references,
   categories,
+  shots,
   look,
   onLook,
   onClose,
@@ -202,13 +157,22 @@ function ModelDetail({
   onLook(look: Look): void;
   references: PromptReference[];
   categories: Array<{ id: string; name: string }>;
+  /** The production's shots, for "Use as frame for shot…". */
+  shots: PickableShot[];
   onClose(): void;
   /** The gallery after a rename or delete, and the model to show (null: none). */
   onModels(models: Model3dModel[], show: string | null): void;
 }) {
   // (Keyed by the model's name: another model, or a renamed one, starts with no note.)
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  /** The picker open: a shot for the model's picture, or a Mograph video for the model. */
+  const [picking, setPicking] = useState<"shot" | "video" | null>(null);
+  const genMenu = useGenerationMenu();
   const main = model.files.find((f) => f.ext === "glb") ?? model.files[0];
+  /** The file a Mograph video takes. */
+  const glb = model.files.find((f) => f.ext === "glb") ?? model.files.find((f) => f.ext === "gltf");
+  /** The picture, as a file of the production. */
+  const pictureRel = model.preview ? `${MODEL3D_DIR}/${model.preview}` : null;
   const viewable = viewableFile(model);
   const in3d = look === "3d" && viewable !== null;
 
@@ -256,6 +220,47 @@ function ModelDetail({
     });
     if (choice && saved) setNote({ ok: true, text: `Saved as the reference @[${saved}]: storyboard prompts can tag it.` });
   };
+  /** The shot picked: the picker stays open (showing any error) until the shot has the picture. */
+  const frameShot = async (shotId: string): Promise<void> => {
+    if (!pictureRel) return;
+    const r = await window.cascade.useProductionFileAsFrame(productionId, pictureRel, shotId);
+    setPicking(null);
+    setNote({ ok: true, text: `Shot ${r.shotNumber} shows the picture of ${model.stem} now, on the storyboard and in the animatic.` });
+  };
+  /** The video picked: the model goes into its assets through Mograph Suite's own import (checked, packed, drawn). */
+  const addToVideo = async (video: MographMeta): Promise<void> => {
+    if (!glb) return;
+    const r = await window.cascade.addModel3dToMograph(productionId, video.id, glb.name);
+    if (!r.ok) throw new Error(r.error);
+    setPicking(null);
+    setNote({ ok: true, text: `${model.stem} is in the assets of the Mograph video “${video.title}” now, ready to place.` });
+  };
+
+  const noPicture = "This model has no picture yet.";
+  const wait = locked ? "Wait until the assistant is done." : undefined;
+  const actions: ResultActionSpec = {
+    use: [
+      {
+        label: "Use as frame for shot…",
+        onClick: () => setPicking("shot"),
+        disabled: !pictureRel || !shots.length,
+        title: !pictureRel ? noPicture : !shots.length ? "This production has no shots yet: they come from the script." : "Make the model's picture a shot's frame on the storyboard",
+        testId: "model3d-use-as-frame",
+      },
+      {
+        label: "Add to Mograph video…",
+        onClick: () => setPicking("video"),
+        disabled: !glb,
+        title: glb ? "Put the model in a Mograph video's assets, to place as a 3D object" : "Only a .glb or .gltf model can go into a Mograph video.",
+        testId: "model3d-to-mograph",
+      },
+    ],
+    reference: { onClick: () => void saveAsReference(), disabled: !pictureRel, title: pictureRel ? "Its picture becomes a production reference, for storyboard prompts to tag" : noPicture, testId: "model3d-save-reference" },
+    edit: { onClick: () => pictureRel && openImageSuite(productionId, { mode: "edit", sourcePath: pictureRel }), disabled: !pictureRel, title: pictureRel ? "Start an edit in Image Suite from the model's picture" : noPicture, testId: "model3d-edit" },
+    ...(main ? { folder: { onClick: () => void window.cascade.revealModel3dFile(productionId, main.name), title: "Show the model's files in the production folder" } } : {}),
+    rename: { onClick: () => void rename(), disabled: locked, title: wait, testId: "model3d-rename" },
+    remove: { onClick: () => void remove(), disabled: locked, title: wait, testId: "model3d-delete" },
+  };
 
   return (
     <aside
@@ -276,7 +281,13 @@ function ModelDetail({
       {in3d ? (
         <Viewer3d url={fileUrl(mediaBase, viewable.name, viewable.mtimeMs)} kind={viewable.kind} name={model.stem} />
       ) : model.preview ? (
-        <img className="m3-detail-img" src={fileUrl(mediaBase, model.preview, model.mtimeMs)} alt={`Preview of ${model.stem}`} />
+        <img
+          className="m3-detail-img"
+          src={fileUrl(mediaBase, model.preview, model.mtimeMs)}
+          alt={`Preview of ${model.stem}`}
+          title="Right-click for what can be done with it"
+          onContextMenu={(e) => pictureRel && genMenu.open(e, pictureRel, { src: `${mediaBase}${encodeURIComponent(model.preview!)}`, media: "image" })}
+        />
       ) : (
         <div className="m3-noimg">No preview</div>
       )}
@@ -287,19 +298,7 @@ function ModelDetail({
           {model.made.at ? `, ${new Date(model.made.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : ""}
         </span>
       )}
-      <ToMograph key={`to-mograph:${model.stem}`} model={model} productionId={productionId} />
-      <div className="m3-detail-actions">
-        <button data-testid="model3d-save-reference" disabled={!model.preview} title={model.preview ? "Its picture becomes a production reference, for storyboard prompts to tag" : "This model has no picture yet."} onClick={() => void saveAsReference()}>
-          Save as reference…
-        </button>
-        {main && <button onClick={() => void window.cascade.revealModel3dFile(productionId, main.name)}>Show in folder</button>}
-        <button data-testid="model3d-rename" disabled={locked} title={locked ? "Wait until the assistant is done." : undefined} onClick={() => void rename()}>
-          Rename…
-        </button>
-        <button data-testid="model3d-delete" className="danger" disabled={locked} title={locked ? "Wait until the assistant is done." : undefined} onClick={() => void remove()}>
-          Delete…
-        </button>
-      </div>
+      <ResultActionBar spec={actions} className="m3-detail-actions" />
       {note && (
         <p className={note.ok ? "m3-dim" : "m3-error"} role="status" data-testid="model3d-note">
           {note.text}
@@ -316,6 +315,17 @@ function ModelDetail({
           </li>
         ))}
       </ul>
+      <GenerationMenu menu={genMenu.menu} onClose={genMenu.close} extra={resultMenuItems(actions, genMenu.close)} hideFolder={!!actions.folder} />
+      {picking === "shot" && (
+        <ShotPicker
+          title="Use as frame for shot"
+          note="The model's picture becomes the shot's frame. What the shot showed before stays in its node graph."
+          shots={shots}
+          onPick={(shot) => frameShot(shot.id)}
+          onCancel={() => setPicking(null)}
+        />
+      )}
+      {picking === "video" && <MographVideoPicker productionId={productionId} what={model.stem} onPick={addToVideo} onCancel={() => setPicking(null)} />}
     </aside>
   );
 }
@@ -328,6 +338,7 @@ export function Model3dWorkspace({
   canSee,
   references = NO_REFERENCES,
   categories = NO_CATEGORIES,
+  shots = NO_SHOTS,
   onOpenSettings,
 }: {
   /** The production whose 3D Suite this is. */
@@ -339,6 +350,8 @@ export function Model3dWorkspace({
   references?: PromptReference[];
   /** The production's reference categories, for "Save as reference". */
   categories?: Array<{ id: string; name: string }>;
+  /** The production's shots, for "Use as frame for shot…". */
+  shots?: PickableShot[];
   onOpenSettings(): void;
 }) {
   const [display, setDisplay] = useState<DisplayItem[]>([]);
@@ -735,6 +748,7 @@ export function Model3dWorkspace({
                 locked={busy && owner?.productionId === productionId}
                 references={references}
                 categories={categories}
+                shots={shots}
                 look={look}
                 onLook={setLook}
                 onClose={() => setSelected(null)}

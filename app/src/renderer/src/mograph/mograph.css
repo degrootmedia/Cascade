@@ -318,7 +318,12 @@
 .mg-exports { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; font-size: 0.8rem; }
 .mg-exports li { display: flex; flex-direction: column; gap: 2px; }
 .mg-exports li > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mg-exports li .mg-export-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.mg-exports li .mg-export-actions { margin-top: 4px; }
+/* The frame "Save this frame" made: its picture (right-click for its actions) and name, its actions under them, as an
+   export's are. */
+.mg-still { display: grid; grid-template-columns: 112px 1fr; gap: 8px 10px; align-items: start; margin: 4px 0; font-size: 0.8rem; }
+.mg-still img { width: 112px; max-height: 84px; object-fit: contain; border: 1px solid var(--border); border-radius: 6px; background: #000; }
+.mg-still .mg-export-actions { grid-column: 1 / -1; }
 .mg-version-list, .mg-changes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 0.82rem; }
 .mg-changes { gap: 4px; }
 .mg-version-list li { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 8px; }

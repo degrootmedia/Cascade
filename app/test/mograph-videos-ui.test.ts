@@ -7,7 +7,9 @@
  *   - the header names the approach in plain words once the assistant has written the video;
  *   - the cost shows once, under the composer (the Export tab has no cost list);
  *   - "Use production brand", in the header when the production has a brand: on by default, kept per video;
- *   - the Assets tab's "From this production": its files, grouped, put in by "Add to video" or by a drop on the preview.
+ *   - the Assets tab's "From this production": its files, grouped, put in by "Add to video" or by a drop on the preview;
+ *   - the Export tab's result actions (ResultActions): an export as a shot's clip, Save as reference…, Show in folder,
+ *     Delete…; the saved frame as a shot's frame, Save as reference…, Edit in Image Suite, Show in folder.
  * The workspace with its real project hook and panels; main and the name and confirm dialogs are stand-ins.
  */
 import { act, createElement } from "react";
@@ -19,16 +21,37 @@ import type { MographMeta, MographProjectView } from "../src/shared/mograph/type
 import { MographWorkspace } from "../src/renderer/src/mograph/MographWorkspace.js";
 import { titleFrom } from "../src/shared/mograph/title.js";
 import type { PickableShot } from "../src/renderer/src/components/production/ShotPicker.js";
+import { takePendingSuiteSeed } from "../src/renderer/src/features/suite/suite-handoff.js";
 
 vi.mock("../src/renderer/src/mograph/StageView.js", () => ({ StageView: () => null }));
-const dialogs = vi.hoisted(() => ({ names: [] as Array<{ title: string; initial: string }>, answer: null as string | null, confirm: true }));
+type RefSave = { title: string; label: string; initialName: string; categories: unknown; onConfirm?: (c: { name: string; categoryId?: string }) => Promise<string | null> };
+const dialogs = vi.hoisted(() => ({
+  names: [] as Array<{ title: string; initial: string }>,
+  answer: null as string | null,
+  confirm: true,
+  confirms: [] as Array<{ title: string; body: string }>,
+  refs: [] as RefSave[],
+  refChoice: null as { name: string; categoryId?: string } | null,
+  refError: null as string | null,
+}));
 vi.mock("../src/renderer/src/components/NamePromptDialog.js", () => ({
   askName: async (opts: { title: string; initial: string }) => {
     dialogs.names.push({ title: opts.title, initial: opts.initial });
     return dialogs.answer;
   },
+  askReferenceSave: async (opts: RefSave) => {
+    dialogs.refs.push(opts);
+    if (!dialogs.refChoice) return null;
+    dialogs.refError = (await opts.onConfirm?.(dialogs.refChoice)) ?? null;
+    return dialogs.refError ? null : dialogs.refChoice;
+  },
 }));
-vi.mock("../src/renderer/src/components/ConfirmDialog.js", () => ({ confirmDestructive: async () => dialogs.confirm }));
+vi.mock("../src/renderer/src/components/ConfirmDialog.js", () => ({
+  confirmDestructive: async (opts: { title: string; body: string }) => {
+    dialogs.confirms.push(opts);
+    return dialogs.confirm;
+  },
+}));
 
 class ROStub {
   observe() {}
@@ -59,6 +82,10 @@ beforeEach(() => {
   dialogs.names = [];
   dialogs.answer = null;
   dialogs.confirm = true;
+  dialogs.confirms = [];
+  dialogs.refs = [];
+  dialogs.refChoice = null;
+  dialogs.refError = null;
   localStorage.clear();
   (window as unknown as { cascade: unknown }).cascade = {
     listMographs: async () => metas(),
@@ -261,7 +288,7 @@ describe("the header and the Export tab", () => {
   });
 });
 
-describe("Use in storyboard, in the Export tab", () => {
+describe("an export's actions, in the Export tab", () => {
   const exported = { file: "Metro 20261207-101500.mp4", at: "2026-12-07T10:00:00.000Z", bytes: 2_097_152, durationMs: 4000, hasAudio: false };
   const shots: PickableShot[] = [
     { id: "s1", number: "0100", visual: "The city at night.", scene: "Opening", thumb: "cascade-media://prod-1/boards%2F0100.jpg?thumb=1", hasClip: false },
@@ -269,6 +296,7 @@ describe("Use in storyboard, in the Export tab", () => {
   ];
   const picker = (): HTMLElement | null => document.querySelector('[data-testid="shot-picker"]');
   const tile = (shotId: string): HTMLButtonElement => document.querySelector<HTMLButtonElement>(`.shot-pick-tile[data-shot="${shotId}"]`)!;
+  const row = (): HTMLElement => $<HTMLElement>(`[data-testid="mograph-exports"] li`)!;
   let answer: () => Promise<{ shot: string; reference: string }>;
   beforeEach(() => {
     videos = [view("a", "Metro", { exports: [exported] })];
@@ -279,28 +307,45 @@ describe("Use in storyboard, in the Export tab", () => {
       calls.push(["useInStoryboard", id, file, shotId]);
       return answer();
     };
+    cascade.revealMographExport = async (id: string, file: string) => void calls.push(["reveal", id, file]);
+    cascade.deleteMographExport = async (id: string, file: string) => {
+      calls.push(["deleteExport", id, file]);
+      return [];
+    };
+    cascade.saveProductionFileAsReference = async (pid: string, rel: string, opts: { name: string; categoryId?: string }) => {
+      calls.push(["saveAsReference", pid, rel, opts]);
+      return { reference: { id: "r9", name: opts.name }, production: {} };
+    };
+    cascade.exportMographFrame = async (id: string, timeMs: number) => {
+      calls.push(["frame", id, timeMs]);
+      return { file: "Metro frame 0.00s.png", bytes: 10 };
+    };
+    cascade.useProductionFileAsFrame = async (pid: string, rel: string, shotId: string) => {
+      calls.push(["useAsFrame", pid, rel, shotId]);
+      return { shotNumber: "0100", production: {} };
+    };
   });
 
-  it("is off, saying why, when the production has no shots", async () => {
+  it("shows the actions in the shared order, and Use as clip for shot… is off, saying why, with no shots", async () => {
     await mount();
     await click(buttonNamed("Export"));
+    expect([...row().querySelector(".mg-export-actions")!.children].map((b) => b.textContent)).toEqual(["Use as clip for shot…", "Save as reference…", "Show in folder", "Delete…"]);
     const use = testId("mograph-use-in-storyboard")!;
-    expect(use.textContent).toBe("Use in storyboard…");
     expect(use.disabled).toBe(true);
-    expect(use.title).toBe("This production has no shots yet.");
+    expect(use.title).toBe("This production has no shots yet: they come from the script.");
   });
 
   it("opens the production's shots; picking one puts the export on it and says where it plays", async () => {
     await mount({ shots });
     await click(buttonNamed("Export"));
     await click(testId("mograph-use-in-storyboard"));
-    expect(picker()!.getAttribute("aria-label")).toBe("Use this video on a shot");
+    expect(picker()!.getAttribute("aria-label")).toBe("Use as clip for shot");
     expect(picker()!.querySelector(".shot-pick-note")!.textContent).toBe("Metro 20261207-101500.mp4 becomes the shot's clip. What the shot showed stays in its node graph.");
     expect([...document.querySelectorAll(".shot-pick-tile")].map((t) => t.textContent)).toEqual(["Shot 0100The city at night.", "Shot 0200Has a clipA train arrives."]);
     await act(async () => tile("s2").click());
     await vi.waitFor(() => expect(picker()).toBeNull());
     expect(calls.filter(([c]) => c === "useInStoryboard")).toEqual([["useInStoryboard", "a", "Metro 20261207-101500.mp4", "s2"]]);
-    expect(testId("mograph-placed")!.textContent).toBe("Shot 0200 plays Metro now, in Animatic and Assembly.");
+    expect(testId("mograph-export-status")!.textContent).toBe("Shot 0200 plays Metro now, in Animatic and Assembly.");
   });
 
   it("an error stays in the picker, which can be cancelled", async () => {
@@ -315,7 +360,60 @@ describe("Use in storyboard, in the Export tab", () => {
     expect(tile("s1").disabled).toBe(false);
     await act(async () => [...picker()!.querySelectorAll("button")].find((b) => b.textContent === "Cancel")!.click());
     expect(picker()).toBeNull();
-    expect(testId("mograph-placed")).toBeNull();
+    expect(testId("mograph-export-status")).toBeNull();
+  });
+
+  it("Save as reference… asks for the name (the export's) and category, and the video becomes that reference", async () => {
+    dialogs.refChoice = { name: "Metro sting", categoryId: "c1" };
+    await mount({ categories: [{ id: "c1", name: "Clips" }] });
+    await click(buttonNamed("Export"));
+    await click(testId("mograph-export-reference"));
+    expect(dialogs.refs[0]).toMatchObject({ title: "Save as reference", initialName: "Metro 20261207-101500", categories: [{ id: "c1", name: "Clips" }] });
+    expect(dialogs.refs[0].label).toBe("The video becomes a reference. This name is how prompts cite it (@[name]).");
+    expect(calls.filter(([c]) => c === "saveAsReference")).toEqual([["saveAsReference", "prod-1", "out/mograph/Metro 20261207-101500.mp4", { name: "Metro sting", categoryId: "c1" }]]);
+    expect(testId("mograph-export-status")!.textContent).toBe("Saved as the reference @[Metro sting]: prompts can tag it.");
+  });
+
+  it("Delete… asks first, then the export goes from the list", async () => {
+    dialogs.confirm = false;
+    await mount();
+    await click(buttonNamed("Export"));
+    await click(testId("mograph-export-delete"));
+    expect(dialogs.confirms[0]).toMatchObject({ title: "Delete Metro 20261207-101500.mp4?", body: "The video goes to the Recycle Bin. Shots and references that use it keep their own copy." });
+    expect(calls.some(([c]) => c === "deleteExport")).toBe(false);
+    dialogs.confirm = true;
+    await click(testId("mograph-export-delete"));
+    expect(calls.filter(([c]) => c === "deleteExport")).toEqual([["deleteExport", "a", "Metro 20261207-101500.mp4"]]);
+    expect(testId("mograph-exports")).toBeNull();
+  });
+
+  it("the row's right-click offers the same actions first, and Show in folder once", async () => {
+    await mount({ shots });
+    await click(buttonNamed("Export"));
+    await act(async () => void row().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 5, clientY: 5 })));
+    const words = [...document.querySelectorAll(".session-context-menu .ctx-item")].map((b) => b.textContent);
+    expect(words.slice(0, 4)).toEqual(["Use as clip for shot…", "Save as reference…", "Show in folder", "Delete…"]);
+    expect(words).not.toContain("Open file folder");
+    await click([...document.querySelectorAll<HTMLButtonElement>(".session-context-menu .ctx-item")].find((b) => b.textContent === "Show in folder")!);
+    expect(calls.filter(([c]) => c === "reveal")).toEqual([["reveal", "a", "Metro 20261207-101500.mp4"]]);
+  });
+
+  it("the saved frame shows as a picture with its own actions: a shot's frame, a reference, an edit in Image Suite", async () => {
+    await mount({ shots });
+    await click(buttonNamed("Export"));
+    await click(testId("mograph-export-frame"));
+    await vi.waitFor(() => expect(testId("mograph-still")).not.toBeNull());
+    const still = testId<HTMLElement>("mograph-still")!;
+    expect(still.querySelector("img")!.getAttribute("src")).toBe(`cascade-media://prod-1/${encodeURIComponent("out/mograph/Metro frame 0.00s.png")}`);
+    expect([...still.querySelector(".mg-export-actions")!.children].map((b) => b.textContent)).toEqual(["Use as frame for shot…", "Save as reference…", "Edit in Image Suite", "Show in folder"]);
+    await click(testId("mograph-still-use-as-frame"));
+    expect(picker()!.getAttribute("aria-label")).toBe("Use as frame for shot");
+    await act(async () => tile("s1").click());
+    await vi.waitFor(() => expect(picker()).toBeNull());
+    expect(calls.filter(([c]) => c === "useAsFrame")).toEqual([["useAsFrame", "prod-1", "out/mograph/Metro frame 0.00s.png", "s1"]]);
+    expect(testId("mograph-export-status")!.textContent).toBe("Shot 0100 shows this frame now, on the storyboard and in the animatic.");
+    await click(testId("mograph-still-edit"));
+    expect(takePendingSuiteSeed("prod-1")?.seed).toMatchObject({ mode: "edit", sourcePath: "out/mograph/Metro frame 0.00s.png" });
   });
 });
 

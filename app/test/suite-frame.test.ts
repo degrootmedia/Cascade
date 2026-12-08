@@ -67,7 +67,7 @@ describe("pipeImageFileToShot (Use as frame for shot)", () => {
       expect(resolveShotDisplay(shot)).toMatchObject({ media: "still", path: take.path, source: "imagegen" });
       // The suite's own picture is copied, not moved.
       expect(fs.existsSync(t.picture)).toBe(true);
-      expect(lines).toEqual(["Shot 0100: a picture from Image Suite is its frame now."]);
+      expect(lines).toEqual(["Shot 0100: a gondola.png is its frame now."]);
     } finally {
       t.done();
     }
@@ -117,6 +117,39 @@ describe("Image Suite IPC checks", () => {
   it("suite:exportEntry goes to the references only (the unused boards copy is gone)", () => {
     expect(() => validateIpcArgs("suite:exportEntry", ["prod-1", "suite-abc", "references", "Gondola"])).not.toThrow();
     expect(() => validateIpcArgs("suite:exportEntry", ["prod-1", "suite-abc", "boards"])).toThrow(/IPC validation/);
+  });
+});
+
+describe("the suites' shared result actions, IPC checks", () => {
+  const ok = (channel: string, args: unknown[]): void => expect(() => validateIpcArgs(channel, args), JSON.stringify(args)).not.toThrow();
+  const bad = (channel: string, args: unknown[]): void => expect(() => validateIpcArgs(channel, args), JSON.stringify(args)).toThrow(/IPC validation/);
+
+  it("production:useFileAsFrame takes a production, a file of it and a shot", () => {
+    ok("production:useFileAsFrame", ["prod-1", "3d/chest.png", "shot-0100"]);
+    ok("production:useFileAsFrame", ["prod-1", "out/mograph/Metro frame 1.20s.png", "shot-0100"]);
+    bad("production:useFileAsFrame", ["prod-1", "3d/chest.png"]);
+    bad("production:useFileAsFrame", ["prod-1", "", "shot-0100"]);
+    bad("production:useFileAsFrame", ["prod-1", "3d/chest.png", ""]);
+    bad("production:useFileAsFrame", ["prod-1", 3, "shot-0100"]);
+  });
+
+  it("production:saveFileAsReference takes a production, a file of it, and maybe a name and category", () => {
+    ok("production:saveFileAsReference", ["prod-1", "out/mograph/Metro.mp4"]);
+    ok("production:saveFileAsReference", ["prod-1", "out/mograph/Metro.mp4", { name: "Metro", categoryId: "c1" }]);
+    bad("production:saveFileAsReference", ["prod-1", ""]);
+    bad("production:saveFileAsReference", ["prod-1", "x.png", "Metro"]);
+    bad("production:saveFileAsReference", ["prod-1", "x.png", null]);
+    bad("production:saveFileAsReference", ["prod-1", "x.png", { name: 5 }]);
+    bad("production:saveFileAsReference", ["prod-1", "x.png", { name: "n".repeat(129) }]);
+  });
+
+  it("mograph:deleteExport takes a video and one of its MP4 exports, by name", () => {
+    const id = "mabc123-x9z";
+    ok("mograph:deleteExport", [id, "Intro 20261207-101500.mp4"]);
+    for (const file of ["../out.mp4", "..\\out.mp4", "Intro frame 1.20s.png", "", 7]) bad("mograph:deleteExport", [id, file]);
+    bad("mograph:deleteExport", ["../x", "Intro.mp4"]);
+    bad("mograph:deleteExport", [id]);
+    bad("mograph:deleteExport", [id, "Intro.mp4", "more"]);
   });
 });
 

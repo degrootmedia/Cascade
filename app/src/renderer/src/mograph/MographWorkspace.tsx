@@ -49,6 +49,7 @@ type SideTab = "chat" | "storyboard" | "assets" | "versions" | "export";
 const noWarnings = (): void => undefined;
 const NO_REFERENCES: PromptReference[] = [];
 const NO_SHOTS: PickableShot[] = [];
+const NO_CATEGORIES: Array<{ id: string; name: string }> = [];
 
 /** What main said went wrong, without Electron's wrapping. */
 const ipcError = (e: unknown): string => (e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(e));
@@ -100,7 +101,7 @@ export interface PanelUndo {
   redo(): void;
 }
 
-export function MographWorkspace({ productionId, active, model, references = NO_REFERENCES, brand = null, shots = NO_SHOTS, onUndo }: { /** The production whose videos these are. */ productionId: string; active: boolean; model: string; /** The production's references, for the chat's @ tags. */ references?: PromptReference[]; /** The production's brand (Design), for "Use production brand"; null: it has none, and the switch is not shown. */ brand?: ProductionBrand | null; /** The production's shots, for the Export tab's "Use in storyboard". */ shots?: PickableShot[]; /** Told the video's Undo/Redo as they change, and null on unmount. */ onUndo?: (u: PanelUndo | null) => void }) {
+export function MographWorkspace({ productionId, active, model, references = NO_REFERENCES, categories = NO_CATEGORIES, brand = null, shots = NO_SHOTS, onUndo }: { /** The production whose videos these are. */ productionId: string; active: boolean; model: string; /** The production's references, for the chat's @ tags. */ references?: PromptReference[]; /** The production's reference categories, for "Save as reference…". */ categories?: Array<{ id: string; name: string }>; /** The production's brand (Design), for "Use production brand"; null: it has none, and the switch is not shown. */ brand?: ProductionBrand | null; /** The production's shots, for the Export tab's "Use in storyboard". */ shots?: PickableShot[]; /** Told the video's Undo/Redo as they change, and null on unmount. */ onUndo?: (u: PanelUndo | null) => void }) {
   const ctl = useMographProject(productionId);
   const { spec } = ctl;
   const clock = useMemo(() => createClock(), []);
@@ -765,7 +766,7 @@ export function MographWorkspace({ productionId, active, model, references = NO_
         )}
         {side === "export" && (
           <div className="mg-side-body">
-            <ExportPanel ctl={ctl} spec={spec} clock={clock} shots={shots} />
+            <ExportPanel ctl={ctl} spec={spec} clock={clock} shots={shots} productionId={productionId} references={references} categories={categories} />
           </div>
         )}
       </aside>

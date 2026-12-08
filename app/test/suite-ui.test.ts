@@ -84,8 +84,7 @@ describe("pending suite entries", () => {
         compare: null,
         before: null,
         busy: false,
-        onSaveAsReference: () => {},
-        onDelete: () => {},
+        actions: { remove: { onClick: () => {} } },
         onRecheck,
         rechecking: false,
       }));
@@ -96,9 +95,8 @@ describe("pending suite entries", () => {
     expect(fetchBtn).toBeDefined();
     await act(async () => { fetchBtn!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     expect(onRecheck).toHaveBeenCalledTimes(1);
-    // Export stays disabled while there's no file on disk.
-    const saveRef = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Save as reference") as HTMLButtonElement;
-    expect(saveRef.disabled).toBe(true);
+    // With no file on disk yet, the toolbar offers only Delete.
+    expect(Array.from(document.querySelectorAll(".suite-canvas-actions button")).map((b) => b.textContent)).toEqual(["Delete…"]);
   });
 
   it("rail shows a spinner (not a broken thumb) for a pending entry", async () => {

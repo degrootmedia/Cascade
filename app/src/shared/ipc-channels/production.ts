@@ -82,6 +82,8 @@ export const productionChannels = {
   "production:deleteGeneration": { method: "deleteGeneration", kind: "invoke" },
   "production:saveGenerationAsReference": { method: "saveGenerationAsReference", kind: "invoke" },
   "production:saveVideoStill": { method: "saveVideoStill", kind: "invoke" },
+  "production:saveFileAsReference": { method: "saveProductionFileAsReference", kind: "invoke" },
+  "production:useFileAsFrame": { method: "useProductionFileAsFrame", kind: "invoke" },
   "production:createReference720p": { method: "createReference720p", kind: "invoke" },
   "production:planAnimatic": { method: "planAnimatic", kind: "invoke" },
   "production:importTimelineAudio": { method: "importTimelineAudio", kind: "invoke" },

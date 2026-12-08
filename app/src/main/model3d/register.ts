@@ -17,7 +17,7 @@ import * as path from "node:path";
 import { shell } from "electron";
 import type { ApprovalDecision, ApprovalRequest, Attachment } from "@core";
 import { refTagMatches } from "../../shared/prompt-grammar.js";
-import { MODEL3D_MODES, MODEL3D_PICTURES, validPictures, type Model3dEvent, type Model3dMode, type Model3dModel, type Model3dView } from "../../shared/model3d.js";
+import { MODEL3D_DIR, MODEL3D_MODES, MODEL3D_PICTURES, validPictures, type Model3dEvent, type Model3dMode, type Model3dModel, type Model3dView } from "../../shared/model3d.js";
 import type { ListRates } from "../../shared/usage.js";
 import { referencePictureNamed, tagsIn, type TaggableRef } from "../reference-tags.js";
 import { createModel3dServers } from "./servers.js";
@@ -78,8 +78,8 @@ export interface Model3dHostDeps {
   log(line: string): void;
 }
 
-/** Where a production's gallery is, inside its folder. */
-export const MODEL3D_DIR = "3d";
+/** Where a production's gallery is, inside its folder (shared with the page, which names the files to the production). */
+export { MODEL3D_DIR };
 
 const friendly = (e: unknown): string => {
   const m = e instanceof Error ? e.message : String(e);

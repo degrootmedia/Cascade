@@ -5569,7 +5569,7 @@ export function pipeVideoFileToShot(p: Production, shotId: string, src: string, 
 }
 
 /**
- * Image Suite's "Use as frame for shot": a picture becomes the shot's frame the way a generated frame does (a new take
+ * A suite's "Use as frame for shot" (Image Suite, a Mograph frame, a 3D picture): a picture becomes the shot's frame the way a generated frame does (a new take
  * of the frame generator, with the prompt and model that made it, in the shot's boards folder), and the shot shows it:
  * the output is piped from the frame generator, even when the shot showed a clip or a reference before (they stay in
  * its node graph).
@@ -5584,7 +5584,7 @@ export function pipeImageFileToShot(p: Production, shotId: string, src: string, 
   recordGraphImageGen(shot, jpegRel, made.prompt, made.model);
   setShotSelectedOutput(shot, { kind: "imagegen" });
   markBoardsStatus(p);
-  emit(`Shot ${shot.number}: a picture from Image Suite is its frame now.`);
+  emit(`Shot ${shot.number}: ${path.basename(src)} is its frame now.`);
   return { shotNumber: shot.number };
 }
 

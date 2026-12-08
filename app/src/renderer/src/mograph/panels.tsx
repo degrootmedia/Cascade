@@ -16,6 +16,11 @@ import { dragAsset, dragProductionFile } from "./asset-drag.js";
 import type { AssetImport } from "./useAssetImport.js";
 import type { MographController } from "./useMographProject.js";
 import { ShotPicker, type PickableShot } from "../components/production/ShotPicker.js";
+import { ResultActionBar, resultMenuItems, type ResultActionSpec } from "../components/production/ResultActions.js";
+import { GenerationMenu, useGenerationMenu } from "../components/generation-menu.js";
+import { askReferenceSave } from "../components/NamePromptDialog.js";
+import { openImageSuite } from "../features/suite/suite-handoff.js";
+import { nextNumberedRefName, sanitizeReferenceName } from "../../../shared/ref-names.js";
 
 const EXAMPLES = [
   "A 6-second title card for a product called Northwind: dark background, the name builds in word by word, a thin accent line draws under it.",
@@ -366,13 +371,42 @@ const narrationOf = (spec: MographSpec): string =>
     .filter(Boolean)
     .join("\n");
 
-export function ExportPanel({ ctl, spec, clock, shots = [] }: { ctl: MographController; spec: MographSpec; clock: { get(): number }; /** The production's shots, for "Use in storyboard". */ shots?: PickableShot[] }) {
+/** Where the Export tab's files are, in the production folder (main's `store.outDir`). */
+const exportRel = (file: string): string => `out/mograph/${file}`;
+const NO_SHOTS_YET = "This production has no shots yet: they come from the script.";
+
+/**
+ * The Export tab. An export and a saved frame offer what a result offers in every suite (ResultActions), as buttons
+ * and on right-click: an export as a shot's clip, a frame as a shot's frame; Save as reference…; a frame in Image
+ * Suite; Show in folder; an export's Delete….
+ */
+export function ExportPanel({
+  ctl,
+  spec,
+  clock,
+  shots = [],
+  productionId,
+  references = [],
+  categories = [],
+}: {
+  ctl: MographController;
+  spec: MographSpec;
+  clock: { get(): number };
+  /** The production's shots, for "Use as clip for shot…" and "Use as frame for shot…". */
+  shots?: PickableShot[];
+  productionId: string;
+  /** The production's references (their names) and categories, for "Save as reference…". */
+  references?: PromptReference[];
+  categories?: Array<{ id: string; name: string }>;
+}) {
   const id = ctl.meta?.id;
   const [error, setError] = useState<string | null>(null);
-  /** The export whose shot is being chosen, and the last one put on a shot. */
-  const [placing, setPlacing] = useState<MographExport | null>(null);
-  const [placed, setPlaced] = useState<{ file: string; shot: string; reference: string } | null>(null);
+  /** A shot is being chosen: for an export (its clip) or the saved frame (its frame). */
+  const [placing, setPlacing] = useState<{ clip: MographExport } | { frame: string } | null>(null);
+  /** What the last action on an export or the frame did. */
+  const [done, setDone] = useState<string | null>(null);
   const [still, setStill] = useState<string | null>(null);
+  const genMenu = useGenerationMenu();
   const [starting, setStarting] = useState(false);
   /** "draft": a quick export with no bloom and half the particles. */
   const [quality, setQuality] = useState<RenderQuality>("final");
@@ -405,6 +439,77 @@ export function ExportPanel({ ctl, spec, clock, shots = [] }: { ctl: MographCont
   }, [tts, voices]);
 
   if (!id) return null;
+  const media = (file: string): string => `cascade-media://${productionId}/${encodeURIComponent(exportRel(file))}`;
+  const noShots = shots.length ? null : NO_SHOTS_YET;
+
+  const saveAsReference = async (file: string): Promise<void> => {
+    const names = references.map((r) => r.name);
+    const base = sanitizeReferenceName(file.replace(/\.[a-z0-9]+$/i, "")) || "Mograph";
+    let saved: string | null = null;
+    await askReferenceSave({
+      title: "Save as reference",
+      label: `${/\.mp4$/i.test(file) ? "The video" : "The frame"} becomes a reference. This name is how prompts cite it (@[name]).`,
+      initialName: names.some((n) => n.toLowerCase() === base.toLowerCase()) ? nextNumberedRefName(names, base) : base,
+      confirmLabel: "Save reference",
+      categories,
+      onConfirm: async (c) => {
+        try {
+          saved = (await window.cascade.saveProductionFileAsReference(productionId, exportRel(file), { name: c.name, categoryId: c.categoryId })).reference.name;
+          return null;
+        } catch (e) {
+          return clean(e);
+        }
+      },
+    });
+    if (saved) setDone(`Saved as the reference @[${saved}]: prompts can tag it.`);
+  };
+  const deleteExport = async (e: MographExport): Promise<void> => {
+    const ok = await confirmDestructive({
+      title: `Delete ${e.file}?`,
+      body: "The video goes to the Recycle Bin. Shots and references that use it keep their own copy.",
+      confirmLabel: "Delete",
+    });
+    if (!ok) return;
+    try {
+      ctl.setExports(await window.cascade.deleteMographExport(id, e.file));
+      setDone(null);
+    } catch (err) {
+      setError(clean(err));
+    }
+  };
+  const exportActions = (e: MographExport): ResultActionSpec => ({
+    use: [
+      {
+        label: "Use as clip for shot…",
+        onClick: () => setPlacing({ clip: e }),
+        disabled: !!noShots,
+        title: noShots ?? "Put this video on a shot: Animatic plays it and Assembly takes it.",
+        testId: "mograph-use-in-storyboard",
+      },
+    ],
+    reference: { onClick: () => void saveAsReference(e.file), title: "Copy this video into the production's references", testId: "mograph-export-reference" },
+    folder: { onClick: () => void window.cascade.revealMographExport(id, e.file), title: "Show this video's file in the production folder" },
+    remove: { onClick: () => void deleteExport(e), title: "Move this video to the Recycle Bin", testId: "mograph-export-delete" },
+  });
+  const stillActions = (file: string): ResultActionSpec => ({
+    use: [
+      {
+        label: "Use as frame for shot…",
+        onClick: () => setPlacing({ frame: file }),
+        disabled: !!noShots,
+        title: noShots ?? "Make this frame a shot's frame on the storyboard",
+        testId: "mograph-still-use-as-frame",
+      },
+    ],
+    reference: { onClick: () => void saveAsReference(file), title: "Copy this frame into the production's references", testId: "mograph-still-reference" },
+    edit: { onClick: () => openImageSuite(productionId, { mode: "edit", sourcePath: exportRel(file) }), title: "Start an edit in Image Suite from this frame", testId: "mograph-still-edit" },
+    folder: { onClick: () => void window.cascade.revealMographExport(id, file), title: "Show this frame's file in the production folder" },
+  });
+  /** The right-click's actions: the export's or the frame's, by the file clicked. */
+  const menuFile = genMenu.menu?.rel.replace(/^out\/mograph\//, "") ?? null;
+  const menuExport = menuFile ? ctl.exports.find((e) => e.file === menuFile) : undefined;
+  const menuActions = menuExport ? exportActions(menuExport) : menuFile && menuFile === still ? stillActions(menuFile) : null;
+
   const st = ctl.exportState;
   const running = st?.phase === "frames" || st?.phase === "encode";
   const narration = narrationOf(spec);
@@ -463,7 +568,10 @@ export function ExportPanel({ ctl, spec, clock, shots = [] }: { ctl: MographCont
                 void ctl
                   .flush()
                   .then(() => window.cascade.exportMographFrame(id, clock.get()))
-                  .then((r) => setStill(r.file))
+                  .then((r) => {
+                    setStill(r.file);
+                    setDone(null);
+                  })
                   .catch((e: unknown) => setError(clean(e)));
               }}
             >
@@ -479,55 +587,60 @@ export function ExportPanel({ ctl, spec, clock, shots = [] }: { ctl: MographCont
         {running && <progress className="mg-bar" max={st?.total ?? 1} value={st?.phase === "frames" ? (st.done ?? 0) : (st?.total ?? 1)} />}
         {error && <p className="mg-error">{error}</p>}
         {still && (
-          <p className="mg-dim" data-testid="mograph-still">
-            Saved {still}.{" "}
-            <button className="mg-link" onClick={() => void window.cascade.revealMographExport(id, still)}>
-              Show in folder
-            </button>
-          </p>
+          <div className="mg-still" data-testid="mograph-still">
+            <img
+              src={media(still)}
+              alt={still}
+              title="Right-click for what can be done with it"
+              onContextMenu={(e) => genMenu.open(e, exportRel(still), { src: media(still), media: "image" })}
+            />
+            <span className="mg-dim">Saved {still}.</span>
+            <ResultActionBar spec={stillActions(still)} buttonClass="mg-btn" className="mg-export-actions" />
+          </div>
         )}
         {ctl.exports.length > 0 && (
           <ul className="mg-exports" data-testid="mograph-exports">
             {[...ctl.exports].reverse().map((e) => (
-              <li key={e.file + e.at}>
+              <li key={e.file + e.at} data-file={e.file} title="Right-click for what can be done with it" onContextMenu={(ev) => genMenu.open(ev, exportRel(e.file), { src: media(e.file), media: "video" })}>
                 <span title={e.file}>{e.file}</span>
                 <span className="mg-dim">
                   {(e.durationMs / 1000).toFixed(1)} s · {(e.bytes / 1024 / 1024).toFixed(1)} MB{e.hasAudio ? " · voiceover" : ""}
                   {e.quality === "draft" ? " · draft" : ""}
                   {e.renderMs !== undefined ? ` · rendered in ${renderTime(e.renderMs)}` : ""}
                 </span>
-                <span className="mg-export-actions">
-                  <button
-                    className="mg-btn"
-                    data-testid="mograph-use-in-storyboard"
-                    disabled={!shots.length}
-                    title={shots.length ? "Put this video on a shot: Animatic plays it and Assembly takes it." : "This production has no shots yet."}
-                    onClick={() => setPlacing(e)}
-                  >
-                    Use in storyboard…
-                  </button>
-                  <button className="mg-btn" onClick={() => void window.cascade.revealMographExport(id, e.file)}>
-                    Show in folder
-                  </button>
-                </span>
+                <ResultActionBar spec={exportActions(e)} buttonClass="mg-btn" className="mg-export-actions" />
               </li>
             ))}
           </ul>
         )}
-        {placed && (
-          <p className="mg-dim" role="status" data-testid="mograph-placed">
-            Shot {placed.shot} plays {placed.reference} now, in Animatic and Assembly.
+        {done && (
+          <p className="mg-dim" role="status" data-testid="mograph-export-status">
+            {done}
           </p>
         )}
-        {placing && (
+        <GenerationMenu menu={genMenu.menu} onClose={genMenu.close} extra={menuActions ? resultMenuItems(menuActions, genMenu.close) : undefined} hideFolder={!!menuActions?.folder} />
+        {placing && "clip" in placing && (
           <ShotPicker
-            title="Use this video on a shot"
-            note={`${placing.file} becomes the shot's clip. What the shot showed stays in its node graph.`}
+            title="Use as clip for shot"
+            note={`${placing.clip.file} becomes the shot's clip. What the shot showed stays in its node graph.`}
             shots={shots}
             onCancel={() => setPlacing(null)}
             onPick={async (shot) => {
-              const r = await window.cascade.useMographInStoryboard(id, placing.file, shot.id);
-              setPlaced({ file: placing.file, ...r });
+              const r = await window.cascade.useMographInStoryboard(id, placing.clip.file, shot.id);
+              setDone(`Shot ${r.shot} plays ${r.reference} now, in Animatic and Assembly.`);
+              setPlacing(null);
+            }}
+          />
+        )}
+        {placing && "frame" in placing && (
+          <ShotPicker
+            title="Use as frame for shot"
+            note="The frame becomes the shot's frame. What the shot showed before stays in its node graph."
+            shots={shots}
+            onCancel={() => setPlacing(null)}
+            onPick={async (shot) => {
+              const r = await window.cascade.useProductionFileAsFrame(productionId, exportRel(placing.frame), shot.id);
+              setDone(`Shot ${r.shotNumber} shows this frame now, on the storyboard and in the animatic.`);
               setPlacing(null);
             }}
           />

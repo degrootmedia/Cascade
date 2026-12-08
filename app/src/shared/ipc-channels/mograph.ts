@@ -26,6 +26,7 @@ export const mographChannels = {
   "mograph:cancelExport": { method: "cancelMographExport", kind: "send" },
   "mograph:revealExport": { method: "revealMographExport", kind: "invoke" },
   "mograph:useInStoryboard": { method: "useMographInStoryboard", kind: "invoke" },
+  "mograph:deleteExport": { method: "deleteMographExport", kind: "invoke" },
   "mograph:tts": { method: "getMographTts", kind: "invoke" },
   "mograph:setTtsKey": { method: "setMographTtsKey", kind: "invoke" },
   "mograph:voices": { method: "listMographVoices", kind: "invoke" },

@@ -3,7 +3,8 @@
  * image made fresh heads a group and the images made from it since sit under it,
  * one level in, newest first; the group with the newest image is on top. A group
  * folds away from its head. Selecting an entry loads it into the canvas + prompt
- * panel for replay; deleting removes it (and its files, main-side).
+ * panel for replay; deleting removes it (and its files, main-side). A right-click
+ * offers what the canvas toolbar does, for that image (ResultActions).
  *
  * Thumbnails stream over `cascade-media://…?thumb=1` and `loading="lazy"`, so
  * a long history never decodes full-res images into renderer memory.
@@ -13,6 +14,7 @@ import type { SuiteEntry } from "./suite-types.js";
 import { suiteHistoryGroups } from "./suite-history.js";
 import { cascadeMedia } from "../../components/production/animatic.js";
 import { GenerationMenu, useGenerationMenu } from "../../components/generation-menu.js";
+import { resultMenuItems, type ResultActionSpec } from "../../components/production/ResultActions.js";
 
 export function SuiteHistoryRail({
   prodId,
@@ -21,7 +23,7 @@ export function SuiteHistoryRail({
   busy,
   onSelect,
   onDelete,
-  onEditInSuite,
+  actionsFor,
 }: {
   prodId: string;
   entries: SuiteEntry[];
@@ -29,10 +31,13 @@ export function SuiteHistoryRail({
   busy?: boolean;
   onSelect: (id: string) => void;
   onDelete: (id: string) => void;
-  onEditInSuite?: (rel: string) => void;
+  /** What can be done with an image, for its right-click. */
+  actionsFor?: (entry: SuiteEntry) => ResultActionSpec;
 }) {
   const genMenu = useGenerationMenu();
   const groups = useMemo(() => suiteHistoryGroups(entries), [entries]);
+  const menuEntry = genMenu.menu ? entries.find((e) => e.outputPath === genMenu.menu?.rel) : undefined;
+  const menuActions = menuEntry && actionsFor ? actionsFor(menuEntry) : null;
   /** Groups folded away (by their head's id). */
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
   const fold = (id: string) =>
@@ -105,7 +110,12 @@ export function SuiteHistoryRail({
           </div>
         ))}
       </div>
-      <GenerationMenu menu={genMenu.menu} onClose={genMenu.close} onEditInSuite={onEditInSuite} />
+      <GenerationMenu
+        menu={genMenu.menu}
+        onClose={genMenu.close}
+        extra={menuActions ? resultMenuItems(menuActions, genMenu.close) : undefined}
+        hideFolder={!!menuActions?.folder}
+      />
     </aside>
   );
 }

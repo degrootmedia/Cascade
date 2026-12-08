@@ -48,7 +48,7 @@ function targetIsVideo(t: GenerationMenuTarget): boolean {
  * "Save as reference" is offered whenever the caller can act on it; "Delete
  * generation…" appears only where deletion is already wired.
  */
-export function GenerationMenu({ menu, onClose, onSaveAsReference, onDelete, onRefresh, onEditInSuite, selectTag, extra }: {
+export function GenerationMenu({ menu, onClose, onSaveAsReference, onDelete, onRefresh, onEditInSuite, selectTag, extra, hideFolder }: {
   /** Video takes: tag/untag as an assembly "select". */
   selectTag?: { selected: boolean; onToggle: (rel: string, selected: boolean) => void };
   menu: GenerationMenuTarget | null;
@@ -63,6 +63,8 @@ export function GenerationMenu({ menu, onClose, onSaveAsReference, onDelete, onR
   onEditInSuite?: (rel: string) => void;
   /** Additional items rendered above the shared ones. */
   extra?: ReactNode;
+  /** Leave out "Open file folder": `extra` already has "Show in folder" (a suite's result actions). */
+  hideFolder?: boolean;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const editorLabel = useExternalEditorLabel();
@@ -129,9 +131,11 @@ export function GenerationMenu({ menu, onClose, onSaveAsReference, onDelete, onR
               {editorLabel}
             </button>
           )}
-          <button className="ctx-item" onClick={() => { onClose(); void window.cascade.showInFolder({ src, relPath: menu.rel }); }}>
-            {MEDIA_MENU_LABELS.openFolder}
-          </button>
+          {!hideFolder && (
+            <button className="ctx-item" onClick={() => { onClose(); void window.cascade.showInFolder({ src, relPath: menu.rel }); }}>
+              {MEDIA_MENU_LABELS.openFolder}
+            </button>
+          )}
           <div className="ctx-sep" />
         </>
       )}

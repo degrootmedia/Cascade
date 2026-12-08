@@ -2,8 +2,10 @@
 /**
  * 3D Suite's page (tasks/todo.md, B3):
  *   - a model opens in a side panel beside the gallery (the grid stays where it is), closed by Close or Escape;
- *   - its actions: Save as reference… (its picture, named and filed as the user says), Show in folder, Rename…, Delete…;
- *     Rename and Delete wait while this production's request runs;
+ *   - its actions, as in every suite (ResultActions), on the panel and on its picture's right-click: Use in… (its
+ *     picture as a shot's frame, the model in a Mograph video), Save as reference… (its picture, named and filed as the
+ *     user says), Edit in Image Suite (its picture), Show in folder, Rename…, Delete…; Rename and Delete wait while
+ *     this production's request runs;
  *   - the gallery can be searched;
  *   - pictures can be dropped anywhere on the suite;
  *   - the attach button is a menu: pictures from this computer, or "Production reference…", which opens the @ menu.
@@ -15,6 +17,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Model3dModel, Model3dView } from "../src/shared/model3d.js";
 import type { PromptReference } from "../src/renderer/src/components/production/references.js";
 import { Model3dWorkspace } from "../src/renderer/src/model3d/Model3dWorkspace.js";
+import { takePendingSuiteSeed } from "../src/renderer/src/features/suite/suite-handoff.js";
+import type { PickableShot } from "../src/renderer/src/components/production/ShotPicker.js";
 
 const dialogs = vi.hoisted(() => ({
   names: [] as Array<{ title: string; initial: string; validate?: (v: string) => string | null }>,
@@ -113,6 +117,15 @@ beforeEach(() => {
       return { name };
     },
     stopModel3d: () => undefined,
+    useProductionFileAsFrame: async (pid: string, rel: string, shotId: string) => {
+      calls.push(["useAsFrame", pid, rel, shotId]);
+      if (fail) throw new Error(fail);
+      return { shotNumber: "0100", production: {} };
+    },
+    addModel3dToMograph: async (pid: string, video: string, name: string) => {
+      calls.push(["toMograph", pid, video, name]);
+      return fail ? { ok: false, error: fail } : { ok: true, rel: `assets/${name}` };
+    },
   };
   document.body.innerHTML = '<div id="host"></div>';
   host = document.getElementById("host")!;
@@ -145,7 +158,7 @@ describe("a model in a side panel", () => {
     expect(detail()!.querySelector(".m3-detail-img")!.getAttribute("src")).toBe("cascade-media://prod-1/3d/chest.png?v=2");
     expect(testId("model3d-made")!.textContent).toBe("Made by Tripo (text to model)");
     expect(card("chest")!.getAttribute("aria-pressed")).toBe("true");
-    expect([...detail()!.querySelectorAll(".m3-detail-actions button")].map((b) => b.textContent)).toEqual(["Save as reference…", "Show in folder", "Rename…", "Delete…"]);
+    expect([...detail()!.querySelector(".m3-detail-actions")!.children].map((b) => b.textContent)).toEqual(["Use in… ▾", "Save as reference…", "Edit in Image Suite", "Show in folder", "Rename…", "Delete…"]);
     await click(detail()!.querySelector('button[aria-label="Close"]'));
     expect(detail()).toBeNull();
     await click(card("chest"));
@@ -158,6 +171,75 @@ describe("a model in a side panel", () => {
     await click(card("chest"));
     await click(buttonIn(detail()!, "Show in folder"));
     expect(calls).toEqual([["reveal", "prod-1", "chest.glb"]]);
+  });
+});
+
+const shots: PickableShot[] = [{ id: "s1", number: "0100", visual: "A chest on a beach.", scene: "Beach", thumb: null, hasClip: false }];
+const inBody = <T extends Element = HTMLButtonElement>(sel: string): T | null => document.body.querySelector<T>(sel);
+const openUse = () => click(detail()!.querySelector('[data-testid="result-use"]'));
+
+describe("Use in…", () => {
+  it("offers the model's picture as a shot's frame, and the model to a Mograph video", async () => {
+    await mount({ shots });
+    await click(card("chest"));
+    await openUse();
+    expect([...detail()!.querySelectorAll('.result-use-menu [role="menuitem"]')].map((b) => b.textContent)).toEqual(["Use as frame for shot…", "Add to Mograph video…"]);
+    await click(testId("model3d-use-as-frame"));
+    expect(inBody('[data-testid="shot-picker"]')!.getAttribute("aria-label")).toBe("Use as frame for shot");
+    await click(inBody('button.shot-pick-tile[data-shot="s1"]'));
+    expect(calls).toEqual([["useAsFrame", "prod-1", "3d/chest.png", "s1"]]);
+    expect(inBody('[data-testid="shot-picker"]')).toBeNull();
+    expect(testId("model3d-note")!.textContent).toBe("Shot 0100 shows the picture of chest now, on the storyboard and in the animatic.");
+  });
+
+  it("adds the model to the picked video; an error stays in the picker", async () => {
+    (window as unknown as { cascade: Record<string, unknown> }).cascade.listMographs = async () => [{ id: "v1", title: "Cave", updatedAt: "2026-12-07T10:00:00.000Z" }];
+    await mount({ shots });
+    await click(card("chest"));
+    await openUse();
+    await click(testId("model3d-to-mograph"));
+    await act(async () => {});
+    expect(inBody('[data-testid="mograph-video-picker"] h3')!.textContent).toBe("Add chest to a Mograph video");
+    fail = "That video belongs to another production.";
+    await click(inBody('button[data-video="v1"]'));
+    expect(inBody('[data-testid="mograph-video-picker"] [role="alert"]')!.textContent).toBe("That video belongs to another production.");
+    fail = null;
+    await click(inBody('button[data-video="v1"]'));
+    expect(calls).toEqual([["toMograph", "prod-1", "v1", "chest.glb"], ["toMograph", "prod-1", "v1", "chest.glb"]]);
+    expect(inBody('[data-testid="mograph-video-picker"]')).toBeNull();
+    expect(testId("model3d-note")!.textContent).toBe("chest is in the assets of the Mograph video “Cave” now, ready to place.");
+  });
+
+  it("says why the picture's actions are off for a model without one, and a frame needs shots", async () => {
+    await mount({ shots });
+    await click(card("crate"));
+    await openUse();
+    expect(testId("model3d-use-as-frame")!.disabled).toBe(true);
+    expect(testId("model3d-use-as-frame")!.title).toBe("This model has no picture yet.");
+    expect(testId("model3d-to-mograph")!.disabled).toBe(false);
+    expect(testId("model3d-edit")!.disabled).toBe(true);
+    await mount();
+    await click(card("chest"));
+    await openUse();
+    expect(testId("model3d-use-as-frame")!.title).toBe("This production has no shots yet: they come from the script.");
+  });
+});
+
+describe("Edit in Image Suite and the picture's right-click", () => {
+  it("hands the model's picture to Image Suite as the image to edit", async () => {
+    await mount();
+    await click(card("chest"));
+    await click(testId("model3d-edit"));
+    expect(takePendingSuiteSeed("prod-1")?.seed).toMatchObject({ mode: "edit", sourcePath: "3d/chest.png" });
+  });
+
+  it("the right-click offers the same actions first, and Show in folder once", async () => {
+    await mount({ shots });
+    await click(card("chest"));
+    await act(async () => void detail()!.querySelector(".m3-detail-img")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 5, clientY: 5 })));
+    const words = [...document.body.querySelectorAll(".session-context-menu .ctx-item")].map((b) => b.textContent);
+    expect(words.slice(0, 7)).toEqual(["Use as frame for shot…", "Add to Mograph video…", "Save as reference…", "Edit in Image Suite", "Show in folder", "Rename…", "Delete…"]);
+    expect(words).not.toContain("Open file folder");
   });
 });
 

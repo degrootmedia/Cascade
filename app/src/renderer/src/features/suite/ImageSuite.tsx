@@ -39,9 +39,22 @@ import { applySuiteSeed, openImageSuite } from "./suite-handoff.js";
 import { reconcileSuiteDraftStyle, stripSuiteStyle, suiteDraftForMode } from "./suite-style.js";
 import { genQueue, genKeys, useGenStatus } from "../../components/production/gen-queue.js";
 import { ShotPicker, pickableShots } from "../../components/production/ShotPicker.js";
+import { MographVideoPicker } from "../../components/production/MographVideoPicker.js";
+import type { ResultActionSpec } from "../../components/production/ResultActions.js";
+import type { SuiteEntry } from "./suite-types.js";
+import type { MographMeta } from "../../../../shared/mograph/types.js";
 
 /** Debounce before persisting the session document to disk. */
 const SAVE_DEBOUNCE_MS = 400;
+
+/** Why no image can be a shot's frame yet, or null. */
+const NO_SHOTS = "This production has no shots yet: they come from the script.";
+
+/** An image's prompt, short enough for a status line. */
+function shortPrompt(prompt: string): string {
+  const t = prompt.trim().replace(/\s+/g, " ");
+  return t.length > 48 ? `${t.slice(0, 47).trimEnd()}…` : t;
+}
 
 export function ImageSuite({
   prod,
@@ -77,8 +90,10 @@ export function ImageSuite({
   const [notice, setNotice] = useState<string | null>(null);
   const [branchParentId, setBranchParentId] = useState<string | null>(null);
   const [rechecking, setRechecking] = useState(false);
-  /** The shot picker of "Use as frame for shot…" is open. */
-  const [framing, setFraming] = useState(false);
+  /** The image whose "Use as frame for shot…" picker is open. */
+  const [framing, setFraming] = useState<SuiteEntry | null>(null);
+  /** The image whose "Add to Mograph video…" picker is open. */
+  const [toVideo, setToVideo] = useState<SuiteEntry | null>(null);
   /** What the canvas's last action did, shown under its toolbar until another image is shown. */
   const [canvasStatus, setCanvasStatus] = useState<string | null>(null);
   /** True once the on-disk session for the current production has loaded —
@@ -389,8 +404,13 @@ export function ImageSuite({
   const pendingEntity = draft.pendingEntity
     ?? Object.values(prod.magicRefDecisions ?? {}).find((d) => d?.pendingCreate && !(d.refIds?.length))?.entityName;
 
-  const saveAsReference = useCallback(async () => {
-    if (!selected) return;
+  /** An image in a status line: "this image" when it is the one shown, else its prompt (a History right-click). */
+  const imageName = useCallback(
+    (entry: SuiteEntry) => (entry.id === sessionRef.current.selectedId ? "this image" : entry.prompt.trim() ? `“${shortPrompt(entry.prompt)}”` : "that image"),
+    []
+  );
+
+  const saveAsReference = useCallback(async (entry: SuiteEntry) => {
     // Saving into references creates a named, taggable reference: ask for the
     // name + category up front (defaulting to "Image Suite Gen_001" and
     // Uncategorized).
@@ -407,7 +427,7 @@ export function ImageSuite({
     const { name, categoryId } = choice;
     try {
       const beforeIds = new Set((prod.references ?? []).map((r) => r.id));
-      const res = await window.cascade.exportSuiteEntry(prodId, selected.id, "references", name, categoryId);
+      const res = await window.cascade.exportSuiteEntry(prodId, entry.id, "references", name, categoryId);
       if (res.production) {
         let next = res.production;
         if (pendingEntity) {
@@ -427,16 +447,40 @@ export function ImageSuite({
     } catch (e) {
       setError(String(e).replace(/^Error:\s*/, ""));
     }
-  }, [prodId, prod, selected, onProdChange, pendingEntity]);
+  }, [prodId, prod, onProdChange, pendingEntity]);
 
   /** "Use as frame for shot…", the shot picked: the picker stays open (showing any error) until the shot has it. */
-  const frameShot = useCallback(async (shotId: string) => {
-    if (!selected) return;
-    const res = await window.cascade.useSuiteEntryAsFrame(prodId, selected.id, shotId);
+  const frameShot = useCallback(async (entry: SuiteEntry, shotId: string) => {
+    const res = await window.cascade.useSuiteEntryAsFrame(prodId, entry.id, shotId);
     onProdChange(res.production);
-    setFraming(false);
-    setCanvasStatus(`Shot ${res.shotNumber} shows this image now, on the storyboard and in the animatic.`);
-  }, [prodId, selected, onProdChange]);
+    setFraming(null);
+    setCanvasStatus(`Shot ${res.shotNumber} shows ${imageName(entry)} now, on the storyboard and in the animatic.`);
+  }, [prodId, onProdChange, imageName]);
+
+  /** "Add to Mograph video…", the video picked: the image goes into its assets (once: a copy made before is kept). */
+  const addToVideo = useCallback(async (entry: SuiteEntry, video: MographMeta) => {
+    await window.cascade.addMographFromProduction(video.id, `image:${entry.id}`);
+    setToVideo(null);
+    const name = imageName(entry);
+    setCanvasStatus(`${name[0] === "“" ? name : name[0].toUpperCase() + name.slice(1)} is in the assets of the Mograph video “${video.title}” now.`);
+  }, [imageName]);
+
+  /** What can be done with an image, the same as in the other suites (ResultActions). A failed or still-rendering one can only go. */
+  const actionsFor = useCallback((entry: SuiteEntry): ResultActionSpec => {
+    const remove = { onClick: () => void deleteEntry(entry.id), title: "Delete this image and its saved prompt", testId: "suite-delete" };
+    if (entry.pending || entry.error || !entry.outputPath) return { remove };
+    const blocked = shots.length ? null : NO_SHOTS;
+    return {
+      use: [
+        { label: "Use as frame for shot…", onClick: () => setFraming(entry), disabled: !!blocked, title: blocked ?? "Make this image a shot's frame on the storyboard", testId: "suite-use-as-frame" },
+        { label: "Add to Mograph video…", onClick: () => setToVideo(entry), title: "Put this image in a Mograph video's assets", testId: "suite-to-mograph" },
+      ],
+      reference: { onClick: () => void saveAsReference(entry), title: "Copy this image into the production's references", testId: "suite-save-reference" },
+      edit: { label: "Edit this image", onClick: () => editInSuite(entry.outputPath), title: "Start an edit from this image", testId: "suite-edit" },
+      folder: { onClick: () => void window.cascade.showInFolder({ productionId: prodId, relPath: entry.outputPath }), title: "Show this image's file in the production folder" },
+      remove,
+    };
+  }, [prodId, shots.length, deleteEntry, saveAsReference, editInSuite]);
 
   return (
     <div className="suite">
@@ -447,7 +491,7 @@ export function ImageSuite({
         busy={busy}
         onSelect={selectEntry}
         onDelete={(id) => void deleteEntry(id)}
-        onEditInSuite={editInSuite}
+        actionsFor={actionsFor}
       />
       <SuiteCanvas
         prodId={prodId}
@@ -455,12 +499,8 @@ export function ImageSuite({
         compare={compare}
         before={before}
         busy={busy}
-        onUseAsFrame={() => setFraming(true)}
-        frameBlocked={shots.length ? null : "This production has no shots yet: they come from the script."}
+        actions={selected ? actionsFor(selected) : null}
         status={canvasStatus}
-        onSaveAsReference={() => void saveAsReference()}
-        onDelete={() => selected && void deleteEntry(selected.id)}
-        onEditInSuite={editInSuite}
         onRecheck={() => selected && void recheckEntry(selected.id)}
         rechecking={rechecking}
       />
@@ -485,13 +525,21 @@ export function ImageSuite({
         onStartFresh={() => setBranchParentId(null)}
         onSubmit={() => void submit()}
       />
-      {framing && selected && (
+      {framing && (
         <ShotPicker
           title="Use as frame for shot"
           note="The image becomes the shot's frame. What the shot showed before stays in its node graph."
           shots={shots}
-          onPick={(shot) => frameShot(shot.id)}
-          onCancel={() => setFraming(false)}
+          onPick={(shot) => frameShot(framing, shot.id)}
+          onCancel={() => setFraming(null)}
+        />
+      )}
+      {toVideo && (
+        <MographVideoPicker
+          productionId={prodId}
+          what={imageName(toVideo)}
+          onPick={(video) => addToVideo(toVideo, video)}
+          onCancel={() => setToVideo(null)}
         />
       )}
     </div>

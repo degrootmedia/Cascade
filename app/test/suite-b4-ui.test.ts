@@ -1,7 +1,8 @@
 /**
  * Image Suite (B4):
  *  - the cost shows once, on the button; the mode tabs read Generate · Edit · Upscale;
- *  - "Use as frame for shot…", on the canvas and its right-click menu: a shot picker, then the shot has it;
+ *  - the image's result actions (ResultActions), on the canvas, its right-click and History's: "Use in…" (a shot's
+ *    frame, a Mograph video), Save as reference…, Edit this image, Show in folder, Delete…;
  *  - the image to edit is chosen in a picker with a search box and groups (recent results, storyboard frames,
  *    references by category); Edit and Upscale start from the image on the canvas;
  *  - History groups variations one level under the image they started from; "Starting from [image] · Start fresh";
@@ -151,39 +152,56 @@ describe("what can be edited", () => {
 });
 
 function canvasProps(over: Record<string, unknown> = {}) {
-  return { prodId: "p1", entry: entry("a", null, 1), compare: null, before: null, busy: false, onSaveAsReference: () => {}, onDelete: () => {}, ...over };
+  return { prodId: "p1", entry: entry("a", null, 1), compare: null, before: null, busy: false, actions: null, ...over };
 }
+const menuWords = () => Array.from(document.querySelectorAll(".session-context-menu .ctx-item")).map((b) => b.textContent);
 
-describe("Use as frame for shot…, on the canvas", () => {
-  it("is a toolbar button and a right-click item; it says why when there are no shots", async () => {
-    const onUseAsFrame = vi.fn();
-    await act(async () => { root!.render(createElement(SuiteCanvas, canvasProps({ onUseAsFrame, frameBlocked: null }))); });
-    const btn = document.querySelector<HTMLButtonElement>('[data-testid="suite-use-as-frame"]')!;
-    expect(Array.from(document.querySelectorAll(".suite-canvas-actions button")).map((b) => b.textContent)).toEqual(["Use as frame for shot…", "Save as reference", "Delete"]);
-    expect(btn.disabled).toBe(false);
-    await click(btn);
-    expect(onUseAsFrame).toHaveBeenCalledTimes(1);
+describe("the canvas's result actions", () => {
+  it("shows the image's actions on the toolbar, in the shared order, and the same first on right-click", async () => {
+    const frame = vi.fn();
+    const toVideo = vi.fn();
+    const actions = {
+      use: [
+        { label: "Use as frame for shot…", onClick: frame, testId: "suite-use-as-frame" },
+        { label: "Add to Mograph video…", onClick: toVideo, testId: "suite-to-mograph" },
+      ],
+      reference: { onClick: () => {} },
+      edit: { label: "Edit this image", onClick: () => {} },
+      folder: { onClick: () => {} },
+      remove: { onClick: () => {} },
+    };
+    await act(async () => { root!.render(createElement(SuiteCanvas, canvasProps({ actions }))); });
+    expect(Array.from(document.querySelector(".suite-canvas-actions")!.children).map((c) => c.textContent)).toEqual(["Use in… ▾", "Save as reference…", "Edit this image", "Show in folder", "Delete…"]);
+    await click(document.querySelector('[data-testid="result-use"]'));
+    expect(Array.from(document.querySelectorAll('.result-use-menu [role="menuitem"]')).map((b) => b.textContent)).toEqual(["Use as frame for shot…", "Add to Mograph video…"]);
+    await click(document.querySelector('[data-testid="suite-use-as-frame"]'));
+    expect(frame).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".result-use-menu")).toBeNull();
 
     await act(async () => {
       document.querySelector(".suite-canvas-img")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 }));
     });
-    const item = buttonNamed("Use as frame for shot…", document.querySelector(".session-context-menu")!);
-    await click(item);
-    expect(onUseAsFrame).toHaveBeenCalledTimes(2);
-
-    await act(async () => { root!.render(createElement(SuiteCanvas, canvasProps({ onUseAsFrame, frameBlocked: "This production has no shots yet: they come from the script." }))); });
-    const blocked = document.querySelector<HTMLButtonElement>('[data-testid="suite-use-as-frame"]')!;
-    expect(blocked.disabled).toBe(true);
-    expect(blocked.title).toBe("This production has no shots yet: they come from the script.");
+    const words = menuWords();
+    expect(words.slice(0, 6)).toEqual(["Use as frame for shot…", "Add to Mograph video…", "Save as reference…", "Edit this image", "Show in folder", "Delete…"]);
+    // Show in folder once: the picture's own "Open file folder" gives way to it.
+    expect(words).not.toContain("Open file folder");
+    await click(buttonNamed("Add to Mograph video…", document.querySelector(".session-context-menu")!));
+    expect(toVideo).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".session-context-menu")).toBeNull();
   });
 
-  it("is off for a result still rendering or one that failed; the last action shows under the toolbar", async () => {
-    await act(async () => {
-      root!.render(createElement(SuiteCanvas, canvasProps({ onUseAsFrame: () => {}, entry: entry("f", null, 1, { error: "boom", outputPath: "" }), status: "Shot 0100 shows this image now." })));
-    });
-    expect(document.querySelector<HTMLButtonElement>('[data-testid="suite-use-as-frame"]')!.disabled).toBe(true);
-    expect(buttonNamed("Save as reference")!.disabled).toBe(true);
+  it("leaves an action that is off out of the right-click menu, and the last action shows under the toolbar", async () => {
+    const actions = { use: [{ label: "Use as frame for shot…", onClick: () => {}, disabled: true, title: "This production has no shots yet: they come from the script." }], remove: { onClick: () => {} } };
+    await act(async () => { root!.render(createElement(SuiteCanvas, canvasProps({ actions, status: "Shot 0100 shows this image now." }))); });
+    const only = buttonNamed("Use as frame for shot…")!;
+    expect(only.disabled).toBe(true);
+    expect(only.title).toBe("This production has no shots yet: they come from the script.");
     expect(document.querySelector('[data-testid="suite-canvas-status"]')?.textContent).toBe("Shot 0100 shows this image now.");
+    await act(async () => {
+      document.querySelector(".suite-canvas-img")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 }));
+    });
+    expect(menuWords()[0]).toBe("Delete…");
+    expect(menuWords()).toContain("Open file folder");
   });
 });
 
@@ -304,32 +322,33 @@ describe("portrait sizes in the image form", () => {
   });
 });
 
+const suiteProps = (prod: Production, onProdChange: (p: Production) => void = () => {}) => ({
+  prod,
+  onProdChange,
+  models: [{ id: "openart:x", displayName: "X", description: "", imageInput: true, videoInput: false, cost: null }],
+  providerName: "OpenArt",
+  providerAvailable: true,
+  seed: null,
+  onSeedConsumed: () => {},
+});
+async function renderSuite(session: SuiteSession, cascade: Record<string, unknown>, prod = prodWith(), onProdChange: (p: Production) => void = () => {}) {
+  (globalThis as any).window.cascade = { loadSuiteSession: async () => session, saveSuiteSession: async () => {}, modelOptions: async () => null, ...cascade };
+  await act(async () => { root!.render(createElement(ImageSuite, suiteProps(prod, onProdChange))); });
+  await act(async () => { await Promise.resolve(); });
+}
+const toolbar = () => Array.from(document.querySelector(".suite-canvas-actions")?.children ?? []).map((c) => c.textContent);
+const openUse = () => click(document.querySelector('.suite-canvas [data-testid="result-use"]'));
+
 describe("Use as frame for shot…, end to end in the suite", () => {
   it("opens the shot picker, puts the image on the picked shot, and says so", async () => {
-    const shown = entry("a", null, 1);
-    const session: SuiteSession = { version: 1, entries: [shown], selectedId: "a", draft: { ...gen } };
+    const session: SuiteSession = { version: 1, entries: [entry("a", null, 1)], selectedId: "a", draft: { ...gen } };
     const prod = prodWith();
     const after = { ...prod, meta: { ...prod.meta } };
     const useSuiteEntryAsFrame = vi.fn(async () => ({ shotNumber: "0200", production: after }));
-    (globalThis as any).window.cascade = {
-      loadSuiteSession: async () => session,
-      saveSuiteSession: async () => {},
-      modelOptions: async () => null,
-      useSuiteEntryAsFrame,
-    };
     const onProdChange = vi.fn();
-    await act(async () => {
-      root!.render(createElement(ImageSuite, {
-        prod,
-        onProdChange,
-        models: [{ id: "openart:x", displayName: "X", description: "", imageInput: true, videoInput: false, cost: null }],
-        providerName: "OpenArt",
-        providerAvailable: true,
-        seed: null,
-        onSeedConsumed: () => {},
-      }));
-    });
-    await act(async () => { await Promise.resolve(); });
+    await renderSuite(session, { useSuiteEntryAsFrame }, prod, onProdChange);
+    expect(toolbar()).toEqual(["Use in… ▾", "Save as reference…", "Edit this image", "Show in folder", "Delete…"]);
+    await openUse();
     await click(document.querySelector('[data-testid="suite-use-as-frame"]'));
     const picker = document.querySelector('[data-testid="shot-picker"]')!;
     expect(picker.getAttribute("aria-label")).toBe("Use as frame for shot");
@@ -343,27 +362,80 @@ describe("Use as frame for shot…, end to end in the suite", () => {
 
   it("a failure shows in the picker, which stays open", async () => {
     const session: SuiteSession = { version: 1, entries: [entry("a", null, 1)], selectedId: "a", draft: { ...gen } };
-    (globalThis as any).window.cascade = {
-      loadSuiteSession: async () => session,
-      saveSuiteSession: async () => {},
-      modelOptions: async () => null,
+    await renderSuite(session, {
       useSuiteEntryAsFrame: async () => { throw new Error("Error invoking remote method 'suite:useAsFrame': Error: That shot is no longer in the production."); },
-    };
-    await act(async () => {
-      root!.render(createElement(ImageSuite, {
-        prod: prodWith(),
-        onProdChange: () => {},
-        models: [{ id: "openart:x", displayName: "X", description: "", imageInput: true, videoInput: false, cost: null }],
-        providerName: "OpenArt",
-        providerAvailable: true,
-        seed: null,
-        onSeedConsumed: () => {},
-      }));
     });
-    await act(async () => { await Promise.resolve(); });
+    await openUse();
     await click(document.querySelector('[data-testid="suite-use-as-frame"]'));
     await click(document.querySelector('button.shot-pick-tile[data-shot="s1"]'));
     await act(async () => { await Promise.resolve(); });
     expect(document.querySelector('[data-testid="shot-picker"] [role="alert"]')?.textContent).toBe("That shot is no longer in the production.");
+  });
+
+  it("is off, saying why, when the production has no shots", async () => {
+    const session: SuiteSession = { version: 1, entries: [entry("a", null, 1)], selectedId: "a", draft: { ...gen } };
+    await renderSuite(session, {}, prodWith({ scenes: [] }));
+    await openUse();
+    const item = document.querySelector<HTMLButtonElement>('[data-testid="suite-use-as-frame"]')!;
+    expect(item.disabled).toBe(true);
+    expect(item.title).toBe("This production has no shots yet: they come from the script.");
+  });
+
+  it("an image still rendering can only be deleted", async () => {
+    const pending = { historyId: "h1", prompt: "prompt f", model: "openart:x", at: at(1) };
+    const session: SuiteSession = { version: 1, entries: [entry("f", null, 1, { outputPath: "", pending })], selectedId: "f", draft: { ...gen } };
+    await renderSuite(session, {});
+    expect(toolbar()).toEqual(["Delete…"]);
+  });
+});
+
+describe("Add to Mograph video…, from Image Suite", () => {
+  it("lists the production's videos newest first, adds the image to the picked one, and says so", async () => {
+    const session: SuiteSession = { version: 1, entries: [entry("a", null, 1)], selectedId: "a", draft: { ...gen } };
+    const listMographs = vi.fn(async () => [
+      { id: "v1", title: "Old sting", productionId: "p1", createdAt: at(1), updatedAt: at(1) },
+      { id: "v2", title: "Logo sting", productionId: "p1", createdAt: at(2), updatedAt: at(5) },
+    ]);
+    const addMographFromProduction = vi.fn(async () => ({}));
+    await renderSuite(session, { listMographs, addMographFromProduction });
+    await openUse();
+    await click(document.querySelector('[data-testid="suite-to-mograph"]'));
+    await act(async () => { await Promise.resolve(); });
+    const picker = document.querySelector('[data-testid="mograph-video-picker"]')!;
+    expect(picker.querySelector("h3")?.textContent).toBe("Add this image to a Mograph video");
+    expect(listMographs).toHaveBeenCalledWith("p1");
+    expect(Array.from(picker.querySelectorAll("button[data-video]")).map((b) => b.getAttribute("data-video"))).toEqual(["v2", "v1"]);
+    await click(picker.querySelector('button[data-video="v2"]'));
+    await act(async () => { await Promise.resolve(); });
+    expect(addMographFromProduction).toHaveBeenCalledWith("v2", "image:a");
+    expect(document.querySelector('[data-testid="mograph-video-picker"]')).toBeNull();
+    expect(document.querySelector('[data-testid="suite-canvas-status"]')?.textContent).toBe("This image is in the assets of the Mograph video “Logo sting” now.");
+  });
+
+  it("says so when the production has no video yet", async () => {
+    const session: SuiteSession = { version: 1, entries: [entry("a", null, 1)], selectedId: "a", draft: { ...gen } };
+    await renderSuite(session, { listMographs: async () => [] });
+    await openUse();
+    await click(document.querySelector('[data-testid="suite-to-mograph"]'));
+    await act(async () => { await Promise.resolve(); });
+    expect(document.querySelector('[data-testid="mograph-video-picker"] .shot-pick-empty')?.textContent).toBe("This production has no Mograph video yet: make one in Mograph Suite first.");
+  });
+});
+
+describe("History's right-click", () => {
+  it("acts on the image right-clicked, not the one shown, and names it", async () => {
+    const session: SuiteSession = { version: 1, entries: [entry("a", null, 1), entry("b", null, 2, { prompt: "a gondola at dusk" })], selectedId: "a", draft: { ...gen } };
+    const prod = prodWith();
+    const useSuiteEntryAsFrame = vi.fn(async () => ({ shotNumber: "0100", production: prod }));
+    await renderSuite(session, { useSuiteEntryAsFrame }, prod);
+    await act(async () => {
+      document.querySelector('.suite-rail-row[data-entry="b"] .suite-rail-thumb')!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 }));
+    });
+    expect(menuWords().slice(0, 6)).toEqual(["Use as frame for shot…", "Add to Mograph video…", "Save as reference…", "Edit this image", "Show in folder", "Delete…"]);
+    await click(buttonNamed("Use as frame for shot…", document.querySelector(".session-context-menu")!));
+    await click(document.querySelector('button.shot-pick-tile[data-shot="s1"]'));
+    await act(async () => { await Promise.resolve(); });
+    expect(useSuiteEntryAsFrame).toHaveBeenCalledWith("p1", "b", "s1");
+    expect(document.querySelector('[data-testid="suite-canvas-status"]')?.textContent).toBe("Shot 0100 shows “a gondola at dusk” now, on the storyboard and in the animatic.");
   });
 });

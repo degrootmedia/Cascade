@@ -1,14 +1,17 @@
 /**
  * Suite canvas: the result viewer (full-res via `cascade-media://`), the A/B
  * compare surface, and the "Before edit" reveal shown right after a handoff
- * seeds an edit source. Its result goes on to a shot ("Use as frame for
- * shot…") or into the references, from the toolbar or a right-click.
+ * seeds an edit source. What can be done with its result (use it as a shot's
+ * frame or in a Mograph video, save it as a reference, edit it, show its file,
+ * delete it) is the same as in the other suites, on the toolbar and on
+ * right-click (ResultActions).
  */
 import { SuiteCompare } from "./SuiteCompare.js";
 import type { SuiteFrame } from "./suite-compare.js";
 import type { SuiteEntry } from "./suite-types.js";
 import { cascadeMedia } from "../../components/production/animatic.js";
 import { GenerationMenu, useGenerationMenu } from "../../components/generation-menu.js";
+import { ResultActionBar, resultMenuItems, type ResultActionSpec } from "../../components/production/ResultActions.js";
 
 export function SuiteCanvas({
   prodId,
@@ -16,12 +19,8 @@ export function SuiteCanvas({
   compare,
   before,
   busy,
-  onUseAsFrame,
-  frameBlocked,
+  actions,
   status,
-  onSaveAsReference,
-  onDelete,
-  onEditInSuite,
   onRecheck,
   rechecking,
 }: {
@@ -31,51 +30,30 @@ export function SuiteCanvas({
   /** The source "Before edit" frame when no comparison is active yet. */
   before: SuiteFrame | null;
   busy?: boolean;
-  /** "Use as frame for shot…": opens the shot picker. */
-  onUseAsFrame?: () => void;
-  /** Why a result can't become a frame now (no shots yet), or null. */
-  frameBlocked?: string | null;
+  /** What can be done with the shown image (null: none is shown). */
+  actions: ResultActionSpec | null;
   /** What the last action did ("Shot 0100 shows this image now…"). */
   status?: string | null;
-  onSaveAsReference: () => void;
-  onDelete: () => void;
-  /** Right-click a result → seed it as a new edit source in the suite. */
-  onEditInSuite?: (rel: string) => void;
   /** Fetch a pending entry's finished result from the vendor. */
   onRecheck?: () => void;
   rechecking?: boolean;
 }) {
   const genMenu = useGenerationMenu();
-  /** Open the right-click menu for whichever frame was clicked. The suite-only
-   *  actions (save as reference / delete / edit in suite) are offered only when
-   *  the frame is the selected entry's own output, not a source. */
+  /** Open the right-click menu for whichever frame was clicked. The result
+   *  actions are offered only when the frame is the shown entry's own output,
+   *  not a source. */
   const openFrameMenu = (frame: SuiteFrame, e: React.MouseEvent) => {
     if (!frame.rel) return;
     genMenu.open(e, frame.rel, { src: frame.url, media: "image" });
   };
-  const menuTargetsEntry = !!entry && genMenu.menu?.rel === entry.outputPath;
-  const finished = !!entry && !entry.pending && !entry.error && !!entry.outputPath;
+  const menuActions = !!entry && genMenu.menu?.rel === entry.outputPath ? actions : null;
   return (
     <section className="suite-canvas" aria-label="Suite canvas">
       <div className="suite-canvas-toolbar">
         <span className="suite-canvas-title">
           {compare ? "Compare" : before ? before.label : entry ? (entry.kind === "edit" ? "Edit result" : entry.kind === "upscale" ? "Upscale result" : "Generation result") : "Nothing selected"}
         </span>
-        <div className="suite-canvas-actions">
-          {onUseAsFrame && (
-            <button
-              className="prod-btn ghost"
-              data-testid="suite-use-as-frame"
-              disabled={!finished || !!frameBlocked}
-              onClick={onUseAsFrame}
-              title={frameBlocked ?? "Make this image a shot's frame on the storyboard"}
-            >
-              Use as frame for shot…
-            </button>
-          )}
-          <button className="prod-btn ghost" disabled={!finished} onClick={onSaveAsReference} title="Copy this result into the production's references">Save as reference</button>
-          <button className="prod-btn ghost danger" disabled={!entry} onClick={onDelete}>Delete</button>
-        </div>
+        {actions && <ResultActionBar spec={actions} buttonClass="prod-btn ghost" className="suite-canvas-actions" />}
       </div>
       {status && (
         <p className="suite-canvas-status" role="status" data-testid="suite-canvas-status">
@@ -119,7 +97,7 @@ export function SuiteCanvas({
               className="suite-canvas-img"
               src={cascadeMedia(prodId, entry.outputPath)}
               alt={entry.prompt || "suite result"}
-              title="Right-click for save, copy, edit, reference, or delete options"
+              title="Right-click for what can be done with it"
               onContextMenu={(e) => openFrameMenu({ url: cascadeMedia(prodId, entry.outputPath), rel: entry.outputPath, label: entry.prompt }, e)}
             />
             <figcaption>{entry.prompt || (entry.kind === "upscale" ? "Upscaled image" : "")}</figcaption>
@@ -131,19 +109,8 @@ export function SuiteCanvas({
       <GenerationMenu
         menu={genMenu.menu}
         onClose={genMenu.close}
-        extra={
-          menuTargetsEntry && finished && onUseAsFrame && !frameBlocked ? (
-            <>
-              <button className="ctx-item" onClick={() => { genMenu.close(); onUseAsFrame(); }}>
-                Use as frame for shot…
-              </button>
-              <div className="ctx-sep" />
-            </>
-          ) : undefined
-        }
-        onSaveAsReference={menuTargetsEntry ? onSaveAsReference : undefined}
-        onDelete={menuTargetsEntry ? onDelete : undefined}
-        onEditInSuite={menuTargetsEntry ? onEditInSuite : undefined}
+        extra={menuActions ? resultMenuItems(menuActions, genMenu.close) : undefined}
+        hideFolder={!!menuActions?.folder}
       />
     </section>
   );

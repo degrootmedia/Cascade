@@ -1006,6 +1006,12 @@ export interface CascadeApi {
    * production.
    */
   saveGenerationAsReference(productionId: string, shotId: string, rel: string, sequenceId?: string, opts?: ReferenceSaveOptions): Promise<Production>;
+  /** A file of the production's folder (a suite's result: a Mograph export or frame, a 3D picture) as a new
+   *  reference, a picture or a video by its kind. Saved, and broadcast as `production:changed`. */
+  saveProductionFileAsReference(productionId: string, rel: string, opts?: ReferenceSaveOptions): Promise<{ reference: CustomRef; production: Production }>;
+  /** A picture of the production's folder as a shot's frame (a new take of its frame generator, piped to the output).
+   *  Saved, and broadcast as `production:changed`. */
+  useProductionFileAsFrame(productionId: string, rel: string, shotId: string): Promise<{ shotNumber: string; production: Production }>;
   /**
    * Any video lightbox: save the frame the video is paused on as a new image
    * reference — main extracts the exact `timeSec` frame via ffmpeg and stores
@@ -1408,6 +1414,8 @@ export interface CascadeApi {
   /** "Use in storyboard": the export becomes the shot's clip (a reference video piped to its output), in Animatic and
    *  Assembly. The shot's number and the reference's name. */
   useMographInStoryboard(id: string, file: string, shotId: string): Promise<{ shot: string; reference: string }>;
+  /** An export to the Recycle Bin and off the video's list: the list left. */
+  deleteMographExport(id: string, file: string): Promise<MographExport[]>;
   getMographTts(): Promise<TtsStatus>;
   /** Save (or with null, forget) the voice service key. It is never returned. */
   setMographTtsKey(key: string | null): Promise<TtsStatus>;

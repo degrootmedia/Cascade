@@ -325,7 +325,7 @@ try {
   });
   check("5d", "From this production lists the reference; dragged onto the preview, it is copied into the video's assets (once) and put in the video", groups.includes("References") && placed.srcs.includes("assets/Logo.png") && placed.assets.filter((a) => /Logo/.test(a)).length === 1, JSON.stringify({ groups, ...placed }));
 
-  /* 5e. The Export tab's "Use in storyboard…": a finished export becomes a shot's clip (a reference video piped to its output) */
+  /* 5e. The Export tab's "Use as clip for shot…": a finished export becomes a shot's clip (a reference video piped to its output) */
   const exported = await page.evaluate(async () => {
     const id = document.querySelector('[data-testid="mograph-root"]').dataset.projectId;
     try {
@@ -341,8 +341,8 @@ try {
   const pickerTiles = (await page.locator('[data-testid="shot-picker"] .shot-pick-tile').allTextContents().catch(() => [])).map((t) => t.trim());
   await shot(page, "04e-mograph-use-in-storyboard");
   await page.locator('[data-testid="shot-picker"] .shot-pick-tile[data-shot="shot-0100"]').click().catch(() => {});
-  await page.locator('[data-testid="mograph-placed"]').waitFor({ timeout: 15_000 }).catch(() => {});
-  const placedLine = (await page.locator('[data-testid="mograph-placed"]').textContent().catch(() => "")) ?? "";
+  await page.locator('[data-testid="mograph-export-status"]').waitFor({ timeout: 15_000 }).catch(() => {});
+  const placedLine = (await page.locator('[data-testid="mograph-export-status"]').textContent().catch(() => "")) ?? "";
   const onShot = await page.evaluate(async (id) => {
     const p = await window.cascade.loadProduction(id);
     const s = p.scenes[0].shots[0];
@@ -352,7 +352,7 @@ try {
   const copied = !!onShot.videoPath && fs.existsSync(path.join(prodFolder, onShot.videoPath)) && fs.existsSync(path.join(prodFolder, "out", "mograph", exported.file ?? "none"));
   check(
     "5e",
-    "Export tab: Use in storyboard… lists the production's shots; picking one makes the export that shot's clip, a reference video in References (the export stays in out/mograph)",
+    "Export tab: Use as clip for shot… lists the production's shots; picking one makes the export that shot's clip, a reference video in References (the export stays in out/mograph)",
     !exported.error && JSON.stringify(pickerTiles) === JSON.stringify(["Shot 0100The city at night."]) && onShot.source === "ref" && onShot.media === "video" && onShot.ref === "Opening titles" && /^references\//.test(onShot.videoPath ?? "") && copied && placedLine === "Shot 0100 plays Opening titles now, in Animatic and Assembly.",
     JSON.stringify({ exported, pickerTiles, onShot, copied, placedLine }),
   );
@@ -362,6 +362,49 @@ try {
   await sleep(200);
   await shot(page, "04f-mograph-export-placed");
   check("5e", "the Production Assistant took the change: picking again, the shot has a clip", JSON.stringify(refreshed) === JSON.stringify(["Shot 0100Has a clipThe city at night."]), refreshed.join(" | "));
+
+  /* 5f. The Export tab's result actions, as in every suite: an export's, its right-click, Save as reference…, and the saved frame's
+     (Delete… is left out: it uses the real Recycle Bin) */
+  const exportRow = page.locator('[data-testid="mograph-exports"] li').first();
+  const rowActions = (await exportRow.locator(".mg-export-actions > button").allTextContents()).map((t) => t.trim());
+  await exportRow.click({ button: "right", position: { x: 20, y: 6 } });
+  const rowMenu = (await page.locator(".session-context-menu .ctx-item").allTextContents()).map((t) => t.trim());
+  await page.keyboard.press("Escape");
+  await exportRow.locator('[data-testid="mograph-export-reference"]').click();
+  const clipDialog = page.locator('form.modal[aria-label="Save as reference"]');
+  await clipDialog.locator("input.name-prompt-input").fill("Titles clip");
+  await clipDialog.locator('button[type="submit"]').click();
+  await page.locator('[data-testid="mograph-export-status"]', { hasText: "Titles clip" }).waitFor({ timeout: 10_000 }).catch(() => {});
+  const clipLine = (await page.locator('[data-testid="mograph-export-status"]').textContent().catch(() => "")) ?? "";
+  const clipRef = await page.evaluate(async (id) => ((await window.cascade.loadProduction(id)).references ?? []).find((r) => r.name === "Titles clip") ?? null, prodId);
+  check(
+    "5f",
+    "an export's actions read Use as clip for shot… · Save as reference… · Show in folder · Delete…, the same first on its right-click (Show in folder once); Save as reference… makes the video a reference",
+    JSON.stringify(rowActions) === JSON.stringify(["Use as clip for shot…", "Save as reference…", "Show in folder", "Delete…"]) &&
+      JSON.stringify(rowMenu.slice(0, 4)) === JSON.stringify(rowActions) &&
+      !rowMenu.includes("Open file folder") &&
+      clipLine === "Saved as the reference @[Titles clip]: prompts can tag it." &&
+      clipRef?.media === "video" &&
+      fs.existsSync(path.join(prodFolder, clipRef?.mediaPath ?? "-")),
+    JSON.stringify({ rowActions, rowMenu, clipLine, clipRef }),
+  );
+  await page.locator('[data-testid="mograph-export-frame"]').click();
+  const stillBox = page.locator('[data-testid="mograph-still"]');
+  await stillBox.waitFor({ timeout: 15_000 }).catch(() => {});
+  const still = await stillBox
+    .evaluate(async (el) => {
+      const img = el.querySelector("img");
+      if (img && !img.complete) await new Promise((r) => img.addEventListener("load", r, { once: true }));
+      return { width: img?.naturalWidth ?? 0, actions: [...el.querySelectorAll(".mg-export-actions > button")].map((b) => b.textContent) };
+    })
+    .catch(() => null);
+  await shot(page, "04g-mograph-export-actions");
+  check(
+    "5f",
+    "Save this frame shows the frame as a picture, with Use as frame for shot… · Save as reference… · Edit in Image Suite · Show in folder",
+    !!still && still.width > 0 && JSON.stringify(still.actions) === JSON.stringify(["Use as frame for shot…", "Save as reference…", "Edit in Image Suite", "Show in folder"]),
+    JSON.stringify(still),
+  );
 
   /* 9. Image Suite: a history of two images (one made from the other), as its document and files */
   const suitePng = await page.evaluate(() => {
@@ -405,17 +448,21 @@ try {
   }));
   check(
     "9",
-    "Image Suite: tabs Generate · Edit · Upscale, no quote line; History puts the image made from another under it; Starting from [image] · Start fresh",
+    "Image Suite: tabs Generate · Edit · Upscale, no quote line; History puts the image made from another under it; Starting from [image] · Start fresh; the image's actions as in every suite",
     JSON.stringify(imageSuite.tabs) === JSON.stringify(["Generate", "Edit", "Upscale"]) &&
       !imageSuite.quote &&
       JSON.stringify(imageSuite.rail) === JSON.stringify(["A red gondola at dusk", "  A red gondola at night"]) &&
       imageSuite.banner === "Starting from “A red gondola at night”" &&
       imageSuite.bannerImg &&
-      JSON.stringify(imageSuite.actions) === JSON.stringify(["Use as frame for shot…", "Save as reference", "Delete"]),
+      JSON.stringify(imageSuite.actions) === JSON.stringify(["Use in… ▾", "Save as reference…", "Edit this image", "Show in folder", "Delete…"]),
     JSON.stringify(imageSuite),
   );
   await shot(page, "07-image-suite");
-  /* Use as frame for shot…: the shot that plays the Mograph clip (5e) gets the image as its frame */
+  /* Use in… ▸ Use as frame for shot…: the shot that plays the Mograph clip (5e) gets the image as its frame */
+  await page.locator('.suite-canvas [data-testid="result-use"]').click();
+  const useItems = (await page.locator('.suite-canvas .result-use-menu [role="menuitem"]').allTextContents()).map((t) => t.trim());
+  await shot(page, "07a-image-suite-use-in");
+  check("9", "Use in… opens its places: a shot's frame, a Mograph video", JSON.stringify(useItems) === JSON.stringify(["Use as frame for shot…", "Add to Mograph video…"]), JSON.stringify(useItems));
   await page.locator('[data-testid="suite-use-as-frame"]').click();
   await page.locator('[data-testid="shot-picker"] button.shot-pick-tile[data-shot="shot-0100"]').click();
   await page.locator('[data-testid="suite-canvas-status"]').waitFor({ timeout: 10_000 }).catch(() => {});
@@ -439,6 +486,32 @@ try {
     JSON.stringify(framed),
   );
   await shot(page, "07b-image-suite-frame");
+  /* Use in… ▸ Add to Mograph video…: the image goes into the video's assets */
+  await page.locator('.suite-canvas [data-testid="result-use"]').click();
+  await page.locator('[data-testid="suite-to-mograph"]').click();
+  const videoPicker = page.locator('[data-testid="mograph-video-picker"]');
+  await videoPicker.locator("button[data-video]").first().waitFor({ timeout: 10_000 }).catch(() => {});
+  const videoTiles = (await videoPicker.locator("button[data-video] strong").allTextContents()).map((t) => t.trim());
+  await shot(page, "07d-image-suite-to-mograph");
+  await videoPicker.locator("button[data-video]").first().click();
+  await page.locator('[data-testid="suite-canvas-status"]', { hasText: "Mograph" }).waitFor({ timeout: 15_000 }).catch(() => {});
+  const toVideo = {
+    status: await page.locator('[data-testid="suite-canvas-status"]').textContent().catch(() => null),
+    pickerOpen: await videoPicker.count(),
+    assets: await page.evaluate(async (id) => {
+      const [v] = await window.cascade.listMographs(id);
+      return v ? (await window.cascade.openMograph(v.id)).assets.filter((a) => a.fromRef?.id === "image:e2").map((a) => a.rel) : null;
+    }, prodId),
+  };
+  check(
+    "9",
+    "Add to Mograph video… lists the production's videos; picking one puts the image in its assets and says so",
+    JSON.stringify(videoTiles) === JSON.stringify(["Opening titles"]) &&
+      toVideo.status === "This image is in the assets of the Mograph video “Opening titles” now." &&
+      toVideo.pickerOpen === 0 &&
+      toVideo.assets?.length === 1,
+    JSON.stringify({ videoTiles, ...toVideo }),
+  );
   /* Edit starts from the image on the canvas; Change… opens the grouped, searchable picker */
   await page.locator(".suite-prompt-tab", { hasText: "Edit" }).click();
   const editFrom = await page.locator('[data-testid="suite-source"] .suite-source-name').textContent().catch(() => null);
@@ -496,7 +569,8 @@ try {
   );
   await shot(page, "05-3d-suite");
 
-  /* 6d. The setup strip; a model in a side panel: Save as reference, Rename (Delete is left out: it uses the real Recycle Bin) */
+  /* 6d. The setup strip; a model in a side panel: its actions, Use as frame for shot…, Save as reference, Rename (Delete is left out: it
+     uses the real Recycle Bin) */
   const strip = await page.evaluate(() => ({
     forma: document.querySelector('[data-testid="model3d-forma"]')?.textContent ?? null,
     tripo: document.querySelector('[data-testid="model3d-tripo"]')?.textContent ?? null,
@@ -509,15 +583,41 @@ try {
   const side = await page.evaluate(() => {
     const d = document.querySelector('[data-testid="model3d-detail"]')?.getBoundingClientRect();
     const g = document.querySelector('[data-testid="model3d-grid"]')?.getBoundingClientRect();
-    return d && g ? { detailLeft: Math.round(d.left), gridRight: Math.round(g.right), gridTop: Math.round(g.top), actions: [...document.querySelectorAll(".m3-detail-actions button")].map((b) => b.textContent) } : null;
+    return d && g ? { detailLeft: Math.round(d.left), gridRight: Math.round(g.right), gridTop: Math.round(g.top), actions: [...document.querySelector(".m3-detail-actions").children].map((b) => b.textContent) } : null;
   });
   check(
     "6d",
     "a model opens in a side panel to the right of the grid, which does not move, with its actions",
-    !!side && side.detailLeft >= side.gridRight && Math.abs(side.gridTop - Math.round(gridBefore?.y ?? -1)) <= 1 && JSON.stringify(side.actions) === JSON.stringify(["Save as reference…", "Show in folder", "Rename…", "Delete…"]),
+    !!side && side.detailLeft >= side.gridRight && Math.abs(side.gridTop - Math.round(gridBefore?.y ?? -1)) <= 1 && JSON.stringify(side.actions) === JSON.stringify(["Use in… ▾", "Save as reference…", "Edit in Image Suite", "Show in folder", "Rename…", "Delete…"]),
     JSON.stringify({ side, gridTop: gridBefore?.y }),
   );
   await shot(page, "05c-3d-side-panel");
+  await page.locator('[data-testid="model3d-detail"] .m3-detail-img').click({ button: "right" });
+  const m3Menu = (await page.locator(".session-context-menu .ctx-item").allTextContents()).map((t) => t.trim());
+  await page.keyboard.press("Escape");
+  await page.locator('[data-testid="model3d-detail"] [data-testid="result-use"]').click();
+  const m3ToVideo = await page.locator('[data-testid="model3d-to-mograph"]').evaluate((b) => ({ disabled: b.disabled, title: b.title })).catch(() => null);
+  await page.locator('[data-testid="model3d-use-as-frame"]').click();
+  await page.locator('[data-testid="shot-picker"] button.shot-pick-tile[data-shot="shot-0100"]').click();
+  await page.locator('[data-testid="model3d-note"]').waitFor({ timeout: 10_000 }).catch(() => {});
+  const m3Framed = {
+    note: await page.locator('[data-testid="model3d-note"]').textContent().catch(() => null),
+    take: await page.evaluate(async (id) => {
+      const s = (await window.cascade.loadProduction(id)).scenes[0].shots[0];
+      return { source: s.graphOutputSource, path: s.graphImageGens?.[s.graphImageGenIndex ?? 0]?.path ?? null };
+    }, prodId),
+  };
+  check(
+    "6d",
+    "the picture's right-click offers the same actions first; an .obj cannot go into a Mograph video (it says why); Use as frame for shot… makes the model's picture the shot's frame",
+      JSON.stringify(m3Menu.slice(0, 6)) === JSON.stringify(["Use as frame for shot…", "Save as reference…", "Edit in Image Suite", "Show in folder", "Rename…", "Delete…"]) &&
+      m3ToVideo?.disabled === true &&
+      m3ToVideo.title === "Only a .glb or .gltf model can go into a Mograph video." &&
+      m3Framed.note === "Shot 0100 shows the picture of triangle now, on the storyboard and in the animatic." &&
+      m3Framed.take.source === "imagegen" &&
+      fs.existsSync(path.join(prodFolder, m3Framed.take.path ?? "-")),
+    JSON.stringify({ m3Menu, m3ToVideo, m3Framed }),
+  );
   await page.locator('[data-testid="model3d-save-reference"]').click();
   const refDialog = page.locator('form.modal[aria-label="Save as reference"]');
   await refDialog.locator("input.name-prompt-input").fill("Triangle prop");

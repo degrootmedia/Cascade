@@ -224,6 +224,11 @@ const validators: Record<string, (args: unknown[]) => void> = {
     if (!isString(args[1]) || !/^[A-Za-z0-9 _.()-]{1,200}\.mp4$/.test(args[1])) throw new Error("IPC validation: export file name is not valid");
     checkPathString(args[2], "shotId", 256);
   },
+  "mograph:deleteExport": (args) => {
+    checkArgCount(args, 2, "deleteExport");
+    checkMographId(args[0]);
+    if (!isString(args[1]) || !/^[A-Za-z0-9 _.()-]{1,200}\.mp4$/.test(args[1])) throw new Error("IPC validation: export file name is not valid");
+  },
   "mograph:setTtsKey": (args) => {
     if (args[0] !== null) checkText(args[0], "voice service key", 400, 1);
   },
@@ -534,6 +539,21 @@ const validators: Record<string, (args: unknown[]) => void> = {
       throw new Error("IPC validation: deleteScene sceneNumber must be a positive integer");
     }
     checkOptionalRev(args[2]);
+  },
+  // A suite's result as a reference, or as a shot's frame: a file in the production's folder (main keeps it inside).
+  "production:saveFileAsReference": (args) => {
+    checkPathString(args[0], "productionId", 256);
+    checkPathString(args[1], "rel", 1024);
+    const o = args[2] as { name?: unknown; categoryId?: unknown } | undefined;
+    if (o !== undefined && (typeof o !== "object" || o === null)) throw new Error("IPC validation: reference options must be an object");
+    if (o?.name !== undefined && (typeof o.name !== "string" || o.name.length > 128)) throw new Error("IPC validation: reference name must be a string of at most 128 chars");
+    if (o?.categoryId !== undefined && (typeof o.categoryId !== "string" || o.categoryId.length > 256)) throw new Error("IPC validation: reference categoryId must be a string of at most 256 chars");
+  },
+  "production:useFileAsFrame": (args) => {
+    checkArgCount(args, 3, "useFileAsFrame");
+    checkPathString(args[0], "productionId", 256);
+    checkPathString(args[1], "rel", 1024);
+    checkPathString(args[2], "shotId", 256);
   },
   "production:undo": (args) => {
     checkPathString(args[0], "productionId", 256);

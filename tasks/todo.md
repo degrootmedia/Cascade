@@ -176,7 +176,7 @@ Wireframes (rough):
     +-[Attach v]------- [Send]-+ |                                         | Rename  Delete         |
 
 B1 Across all three suites
-- [ ] (first pass) The same result actions, in the same order, as buttons and on right-click:
+- [x] (first pass) The same result actions, in the same order, as buttons and on right-click:
       - Use in... (a Mograph video, a storyboard frame);
       - Save as reference;
       - Edit in Image Suite;
@@ -184,6 +184,26 @@ B1 Across all three suites
       - Delete.
 
       Results can then travel between suites (picture to video, model to video, video frame to reference).
+      - `ResultActions.tsx`: one spec per result, the order fixed there (Use in… · Save as reference… · Edit in
+        Image Suite · Show in folder · Rename… · Delete…). "Use in…" is a plain button for one place, else a menu;
+        the right-click lists the places one by one, leaves out what is off, and the picture's own "Open file
+        folder" gives way to "Show in folder" (GenerationMenu `hideFolder`).
+      - Image Suite: the canvas toolbar, its right-click and History's right-click (on the image right-clicked, named
+        in the status line when it is not the one shown). Use in… = Use as frame for shot… · Add to Mograph video…
+        (`MographVideoPicker`, newest first; the image goes into the video's assets once).
+      - 3D Suite: the model panel and its picture's right-click. The video dropdown goes; Use in… = Use as frame for
+        shot… (its picture, `production:useFileAsFrame`) · Add to Mograph video… (off for a model with no .glb or
+        .gltf, saying why). Edit in Image Suite hands `3d/<picture>` over. `MODEL3D_DIR` moves to shared.
+      - Mograph's Export tab: an export's Use as clip for shot… (was "Use in storyboard…") · Save as reference…
+        (`production:saveFileAsReference`) · Show in folder · Delete… (`mograph:deleteExport`, to the Recycle Bin);
+        the saved frame shows as a picture with Use as frame for shot… · Save as reference… · Edit in Image Suite ·
+        Show in folder. One status line under the list says what the last action did.
+      - Proof: result-actions (6, new), suite-b4-ui (20), model3d-suite-ui (22), mograph-videos-ui (23), suite-frame
+        (10, the three new channels' checks); full suite green (341 files); pa-suites-verify 41/41: 5f (an export's
+        actions and right-click, Save as reference… of the video, the saved frame's actions), 9 (Use in…, Add to
+        Mograph video… lands in the video's assets), 6d (the 3D panel's actions, its right-click, the .obj's reason,
+        the model's picture as a shot's frame). Delete… of an export is tested, not run in the built app (it uses
+        the real Recycle Bin).
 - [ ] (first pass) Background work is visible:
       - a dot on the suite's nav button while it works;
       - Mograph requests and exports and 3D jobs listed in Generations;

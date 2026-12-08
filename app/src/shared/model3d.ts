@@ -2,11 +2,14 @@
  * 3D Suite (beta): the surface for 3D modeling tools (Forma first). Types the main process, the preload and
  * the page share, and the pure helpers behind the gallery and the cost line.
  *
- * Every file a 3D tool writes lands in one working folder (`<userData>/model3d/work/`). The gallery shows that
- * folder's files grouped by name: `valve.glb`, `valve.png` and `valve.svg` are one model, `valve`.
+ * Every file a 3D tool writes lands in one working folder, the production's `3d` folder (MODEL3D_DIR). The gallery
+ * shows that folder's files grouped by name: `valve.glb`, `valve.png` and `valve.svg` are one model, `valve`.
  */
 import type { AgentEventIpc, DisplayItem } from "./ipc.js";
 import { formatUsd } from "./usage.js";
+
+/** The gallery's folder in the production folder: a model's files are `3d/<name>` of the production. */
+export const MODEL3D_DIR = "3d";
 
 /** One file in the working folder. */
 export interface Model3dFile {

@@ -4920,6 +4920,23 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     return p;
   });
 
+  handle("production:saveFileAsReference", (_e, id: string, rel: string, opts?: ReferenceSaveOptions): { reference: CustomRef; production: Production } => {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    const reference = saveGenerationAsReference(p, rel, opts);
+    saveJobResult(p);
+    productionEmit(id, `Saved "${reference.name}" as a reference.`, "done");
+    return { reference, production: p };
+  });
+
+  handle("production:useFileAsFrame", (_e, id: string, rel: string, shotId: string): { shotNumber: string; production: Production } => {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    const { shotNumber } = pipeImageFileToShot(p, shotId, assetPath(p, rel), { prompt: "", model: "import" }, (m, l) => productionEmit(id, m, l));
+    saveJobResult(p);
+    return { shotNumber, production: p };
+  });
+
   // Any video lightbox: save the paused frame as a new image (default name
   // "Video still_001"; the popup may override name/category)
   // reference. Main extracts the exact timestamp via ffmpeg — the renderer only

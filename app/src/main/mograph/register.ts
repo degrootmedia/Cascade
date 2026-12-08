@@ -324,8 +324,9 @@ export function registerMograph(deps: MographHostDeps): MographHost {
     log: deps.log,
   });
 
-  /** The production's files a video can use: its references, 3D Suite's models, Image Suite's pictures. */
-  const productionFiles = (productionId: string) =>
+  /** The production's files a video can use: its references, 3D Suite's models, Image Suite's pictures (the newest,
+   *  for the Assets tab's list; all of them, to find one by its key). */
+  const productionFiles = (productionId: string, imageLimit?: number) =>
     listProductionFiles(
       {
         folder: (pid) => deps.productions(pid)?.folder ?? null,
@@ -334,7 +335,8 @@ export function registerMograph(deps: MographHostDeps): MographHost {
         modelFile: (pid, name) => deps.model3d?.()?.fileInWork(pid, name) ?? null,
         imageResults: (pid) => deps.imageResults?.(pid) ?? [],
       },
-      productionId
+      productionId,
+      imageLimit
     );
 
   // Frame folders from an export that was cut short by a quit or a crash.
@@ -611,7 +613,7 @@ export function registerMograph(deps: MographHostDeps): MographHost {
   handle("mograph:addAssetFiles", (_e, id: string, files: string[]) => addFiles(id, files));
   handle("mograph:productionMedia", (_e, id: string): ProductionMediaItem[] => productionFiles(store.loadProject(id).productionId).map(({ source: _source, ...item }) => item));
   handle("mograph:addFromProduction", async (_e, id: string, key: string): Promise<MographAsset> => {
-    const item = productionFiles(store.loadProject(id).productionId).find((f) => f.key === key);
+    const item = productionFiles(store.loadProject(id).productionId, Infinity).find((f) => f.key === key);
     if (!item) throw new Error("That file is no longer in the production.");
     if (importing.has(id)) throw new Error("A clip is still being added to this video. Try again when it is done.");
     importing.add(id);
@@ -629,6 +631,23 @@ export function registerMograph(deps: MographHostDeps): MographHost {
     const name = path.basename(file);
     if (!p.exports.some((e) => e.file === name)) throw new Error("That export is not one of this video's.");
     return deps.pipeToShot(p.productionId, shotId, path.join(store.outDir(id), name), p.title);
+  });
+  // An export to the Recycle Bin, and off the Export tab's list. Shots and references that use it have their own copy.
+  handle("mograph:deleteExport", async (_e, id: string, file: string): Promise<MographExport[]> => {
+    const name = path.basename(file);
+    if (!store.loadProject(id).exports.some((e) => e.file === name)) throw new Error("That export is not one of this video's.");
+    const abs = path.join(store.outDir(id), name);
+    if (fs.existsSync(abs)) {
+      try {
+        await shell.trashItem(abs);
+      } catch {
+        throw new Error(`Could not move ${name} to the Recycle Bin.`);
+      }
+    }
+    const fresh = store.loadProject(id);
+    fresh.exports = fresh.exports.filter((e) => e.file !== name);
+    store.saveProject(fresh);
+    return fresh.exports;
   });
   handle("mograph:addAssetData", (_e, id: string, name: string, dataUrl: string) => {
     store.loadProject(id);

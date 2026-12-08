@@ -453,6 +453,7 @@ export function useMographProject(productionId: string) {
     importing,
     progress,
     exports,
+    setExports,
     exportState,
     setExportState,
     notice,

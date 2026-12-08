@@ -196,6 +196,8 @@ describe("Mograph Suite's videos live in their production's folder", () => {
     expect(store.listProjects(OTHER).map((m) => m.id)).toEqual([c.id]);
     expect(store.projectDir(a.id)).toBe(film("mograph", "Intro"));
     expect(store.projectDir(b.id)).toBe(film("mograph", "Intro (2)"));
+    // Their exports and frames share the production's out/mograph: each is named after its own folder, never the title.
+    expect([store.fileStem(a), store.fileStem(b)]).toEqual(["Intro", "Intro (2)"]);
     expect(store.projectDir(c.id)).toBe(path.join(dataDir, "Other", "mograph", "Intro"));
     expect(store.productionFor(c.id)).toEqual({ id: OTHER, name: "Other", folder: path.join(dataDir, "Other") });
   });

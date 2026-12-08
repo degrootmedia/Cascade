@@ -202,11 +202,15 @@ export interface AuthorizationListener {
   close(): void;
 }
 
+/** The listener waiting on each loopback port: a newer sign-in on that port takes over from it. */
+const waitingOn = new Map<number, { cancel(): void; gone: Promise<void> }>();
+
 /**
  * Listen on the loopback callback for an authorization code. Start it BEFORE the browser opens: a browser that is
- * already signed in can come back at once. One flow at a time; the server closes as soon as a code (or an error)
- * arrives, on timeout, or on `close()`. `expectedState`: the provider's `expectedState`; a code that comes back with
- * another state is refused (`state_mismatch`).
+ * already signed in can come back at once. One flow per port: a sign-in started while another still waits there takes
+ * over (the older one, most likely a browser tab left open, ends with "sign-in cancelled"). The server closes as soon
+ * as a code (or an error) arrives, on timeout, or on `close()`. `expectedState`: the provider's `expectedState`; a code
+ * that comes back with another state is refused (`state_mismatch`).
  */
 export function listenForAuthorizationCode(timeoutMs = 180_000, port = CALLBACK_PORT, expectedState?: () => string | null): AuthorizationListener {
   let settle: { resolve(code: string): void; reject(e: Error): void } | null = null;
@@ -216,6 +220,9 @@ export function listenForAuthorizationCode(timeoutMs = 180_000, port = CALLBACK_
   const finish = (e: Error | null, value?: string): void => {
     clearTimeout(timer);
     server.close();
+    // A browser's keep-alive connection must not hold the port from the next sign-in.
+    server.closeAllConnections();
+    if (waitingOn.get(port) === self) waitingOn.delete(port);
     const s = settle;
     settle = null;
     if (!s) return;
@@ -232,7 +239,7 @@ export function listenForAuthorizationCode(timeoutMs = 180_000, port = CALLBACK_
     const want = expectedState?.();
     const stateOk = !expectedState || (!!want && url.searchParams.get("state") === want);
     const got = stateOk ? url.searchParams.get("code") : null;
-    res.writeHead(200, { "Content-Type": "text/html" });
+    res.writeHead(200, { "Content-Type": "text/html", Connection: "close" });
     res.end(
       `<html><body style="font-family:sans-serif;background:#111417;color:#e6e9ec;display:flex;align-items:center;justify-content:center;height:100vh">
           <div style="text-align:center"><h2>${got ? "Signed in" : "Sign-in failed"}</h2>
@@ -250,8 +257,17 @@ export function listenForAuthorizationCode(timeoutMs = 180_000, port = CALLBACK_
       finish(err);
     });
   });
-  server.listen(port, "127.0.0.1");
-  return { listening, code, close: () => finish(new Error("sign-in cancelled")) };
+  // A caller that only awaits `code` must not see an unhandled rejection from `listening` (`code` rejects as well).
+  listening.catch(() => {});
+  const self = { cancel: () => finish(new Error("sign-in cancelled")), gone: new Promise<void>((r) => server.once("close", () => r())) };
+  const previous = waitingOn.get(port);
+  waitingOn.set(port, self);
+  previous?.cancel();
+  // Listen once the older sign-in has let go of the port (at once when there was none); not at all if closed meanwhile.
+  void (previous?.gone ?? Promise.resolve()).then(() => {
+    if (settle) server.listen(port, "127.0.0.1");
+  });
+  return { listening, code, close: self.cancel };
 }
 
 /**

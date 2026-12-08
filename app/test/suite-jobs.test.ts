@@ -23,11 +23,19 @@ const setup = () => {
 
 describe("createSuiteJobs (main)", () => {
   it("enters the work as running, with its words, video and model; progress shows; end() makes it done", () => {
-    const { track, jobs } = setup();
+    const { ledger, track, jobs } = setup();
     const job = track({ productionId: "prod-1", kind: "mographExport", label: "Opening titles (draft)", itemId: "mv-1", model: "m", stop: () => {} });
     expect(jobs()).toEqual([expect.objectContaining({ kind: "mographExport", state: "running", label: "Opening titles (draft)", itemId: "mv-1", model: "m", origin: "ui" })]);
     job.progress(47.6);
     expect(jobs()[0].progress).toBe(48);
+    // An export reports every frame: the ledger (saved on each change) hears only a new percent.
+    let changes = 0;
+    const off = ledger.subscribe(() => changes++);
+    job.progress(47.9);
+    job.progress(48.2);
+    job.progress(48.6);
+    off();
+    expect([changes, jobs()[0].progress]).toEqual([1, 49]);
     job.end();
     expect(jobs()[0].state).toBe("succeeded");
     job.end({ error: "late" });
@@ -60,6 +68,8 @@ describe("createSuiteJobs (main)", () => {
   it("names a request by its words, tags as their names, cut short", () => {
     expect(requestWords("Animate  @[Logo] in\nfrom the left")).toBe("Animate Logo in from the left");
     expect(requestWords("x".repeat(80))).toBe(`${"x".repeat(59)}…`);
+    // Cut by characters: an emoji at the cut is whole or gone, never half.
+    expect(requestWords(`${"x".repeat(58)}🎬🎬🎬`)).toBe(`${"x".repeat(58)}🎬…`);
     expect(jobLabel("mograph")).toBe("Mograph Suite request");
   });
 });

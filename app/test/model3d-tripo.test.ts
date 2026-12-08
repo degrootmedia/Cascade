@@ -510,6 +510,9 @@ describe("the Tripo tools, called directly", () => {
     expect(refusal(words, { name: "Treasure Chest", prompt_text: "x" })).toMatch(/is not a gallery name/);
     expect(refusal(words, { name: "chest", prompt_text: "x" })).toBe("chest.glb is already in the gallery: choose a new name, or pass replace: true if the user asked to replace it");
     expect(refusal(words, { name: "chest", prompt_text: "x", replace: true })).toBeNull();
+    // A picture of the gallery would become a new model's preview, and go: its name is taken as well.
+    fs.writeFileSync(path.join(ctx.work, "lamp.png"), checker());
+    expect(refusal(words, { name: "lamp", prompt_text: "x" })).toBe("lamp.png is already in the gallery: choose a new name, or pass replace: true if the user asked to replace it");
     expect(refusal(words, { name: "b", prompt_text: "x".repeat(2001) })).toMatch(/prompt_text is longer than Tripo takes \(2000 characters\)/);
     expect(refusal(words, { name: "b", prompt_text: "x".repeat(2000) })).toBeNull();
     expect(refusal(picture, { name: "b" })).toBe("give the picture (its file name)");
@@ -733,6 +736,11 @@ describe("the Tripo tools, called directly", () => {
     fs.writeFileSync(path.join(ctx.references, "shelf.png"), checker());
     expect(textOf(await set.tripo_upscale_image.run({ name: "shelf-big", picture: "shelf.png" }, ""))).toMatch(/^Made shelf-big\.png with Tripo Studio/);
     expect(textOf(await set.tripo_split_image.run({ name: "shelf-item", picture: "shelf.png" }, ""))).toMatch(/^Made shelf-item-1\.png and shelf-item-2\.png with Tripo Studio/);
+    // A split delivers more than was checked before asking: a picture already in the gallery keeps its name and bytes.
+    const mine = Buffer.concat([checker(), Buffer.from("mine")]);
+    fs.writeFileSync(path.join(ctx.work, "shelf-thing-2.png"), mine);
+    expect(textOf(await set.tripo_split_image.run({ name: "shelf-thing", picture: "shelf.png" }, ""))).toMatch(/^Made shelf-thing-1\.png and shelf-thing-2-2\.png with Tripo Studio/);
+    expect(fs.readFileSync(path.join(ctx.work, "shelf-thing-2.png")).equals(mine)).toBe(true);
     studio.hold = true;
     const run = set.tripo_upscale_image.run({ name: "shelf-bigger", picture: "shelf.png" }, "");
     await vi.waitFor(() => expect([...studio.tasks.values()].some((x: { tool: string; status: string; args: { idempotency_key: string } }) => x.tool === "tripo_upscale_image" && x.status === "submit")).toBe(true));

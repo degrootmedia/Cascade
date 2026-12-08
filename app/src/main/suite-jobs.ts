@@ -36,8 +36,9 @@ export type TrackSuiteJob = (start: SuiteJobStart) => SuiteJob;
 
 /** A request's words, short enough for a Generations row: tags read as their names ("Animate Logo in…"). */
 export function requestWords(text: string, max = 60): string {
-  const t = text.replace(/@\[([^\]]+)\]/g, "$1").replace(/\s+/g, " ").trim();
-  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
+  // By characters, not UTF-16 units: a cut never splits an emoji.
+  const chars = [...text.replace(/@\[([^\]]+)\]/g, "$1").replace(/\s+/g, " ").trim()];
+  return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : chars.join("");
 }
 
 /** `track(start)`: the work is in Generations until `end`. */
@@ -52,6 +53,8 @@ export function createSuiteJobs(ledger: JobLedger): TrackSuiteJob {
       origin: "ui",
     });
     let over = false;
+    /** The percent last shown: an export reports every frame, the ledger hears only a change (each one is saved). */
+    let shown = -1;
     const finish = (): void => {
       over = true;
       unsubscribe();
@@ -64,7 +67,10 @@ export function createSuiteJobs(ledger: JobLedger): TrackSuiteJob {
     });
     return {
       progress(percent) {
-        if (!over) rec.setProgress(Math.max(0, Math.min(100, Math.round(percent))));
+        const p = Math.max(0, Math.min(100, Math.round(percent)));
+        if (over || p === shown) return;
+        shown = p;
+        rec.setProgress(p);
       },
       end(how = {}) {
         if (over) return;

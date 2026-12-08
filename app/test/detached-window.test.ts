@@ -40,6 +40,8 @@ class FakeWindow implements DetachedWindow {
   }
   isDestroyed() { return this.destroyed; }
   isMinimized() { return false; }
+  hasFocus = false;
+  isFocused() { return this.hasFocus; }
   restore() {}
   show() { this.shown++; }
   focus() { this.focused++; }
@@ -200,5 +202,24 @@ describe("Mograph Suite, popped out", () => {
     c.forwardMograph("mograph:event", { projectId: "mv-2" });
     expect(w.sent.at(-1)).toEqual({ channel: "mograph:event", args: [{ projectId: "mv-2" }] });
     expect(FakeWindow.created).toHaveLength(1);
+  });
+
+  it("shows approval cards while open, whatever it hosts, and says whether it has the user's focus", () => {
+    FakeWindow.reset();
+    const c = controller();
+    c.showCard("approval:request", { id: 1 }); // none open: nothing to show it on
+    expect(c.isFocused()).toBe(false);
+    c.open(graphCtx());
+    const w = FakeWindow.created[0];
+    c.showCard("approval:request", { id: 2 });
+    c.showCard("approval:cancel", 2);
+    expect(w.sent.slice(-2)).toEqual([
+      { channel: "approval:request", args: [{ id: 2 }] },
+      { channel: "approval:cancel", args: [2] },
+    ]);
+    w.hasFocus = true;
+    expect(c.isFocused()).toBe(true);
+    w.emitClosed();
+    expect(c.isFocused()).toBe(false);
   });
 });

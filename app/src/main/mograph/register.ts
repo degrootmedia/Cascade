@@ -699,7 +699,7 @@ export function registerMograph(deps: MographHostDeps): MographHost {
       const voiceAbs = spec.voiceover ? store.assetAbs(id, spec.voiceover.file) : null;
       const sound = [...(voiceAbs ? [{ abs: voiceAbs }] : []), ...clipSound(spec, assetsOf(id), (rel) => store.assetAbs(id, rel))];
       const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+$/, "").replace("T", "-");
-      const file = `${store.safeAssetName(p.title).replace(/\.+$/, "") || "video"} ${stamp}.mp4`;
+      const file = `${store.fileStem(p)} ${stamp}.mp4`;
       const outAbs = path.join(store.outDir(id), file);
       const result = await stage.withStage((s) =>
         exportVideo(s, spec, store.assetBaseFor(id), outAbs, sound, {
@@ -744,7 +744,7 @@ export function registerMograph(deps: MographHostDeps): MographHost {
     holding(id, async () => {
       const p = store.loadProject(id);
       const png = await stage.withStage((s) => captureFrame(s, structuredClone(p.spec), store.assetBaseFor(id), timeMs));
-      const file = `${store.safeAssetName(p.title).replace(/\.+$/, "") || "video"} frame ${(Math.max(0, timeMs) / 1000).toFixed(2)}s.png`;
+      const file = `${store.fileStem(p)} frame ${(Math.max(0, timeMs) / 1000).toFixed(2)}s.png`;
       await fs.promises.mkdir(store.outDir(id), { recursive: true });
       await fs.promises.writeFile(path.join(store.outDir(id), file), png);
       return { file, bytes: png.length };

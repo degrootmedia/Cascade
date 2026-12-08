@@ -24,6 +24,7 @@ export interface DetachedWindow {
   };
   isDestroyed(): boolean;
   isMinimized?(): boolean;
+  isFocused?(): boolean;
   restore?(): void;
   show(): void;
   focus(): void;
@@ -176,6 +177,19 @@ export class DetachedCanvasController {
     const win = this.win;
     if (!win || win.isDestroyed() || this.ctx?.target !== "mograph") return;
     win.webContents.send(channel, payload);
+  }
+
+  /** A card main asks the user, to the detached window too while it is open, whatever it hosts: the user may be working there. */
+  showCard(channel: "approval:request" | "approval:cancel", payload: unknown): void {
+    const win = this.win;
+    if (!win || win.isDestroyed()) return;
+    win.webContents.send(channel, payload);
+  }
+
+  /** Whether the detached window has the user's focus. */
+  isFocused(): boolean {
+    const win = this.win;
+    return !!win && !win.isDestroyed() && !!win.isFocused?.();
   }
 
   isOpen(): boolean {

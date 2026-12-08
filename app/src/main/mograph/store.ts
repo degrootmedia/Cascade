@@ -123,6 +123,14 @@ export function productionFor(id: string): { id: string; name: string; folder: s
   return p && prod ? { id: p.productionId, ...prod } : null;
 }
 
+/**
+ * What a video's exports and frames are named after in the production's shared `out/mograph`: its folder's name, which
+ * is the video's own in the production (two videos can share a title; their folders are "Intro" and "Intro (2)").
+ */
+export function fileStem(p: { folder: string; title: string }): string {
+  return p.folder || folderName(p.title);
+}
+
 /** Names Windows keeps for devices: never a folder's. */
 const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i;
 /**

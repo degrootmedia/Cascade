@@ -12,6 +12,7 @@ import type { DetachedCanvasContext } from "../../../shared/ipc/window.js";
 import { ProductionWorkspace } from "./ProductionWorkspace.js";
 import { ConfirmHost } from "./ConfirmDialog.js";
 import { NamePromptHost } from "./NamePromptDialog.js";
+import { ApprovalCards } from "./PromptCards.js";
 import { applyAccent, applyIconSet, applyTheme, normalizeIconSet, normalizeTheme } from "../theme.js";
 
 export function DetachedCanvasApp() {
@@ -66,6 +67,8 @@ export function DetachedCanvasApp() {
         <ProductionWorkspace detached={ctx} onDetachedTitle={setTitle} model={model} />
         <ConfirmHost />
         <NamePromptHost />
+        {/* An assistant working here (Mograph Suite popped out) asks here too; answered on either window, it leaves both. */}
+        <ApprovalCards />
       </div>
     </div>
   );

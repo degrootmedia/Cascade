@@ -899,9 +899,17 @@ function setActiveProduction(id: string | null): void {
 // A card is answered by the user, or withdrawn when the request that asked stops: then it is denied and taken off the
 // screen. A Stop withdraws its own request's cards only; another surface's card stays up, waiting.
 
-/** Flash the taskbar icon so a card that comes up while the window is in the background gets noticed. */
+/** Flash the taskbar icon so a card that comes up while the app is in the background gets noticed. */
 const flashIfAway = (): void => {
-  if (win && !win.isFocused()) win.flashFrame(true);
+  if (win && !win.isFocused() && !detached?.isFocused()) win.flashFrame(true);
+};
+/**
+ * An approval card shows on the main window and on the detached one while it is open: an assistant may be working in
+ * either (Mograph Suite popped out). Answered on one, it leaves the other.
+ */
+const approvalCard = (channel: "approval:request" | "approval:cancel", payload: unknown): void => {
+  win?.webContents.send(channel, payload);
+  detached?.showCard(channel, payload);
 };
 const stopFlashIfAnswered = (): void => {
   if (approvals.waiting() === 0 && verifications.waiting() === 0) win?.flashFrame(false);
@@ -909,10 +917,10 @@ const stopFlashIfAnswered = (): void => {
 const approvals = createUserPrompts<{ tool: string; summary: string; detail: string }, ApprovalDecisionIpc>(
   {
     show: (card) => {
-      win?.webContents.send("approval:request", card);
+      approvalCard("approval:request", card);
       flashIfAway();
     },
-    hide: (id) => win?.webContents.send("approval:cancel", id),
+    hide: (id) => approvalCard("approval:cancel", id),
     settled: stopFlashIfAnswered,
   },
   "deny"
@@ -1658,7 +1666,9 @@ function registerIpc() {
   on("chat:stop", (_e, sessionId: string) => {
     const entry = chats.get(sessionId);
     if (!entry) return;
-    entry.agent?.stop(); // abort the in-flight request for THIS chat
+    // Abort the in-flight request for THIS chat: its agent, and the one the request began on should that differ.
+    entry.agent?.stop();
+    if (entry.running && entry.turnAgent !== entry.agent) entry.turnAgent?.stop();
     // The calls it finished are paid for: count them now, as its events are no longer forwarded.
     closeReplyUsage(entry);
     // Keep what the stopped request got to (the user's message first of all), marked as stopped: the next
@@ -1745,7 +1755,11 @@ function registerIpc() {
     return { restored: outcome.restored, files: outcome.files.map(rel) };
   });
 
-  on("approval:response", (_e, id: number, decision: ApprovalDecisionIpc) => approvals.answer(id, decision));
+  on("approval:response", (_e, id: number, decision: ApprovalDecisionIpc) => {
+    approvals.answer(id, decision);
+    // The window that answered has closed its card; the other one may still show it.
+    approvalCard("approval:cancel", id);
+  });
 
   on("verification:response", (_e, id: number, decision: VerificationDecisionIpc) => verifications.answer(id, decision));
 

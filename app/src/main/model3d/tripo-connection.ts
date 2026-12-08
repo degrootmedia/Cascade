@@ -197,6 +197,9 @@ export function createTripoConnection(deps: TripoConnectionDeps) {
       try {
         // A Cancel before the callback server is up closes it before it listens: `code` says so, `listening` never would.
         await Promise.race([listener.listening, listener.code]);
+        // A connection on the stored sign-in may be under way: once this sign-in is interactive, that one could open
+        // the browser as well (an expired sign-in asks for a new one). It ends first (it never rejects).
+        if (connecting) await connecting;
         interactive = !cancelled;
         retryAfter = null;
         const first = await auth(provider, { serverUrl: url, scope, fetchFn });

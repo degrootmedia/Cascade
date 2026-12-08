@@ -176,6 +176,18 @@ function size(b: Bounds | null): string {
 const kb = (n: number): string => (n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / (1024 * 1024)).toFixed(1)} MB`);
 /** A gallery name as given: "metro-valve", "metro-valve.glb" -> "metro-valve". */
 const stemOf = (name: unknown): string => String(name ?? "").trim().replace(/\.glb$/i, "");
+/** A file name without its extension. */
+const stemOfFile = (file: string): string => file.slice(0, file.length - path.extname(file).length);
+/** A model's preview picture is named after it: these, beside its .glb. */
+const PREVIEW_EXTS = ["png", "webp", "jpg"] as const;
+/**
+ * The gallery files a name stands for: a model's .glb and its preview, or a picture (beside a .glb of its name it is
+ * that model's preview, and a model of its name would replace it). An export (.fbx, .obj, ...) is its own file.
+ */
+const slotOf = (file: string): string[] => {
+  const ext = path.extname(file).slice(1).toLowerCase();
+  return ext === "glb" || (PREVIEW_EXTS as readonly string[]).includes(ext) ? ["glb", ...PREVIEW_EXTS].map((e) => `${stemOfFile(file)}.${e}`) : [file];
+};
 const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 const pictureExt = (b: Buffer): string | null =>
   b.toString("latin1", 0, 4) === "\x89PNG" ? "png" : b[0] === 0xff && b[1] === 0xd8 ? "jpg" : b.toString("latin1", 0, 4) === "RIFF" && b.toString("latin1", 8, 12) === "WEBP" ? "webp" : null;
@@ -393,12 +405,24 @@ export function createTripoTools(deps: TripoToolsDeps): Record<string, AgentTool
   /** The file names a delivery will write, to refuse a taken one before anyone is asked. */
   function takenName(names: string[], replace: unknown): string | null {
     for (const n of names) {
-      const stem = n.slice(0, n.length - path.extname(n).length);
+      const stem = stemOfFile(n);
       if (!NAME.test(stem)) return `"${stem}" is not a gallery name: use lowercase letters, digits and hyphens ("treasure-chest")`;
-      if (inWork(n) && replace !== true) return `${n} is already in the gallery: choose a new name, or pass replace: true if the user asked to replace it`;
+      const taken = slotOf(n).find((f) => inWork(f));
+      if (taken && replace !== true) return `${taken} is already in the gallery: choose a new name, or pass replace: true if the user asked to replace it`;
     }
     return null;
   }
+  /**
+   * The name a delivered file is saved under: its own, unless that would overwrite gallery files nobody agreed to
+   * replace (`agreed`: the names checked before the user was asked, when the agent passed replace: true). A job can
+   * deliver more than was checked (a split's second picture, a .jpg for a .png, a second model): those take the next
+   * free "-2", "-3".
+   */
+  const placeOf = (stem: string, ext: string, agreed: ReadonlySet<string>): string => {
+    const free = (s: string): boolean => agreed.has(s) || !slotOf(`${s}.${ext}`).some((f) => inWork(f));
+    if (free(stem)) return stem;
+    for (let n = 2; ; n++) if (free(`${stem}-${n}`)) return `${stem}-${n}`;
+  };
   const saveFile = (file: string, bytes: Buffer): void => {
     fs.mkdirSync(deps.work, { recursive: true });
     const abs = path.join(deps.work, file);
@@ -421,7 +445,7 @@ export function createTripoTools(deps: TripoToolsDeps): Record<string, AgentTool
     const shot = asset.model.image_url ? await download(asset.model.image_url, signal).catch(() => null) : null;
     const shotExt = shot ? pictureExt(shot) : null;
     // A model replaced: its old pictures go, so the gallery shows the new one.
-    for (const old of ["png", "webp", "jpg"]) fs.rmSync(path.join(deps.work, `${name}.${old}`), { force: true });
+    for (const old of PREVIEW_EXTS) fs.rmSync(path.join(deps.work, `${name}.${old}`), { force: true });
     saveFile(`${name}.glb`, glb);
     const preview = shot && shotExt ? `${name}.${shotExt}` : null;
     if (preview) saveFile(preview, shot!);
@@ -609,6 +633,7 @@ export function createTripoTools(deps: TripoToolsDeps): Record<string, AgentTool
         if (typeof c === "string") throw new Refused(c);
         const a = withDefaults(name, spec, args);
         const outName = c.base;
+        const agreed = new Set(args.replace === true ? c.files.map(stemOfFile) : []);
         const target = c.files.find((f) => inWork(f));
         const targetTime = target ? fs.statSync(inWork(target)!).mtimeMs : 0;
         // The intent: the tool and its arguments, files by their bytes (an upload's key is new each time).
@@ -673,7 +698,9 @@ export function createTripoTools(deps: TripoToolsDeps): Record<string, AgentTool
             const bytes = await download(image.download_url, signal);
             const ext = pictureExt(bytes) ?? "png";
             const view = (VIEWS as readonly string[]).includes(String(image.result_key)) ? String(image.result_key) : null;
-            const file = `${outName}${view ? `-${view}` : ids.length > 1 ? `-${i + 1}` : ""}.${ext}`;
+            const file = `${placeOf(`${outName}${view ? `-${view}` : ids.length > 1 ? `-${i + 1}` : ""}`, ext, agreed)}.${ext}`;
+            // A picture replaced by one of another type: the old one goes, so the gallery shows the new one.
+            for (const old of PREVIEW_EXTS) if (old !== ext) fs.rmSync(path.join(deps.work, `${stemOfFile(file)}.${old}`), { force: true });
             saveFile(file, bytes);
             saved.push(file);
             pictures.push(`data:image/${ext === "jpg" ? "jpeg" : ext};base64,${bytes.toString("base64")}`);
@@ -689,7 +716,8 @@ export function createTripoTools(deps: TripoToolsDeps): Record<string, AgentTool
           let bytes = await download(x.download_url, signal);
           const format = String(x.format ?? a.format);
           if (format === "glb") bytes = await plainGlb(bytes);
-          const file = `${outName}.${EXPORTS.has(format) ? format : "glb"}`;
+          const ext = EXPORTS.has(format) ? format : "glb";
+          const file = `${placeOf(outName, ext, agreed)}.${ext}`;
           saveFile(file, bytes);
           deps.made?.(outName, op);
           deps.emitModels();
@@ -698,7 +726,7 @@ export function createTripoTools(deps: TripoToolsDeps): Record<string, AgentTool
         if (spec.delivers === "animation") {
           const rigged = done.retarget_result?.model_id ?? sourceId!;
           const baked = await exported(rigged, { format: "glb", animations: [done.task_id] }, "animation bake", signal, running);
-          const out = await deliverModel(rigged, outName, op, fit, signal, running, baked.bytes);
+          const out = await deliverModel(rigged, placeOf(outName, "glb", agreed), op, fit, signal, running, baked.bytes);
           return {
             text: `Animated ${c.source && "stem" in c.source ? `${c.source.stem}.glb` : "the model"} ${how}: ${list(out.files)}${out.clips.length ? ` with the clip${out.clips.length === 1 ? "" : "s"} ${out.clips.map((x) => `"${x}"`).join(", ")}` : ""}${fit ? `, at the model's own size (${size(out.bounds)})` : ""}. Mograph plays a model's clip.${out.note}`,
             ...(out.picture ? { images: [out.picture] } : {}),
@@ -709,7 +737,7 @@ export function createTripoTools(deps: TripoToolsDeps): Record<string, AgentTool
         const made: string[] = [];
         let first: Awaited<ReturnType<typeof deliverModel>> | null = null;
         for (const [i, id] of ids.entries()) {
-          const out = await deliverModel(id, i ? `${outName}-${i + 1}` : outName, op, fit, signal, running);
+          const out = await deliverModel(id, placeOf(i ? `${outName}-${i + 1}` : outName, "glb", agreed), op, fit, signal, running);
           first ??= out;
           made.push(...out.files);
         }
@@ -766,6 +794,8 @@ export function createTripoTools(deps: TripoToolsDeps): Record<string, AgentTool
   }
 
   /** Tripo model id -> the gallery's name for it (the ledger knows each file's model). */
+  /** Each gallery model's hash, kept while its file is unchanged: a list is read often, and a model can be large. */
+  const hashes = new Map<string, { size: number; mtimeMs: number; hash: string }>();
   function galleryNames(): Map<string, string> {
     const byHash = ledger();
     const out = new Map<string, string>();
@@ -776,9 +806,20 @@ export function createTripoTools(deps: TripoToolsDeps): Record<string, AgentTool
       return out;
     }
     for (const f of files) {
-      const id = byHash[sha256(fs.readFileSync(path.join(deps.work, f)))];
+      const abs = path.join(deps.work, f);
+      let hash: string;
+      try {
+        const { size, mtimeMs } = fs.statSync(abs);
+        const known = hashes.get(f);
+        hash = known && known.size === size && known.mtimeMs === mtimeMs ? known.hash : sha256(fs.readFileSync(abs));
+        hashes.set(f, { size, mtimeMs, hash });
+      } catch {
+        continue; // gone since the folder was read
+      }
+      const id = byHash[hash];
       if (id) out.set(id, f.slice(0, -4));
     }
+    for (const f of hashes.keys()) if (!files.includes(f)) hashes.delete(f);
     return out;
   }
 

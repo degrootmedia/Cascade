@@ -3,17 +3,17 @@ import { composePromptBoxes, parsePromptBoxes } from "../../../../shared/prompt-
 import type { ProductionStyle } from "../../../../shared/ipc.js";
 import { TriplePrompt, type PromptContentHandle } from "../TriplePrompt.js";
 import type { PromptReference } from "./references.js";
-import { RefTagPreviews, useRefTagMenu, withoutOpenQuery } from "./ref-tag-menu.js";
+import { RefTagPreviews, useRefTagMenu } from "./ref-tag-menu.js";
 import { NodesIcon, RegenerateIcon } from "../icons.js";
 import { SnippetsButton } from "../snippets/SnippetsShelf.js";
 
-export function ReferencePromptEditor({ value, includeBrand, onChange, references, className, rows, resizable, autoFocus, placeholder, contentLabel, contentRef: externalContentRef, styleControl, brandControl, afterContent, styleReadOnly, brandReadOnly, onKeyDown, onFocus, onBlur }: {
+export function ReferencePromptEditor({ value, includeBrand, onChange, references, className, rows, resizable, autoFocus, placeholder, contentLabel, contentRef: externalContentRef, styleControl, brandControl, afterContent, styleReadOnly, brandReadOnly, sideRows = 2, tagPreviews = true, onKeyDown, onFocus, onBlur }: {
   value: string;
   includeBrand: boolean;
   onChange: (value: string) => void;
   references: PromptReference[];
   className: string;
-  rows: number;
+  rows?: number;
   resizable?: boolean;
   autoFocus?: boolean;
   placeholder: string;
@@ -30,6 +30,10 @@ export function ReferencePromptEditor({ value, includeBrand, onChange, reference
   /** Shared-reference previews are read-only (step 04). */
   styleReadOnly?: boolean;
   brandReadOnly?: boolean;
+  /** Rows of the Style and Brand boxes (see TriplePrompt). */
+  sideRows?: number;
+  /** The strip of tag previews under the box (a node-graph prompt shows its references as wired nodes instead). */
+  tagPreviews?: boolean;
   onKeyDown?: (e: React.KeyboardEvent<HTMLDivElement>) => void;
   onFocus?: () => void;
   onBlur?: () => void;
@@ -46,7 +50,7 @@ export function ReferencePromptEditor({ value, includeBrand, onChange, reference
       <TriplePrompt
         contentRef={contentRef}
         className={className}
-        sideRows={2}
+        sideRows={sideRows}
         resizable={resizable}
         value={value}
         includeBrand={includeBrand}
@@ -65,19 +69,26 @@ export function ReferencePromptEditor({ value, includeBrand, onChange, reference
         }}
         onFocus={onFocus}
         onBlur={() => {
-          onBlur?.();
+          if (!tagMenu.isOpen()) {
+            onBlur?.();
+            return;
+          }
+          // An `@query` left unfinished is cleared first, then the host hears of the blur: a host that saves on blur
+          // (a node-graph prompt) saves the text without it.
           window.setTimeout(() => {
-            if (contentRef.current?.isActive() || !tagMenu.isOpen()) return;
-            const live = valueRef.current;
-            const boxes = parsePromptBoxes(live);
-            const cut = withoutOpenQuery(boxes.content, contentRef.current?.selectionStart ?? boxes.content.length);
-            if (cut !== null) onChange(composePromptBoxes({ ...boxes, content: cut }));
-            tagMenu.close();
+            if (!contentRef.current?.isActive() && tagMenu.isOpen()) {
+              const live = valueRef.current;
+              const boxes = parsePromptBoxes(live);
+              const cut = tagMenu.withoutQuery(boxes.content);
+              if (cut !== null) onChange(composePromptBoxes({ ...boxes, content: cut }));
+              tagMenu.close();
+            }
+            onBlur?.();
           }, 120);
         }}
       />
       {tagMenu.menu}
-      <RefTagPreviews text={value} references={references} />
+      {tagPreviews && <RefTagPreviews text={value} references={references} />}
     </div>
   );
 }

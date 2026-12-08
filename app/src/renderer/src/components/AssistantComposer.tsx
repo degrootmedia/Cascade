@@ -8,7 +8,7 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { PromptContentEditor, type PromptContentHandle } from "./PromptContentEditor.js";
-import { RefTagPreviews, useRefTagMenu, withoutOpenQuery } from "./production/ref-tag-menu.js";
+import { RefTagPreviews, useRefTagMenu } from "./production/ref-tag-menu.js";
 import type { PromptReference } from "./production/references.js";
 import { AttachFileIcon } from "./icons.js";
 
@@ -186,7 +186,7 @@ export function AssistantComposer({
               window.setTimeout(() => {
                 if (boxRef.current?.isActive() || !tagMenu.isOpen()) return;
                 const live = valueRef.current;
-                const cut = withoutOpenQuery(live, boxRef.current?.selectionStart ?? live.length);
+                const cut = tagMenu.withoutQuery(live);
                 if (cut !== null) onChange(cut);
                 tagMenu.close();
               }, 120);

@@ -21,6 +21,7 @@
  *   5c/6c. each suite's composer: @ tags a production reference as a chip, Enter picks it from the menu, Shift+Enter
  *       makes a new line, Enter sends, and the transcript shows the tag as the reference's chip;
  *   6b. its gallery is the production's 3d folder, served from the production's media host;
+ *   6g. the node graph's prompt boxes: @ opens the same reference menu, at the caret, above the zoomed canvas;
  *   7. reopening the app lands on the production and the tool it was left on;
  *   8. no renderer or main errors;
  *   9. Image Suite: its tabs, no second quote line, History grouped, "Starting from"; "Use as frame for shot…" puts a
@@ -745,6 +746,58 @@ try {
   const m3Message = (await page.locator(".m3-chat .msg.user").first().textContent().catch(() => "")) ?? "";
   check("6c", "3D Suite: Enter sends; the message shows the chip and keeps the new line", m3Message === "A toy of Logo\nin red", JSON.stringify(m3Message));
   await shot(page, "05b-3d-composer");
+
+  /* 6g. the node graph's prompt boxes say "type @": @ there opens the same menu, at the caret above the zoomed canvas */
+  await page.locator("nav.prod-steps button", { hasText: /^Storyboard$/ }).click();
+  await page.locator(".prod-board .prod-board-nodes").first().click();
+  const graphBox = page.locator(".react-flow__node .prod-graph-composer .prompt-content-editor").first();
+  await graphBox.waitFor({ timeout: 10_000 });
+  await sleep(800);
+  await graphBox.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" @Lo");
+  await sleep(250);
+  const graphMenu = await page.evaluate(() => {
+    const m = document.querySelector(".prod-ref-autocomplete");
+    const box = document.querySelector(".react-flow__node .prod-graph-composer .prompt-content-editor");
+    if (!m || !box) return null;
+    const mr = m.getBoundingClientRect(), br = box.getBoundingClientRect(), z = getComputedStyle(m).zIndex;
+    const top = document.elementFromPoint(mr.left + mr.width / 2, mr.top + 12);
+    return {
+      items: [...m.querySelectorAll("button")].map((b) => b.textContent.trim()),
+      inBody: m.parentElement === document.body,
+      onTop: !!top && m.contains(top),
+      nearBox: mr.left >= br.left - 4 && mr.left <= br.right && mr.top >= br.top && mr.top <= br.bottom + 40,
+      z,
+    };
+  });
+  await shot(page, "07-graph-at-menu");
+  await page.keyboard.press("Enter");
+  await sleep(300);
+  const graphChips = await graphBox.locator(".prompt-tag-chip").allTextContents();
+  const graphWired = await page.locator('.react-flow__node[data-id^="ref:"]').count();
+  check(
+    "6g",
+    "node graph: @ in the frame prompt opens the reference menu at the caret, on top; Enter makes the chip, and the reference is wired in",
+    !!graphMenu && graphMenu.items.includes("@[Logo]") && graphMenu.inBody && graphMenu.onTop && graphMenu.nearBox && graphChips.includes("@[Logo]") && graphWired > 0,
+    JSON.stringify({ graphMenu, graphChips, graphWired }),
+  );
+  await shot(page, "07b-graph-chip");
+  /* an @query left unfinished goes when the box loses focus (a click on the canvas) */
+  await graphBox.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" @Tri");
+  await sleep(250);
+  const leftMenu = await page.locator(".prod-ref-autocomplete button").allTextContents();
+  const pane = await page.locator(".react-flow__pane").boundingBox();
+  await page.mouse.click(pane.x + 40, pane.y + pane.height - 40);
+  await sleep(500);
+  const afterBlur = (await graphBox.textContent()) ?? "";
+  check("6g", "node graph: an @query left unfinished is gone once the box loses focus; the chip stays", leftMenu.map((t) => t.trim()).includes("@[Triangle prop]") && !afterBlur.includes("@Tri") && afterBlur.includes("@[Logo]"), JSON.stringify({ leftMenu, afterBlur }));
+  await page.locator(".prod-graph-overlay button", { hasText: /^Close$/ }).first().click();
+  await sleep(300);
+  await page.locator('nav.prod-steps button[data-panel="model3d"]').click(); // check 7 reopens on the tool left open
+  await sleep(300);
 
   /* 7. reopen */
   await quit(run);

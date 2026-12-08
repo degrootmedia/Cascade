@@ -235,8 +235,17 @@ B1 Across all three suites
       Ctrl+Z follows the same rule, so it never undoes an unseen production change.
 - [x] (first pass) The top-bar model picker shows and sets the model the PA and its suites really use, whenever the
       PA is in front.
-- [ ] @ works in every prompt box. The node-graph boxes say "type @" but have no menu
+- [x] @ works in every prompt box. The node-graph boxes say "type @" but have no menu
       (`NodeGraphModal.tsx:184,195,205,1027,1856,2016`).
+      Done: the frame prompt node and every prompt node (video, edit, edit video, Genjutsu, sequence) use
+      `ReferencePromptEditor` (no preview strip: the graph shows tagged references as wired nodes). The references
+      come from `GraphPromptRefsContext`, without the graph's own wired inputs (a sequence's member frames). The @ menu
+      renders in <body> at z 290 for every box, so the zoomed canvas no longer moves or scales it. Two fixes on the
+      way: an unfinished `@Lo` is cleared on blur by where it was typed, not by the caret (the selection has moved by
+      then, so the clean-up rarely ran), and the host hears of the blur after that, so a node saves the text without
+      it. An `@` inside a word (`lo@lobby.com`) no longer opens the menu or gets cut.
+      Proof: `test/graph-ref-tag-menu.test.ts` (5), assistant-composer (+1); pa-suites-verify 6g (menu at the caret
+      on top of the zoomed graph, Enter wires Logo in; a click on the canvas clears `@Tri`), 46/46.
 
 B2 Mograph Suite
 - [x] (first pass) The left project rail becomes a video menu in a header row. A production has a few videos, and

@@ -122,6 +122,28 @@ describe("the suites' message box", () => {
     dispose(h);
   });
 
+  it("an @query left unfinished goes when the box loses focus; an @ inside a word (an email address) opens nothing and stays", async () => {
+    const h = render();
+    type(h, "Animate @Lo");
+    expect(menu()).not.toBeNull();
+    // Focus is gone and the selection with it: the query is found where it was typed.
+    window.getSelection()?.removeAllRanges();
+    await act(async () => {
+      h.box.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 160));
+    });
+    expect(h.value()).toBe("Animate ");
+    expect(menu()).toBeNull();
+    type(h, "Send it to lo@lobby.com");
+    expect(menu()).toBeNull();
+    await act(async () => {
+      h.box.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 160));
+    });
+    expect(h.value()).toBe("Send it to lo@lobby.com");
+    dispose(h);
+  });
+
   it("Enter sends; Shift+Enter makes a new line; Escape closes the menu without sending", () => {
     const h = render();
     type(h, "Make @Lo");

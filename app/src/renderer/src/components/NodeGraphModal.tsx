@@ -49,14 +49,15 @@ function imageResOptions(schema: CliModelSchema | null): string[] {
 import { SOURCE_TAG_NAME, enforceSourceTag, hasRefTag, composePromptBoxes, parsePromptBoxes, refTagNames, removeRefTag, stripBrandParagraph, syncRefTags } from "../../../shared/prompt-grammar.js";
 import { resolveRefByTagName } from "../../../shared/ref-names.js";
 import { referenceUsage } from "../../../shared/reference-usage.js";
-import { TriplePrompt, type PromptContentHandle } from "./TriplePrompt.js";
+import type { PromptContentHandle } from "./TriplePrompt.js";
 import { GraphRightShelf } from "./graph/right-shelf.js";
 import { TweenTimelineModal, deriveTweenBlocksClient, filterTweenModels } from "./TweenTimelineModal.js";
 import { usePersistedCollapsed, usePersistedNumber } from "./production/persisted-state.js";
 import { refThumbUrl } from "./production/thumb-url.js";
 import { mediaRev, bumpMediaRev } from "./production/media-rev.js";
 import { RefNodeView, refSizeStyle, REF_COLLAPSED_WIDTH, REF_DEFAULT_WIDTH, type GraphRef, type RefData, type RefFlowNode } from "./graph/ref-node.js";
-import { refDragIds } from "./production/references.js";
+import { refDragIds, type PromptReference } from "./production/references.js";
+import { ReferencePromptEditor } from "./production/prompt-panel.js";
 import { VideoPreview } from "./graph/video-preview.js";
 import { GraphLodProvider, GRAPH_CULL_NODE_LIMIT, GRAPH_PREVIEW_EDGE, GRAPH_TILE_EDGE, type GraphLodHandle } from "./graph/lod.js";
 import { RefShelf } from "./graph/ref-shelf.js";
@@ -997,6 +998,7 @@ const ComposerNodeView = memo(function ComposerNodeView({ id, data }: NodeProps<
   // character — which is what made the caret jump to the end while typing. The
   // side panel catches up the moment the user clicks off the node.
   const { localValue, rootRef, contentRef, handleBlur, commit } = usePromptNodeDraft(data, false);
+  const promptRefs = useContext(GraphPromptRefsContext);
   const sockets = promptSockets(data.refHandles, data.openHandleId);
   return (
     <div ref={rootRef} className={"prod-graph-node prod-graph-composer" + (data.magicActive ? " magic-active" : "")}>
@@ -1014,14 +1016,15 @@ const ComposerNodeView = memo(function ComposerNodeView({ id, data }: NodeProps<
         </Fragment>
       ))}
       <div className="prod-graph-node-title">Prompt{data.magicActive ? " ✨" : ""}</div>
-      <TriplePrompt
+      <ReferencePromptEditor
         className="prod-graph-composer-text nodrag"
         sideRows={3}
         resizable
-        deferExternalWhileFocused
+        tagPreviews={false}
         contentRef={contentRef}
         value={localValue}
         includeBrand={data.includeBrand}
+        references={promptRefs}
         styleReadOnly
         brandReadOnly
         placeholder="Describe the frame — connect references, type @, or edit the boxes"
@@ -1791,11 +1794,11 @@ const EditGenNodeView = memo(function EditGenNodeView({ id, data }: NodeProps<Ed
 });
 
 /** External prompt nodes — exactly like the image-gen composer prompt node: left
- *  sockets for Style / Reference(s) / Brand, right source handle, TriplePrompt
+ *  sockets for Style / Reference(s) / Brand, right source handle, the prompt editor
  *  with local draft while focused. Each prompt's Style/Brand presence and @-tags
  *  drive its own edges, mirroring the composer. */
 /** Shared body for the prompt nodes (video / edit-image / edit-video): Style +
- *  Reference(s) + Brand sockets on the left, a TriplePrompt body, a source
+ *  Reference(s) + Brand sockets on the left, a prompt editor body (@ menu included), a source
  *  handle on the right. The wrappers below supply the title/placeholder/class. */
 /** The body PromptNodeView renders — shared by every prompt node kind. */
 type PromptBodyData = PromptNodeData;
@@ -1806,6 +1809,7 @@ const PromptNodeView = memo(function PromptNodeView({ id, data, title, placehold
   // Plain prose stays local until blur; only tag reorders publish live (see
   // usePromptNodeDraft).
   const { localValue, rootRef, contentRef, handleBlur, commit } = usePromptNodeDraft(data, false);
+  const promptRefs = useContext(GraphPromptRefsContext);
   const sockets = socketsProp ?? promptSockets(data.refHandles, data.openHandleId);
   return (
     <div ref={rootRef} className={"prod-graph-node prod-graph-composer " + containerClass}>
@@ -1816,14 +1820,15 @@ const PromptNodeView = memo(function PromptNodeView({ id, data, title, placehold
         </Fragment>
       ))}
       <div className="prod-graph-node-title">{title}</div>
-      <TriplePrompt
+      <ReferencePromptEditor
         className="prod-graph-composer-text nodrag"
         sideRows={3}
         resizable
-        deferExternalWhileFocused
+        tagPreviews={false}
         contentRef={contentRef}
         value={localValue}
         includeBrand={data.includeBrand}
+        references={promptRefs}
         styleReadOnly
         brandReadOnly
         contentLabel={contentLabel}
@@ -2589,6 +2594,15 @@ function CameraGridEditor({ sheetUrl, sheetPath, cols, rows, panels, panelLabels
 const HISTORY_STRIP_LIMIT = 6;
 /** Trailing debounce for viewport-only layout saves (see onCanvasMoveEnd). */
 const VIEWPORT_SAVE_DEBOUNCE_MS = 400;
+
+/** The references a prompt node's @ menu offers (provided once around the canvas; none outside a host). The graph's
+ *  own inputs, like a sequence's member frames, are wired in, not typed, so they are not offered. */
+export const GraphPromptRefsContext = createContext<PromptReference[]>([]);
+
+/** What GraphPromptRefsContext carries for a graph's references: the ones a user can tag. */
+export function graphPromptRefs(references: readonly GraphRef[]): PromptReference[] {
+  return references.filter((r) => !r.locked);
+}
 
 /** Opens a node's full take history (provided once around the canvas). */
 const NodeHistoryContext = createContext<((target: GraphHistoryTarget) => void) | null>(null);
@@ -5382,6 +5396,7 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
   // useCallback above.
   const nodesChangeRef = useRef<OnNodesChange<GraphNode>>(() => {});
   nodesChangeRef.current = onNodesChange;
+  const promptRefs = useMemo(() => graphPromptRefs(references), [references]);
   const requestDeleteNode = useCallback((id: string) => {
     nodesChangeRef.current([{ type: "remove", id }]);
   }, []);
@@ -6722,6 +6737,7 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
             onZoom={stable.onShelfRefZoom}
           />
           <div className="prod-graph-canvas" ref={(el) => { traceRootRef.current = el; }} onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; }} onDrop={onDrop}>
+            <GraphPromptRefsContext.Provider value={promptRefs}>
             <NodeDeleteContext.Provider value={requestDeleteNode}>
             <NodeHistoryContext.Provider value={setHistoryTarget}>
             <WaypointContext.Provider value={waypointHandlers}>
@@ -6777,6 +6793,7 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
             </WaypointContext.Provider>
             </NodeHistoryContext.Provider>
             </NodeDeleteContext.Provider>
+            </GraphPromptRefsContext.Provider>
           {ctxMenu && (() => {
             const f = ctxMenu.frameId ? cb.current.initialLayout?.frames?.[ctxMenu.frameId] : undefined;
             const multi = nodesRef.current.filter((n) => n.selected).length >= 2;

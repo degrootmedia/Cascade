@@ -511,7 +511,7 @@ describe("the tab, the chat and the page", () => {
 
   it("the tab follows Assistant; a dot and a title while a revision waits; it opens when a request ends with a new one", async () => {
     await mount(view());
-    expect([...host.querySelectorAll(".mg-side-tab")].map((t) => t.textContent)).toEqual(["Assistant", "Storyboard", "Assets (0)", "Versions (0)", "Export"]);
+    expect([...host.querySelectorAll(".mg-side-tab")].map((t) => t.textContent)).toEqual(["Assistant", "Storyboard", "Assets (0)", "Versions (0)", "Export", "Refine"]);
     await emit({ type: "busy", busy: true });
     await emit({ type: "storyboard", storyboard: proposed(), storyboardNeeded: false });
     expect(sideTab("Storyboard").textContent).toBe("Storyboard •");

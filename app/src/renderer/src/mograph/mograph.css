@@ -277,6 +277,8 @@
 .mg-side-tab.active { color: var(--text); border-bottom-color: var(--accent); }
 .mg-side-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
 .mg-side-body[hidden] { display: none; }
+/* The Refine tab: the refinement loop panel (components/refine/refine.css), with the side panel's padding. */
+.mg-refine { padding: 10px 12px 14px; min-width: 0; }
 .mg-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .mg-chat .transcript { padding: 14px; }
 .mg-chat-empty { flex: 1; overflow-y: auto; padding: 18px 16px; }

@@ -6,6 +6,7 @@
  * shows that folder's files grouped by name: `valve.glb`, `valve.png` and `valve.svg` are one model, `valve`.
  */
 import type { AgentEventIpc, DisplayItem } from "./ipc.js";
+import type { RefineGoalPicture } from "./refine/types.js";
 import { formatUsd } from "./usage.js";
 
 /** The gallery's folder in the production folder: a model's files are `3d/<name>` of the production. */
@@ -32,6 +33,31 @@ export interface Model3dMade {
   for?: Model3dOrigin;
   /** When (ISO); absent for a model read as Forma's by its script. */
   at?: string;
+  /**
+   * What was asked for it (2026-12-08): the user's 3D chat messages up to the one that saved it, since the last "New
+   * chat" (`askedChain`), or a Mograph run's request. A refinement loop's brief and goal pictures start from it.
+   */
+  asked?: Model3dAsk[];
+}
+
+/** One message of what was asked for a model, as the user wrote it, with its pictures (tagged and attached). */
+export interface Model3dAsk {
+  text: string;
+  pictures: RefineGoalPicture[];
+}
+
+/** How much of a chat a model's record keeps: the newest messages, within both caps. */
+export const MODEL3D_ASKED = { messages: 6, chars: 4000 } as const;
+
+/**
+ * The newest messages within MODEL3D_ASKED: at most 6, and older ones dropped while the words pass 4,000 characters
+ * (the newest is kept, cut to fit). Empty messages without pictures are left out.
+ */
+export function askedChain(asks: readonly Model3dAsk[]): Model3dAsk[] {
+  const kept = asks.filter((a) => a.text.trim() || a.pictures.length).slice(-MODEL3D_ASKED.messages);
+  let chars = kept.reduce((n, a) => n + a.text.length, 0);
+  while (kept.length > 1 && chars > MODEL3D_ASKED.chars) chars -= kept.shift()!.text.length;
+  return kept.map((a) => (a.text.length > MODEL3D_ASKED.chars ? { ...a, text: a.text.slice(0, MODEL3D_ASKED.chars) } : a));
 }
 
 /** A Mograph video that asked 3D Suite for a model. */
@@ -112,12 +138,19 @@ export interface Model3dServer {
   toolCount: number;
   /** Why it is not connected, when the MCP manager knows (absent while it is still starting). */
   error?: string;
+  /**
+   * What the server is, found by its tools (never by its name): "forma" (eval, inspect, tx, export) or "blender"
+   * (execute_blender_code, get_scene_info, look). Absent: neither, or not connected yet. A Blender server lets the
+   * page offer a refinement loop of the open Blender scene.
+   */
+  kind?: "forma" | "blender";
 }
 
 /**
- * Who builds a new shape when the request does not say (naming an engine wins): "forma" builds it in Forma (local),
- * with all of Tripo Studio's tools beside it when signed in (texturing, rigging, a model Tripo is asked for); "tripo"
- * does everything with Tripo Studio, Forma off. Saved in the settings.
+ * Who builds the suite's models (2026-12-08: a switch in code, no longer a default the agent may overrule). "forma":
+ * Forma builds every model (local); of Tripo Studio only texturing is offered, when signed in, and only when the user
+ * asks. "tripo": Tripo Studio does everything, Forma off. Saved in the settings. A Mograph run that names an engine
+ * uses that engine for its one run.
  */
 export type Model3dMode = "forma" | "tripo";
 export const MODEL3D_MODES: readonly Model3dMode[] = ["forma", "tripo"];
@@ -130,6 +163,47 @@ export type Model3dTripo =
   | { state: "connecting" }
   | { state: "connected"; tools: string[] }
   | { state: "error"; message: string };
+
+/**
+ * Whether a gallery model can be textured with Tripo (2026-12-08), as the model's panel shows it. Cascade sends a model
+ * for texturing only when its UVs are packed: every part has UVs, inside the 0-1 square, and no two places that share a
+ * material share a place of the square (within a part or between parts: a texture belongs to a material, and Tripo
+ * bakes one per part and material).
+ */
+export interface Model3dTexturing {
+  /**
+   * "ready": packed; "none": no part has UVs; "parts": each part's UVs are fine on their own, but parts that share a
+   * material overlap each other (Forma's unwrap gives each part the whole square); "bad": some part lacks them, or they
+   * overlap within a part or leave the square; "unreadable": the checks cannot read the .glb.
+   */
+  uvs: "ready" | "none" | "bad" | "parts" | "unreadable";
+  /** One line: "Packed by material: 5 parts, 5 materials, no overlap", "None yet", "Overlap on joints (12%)". */
+  words: string;
+  /** Each part's UVs, one per line (the line's tooltip). */
+  detail: string;
+  /** The model has its Forma script (`<name>.forma`): Add UVs and Refine rebuild it from that. */
+  script: boolean;
+  /**
+   * The .glb is not the one its Forma script wrote: it was changed in another program (`by`: the glTF exporter that
+   * wrote it, e.g. "Khronos glTF Blender I/O v5.4.12"). Rebuilding from the script would undo that change.
+   */
+  outside: { by?: string } | null;
+}
+
+/** UVs overlapping on more than this share of what they cover are not packed (a texture would land twice). */
+export const MODEL3D_UV_OVERLAP = 0.005;
+/**
+ * A part whose UV triangles have no area on more than this share of them is collapsed (all its UVs at one point, or on
+ * a line): nothing to paint. Measured 2026-12-08: Tripo's own models have up to 0.42%, Forma's and Blender's none.
+ */
+export const MODEL3D_UV_COLLAPSED = 0.05;
+
+/**
+ * Packing a model's UVs by hand, in the same words wherever Cascade says it (proved with Blender 5.2 headless: Smart UV
+ * Project packs the islands of every selected part together into one square, and the export passes the UV check).
+ */
+export const blenderUvSteps = (stem: string): string =>
+  `In Blender: import ${stem}.glb, select every part, press Tab for Edit Mode and A to select everything, then UV › Smart UV Project. Export glTF Binary (.glb) over ${stem}.glb with UVs on and Compression off.`;
 
 export interface Model3dView {
   display: DisplayItem[];
@@ -237,6 +311,11 @@ export function groupModels(files: readonly Model3dFile[], records: Readonly<Rec
     by.delete(stem);
   }
   const rank = (f: Model3dFile): number => (sheets.has(f.name) ? 100 : views.has(f.name) ? 200 + views.get(f.name)! : 0) + (ORDER.get(f.ext) ?? 99);
+  // Newest first by its own files, not its pictures: a picture drawn again does not move its model up the gallery.
+  const madeAt = (m: Model3dModel): number => {
+    const own = m.files.filter((f) => !PICTURES.has(f.ext));
+    return own.length ? Math.max(...own.map((f) => f.mtimeMs)) : m.mtimeMs;
+  };
   return [...by.entries()]
     .map(([stem, list]) => {
       const sorted = [...list].sort((a, b) => rank(a) - rank(b));
@@ -245,7 +324,51 @@ export function groupModels(files: readonly Model3dFile[], records: Readonly<Rec
       const made = records[stem] ?? (list.some((f) => f.ext === "forma") ? { by: "forma" as const } : undefined);
       return { stem, files: sorted, preview: picture?.name ?? null, mtimeMs: Math.max(...sorted.map((f) => f.mtimeMs)), ...(made ? { made } : {}) };
     })
-    .sort((a, b) => b.mtimeMs - a.mtimeMs || a.stem.localeCompare(b.stem));
+    .sort((a, b) => madeAt(b) - madeAt(a) || a.stem.localeCompare(b.stem));
+}
+
+/** A model's file three.js can draw (the viewer's and the picture's), in MODEL3D_VIEWABLE's order, or null. */
+export function viewableFileOf(model: Model3dModel): (Model3dFile & { ext: Model3dViewable }) | null {
+  for (const kind of MODEL3D_VIEWABLE) {
+    const f = model.files.find((x) => x.ext === kind);
+    if (f) return f as Model3dFile & { ext: Model3dViewable };
+  }
+  return null;
+}
+
+/**
+ * A picture older than its model file by more than this shows a model from before (a .glb exported over it from
+ * Blender, say). Tripo writes a model's .glb and its picture seconds apart; Forma writes the picture after the .glb.
+ */
+export const PICTURE_STALE_MS = 60_000;
+
+/** Main's refusal of Rename, Delete and a picture drawn again while a request of the production runs (it may be
+ *  writing the model's files). The page waits and draws the picture when the request is done. */
+export const MODEL3D_WORKING_HERE = "3D Suite is working in this production. Try again when it is done.";
+
+/** The model's picture shows an older version of it: its model file is newer than its picture by PICTURE_STALE_MS. */
+export function pictureStale(model: Model3dModel): boolean {
+  const file = viewableFileOf(model);
+  const picture = model.preview ? model.files.find((f) => f.name === model.preview) : undefined;
+  if (!file || !picture) return false;
+  return file.mtimeMs - picture.mtimeMs > PICTURE_STALE_MS;
+}
+
+/** The formats a model's picture is drawn in: its own picture's (a Tripo .webp stays a .webp). */
+export type Model3dPictureFormat = "png" | "webp" | "jpg";
+
+/**
+ * The file a picture drawn from the model is written to: its own picture (`<name>.png`, `.webp` or `.jpg`) in that
+ * format, or `<name>.png` when its picture is a views sheet, a front view or none (the new one then becomes its picture).
+ */
+export function pictureTarget(model: Model3dModel): { name: string; format: Model3dPictureFormat } {
+  // Its own picture whatever the extension's case ("prop.JPG"): a views sheet or a front view has a longer name.
+  const own = model.files.find((f) => f.name === model.preview);
+  if (own && own.name.slice(0, own.name.length - own.ext.length - 1) === model.stem) {
+    const format = (["png", "webp", "jpg"] as const).find((x) => x === own.ext);
+    if (format) return { name: own.name, format };
+  }
+  return { name: `${model.stem}.png`, format: "png" };
 }
 
 /**

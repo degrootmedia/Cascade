@@ -1,5 +1,750 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# UVs packed by material (2026-12-08, approved: "Yes"; built and proved; on `feature/refine-loops`, not committed)
+
+Why: the paid run below showed that Tripo bakes one texture per part/material. Packing every part into one square cost
+the small parts nearly all of their texture (the targets kept under 1% of a 256² texture).
+
+The rule: parts that share a material (by material name) must not overlap: they are packed together in one square.
+Each material has a whole square of its own. A one-material model is still packed into one square.
+
+- [x] B1 `glb-stats`: `uvShared` is measured within each material, not across the whole model.
+- [x] B2 `uv-pack`: UV sets are grouped by material (a set that uses two materials joins both groups). Each group of 2
+      or more sets is packed into its own square, and a group of one set keeps Forma's layout. `UV_PACK_VERSION` goes
+      to 2.
+- [x] B3 Words:
+      - the panel: "Parts that share a material overlap each other (95%)"; "Packed by material: 5 parts, 5 materials, no
+        overlap"; one material: "Packed together: …" as now;
+      - the gate's refusal, Add UVs' result and the panel note;
+      - the agent's prompt and tool text, the script header, forma.md and CONTEXT.md.
+- [x] B4 Tests:
+      - the box fixture gets a shared `material` option;
+      - five parts with five materials are ready as they are (nothing packed);
+      - two materials over three parts: only the shared one is packed;
+      - existing tests use one shared material.
+- [x] B5 Built app: `model3d-tripo-verify` 4e becomes an oak foot and top plus a steel post. The oak parts are packed
+      together, the post keeps its whole square, and the panel says "Packed by material: 3 parts, 2 materials". Then the
+      full suite, typecheck, build, and the other built-app checks.
+- [x] B6 Your gallery: put crash-test-dummy-forma's .glb and .forma back from `before/` (each part in its own square,
+      as the new rule leaves it). Keep the packed copies beside them as a backup. The picture stays: same shape.
+
+## Review (2026-12-08)
+
+- Tests: 358 test files pass (2 skipped), 4,250 tests; typecheck clean; build clean.
+- Tests that fail with the old whole-model measure put back (mutation check): 4 tests fail, as they should:
+  - different materials are ready with nothing packed;
+  - two materials over three parts;
+  - the verdict's words;
+  - Add UVs leaving each part its own square.
+- The built app, all rerun after the build:
+  - `model3d-tripo-verify.mjs`: 13/13. In 4e the panel reads "Packed by material: 3 parts, 2 materials, no overlap".
+    Measured by the script itself:
+    - the oak parts overlap each other 0%;
+    - the steel post still covers 44% of its square alone, over the oak's (38% overlap across materials), so it was
+      not packed with them;
+    - nothing reaches past the square, and the shape's box is unchanged.
+  - `refine-verify.mjs`: 11/11 at `--scale 1` and at `--scale 1.5`.
+  - `pa-suites-verify.mjs`: 51/51.
+  - `ui:verify`: no errors.
+- Your gallery: crash-test-dummy-forma.glb and .forma are the originals again (the .forma's hash matches the .glb).
+  The app's own checks read it as "Packed by material: 5 parts, 5 materials, no overlap", with nothing to pack. The
+  packed copies from the paid run are in `tasks/screenshots/2026-12-08T18-34-57-pack-texture-live/packed-v1/`.
+- A script saved by UV pack 1 still reads as packed (`scriptUvPack` takes both notes; tested).
+- A lesson in lessons.md: "works either way" must count the cost in each case.
+
+# Image Suite history and models; 3D Suite: refine toward the goal, fresh pictures, UVs packed together (2026-12-08, approved; built and proved, the paid run done; the packing is now by material, above; on `feature/refine-loops`, not committed)
+
+Asked: (1) what "Starting from" and "Start fresh" in Image Suite are for: when nothing is being edited, History should not be
+a tree; (2) Image Suite's models sometimes don't load until the provider is switched and back: probe or refresh them
+whenever the suite opens; (3) 3D Suite refinement passes should carry the original prompt and reference picture, so the
+model has a visual goal; (4) a .glb edited and written over keeps its old preview picture: refresh it, automatically or
+by right-click; (5) Forma's UVs are packed one part at a time: pack all parts together for Tripo texturing.
+
+Found:
+- (1) Every submit is filed under the image shown when it was made (`branchParentId`, ImageSuite.tsx:92/313/342/350).
+  In Generate that image is never used: the tree is only filing. "Starting from X" says where the next image will be
+  filed; "Start fresh" files it as a new group (SuitePromptPanel.tsx:154-170). So a new, unrelated picture made while
+  another is selected lands under it as a "variation". Edit and Upscale already record their real source
+  (`sourcePath`, or `sourceRefId`), which is what a tree should show.
+- (2) The suite's models come from ProductionWorkspace's `mediaModels`. They load only on steps 2 and 3, on a
+  production change, or on a provider or models-changed event (ProductionWorkspace.tsx:921-971). Opened from another
+  step, the suite gets whatever was loaded last, often nothing, until a provider switch fires the reload: the
+  switch-and-back the user does. `mediaOk` is also set on step 3 only, so the suite can't tell that the provider is down.
+- (3) A loop's brief starts as "Improve the model “X”: keep its size…" (refine-format.ts:97), with nothing from the
+  request that made the model.
+  - The reviser gets text only (`run.send(r.message)`, session.ts:1258).
+  - The judge sees the candidate's and the best's views, never a goal picture (judge.ts).
+  - The gallery records who made a model and when (`Model3dMade`), not what was asked.
+  - In 4521 Rolltek, crash-test-dummy-forma was made by "Try again, but use Forma instead". The goal is in the message
+    before it: "@[Crash Test Dummy] Create this crash test dummy in an A-Pose". So the brief needs the chat messages
+    that led to the model, not only the last one.
+  - The user's loop today (mxexjrxg-d17xlk) ran with the generic brief and no picture.
+- (4) Gallery pictures load as `?v=<newest file's mtime>`, so a picture changed on disk shows at once. Nothing makes a
+  new picture, though. crash-test-dummy.glb was written by "Khronos glTF Blender I/O v5.2.40" at 11:59; its
+  crash-test-dummy.webp is Tripo's, from 09:17, and still shows the model from before the edit. The side panel's 3D view
+  (three.js, `viewer.ts`) already draws any .glb, textures included.
+- (5) The gallery's crash-test-dummy-forma.glb (Add UVs, 17:04 UTC): each of the 5 parts fills its own 0-1 square.
+  Put in one square, 95% of the used texels are claimed by two or more parts.
+  - Forma 0.4.5's `unwrap()` packs one solid's charts into 0-1. It has no option to pack several parts together (its
+    docs and the strings in forma.wasm), and joining the parts would change the shape.
+  - This morning's UV check measures overlap within each part only. That rested on "Tripo paints one texture per part",
+    which was measured on models Tripo unwrapped itself, never on a multi-part model carrying our UVs. The paid A/B run
+    never happened, and main.log shows no Tripo job since Add UVs. If Tripo bakes one texture for the whole model,
+    every part paints over the others.
+  - Packing all parts together is right in both cases: it works for one texture and for one texture per part.
+  - Blender's documented steps (every part selected, then Smart UV Project) already pack them together.
+
+## Decisions (mine; change any when approving)
+
+1. History is a tree only where one picture was made from another.
+   - An Edit or Upscale of an Image Suite picture sits under that picture.
+   - A Generate is always a new top-level row. So is an edit of a reference or a frame: its source is not in History.
+   - The parent comes from the entry's own source, never from what was selected. History groups by that rule when it
+     is drawn, so the existing history regroups (old Generates filed under a selection move to the top level) without
+     rewriting the file.
+   - The "Starting from … · Start fresh" banner and `branchParentId` go. In Edit and Upscale the "Image to edit" box
+     already shows the source.
+2. Opening Image Suite reloads its models, its upscale list and the provider's state, every time it opens. That
+   includes a production reopening with the suite in front.
+   - While the models load, the model box says "Loading <provider> models…" and Generate says why it's off.
+   - If the list is still empty after loading, the box says "No image models from <provider> yet" with a Refresh
+     button. Refresh re-runs discovery (`refreshModelProbe`), the same as Settings' Refresh.
+   - Models that arrive later (`media:modelsChanged`) fill in, as now.
+3. A refinement loop works toward what was asked.
+   - The gallery records what was asked for each model it saves: the user's 3D chat messages up to the one that saved
+     it, since the last "New chat", capped at 6 messages / 4,000 characters. Each message keeps its pictures: tagged
+     references by name and file, attached pictures by their saved file in `3d/pictures/`.
+     - Saving the model again records the newer messages too.
+     - A Mograph run records its brief and pictures.
+     - Accept "as new" copies the record of the model it came from.
+   - Pictures attached to a 3D chat message are always saved in `3d/pictures/`. Today they are saved only when Tripo
+     is connected.
+   - Older models without a record: their chat transcript gives the user messages before the first tool call that
+     names the model. When there are none (the chat was cleared), the brief starts generic, as now.
+   - The setup:
+     - The brief opens with "Match what was asked in the 3D chat:", then each message on its own line, @ tags as
+       written, then the keep-the-size line. It stays editable.
+     - The brief box gets the @ menu used in every other prompt box, and its tags show their pictures.
+     - "Goal pictures" shows the brief's tagged pictures plus the chat's attached ones as thumbnails, each removable,
+       with "Add picture…" for a production reference. One line: "Sent to the builder and the judge with every pass."
+       It says so when the builder model can't see pictures.
+     - The cost estimate counts the pictures.
+   - At Start the loop copies its goal pictures into its own folder (`<loop>/goal/`), so a resume, a Continue or a
+     deleted reference keeps them.
+   - Every revision request carries the goal pictures.
+   - The judge gets them first, as "Goal" (not scored), with a rule: "The goal pictures show what the brief describes:
+     judge the shape, proportions, pose and parts against them. Their lighting, photo texture and background are not
+     part of the goal."
+   - The setup and controller are shared, so Blender and Mograph loops can add goal pictures too. Only Forma models
+     start with them filled in (they are the only models with a record).
+4. A picture older than its .glb is refreshed.
+   - Stale means the .glb is newer than the model's picture by more than a minute. One pure function
+     (`pictureStale`). Tripo writes both files seconds apart; Forma writes the picture after the .glb.
+   - Add UVs writes the picture again with the .glb, so its own write never reads as stale.
+   - The renderer draws the picture with three.js: the viewer's lights and background, a three-quarter view, 1024².
+     IPC `model3d:savePreview` writes it over the model's picture, in that picture's own format (no picture yet:
+     `<stem>.png`). It writes only if the .glb is still the one that was drawn.
+   - Automatic: when the gallery is read (on opening, after a request, when the window gets focus), each stale model
+     is redrawn, one at a time. Its card says "Updating the picture…".
+   - Manual: right-click a model's picture (in the gallery or the side panel) → "Refresh picture", whatever the times.
+5. Cascade packs every part's UVs into one square itself.
+   - New `main/model3d/uv-pack.ts`, pure over a .glb:
+     1. find each part's UV islands;
+     2. scale each island so every part gets the same texture detail per metre (its 3D area against its UV area);
+     3. pack all islands of all parts into one 0-1 square (MaxRects, 90° turns allowed, Forma's 1% gap);
+     4. change only the UV numbers. The geometry bytes stay byte for byte, which is checked.
+     The same file in always gives the same file out.
+   - Add UVs becomes Forma's `unwrap()` of each part, then Cascade's pack.
+     - The `.forma` header says so: "after export, Cascade packs every part's UVs into one square", and its Rebuild
+       line says it too.
+     - Every place Cascade writes a .glb from Forma applies the pack when the parts have UVs: `scripted()` (the chat's
+       exports, before the hash is taken), Add UVs, and the refine loop's capture and Accept. A rebuild from the script
+       therefore still gives the gallery's .glb byte for byte.
+   - The texture gate measures overlap across the whole model.
+     - Parts that overlap each other are refused, before anything is uploaded, with the fix. For a Forma model: "Pack
+       UVs together". For other models: the Blender steps (select every part first).
+     - The card says "UVs: packed together, 5 parts in one square, no overlap".
+   - A model with this morning's per-part UVs (crash-test-dummy-forma) reads "Each part has its own square: they
+     overlap". Its button says "Pack UVs together" and runs Add UVs, which skips the unwrap when the script already
+     has it.
+
+## Plan
+
+- [x] I1 History from sources (Image Suite).
+      - `suite-history.ts`: the parent is the entry whose `outputPath` is this entry's `sourcePath`; a Generate never
+        has one.
+      - `suite:generate` writes that `parentId`.
+      - Drop `branchParentId`, the banner, its CSS and `onStartFresh`.
+      - Tests: suite-history regroups an old file; a Generate made while another image is selected is top level; an
+        edit of an edit sits under the first picture.
+- [x] I2 Models on entry.
+      - ProductionWorkspace: an effect on `panel === "image"` reloads the models, the provider and `mediaOk`, with a
+        `modelsLoading` flag passed to the suite.
+      - Image Suite: the loading and empty states, and Refresh.
+      - Tests: opening the suite from step 1 loads the models; the empty state's Refresh calls `refreshModelProbe`; a
+        later `media:modelsChanged` fills the box.
+- [x] M1 What was asked.
+      - `Model3dMade.asked?: { text, pictures: { name, file }[] }[]`, recorded by `note()` from the request being run.
+        The Mograph run, Accept "as new" and the transcript backfill fill it too.
+      - Attached pictures are always kept.
+      - Tests: the dummy's two-message chain and its picture; a cleared chat; a Mograph run.
+- [x] M2 Goal in the loop.
+      - `RefineLoop.goal?: { pictures: { name, file }[] }`, copied to `<loop>/goal/` at Start and kept by Continue.
+      - `ReviseRequest.pictures`, which `refineRun` attaches to the message.
+      - `callJudge` puts the "Goal" set first, with the rule.
+      - `estimateLoop` counts the pictures.
+      - Tests (fake backend and stand-in): the reviser's first message carries the pictures on every pass; the judge's
+        parts begin with Goal; a resume after deleting the reference still has them.
+- [x] M3 The setup: the brief prefilled from `asked`, the @ menu in the brief, and the Goal pictures row (remove, add,
+      the vision note). Panel tests.
+- [x] M4 Fresh pictures.
+      - `pictureStale()` in shared/model3d.ts.
+      - Renderer `renderModelPicture()` in viewer.ts, sharing its scene setup with the viewer.
+      - IPC `model3d:savePreview`, with the .glb guard.
+      - The auto queue and the right-click item (card and panel).
+      - Add UVs writes the picture again.
+      - Tests: stale or not by times; savePreview refuses when the .glb changed; the queue redraws only stale models.
+        Built app: write a different .glb over a model, focus the window, and the picture changes.
+- [x] M5 UVs packed together.
+      - `uv-pack.ts` (islands, texel density, MaxRects, writes the UVs in place, updates the accessors' min/max).
+      - The hook after every Forma .glb export; the header line.
+      - `glb-stats` gets whole-model overlap; `uvVerdict` its words; the gate and the card.
+      - The "Pack UVs together" button and Add UVs skipping a second unwrap.
+      - Tests: fixtures with overlapping parts; the dummy's real file (copy) packs to 0% overlap with the geometry bytes
+        unchanged; replay plus pack gives the same bytes; the refine loop's Accept is packed; the gate refuses parts
+        that overlap each other.
+      - Blender 5.2 headless opens the packed dummy and its UVs check out.
+- [x] P Proof.
+      - Full suite, typecheck and build.
+      - The built app on a side build: `model3d-tripo-verify.mjs` with Pack UVs together and the stale picture, and
+        `refine-verify.mjs` with a goal picture (the stub model records what it was sent), at `--scale 1` and `1.5`.
+      - `ui:verify` and an independent review.
+      - CONTEXT.md and lessons.md.
+      - Live, paid, on your go-ahead: texture crash-test-dummy-forma once with its UVs packed together (2 Tripo jobs:
+        import and texture) and compare it with the 14:21 texture.
+
+Not in this plan (say if wanted):
+- Packing the UVs of a non-Forma model in Cascade (a Blender export with one square per part). The gate refuses it and
+  gives the Blender steps instead.
+- Attaching the best candidate's own views to each revision (the reviser can render them with Forma itself).
+- A "drafted by the model" brief (one cheap call that condenses the chat); the plan's prefill is the messages as typed.
+
+## Review (2026-12-08)
+
+Built and proved: I1, I2, M1–M5.
+- Tests: 358 test files pass (2 skipped), 4,246 tests; typecheck clean; build clean.
+- The built app, rebuilt after the last change (the "Pack UVs together" note), all rerun:
+  - `refine-verify.mjs`: 11/11 at `--scale 1` and at `--scale 1.5`, with the new goal checks:
+    - 1g: the setup's brief is the 3D chat's message, and the pasted picture is a goal picture;
+    - 2g: every revision call carries the goal picture and its line, and every judge call has the goal first, with
+      the rule; the loop keeps its own copy;
+    - 3g: a model saved as new keeps what was asked.
+  - `model3d-tripo-verify.mjs`: 13/13, with two new checks:
+    - 4e: a two-part Forma model's Add UVs packs both parts into one square; the script measures 0 overlap on its
+      own;
+    - 4f: a .glb written over a model gets its picture drawn again when the window comes back ("Updating the
+      picture…"), once; "Refresh picture" draws it now.
+  - `pa-suites-verify.mjs`: 51/51.
+  - `ui:verify`: no renderer or main errors.
+- Blender 5.2 headless opens the packed dummy: 5 parts, one UV map each, inside 0–1. Re-exported, its parts overlap
+  each other 0% (95% before).
+
+Live, paid (your go-ahead; `tasks/screenshots/2026-12-08T18-34-57-pack-texture-live/`, with the originals in `before/`):
+- The real crash-test-dummy-forma: "Pack UVs together" took its parts' overlap from 95% to 0%, with the same vertices
+  and triangles. The panel read "Packed together: 5 parts in one square, no overlap".
+- The model asked for a texture. Its first call, Add UVs, was refused because the UVs were already packed (free). The
+  paid card was right: the UVs line, the credits, and Deny / Allow once. Import took 9 s, the texture 38 s, 65 s in
+  all. The cost was $0.19 for the model plus 2 Tripo jobs.
+- Tripo kept our UVs exactly: the same 5 meshes, vertex and triangle counts, and UV bounds (gltfpack, quantized).
+- Tripo baked one texture per part (each part has its own material): 5 JPEGs, sized 2048 (body), 1024 (joints),
+  512 (belly) and 256 for each target. So parts that overlap each other never mattered to Tripo, and packing them
+  together cost the small parts nearly all of their texture:
+
+  | part (material)         | its texture | share of it used: own square | share used: packed together |
+  |-------------------------|-------------|------------------------------|-----------------------------|
+  | body (dummy_tan)        | 2048²       | 63%                          | 41%                         |
+  | joints (joint_steel)    | 1024²       | 56%                          | 14%                         |
+  | belly (black_rubber)    | 512²        | 80%                          | 4%                          |
+  | target_black            | 256²        | 72%                          | 0.5% (about 330 texels)     |
+  | target_yellow           | 256²        | 68%                          | 0.8%                        |
+
+- Every texture came back flat orange, about RGB 240,125,5, the steel and black parts included. The targets show only
+  as faint circles in the shape. This is worse than the 14:21 texture, which Tripo made on its own unwrap (an orange
+  head, dark target dots, white feet and dark grey joints). The model said so itself in the chat.
+- What it means: overlapping parts were not why Tripo textured badly. The flat colour is Tripo's own, and one
+  sample per layout cannot separate it from chance. The tiny target textures are the pack's doing.
+- The gate now refuses a per-part layout that Tripo handles well. The rule that fits both cases is to pack by material:
+  parts that share a material share one square, and each material gets a whole square. That is your call (see the
+  report).
+- That gallery's 2 stale pictures are new:
+  - crash-test-dummy.webp was redrawn when the suite opened (its .glb is the 11:59 Blender export; the picture was
+    Tripo's, from 09:17).
+  - crash-test-dummy-forma.png (11:47, older than its 12:04 .glb) was written again along with the packed .glb.
+
+An independent review (a subagent given the code and the spec) found these, all fixed with tests:
+- A goal picture over 5 MB would have failed every judge call. Start now shrinks a large one to a JPEG as it copies it
+  (`ShrinkPicture`, Electron's nativeImage), and the judge and the reviser are sent only pictures within the limit.
+- A provider switch while Image Suite was open kept the old provider's "available" state. Opening the suite and a
+  provider change now both read everything again, and the empty state's Refresh asks the active provider only.
+- uv-pack skipped primitives that share one UV set (a part with two materials), and set accessor bounds from the
+  packed vertices only. Now they are one set, the bounds cover every vertex, and `packFormaExport` checks at run time
+  that only the UVs changed and that the parts no longer overlap.
+- A file name freed by a deletion could put an old edit under a newer, unrelated picture. The source must now be
+  older than the edit.
+- Each redrawn picture moved its model to the top of the gallery. The gallery is now ordered by the model's own files.
+  A redraw refused because a request started is tried again when the request is done; a picture named `prop.JPG` is
+  drawn over itself, not beside it.
+- The back-fill of what was asked counted any tool call naming a model, so a new chat's read of an old model's script
+  would have become its brief. Only a call on its model file (`<name>.glb`) or a Tripo job named after it counts now.
+- Add UVs marked a picture fresh even when it was stale before; only one that showed the model is touched now.
+- The goal-picture picker offered GIF references that Start then refused; it offers PNG, JPEG and WebP only.
+
+Not changed, on purpose:
+- Tagged references are recorded in the asked text only, not by file. A rename keeps the old name as an alias, so the
+  tag still resolves. A deleted reference takes its file with it, so a path would not help.
+- A picture that was only a views sheet or a front view gets a new `<name>.png` after an edit, which becomes its
+  picture. That is `pictureTarget`'s rule.
+
+Where the build differs from the plan:
+- The packer is a skyline packer, not MaxRects, and its gap is 0.5% of the square, not Forma's 1%. Both measured fine:
+  the dummy fills 61% of the square with 0% overlap.
+- Style references can be goal pictures (the user put them there).
+- The brief shows tags as chips, but not their picture previews; the goal row shows the pictures.
+- The asked brief leaves out "keep its proportions" (the goal pictures carry the proportions).
+
+# 3D Suite: the toggle decides, texturing waits for the user and needs packed UVs; a zoomable @ menu (2026-12-08, approved; built and proved; the paid live run is yours; on `feature/refine-loops`)
+
+Asked: (1) the Forma/Tripo toggle did nothing: Forma was on, Tripo made the model; (2) asked for Forma, it built the
+model, then sent it to Tripo for texturing with no step for the user; (3) Forma does not pack UVs, so Tripo texturing
+fails without that step: send nothing for texturing without packed UVs; packing by hand in Blender and overwriting the
+Forma .glb is fine, but that path must be proven to work; (4) the @ tag window's pictures are too small, everywhere:
+the mouse wheel should zoom them while the window is open. The highlighted toggle is the primary tool.
+
+Found (the saved 3D chat of 4521_IMMI Rolltek, main.log, the gallery files, forma-3d 0.4.5 probed with its CLI):
+- (1) The toggle reached the agent (`model3dMode: "forma"`). But Forma mode hands the agent all of Tripo's tools and a
+  prompt rule (`formaTripo()`, session.ts:264): Forma "unless the user names Tripo or asks for ... an organic or
+  character shape, a model from a picture ...; then Tripo makes it". `@[Crash Test Dummy]` is a picture of a figure, so
+  it chose `tripo_image_to_model`. The tag note adds "A Tripo tool takes it by the name ..." (register.ts:201). The
+  toggle is a default inside the prompt, not a switch in code.
+- (2) The same rule says "When a Forma model is finished, texture it with tripo_texture_model unless the user asked for
+  an untextured model". The empty chat promises it too, and Mograph runs say "texture it with Tripo, as usual". The
+  texture job started 7 s after the model asked for it. Approvals are not logged, so I can't tell whether a card showed.
+  On the card "Allow once" has the keyboard focus (Enter approves), and "Always allow ... this session" skips every
+  later card of that tool.
+- (3) Forma's .glb files have no UVs at all: no `TEXCOORD_0` on any part of crash-test-dummy-forma, tunnel-gate-valve
+  or soviet-gas-mask. Forma 0.4.5 has `unwrap(angle=45, margin=0.01)` (LSCM charts packed into 0-1), and nothing calls
+  it. Probed on the dummy's own saved script:
+  - every part gets UVs inside 0-1, with 0.00% overlap, using 56-80% of the square;
+  - the render is byte-identical, and triangles and bounds per part are unchanged;
+  - it takes under 1 s;
+  - replaying the saved `.forma` gives the gallery's .glb byte for byte.
+- Tripo does not reject a model without UVs. It unwraps the model itself: both textured dummies and the textured
+  valve have one texture per part on Tripo's own UVs. It keeps UVs it is given exactly: tunnel-gate-valve-uv.glb
+  (written by Blender's glTF I/O 5.4.12) and both its textured copies have the same UVs. So the failure is a poor
+  texture on Tripo's own layout, not an error. Whether our UVs give a better texture is what the paid A/B run below
+  answers.
+- The manual Blender path today:
+  - Tripo already takes it: new bytes mean a new import.
+  - The gallery does not notice a file changed outside Cascade until something else re-reads it: no watch, no re-read
+    on focus.
+  - The `.forma` beside it no longer builds that file. Refine, `model3d_read_script` or any rebuild from the script
+    would silently throw the Blender UVs away.
+  - A Draco-compressed export cannot be read by the app's checks.
+- (4) One @ menu serves every prompt box (`ref-tag-menu.tsx`, `.prod-ref-autocomplete`): 28 px pictures in a menu at
+  most 210 px tall and 280 px wide. The pictures are the references' full-size files, so they stay sharp when larger.
+
+## Decisions (mine; change any when approving)
+
+1. The toggle is a switch in code.
+   - Forma mode: Forma builds every new model. The agent gets no Tripo tool that makes or reshapes a model (text,
+     image or multiview to model, rig, animate, remesh, segment, low poly...). It keeps only texturing: `texture_model`,
+     `generate_pbr`, `texture_upscale`.
+   - Asked for Tripo in Forma mode, the agent says the toggle switches. For a figure or an organic shape, it builds its
+     best Forma version and says Tripo mode suits it better.
+   - Tripo mode is as today.
+   - Mograph's `engine` (set only when the user named an engine in Mograph Suite) still picks the engine for that one
+     run.
+2. Texturing is never automatic.
+   - The agent stops when a Forma model is done and says it can be textured.
+   - "Texture with Tripo…" in the model's panel puts "Texture <name> with Tripo: " in the chat box, for the user to
+     finish (the look, @ references) and send.
+   - Every Tripo job's card is a paid card: it has no "Always allow" button, and Deny has the focus, so Enter never
+     spends credits.
+3. A UV gate in code, inside the texture tool itself, so it covers chat, the button, Mograph runs and both modes:
+   - every part has `TEXCOORD_0`;
+   - every UV is inside 0-1;
+   - islands overlap by at most 0.5% within each part. Tripo paints one texture per part (measured), so parts may
+     share the 0-1 square.
+   - A model that fails is refused before anything is uploaded or spent, with the fix in words. The card names the UVs:
+     "UVs: packed by Forma, 5 parts, no overlap".
+4. UVs come from Forma by default. "Add UVs" works from the panel button and as the agent tool `model3d_add_uvs`:
+   1. replay the model's script in the suite's Forma;
+   2. add `unwrap()` to every part;
+   3. export to a temporary file and check it: the same parts, triangles and bounds as before, and the UVs pass;
+   4. only then replace `<name>.glb` and its `.forma`.
+   It is free and local.
+5. Blender is the supported fallback.
+   - The `.forma` records the hash of the .glb it was saved with. A .glb that no longer matches is "changed outside
+     Cascade".
+   - The panel says so, with the program that wrote it. Add UVs and Refine are off for that model, because they would
+     undo the edit.
+   - The texture gate reads the file as it is.
+   - The gallery reads its folder again whenever Cascade's window gets focus, which is when you come back from Blender.
+6. The @ menu:
+   - The wheel over the open menu sets the picture size: 28, 48, 80, 128 or 192 px.
+   - From 80 px it is a grid of tiles, picture above name, growing up to about 720 × 560 px and kept on screen.
+   - Shift+wheel scrolls the menu. The arrow keys move by row and column in the grid.
+   - The size is remembered on this computer. One component, so every prompt box gets it.
+
+## Plan
+
+- [x] T1 The toggle in code: `buildAgent` filters Tripo's tools by mode (session.ts).
+      - `formaTripo()` becomes a texturing-only paragraph, with a short note on writing a texture prompt. Forma mode
+        stops attaching all of tripo.md.
+      - The tag note depends on the mode (register.ts). `runMessage` drops "texture it with Tripo".
+      - forma.md gets a finishing rule.
+      - The page: toggle titles, the Tripo status title in Forma mode, the empty-chat words, and the Forma examples
+        (drop "Use Tripo to make a cartoon fox").
+- [x] T2 Texturing waits for the user: the prompt rule above; `ApprovalRequest.paid` → `ApprovalModal` (no Always
+      buttons, Deny focused); every Tripo job's `describe()` sets it; the panel button prefills the composer.
+- [x] T3 UV check: glb-stats.ts gets per-part UV facts.
+      - The facts: UVs present, UVs outside 0-1, overlap (pixel-centre raster at 512²), zero-area UV triangles and
+        coverage. A compressed file is named as compressed.
+      - `uvReport()` gives the words.
+      - The gate goes in tripo-tools.ts `check()` for `tripo_texture_model`, and the card's detail names the UVs.
+- [x] T4 Add UVs: new `main/model3d/uvs.ts`.
+      - It shares the script replay with refine's Forma backend (`rebuild`).
+      - It holds the suite like a request: a bar line "Adding UVs to <name>", with Stop.
+      - It is reached by IPC `model3d:add-uvs` and by the agent tool, Forma mode only.
+- [x] T5 Changed outside Cascade.
+      - script.ts adds a header line `#: <name>.glb sha256 …`. For older scripts, a .glb newer than its .forma by
+        more than 2 s counts as changed.
+      - New `Model3dModel.outside?: { by?: string }`, from the glTF `asset.generator`.
+      - `model3d_read_script` warns. The Refine button is off, with the reason. Refine's Forma backend refuses to
+        start on such a model.
+- [x] T6 A "Texture" block in the model's panel.
+      - The UV status line, with Add UVs and Texture with Tripo…; each disabled button says why.
+      - The Blender hint: "Export glTF Binary over <name>.glb, UVs on, Compression off. Cascade checks it when you come
+        back."
+      - IPC `model3d:uvs`, cached by size and mtime. The gallery is re-read on window focus.
+- [x] T7 The @ menu zoom: ref-tag-menu.tsx and styles.css, with a native wheel listener `{ passive: false }` and
+      localStorage in try/catch.
+- [x] T8 Proof (all but the paid live run, which is yours: see the Review)
+      - Unit tests:
+        - the Forma-mode tool set and prompt words (nothing about Tripo making models), the tag note, and the Mograph
+          run words;
+        - a history with Tripo tool rounds sent in Forma mode, which no longer has those tools: the request body
+          stays valid (lesson "translated history");
+        - UV fixtures: none; Forma unwrap; a Blender export made by Blender 5.2 headless; overlapping; outside 0-1;
+          Draco;
+        - the gate refuses before any upload or job (`tripo-studio-standin`);
+        - Add UVs against the stand-in, and the outside-edit detection;
+        - the paid card: no Always buttons, Enter denies;
+        - the @ menu: wheel steps and their limits, the grid, Shift+wheel, the remembered size, the keyboard in the
+          grid.
+      - The built app (`scripts/model3d-tripo-verify.mjs`, with the real forma-3d 0.4.5, the Tripo stand-in and a stub
+        model):
+        1. Forma mode never offers a Tripo tool that makes a model.
+        2. Add UVs on a Forma model.
+        3. The Blender round trip:
+           1. Blender 5.2 headless imports the model, runs Smart UV Project and Pack Islands, and exports over
+              `<name>.glb`.
+           2. The window gets focus, and the panel says "Changed outside Cascade · UVs packed".
+           3. Texture uploads exactly those bytes.
+        4. A model without UVs is refused, and nothing is uploaded.
+        5. @ menu screenshots at `--scale 1` and `--scale 1.5`.
+      - Live (paid; waits for your go-ahead): texture crash-test-dummy-forma once with Forma UVs and this morning's
+        prompt (2 Tripo jobs: import and texture). Compare it with crash-test-dummy-forma-textured, and check that
+        Tripo kept our UVs.
+      - Then the full suite, typecheck, build, `ui:verify`, an independent review, CONTEXT.md and lessons.md.
+
+Not in this plan (say if wanted):
+- Bigger pictures in the tag pills under a box and the chips in sent messages.
+- A picture of the UV layout in the panel.
+- Tripo's own `tripo_uv_unwrap`: it is paid, and Forma does the same for free.
+
+## Review (2026-12-08)
+
+- T1–T7 are built. Where the build differs from the plan:
+  - T3: the words come from `uvVerdict()` in texturing.ts, not a `uvReport()`.
+  - T4: Add UVs lives in `main/model3d/texturing.ts`, not `uvs.ts`. It does its own replay (tx reset, the whole
+    script in one eval, an export compared by fingerprint) instead of sharing refine's `rebuild`. The IPC channels
+    are `model3d:addUvs` and `model3d:texturing`.
+  - T5: the script's header line is `#: Written with <name>.glb (sha256 …)`. The mark lives in
+    `Model3dTexturing.outside`, not `Model3dModel.outside`.
+  - T6: the Blender steps are Smart UV Project only (it packs the islands itself; proved headless with Blender 5.2).
+    The panel line is short: "Changed outside Cascade (written by …)."; Refine's own reason says the rest.
+- Proof, on the final code:
+  - full app suite: 353 files passed, 2 skipped; 4175 tests. Core: 330 tests. Typecheck clean in both;
+  - `scripts/model3d-tripo-verify.mjs` on a side build, with the real forma-3d 0.4.5, the Tripo stand-in, a stub
+    model and Blender 5.2 headless: 11/11 (`tasks/screenshots/2026-12-08T16-17-00-258Z-model3d-tripo/`). It covers the Forma tool set; the panel's Add UVs (same shape,
+    script and hash, the paid card with Deny focused, exactly those bytes uploaded); a refused texture with nothing
+    uploaded; and the Blender round trip (Smart UV Project over `<name>.glb`, window focus, "Changed outside Cascade
+    (written by Khronos glTF Blender I/O v5.2…)", texture uploads exactly Blender's bytes);
+  - `scripts/pa-suites-verify.mjs`: 51/51 at real DPR 1 and at 1.5 (the @ menu wheel steps, 6i);
+  - `npm run ui:verify`: no renderer or main errors;
+  - on copies of the real gallery: Tripo's models and Blender's packing read "Packed", Forma's without UVs "None
+    yet"; real Forma Add UVs packs crash-test-dummy-forma (all 5 parts).
+- An independent review found 5 should-fix findings and 6 nits:
+  1. glb-stats opened a picture or buffer by any path its URI named (another folder, a drive, a network path). Now
+     only a relative path inside the model's folder is read. Fixed, with a test.
+  2. `tripo_texture_model` given a Tripo model id skipped the UV gate. Now an id the gallery has is that gallery
+     model (checked by name, size and place). An id Cascade sent from a file that has changed since (before Add
+     UVs, say) is refused. Fixed, with a test.
+  3. UVs all at one point (no area) passed as "Packed". Now a part with more than 5% of its UV triangles without area
+     is "Collapsed". Measured first: Tripo's models have at most 0.42%, Forma's and Blender's none. Fixed, with a
+     test.
+  4. After the panel's Add UVs, the chat was told its own evaluations built the scene. Now the scene is emptied
+     afterwards, and the agent's Add UVs card says the scene is replaced. Fixed, with a test.
+  5. A script saved without its .glb (an .obj of that name) dropped the .glb's hash, so a Blender edit went unseen.
+     Now the hash is carried; an older script records the .glb's own; a .glb changed outside keeps its old script.
+     Fixed, with a test.
+  6. (nit) The .forma and .glb are now written to `.part` and renamed, and a failed write leaves no `.part`.
+  7. (nit) Autonomous mode asks nothing, paid calls included. That is unreachable (only the 3D Suite has paid tools,
+     and it never runs autonomous); the comments now say so.
+  8–10. (nits) Tripo models pass the gate (measured); the Mograph engine choice is by design; glbStats takes 171 ms
+     on a 4 MB model, cached.
+  11. (nit, left) `model3d:models` checks its one argument like its neighbours; a name with spaces is refused by
+     `modelNameError`.
+- Not done:
+  - The paid live run (texture crash-test-dummy-forma with Forma's UVs: 2 Tripo jobs). Tripo's sign-in is in your
+    own profile, so it is yours to run (steps in the report).
+- Found on the way, not fixed: core `todo.test.ts` "concurrent writes" fails about 1 run in 3 on Windows (EPERM on a
+  rename; untouched files). It passed in the final run.
+
+# Refinement loops for 3D Suite (Forma, Blender MCP) and Mograph Suite (2026-12-07, approved; building on `feature/refine-loops`)
+
+Asked: let the user ask Cascade to keep improving a Forma model, a Blender MCP model/scene (both in 3D Suite) or a
+Mograph Suite video through a bounded evaluator–optimizer loop: revise → render → deterministic checks → judge against
+the brief → critique → revise only what failed → compare with the best so far → repeat within strict limits. One shared
+framework with per-backend renderers, checks and revision paths. Full spec: the 2026-12-07 request (18 acceptance
+checks, a report-back list).
+
+Found:
+- 3D Suite (`main/model3d/session.ts`): one request at a time for all productions (`claim`/`claimWhenFree`), its own MCP
+  processes (`servers.ts`), a Forma scene whose script the app keeps (`script.ts`; replay is byte-exact), a `runFor`
+  entry that already runs the agent for another caller with its own Stop and its own scene. Previews come from Forma
+  itself (`export {path, scene, view, size}`; views iso/front/back/left/right/top/quad). Eval replies carry per-part
+  `WT=ok NM=0 size=[…]`; `inspect {lint:true}` gives lint codes. Main can read a GLB (`readGlb`, `glbBounds`,
+  `loadModelFile` = what Mograph import accepts) but nothing counts triangles or checks degenerate faces.
+- Blender MCP: the user's `mcp.json` has `Blender` = `uvx mcp-for-blender` (2.5.0, ticked for Mograph, not yet for 3D).
+  Its tools: `execute_blender_code`, `get_scene_info` (fields incl. `topology`: non-manifold/boundary/loose),
+  `look` (mode `angles` with views front/right/top/three_quarter, shading solid/material/rendered, restores settings),
+  `get_viewport_screenshot`-style captures, and paid generators (`generate_3d`, `generate_image`, `generate_video`,
+  `generate_gaussian_world`, `import_asset`). The addon survives a file load (`load_post` handler, persistent timers).
+  No Blender code exists in `src/` yet; 3D Suite would see it once ticked "3D Suite".
+- Mograph Suite: one spec is the truth; every write goes validate → version → render check (`check.ts`: never visible,
+  off frame, text cut off, overlapping texts, nothing moves, stage load warnings) → board check (`storyboard-check.ts`:
+  shot folders, windows, length, hook, hold). Shots are spec folders; `shotPrints` fingerprints a shot and
+  `GenerationState.scope` already refuses changes to shots a request must leave alone. `captureFrame` renders a still
+  at any time; `stage.measure` gives element boxes. Versions cap at 40 (a loop must keep its own copies). Fix passes
+  are capped in code (`MAX_FIX_PASSES` 3 per request).
+- Shared: job ledger + `createSuiteJobs` (Stop in Generations), `requestApprovalFromUser(req, signal)` (cards scoped
+  to a signal), `UsageTally`/`estimateUsd` (exact USD when the provider reports it, list-price estimate otherwise),
+  `ChatClient.completeOnce` takes images and returns usage, `createStore` for per-id JSON docs. Tripo jobs and Blender
+  premium generators report no credit amount. No per-production rules/lessons store exists.
+
+## Decisions (mine; change any when approving)
+
+Defaults for a new loop (each editable before Start, shown on the card that approves it):
+
+| Limit | Default | Why |
+|---|---|---|
+| Refinement passes | 3 | asked; matches Mograph's 3 fix passes |
+| Time | 20 min | a Forma pass is ~1 min, a Mograph request a few minutes |
+| Money (LLM, exact or estimated) | $2.00 | a Forma prop costs $0.08-0.19 per request; judge calls are cents |
+| Tokens (in + out, every call) | 1,500,000 | the cap that always works, even when no price is known |
+| Tool calls | 150 | Forma/Blender/Mograph tool calls, all counted |
+| Paid jobs (Tripo, Blender generators, art images) | 0 | not measurable in money: off unless the user allows N |
+| Target score | 8.5 / 10 (and every deterministic check passes) | |
+| Least improvement that counts | 0.5 points | below it is "no meaningful improvement" |
+| Corrections per unit | 3 | asked |
+| Same failure in a row (tool, renderer, Blender link, judge) | 2 | then stop and say which |
+| After each pass | apply automatically | the other choice: pause for my approval |
+| A worse pass | revert to the best and stop | the other choice: revert and keep trying |
+| Blender: delete objects / apply modifiers | not allowed | each such call asks the user, whatever the setting |
+
+- Units are found by code, never by a model: Forma = the parts of the `.glb` (named nodes); Blender = the scene's
+  top-level objects (children, modifiers and constraints go with their object); Mograph = the storyboard's shots
+  (folders), else top-level folders, else top-level objects. Dependencies come from the data: parenting, constraints and
+  modifiers that name another object (Blender), parts touching another part (Forma, marked "by contact"), tracks/tweens
+  and parents across shots and the cut between neighbours (Mograph).
+- Revision runs through the suite's own agent (3D Suite's for Forma/Blender, the video's Mograph agent), one revision
+  request per pass: every failed unit whose dependencies passed goes in that one request (backends share one scene or
+  spec, so parallel agents would collide); a unit that depends on a failed unit waits for the next pass. Checks per unit
+  run in parallel (pure code).
+- The judge is a separate one-shot call (fresh context, no generation history), with images, returning strict JSON.
+  Default model: the builder's model, which means it grades its own work: the report and the panel say so. A "Judge
+  with" picker can choose another vision model. It scores the best-so-far and the candidate side by side in the same
+  call, so scores compare. The overall score is computed by code from category scores (fixed weights per backend).
+  The judge only runs on a candidate that passed every hard check; a failed check is its own critique.
+- Promotion (code, in this order): any hard check failed → never promoted; changed an approved unit → never promoted;
+  changed nothing → stop; score vs best: better by ≥ 0.5 → promoted; within 0.5 → "no meaningful improvement"; lower →
+  worse. A wide correction (more than one unit, or the whole subject) is promoted only with a clean pass (no tool
+  failures or retries in it); a unit already rolled back twice waits for the user instead of auto-promoting.
+- Every backend works on a copy; the user's own model, scene or video is written once, on Accept (changed 2026-12-07
+  during the design review, told to the user).
+- Checkpoints: every loop's files are in `<production>/refine/<loop>/` (outside the 3D gallery and outside the Mograph
+  video's folder, which can be renamed). Forma = the model's files (`.glb`, `.forma`, previews) copied to `c0/` at
+  Start; each candidate is written to its own `c<N>/`; restore rebuilds Forma's scene from that checkpoint's script.
+  The gallery model is written only on Accept (replace it, or save beside it under a new name). Blender
+  (chosen 2026-12-07: a working copy from the start) = at Start a full copy `c0.blend`
+  (`save_as_mainfile(copy=True)`), copied to `working.blend`, which Blender then loads (scheduled by a timer from
+  `execute_blender_code`, confirmed by polling `bpy.data.filepath`; external assets checked after). Ctrl+S during the
+  loop writes only the working copy. Each later checkpoint is another copy; restore copies it over `working.blend` and
+  loads it the same way. The user's own `.blend` is never written by the loop: "Save over the original" is an Accept
+  action behind an approval card ("Save as…" for an untitled scene). Mograph = a draft of the spec in the loop's
+  folder (`c<N>.json`; versions can be evicted), revised through the video's own tools against the draft; the frames
+  go there too. The video's spec is written only on Accept, as a normal version (so Revert still works).
+- The loop holds its subject for its whole length: 3D Suite claimed (a bar with Stop), the Mograph video busy (artist
+  saves are refused as today), the Blender scene's fingerprints compared before each pass (a change by hand stops it).
+- "Team-wide" learned constraints (chosen 2026-12-07): every production on this computer. Project-only is the default;
+  widening asks on a card. No rules-file export.
+- Job kinds `refine3d` and `refineMograph`, so a Generations row opens the right suite.
+- The loop never exports or publishes. Mograph's Export stays the user's step; Tripo/Blender paid jobs over the
+  allowed count, Blender code that deletes/applies/opens/saves over files, and Forma writes over another gallery model
+  always ask, whatever the approval setting or the model's confidence.
+
+## Plan
+
+Layout: pure rules in `app/src/shared/refine/` (unit-tested, no I/O), the controller and backends in
+`app/src/main/refine/`, one panel in `app/src/renderer/src/components/refine/` used by both suites.
+
+- [x] R1 Shared rules (`shared/refine/`; also `brief.ts` (R lines, judge prompt and answer), `pixels.ts` (blank
+      frames), `words.ts`; 43 tests in `test/refine-rules.test.ts`)
+      - `types.ts`: loop, limits, usage, work unit, check result, defect, judge verdict, evaluation, candidate,
+        checkpoint, correction request (unit, verdict, reason, evidence, allowed scope, approved units it must not
+        touch, attempt n of 3), trajectory entry, stop reason, learned constraint (+ provenance).
+      - `limits.ts`: defaults, normalising user input, `overBudget(limits, used)` → stop reason, `estimateLoop`.
+      - `units.ts`: validate (unique ids, known deps, no cycles), dependency layers, `readyToCorrect` (failed units whose
+        deps passed).
+      - `findings.ts`: merge, dedupe (unit + category + normalised words), rank by severity, critique signature and
+        similarity (repeated-critique rule).
+      - `gate.ts`: deterministic gate first, score from categories, `decidePromotion(best, candidate, limits, history)`.
+      - `stop.ts`: every stopping rule in one function, in a fixed order, each with its words.
+      - `correction.ts`: correction requests from an evaluation (failed units only, attempts per unit, "scope must
+        widen" with its reason), and the message the reviser gets.
+      - `blast.ts`: contained / wide / irreversible, per backend (Blender code scan: `save_mainfile`, `open_mainfile`,
+        `.remove(`, `delete(`, `modifier_apply`, `read_homefile`, file writes outside the loop folder; paid tools;
+        Forma `out`/`path` to another stem).
+      - `constraints.ts`: suggest (only from promoted corrections and repeated-failure diagnoses), scope rules, the
+        text fed into briefs, judges and splits.
+- [x] R2 Controller (built: `main/refine/{controller,meter,store,judge,tool-gate,backend,register}.ts`, job kinds
+      `refine3d`/`refineMograph`, `refine:*` IPC + `refine:event`, wired in `main/index.ts` with an empty
+      `refineBackends` the suites fill; 22 fake-backend tests in `test/refine-controller.test.ts`; full suite green).
+      Planned as: `controller.ts` (start, stop, pause/approve, accept, restore, continue as a new
+      bounded loop, resume after a restart), `meter.ts` (time, tokens, money exact vs estimated, tool calls, paid jobs;
+      aborts the running step the moment a cap is hit; counters never reset by retries, reconnects, restarts),
+      `store.ts` (one JSON doc per loop via `createStore`, written after every step; constraints file), `judge.ts`
+      (one-shot JSON verdict, one repair retry, usage counted even on failure), approvals (loop-scoped cards: start with
+      the caps being approved, irreversible actions, extra spend, Save over the original `.blend`), a `refine` job kind
+      in the ledger (Stop in Generations stops the loop), IPC fragment `refine:*` + `refine:event`.
+      A restart marks a running loop "interrupted" with its budget kept; Resume first checks whether the interrupted
+      revision already produced a candidate (and evaluates it) instead of running it again, so no paid job or Blender
+      change is repeated.
+- [x] R3 Mograph backend: units from shots/folders/objects; frames at timestamps fixed at loop start (per unit: in, middle,
+      out; plus the hook and the last frame); deterministic checks = valid spec, assets exist, stage load errors,
+      render-check issues, board check (when a storyboard is approved), duration/fps/size/voiceover/narration
+      unchanged, blank frames (pixel variance), title-safe area (measured boxes), approved shots' prints unchanged,
+      candidate changed; revision = the video's agent with `gen.scope` set to the approved units and the correction
+      message, against the loop's draft; restore = the draft from the checkpoint; Accept = one normal version.
+- [x] R4 Forma backend: units from the `.glb`'s parts; the controller replays the candidate's script (`tx reset` + one
+      `eval`) and exports four fixed views (front, right, top, iso; same size, Forma's own lighting and background) per
+      candidate; deterministic checks = GLB opens and parses (new `glb-stats.ts`: triangles, degenerate triangles,
+      per-part fingerprints, textures/URIs), every part `WT=ok NM=0`, lint findings, triangle budget for three.js
+      (default 100k), size against an optional target (W × D × H, tolerance), script replay reproduces the `.glb`, Mograph
+      import accepts it (`loadModelFile`), approved parts unchanged, candidate changed; revision = 3D Suite's agent in a
+      loop run (new `refineRun` beside `runFor`: holds the suite, the scene rebuilt from the best candidate's script,
+      approvals routed through the loop's gate, tool calls metered).
+- [x] R5 Blender backend: detect a Blender server by its tools; checkpoint/restore as decided; one app-written Python
+      check script through `execute_blender_code` that prints JSON (per object: evaluated triangles, non-manifold,
+      boundary and loose elements, degenerate faces, scale/rotation applied, negative scale, origin vs bounds, world
+      size, modifiers, constraints valid, materials, missing images and libraries; scene units; a per-object
+      fingerprint); the checkpoint `.blend` reopens with the same objects (via `bpy.data.libraries.load`); optional GLB
+      export checked by the same GLB reader; captures = `look(mode="angles", views=[front,right,top,three_quarter],
+      shading="material")` of the subject, same size each pass (plus a camera render when the scene itself is the
+      deliverable); a scene changed outside the loop between passes stops the loop; Blender disconnects count as
+      failures; revision = 3D Suite's agent with the Blender tools.
+- [x] R6 Panel (`components/refine/`): setup (subject, brief prefilled and editable, units with dependencies, caps with
+      defaults, judge model, approval mode, on-worse, Blender destructive switch, the cost estimate and which costs are
+      exact / estimated / only capped), running view (pass N of M, elapsed, cost so far with its kind, checks pass/fail,
+      score change, main critique, affected unit, what changed, Stop), history (every candidate with its pictures,
+      verdict and why; the best labelled; worse and failed ones kept), actions (Restore any checkpoint, Accept, Continue
+      with a new bounded loop, Save over the original `.blend`), learned constraints (suggested after a loop; save
+      project-only; edit, disable, delete; "Use in every production" behind a card; provenance shown).
+      Mounted in 3D Suite's model panel (Forma models with a script), a Blender card in 3D Suite when a Blender server
+      is connected, and a "Refine" tab in Mograph Suite. The suites' agents get one tool each that opens the setup
+      pre-filled ("keep improving this"), so starting always stays the user's click.
+- [x] R7 Proof (all but the live runs, which wait for your go-ahead)
+      - Unit tests for every rule (R1) and the controller against a scripted fake backend: acceptance checks 1-13,
+        17, 18 in their generic form.
+      - Backend tests: Forma with `forma-standin.mjs` + the fake model server (1, 4, 5, 9, 14); Blender with a new
+        `blender-standin.mjs` holding an in-memory scene and `.blend` files (2, 9, 11, 12, 14, 15); Mograph with a fake
+        stage (3, 5, 9, 16).
+      - Panel tests (jsdom) for controls, Stop, restore, accept, constraints.
+      - Built app: `scripts/refine-verify.mjs` (stub model, the real Forma server; a 3-pass Forma loop, a Mograph loop,
+        Stop mid-pass, a reload that keeps everything), at `--scale 1` and `--scale 1.5`.
+      - Live runs only on your go-ahead (they spend): one Forma loop, one Mograph loop, one Blender loop with Blender
+        open and its addon connected.
+      - Mutation checks on the gate, the caps and the scope check; full suite, typecheck, build, ui:verify; an
+        independent review; CONTEXT.md (module row + terms).
+
+Not in this plan (say if wanted): Tripo-made models in a loop (Tripo jobs are paid and unpriced); exporting or
+publishing from inside a loop; per-shot parallel judge calls (one call per candidate keeps critiques from echoing).
+
+## Review (2026-12-08)
+
+- R1–R7 are built. The last run on the final code:
+  - full suite: 351 files passed, 2 skipped; 4139 tests;
+  - typecheck clean, `npm run build` OK;
+  - `npm run ui:verify` passed ("No renderer/main errors logged");
+  - `scripts/refine-verify.mjs` passed 8/8 at `--scale 1` and 8/8 at `--scale 1.5`. Reports are in
+    `tasks/screenshots/2026-12-08T06-17-38-060Z-refine-scale1/` and `…T06-18-19-333Z-refine-scale1.5/`.
+  - That script runs the built app with a stub model and the real forma-3d 0.4.5. It covers a 3-pass Forma loop, a
+    Mograph loop, Stop mid-pass, and a reload that keeps everything.
+- Mutation checks: the gate's order, the caps, the scope check, the paid-job key and the Accept guard. Each was
+  broken by a one-line edit; its tests failed, and it was reverted (grep confirmed).
+- An independent review found 15 findings. All are fixed, each with a test:
+  1. Approve, resolve-held and resume now open the session before driving the loop.
+  2. Accept refuses a candidate that was never checked or that failed a hard check.
+  3. The paid-job key is canonical JSON (keys sorted at every level).
+  4. A paid call is saved before it starts, and again after it ends.
+  5. Stale saves: one user action at a time per loop. The constraints are read again after the widen card.
+  6. Continue and resume revise the best. Restore only works on a loop that has ended. Continue starts from a
+     chosen candidate.
+  7. A Forma stem must be a gallery model, and the IPC refuses path characters in subject ids.
+  8. Suggestions are learned from the best candidate, never from a rejected one.
+  9. A lost Blender link is decided by the transport phrases plus a probe. A Python error is sent back to the
+     reviser.
+  10. Stop is prompt:
+      - Mograph races the agent against the abort, and a commit after Stop is refused;
+      - 3D waits up to 60 s for tool calls already running.
+  11. A failing checkpoint now counts toward the failure streak, and restore no longer clears it. The Blender link
+      kind is kept.
+  12. A tool that changes a whole subject makes the pass "wide", so it needs a clean pass to be promoted.
+  13. The loop's own Blender and Forma calls count toward the tool-call cap.
+  14. Blender's irreversible list was widened:
+      - `bpy.ops` aliases, `ops.wm`, file writes, `eval`/`exec`, preferences, handlers;
+      - a scanner for `open()` with a write mode.
+      It is still a blocklist; the working copy is the backstop.
+  15. "Replace the original" is refused when the user's `.blend` or the gallery model changed since the loop began.
+- Defects found in the built app, all fixed:
+  - a picture caption overflowed its frame;
+  - "Stopped by you. Stopped by you." showed twice;
+  - `cost_usd` was shown as exact (it is Cascade's own estimate). Rates now fall back to core's `ratesFor`.
+- Not done:
+  - Live runs (Forma, Mograph, Blender with its addon) wait for your go-ahead, because they spend.
+  - The Forma lint format has not been checked against live Forma.
+- Follow-ups:
+  - A refine3d Generations row does not select its model.
+  - The Refine tab has no waiting dot.
+  - The Blender bar shows mode "forma".
+  - An untitled Blender scene's Accept saves to `work/scene-refined.blend`.
+  - Units are listed only after Start.
+- Found on the way, not fixed: `pa-suites-verify.mjs` (lines 133, 205, 905) and `model3d-verify.mjs` (line 320)
+  resize with `page.setViewportSize`, which sets DPR back to 1. Their "1.5" runs were at 1 after that point (see
+  lessons).
+
 # Mograph Suite and 3D Suite inside the Production Assistant (2026-12-07, approved; building)
 
 Asked: move the Mograph Assistant and the 3D Assistant into the Production Assistant (PA), as "Mograph Suite (beta)"

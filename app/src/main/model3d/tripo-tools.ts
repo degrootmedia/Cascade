@@ -30,6 +30,7 @@ import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { loadModelFile } from "../mograph/model-import.js";
 import { fitTo, glbBounds, plainGlb, type Bounds } from "./glb-plain.js";
 import type { Model3dTripoToolContext } from "./session.js";
+import { texturingOf, uvRefusal } from "./texturing.js";
 import type { TripoConnection } from "./tripo-connection.js";
 
 export interface TripoToolsDeps extends Model3dTripoToolContext {
@@ -487,8 +488,10 @@ export function createTripoTools(deps: TripoToolsDeps): Record<string, AgentTool
   function modelOf(value: unknown): { stem: string; abs: string; bytes: Buffer; known: string | null } | { id: string } | string {
     const raw = text(value);
     if (!raw) return "say which model (its gallery name, or a Tripo model id)";
-    if (TRIPO_ID.test(raw)) return { id: raw };
-    const stem = stemOf(raw);
+    // A Tripo id the gallery has is that gallery model: checked (its UVs, its size and place) like its name.
+    const isId = TRIPO_ID.test(raw);
+    const stem = (isId ? galleryNames().get(raw) : stemOf(raw)) ?? "";
+    if (isId && !stem) return { id: raw };
     const abs = inWork(`${stem}.glb`);
     if (!abs) return `there is no model "${stem}.glb" in the gallery (or give a Tripo model id from tripo_list_model_assets)`;
     const bytes = fs.readFileSync(abs);
@@ -568,6 +571,14 @@ export function createTripoTools(deps: TripoToolsDeps): Record<string, AgentTool
       const found = sourceArg ? modelOf(args.model) : null;
       if (typeof found === "string") return found;
       const source = found;
+      // A gallery model goes for texturing only with packed UVs (texturing.ts): refused before anything is uploaded or spent.
+      if (name === "tripo_texture_model" && source && "stem" in source) {
+        const unready = uvRefusal(deps.work, source.stem);
+        if (unready) return unready;
+      }
+      // An id Cascade sent or saved whose file the gallery no longer has as it was (an earlier version: say before Add UVs).
+      if (name === "tripo_texture_model" && source && "id" in source && Object.values(ledger()).includes(source.id))
+        return `the Tripo model ${source.id} was made from a gallery file that has changed since, or is not in this gallery: Cascade cannot check its UVs. Give the gallery model's name instead: Cascade checks its UVs and sends it as it is now`;
       const pictures = picturesOf(args);
       if (typeof pictures === "string") return pictures;
       if (spec.fresh || spec.delivers === "pictures") {
@@ -586,7 +597,7 @@ export function createTripoTools(deps: TripoToolsDeps): Record<string, AgentTool
     function describe(args: Record<string, unknown>): ApprovalRequest {
       const c = check(args);
       const a = withDefaults(name, spec, args);
-      if (typeof c === "string") return { tool: name, summary: `Tripo Studio: ${spec.verb} (spends your Tripo Studio credits)`, detail: c };
+      if (typeof c === "string") return { tool: name, summary: `Tripo Studio: ${spec.verb} (spends your Tripo Studio credits)`, detail: c, paid: true };
       const src = c.source && "stem" in c.source ? `${c.source.stem}.glb` : c.source && "id" in c.source ? `the Tripo model ${c.source.id.slice(0, 8)}` : null;
       const pics = c.pictures.map((p) => p.name);
       const out = name === "tripo_generate_multiview_images" ? `${c.base}-front/-left/-right/-back.png` : name === "tripo_split_image" ? `${c.base}-1.png, ${c.base}-2.png and so on` : list(c.files);
@@ -597,7 +608,10 @@ export function createTripoTools(deps: TripoToolsDeps): Record<string, AgentTool
         ...c.pictures.map((p) => `${p.name} (${kb(fs.statSync(p.abs).size)})`),
         ...(c.source && "stem" in c.source && !c.source.known ? [`${c.source.stem}.glb (${kb(c.source.bytes.length)}), imported first: one more Tripo job`] : []),
       ];
+      // A gallery model to texture: its UVs, as checked (check() refused it without packed ones).
+      const uvs = name === "tripo_texture_model" && c.source && "stem" in c.source ? texturingOf(deps.work, c.source.stem) : null;
       const words = [
+        uvs ? `UVs: ${uvs.words} (Tripo paints onto them)` : "",
         text(a.prompt_text) ? `Words: ${text(a.prompt_text)}` : "",
         text(a.negative_prompt) ? `Without: ${text(a.negative_prompt)}` : "",
         Array.isArray(a.segments) ? `Motion: ${(a.segments as Array<{ prompt?: string; duration_seconds?: number }>).map((s) => `${s.prompt ?? ""} (${s.duration_seconds ?? "?"} s)`).join("; ")}` : "",
@@ -621,6 +635,8 @@ export function createTripoTools(deps: TripoToolsDeps): Record<string, AgentTool
         ]
           .filter(Boolean)
           .join("\n"),
+        // Spends credits: asked every time (no "Always" on the card), Deny in focus.
+        paid: true,
       };
     }
 

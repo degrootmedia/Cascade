@@ -11,6 +11,7 @@
  */
 import type { Model3dServer } from "../../shared/model3d.js";
 import { McpManager } from "../mcp.js";
+import { blenderServers, mcpToolPrefix } from "../mcp-tools.js";
 import { formaServers } from "./script.js";
 
 export interface Model3dServersDeps {
@@ -91,9 +92,15 @@ export function createModel3dServers(deps: Model3dServersDeps) {
       const statuses = running === null || starting ? [] : manager.getStatuses();
       const config = statuses.find((s) => s.name === "(config)");
       const all = entries();
+      // What each server is, by its tools (a Blender server lets the page offer a loop of the open scene).
+      const tools = running === null || starting ? {} : manager.getTools();
+      const forma = new Set(formaServers(tools));
+      const blender = new Set(blenderServers(tools));
+      const kindOf = (name: string): Model3dServer["kind"] => (forma.has(mcpToolPrefix(name)) ? "forma" : blender.has(mcpToolPrefix(name)) ? "blender" : undefined);
       return ticked().map((name) => {
         const s = statuses.find((x) => x.name === name);
-        if (s) return { name, connected: s.status === "connected", toolCount: s.toolCount, ...(s.status !== "connected" ? { error: s.error ?? s.status } : {}) };
+        const kind = s?.status === "connected" ? kindOf(name) : undefined;
+        if (s) return { name, connected: s.status === "connected", toolCount: s.toolCount, ...(s.status !== "connected" ? { error: s.error ?? s.status } : {}), ...(kind ? { kind } : {}) };
         if (config) return { name, connected: false, toolCount: 0, error: config.error ?? "the MCP servers file cannot be read" };
         if (all && !(name in all)) return { name, connected: false, toolCount: 0, error: "not in the MCP servers list" };
         return { name, connected: false, toolCount: 0 };

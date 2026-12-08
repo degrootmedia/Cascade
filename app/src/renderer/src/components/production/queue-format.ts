@@ -5,17 +5,22 @@ const VIDEO_KINDS: ReadonlySet<JobKind> = new Set<JobKind>([
   "recheckVideo", "fetchVideos", "tweenBlock", "stitch", "unstitch", "mographExport",
 ]);
 
-/** A suite's own work (a Mograph request or export, a 3D request): main runs it, with no provider task behind it. */
-const SUITE_WORK: ReadonlySet<JobKind> = new Set<JobKind>(["mograph", "mographExport", "model3d"]);
+/** A suite's own work (a Mograph request or export, a 3D request, a refinement loop): main runs it, with no provider
+ *  task behind it. */
+const SUITE_WORK: ReadonlySet<JobKind> = new Set<JobKind>(["mograph", "mographExport", "model3d", "refine3d", "refineMograph"]);
 export const isSuiteWork = (kind: JobKind): boolean => SUITE_WORK.has(kind);
 
 export type SuitePanel = "image" | "mograph" | "model3d";
 /** The suite a job's row opens; null for a shot's job (opened on the storyboard). */
 export function jobSuite(kind: JobKind): SuitePanel | null {
   if (kind === "suite") return "image";
-  if (kind === "mograph" || kind === "mographExport") return "mograph";
-  if (kind === "model3d") return "model3d";
+  if (kind === "mograph" || kind === "mographExport" || kind === "refineMograph") return "mograph";
+  if (kind === "model3d" || kind === "refine3d") return "model3d";
   return null;
+}
+/** The Mograph Suite tab a job's row opens its video on: the export's, the refinement loop's, or the request's chat. */
+export function mographTab(kind: JobKind): "chat" | "export" | "refine" {
+  return kind === "mographExport" ? "export" : kind === "refineMograph" ? "refine" : "chat";
 }
 /** The suites with work running now, for the dots on their nav buttons. */
 export function suitesWorking(jobs: readonly JobRecord[]): Set<SuitePanel> {
@@ -30,7 +35,7 @@ export function suitesWorking(jobs: readonly JobRecord[]): Set<SuitePanel> {
 /** Text jobs run on the chat LLM, not an image/video provider (Bug #19:
  *  magic-prompt writing was falling through to "image"). A suite's request
  *  runs on it too. */
-const TEXT_KINDS: ReadonlySet<JobKind> = new Set<JobKind>(["magicPrompts", "mograph", "model3d"]);
+const TEXT_KINDS: ReadonlySet<JobKind> = new Set<JobKind>(["magicPrompts", "mograph", "model3d", "refine3d", "refineMograph"]);
 
 export type JobMediaType = "image" | "video" | "text";
 
@@ -44,6 +49,8 @@ export function jobMediaType(kind: JobKind): JobMediaType {
 export function jobMediaTypeLabel(kind: JobKind): string {
   if (kind === "mograph" || kind === "mographExport") return kind === "mograph" ? "Mograph Suite" : "Mograph Suite · MP4";
   if (kind === "model3d") return "3D Suite";
+  if (kind === "refine3d") return "3D Suite · Refine";
+  if (kind === "refineMograph") return "Mograph Suite · Refine";
   const type = jobMediaType(kind);
   return type === "video" ? "Video" : type === "text" ? "Text (LLM)" : "Image";
 }

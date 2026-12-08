@@ -16,6 +16,7 @@
  * Replaying the saved text in one eval (or in Forma's CLI) gives the same model: probed byte for byte on forma-3d 0.4.5,
  * a scene built in three evals, a failed eval and an undo exported the same .glb as its script in one CLI run.
  */
+import { UV_PACK_VERSION } from "./uv-pack.js";
 
 interface State {
   readonly blocks: readonly string[];
@@ -95,18 +96,33 @@ export function createSceneScript(): SceneScript {
 /**
  * The text of `<stem>.forma`: the app's notes (`#:` lines), then each evaluation in order. `files`: the model's files
  * the call wrote; `partial`: they were written without `scene: true`, so they hold one part, not the whole scene.
+ * `glbSha`: the sha256 of the `<stem>.glb` written with it (2026-12-08): a .glb that no longer matches was changed
+ * outside Cascade (glbAgainstScript in texturing.ts). `uvPack`: Cascade packed the parts' UVs together after Forma wrote
+ * the .glb (uv-pack.ts); every rebuild in Cascade does the same, so the script still gives that .glb byte for byte.
  */
-export function scriptText(o: { stem: string; files: readonly string[]; blocks: readonly string[]; unsure: boolean; partial: boolean; at: Date }): string {
+export function scriptText(o: { stem: string; files: readonly string[]; blocks: readonly string[]; unsure: boolean; partial: boolean; at: Date; glbSha?: string; uvPack?: boolean }): string {
   const when = o.at.toISOString().slice(0, 16).replace("T", " ");
   const head = [
     `${NOTE} ${o.stem}: the Forma-Pipe script of ${o.files.join(", ")}, saved by Cascade's 3D Suite (${when} UTC).`,
-    `${NOTE} Rebuild: forma-3d eval --scene --out ${o.stem}.glb ${o.stem}.forma`,
+    `${NOTE} Rebuild: forma-3d eval --scene --out ${o.stem}.glb ${o.stem}.forma${o.uvPack ? ", then Cascade's UV pack" : ""}`,
+    ...(o.uvPack ? [`${NOTE} After Forma writes ${o.stem}.glb, Cascade packs the UVs of parts that share a material together, one square per material (UV pack ${UV_PACK_VERSION}): Forma's unwrap gives each part the whole square.`] : []),
+    ...(o.glbSha ? [`${NOTE} Written with ${o.stem}.glb (sha256 ${o.glbSha}): a ${o.stem}.glb that no longer matches was changed outside Cascade.`] : []),
     `${NOTE} The evaluations that built the scene, in order: a later one may change or delete a part of an earlier one.`,
     ...(o.partial ? [`${NOTE} Note: the model was written without scene: true, so it holds one part only (the one named, or else the one changed last); this script builds the whole scene.`] : []),
     ...(o.unsure ? [`${NOTE} Note: a call failed in a way the app could not follow; check that this rebuilds the model.`] : []),
   ];
   const body = o.blocks.map((b, i) => `${NOTE} --- evaluation ${i + 1} of ${o.blocks.length} ---\n${b}`);
   return `${head.join("\n")}\n\n${body.join("\n\n")}\n`;
+}
+
+/** The sha256 of the .glb a saved script was written with (its `Written with` note), or null (a script saved before 2026-12-08). */
+export function scriptGlbSha(text: string): string | null {
+  return new RegExp(`^${NOTE} Written with .+?\\.glb \\(sha256 ([0-9a-f]{64})\\)`, "m").exec(text)?.[1] ?? null;
+}
+
+/** Whether a saved script says Cascade packed its .glb's UVs after Forma wrote it (its `UV pack` note, of any version). */
+export function scriptUvPack(text: string): boolean {
+  return new RegExp(`^${NOTE} After Forma writes .+?, Cascade packs (every part's UVs|the UVs of parts that share a material) together`, "m").test(text);
 }
 
 /** The tools that mark a server as Forma (or one that speaks its language): its scene's script is kept. */

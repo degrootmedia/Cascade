@@ -42,7 +42,7 @@ import { BrandSwatchRow } from "./production/brand.js";
 import { uid } from "./production/hex.js";
 import { usePersistedCollapsed } from "./production/persisted-state.js";
 import { ImageSuite } from "../features/suite/ImageSuite.js";
-import { MographWorkspace, type PanelUndo } from "../mograph/MographWorkspace.js";
+import { MographWorkspace, type MographShow, type PanelUndo } from "../mograph/MographWorkspace.js";
 import { Model3dWorkspace } from "../model3d/Model3dWorkspace.js";
 import { PROD_TOOLS, keepMounted, readStoredPanel, storePanel, undoOwner, type KeptState, type ProdPanel } from "./production/prod-view.js";
 import { SUITE_OPEN_EVENT, openImageSuite, takePendingSuiteSeed } from "../features/suite/suite-handoff.js";
@@ -64,7 +64,7 @@ import { resolveSelectedOutput, resolveShotDisplay } from "../../../shared/selec
 import { isContiguousSelection, nextBoardSelection, orderedSelection, type BoardSelectMode } from "../../../shared/board-selection.js";
 import { QueuePanel } from "./production/QueuePanel.js";
 import { useQueueButton } from "./production/useQueueButton.js";
-import { jobOpensNodeView, jobSuite, suitesWorking } from "./production/queue-format.js";
+import { jobOpensNodeView, jobSuite, mographTab, suitesWorking } from "./production/queue-format.js";
 import { jobsToCanvasBusy, type JobRecord } from "../../../shared/ipc.js";
 import { mergeGraphLayoutPatch } from "../../../shared/graph/layout.js";
 import { pickGraphShotPatch } from "../../../shared/graph/shot-patch.js";
@@ -970,6 +970,65 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     return () => { live = false; };
   }, [prod?.meta.id, prod?.currentStep, mediaProviderId]);
 
+  // Image Suite opens from any step, so it never relies on the step-gated load above: each time it opens (a
+  // production reopening with the suite in front included) the active provider, whether it is available, and its
+  // models are read again. `refresh` first has main run the provider's model discovery again (the empty model box's
+  // Refresh). Only the latest load may set state, so a slow earlier one can't overwrite it.
+  const [suiteModelsLoading, setSuiteModelsLoading] = useState(false);
+  const suiteLoadSeq = useRef(0);
+  const loadSuiteMedia = useCallback(async (refresh = false) => {
+    const seq = ++suiteLoadSeq.current;
+    const current = () => seq === suiteLoadSeq.current;
+    setSuiteModelsLoading(true);
+    try {
+      try {
+        const id = await window.cascade.getMediaProvider();
+        if (!current()) return;
+        setMediaProviderId(id);
+        // Refresh asks the active provider only, as Settings' Refresh does.
+        if (refresh) await window.cascade.refreshModelProbe(id).catch(() => {});
+        if (!current()) return;
+        const ps = await window.cascade.listMediaProviders();
+        if (!current()) return;
+        const active = ps.find((p) => p.id === id) ?? ps[0];
+        if (active) {
+          setMediaProviderName(active.displayName);
+          setMediaOk(active.available);
+        }
+      } catch {
+        if (current()) setMediaOk(null);
+      }
+      try {
+        const m = await window.cascade.listOpenArtModels();
+        if (current()) setMediaModels(m);
+      } catch {
+        if (current()) setMediaModels([]);
+      }
+    } finally {
+      if (current()) setSuiteModelsLoading(false);
+    }
+  }, []);
+  const suiteOpen = panel === "image" && !!prod;
+  useEffect(() => {
+    if (!suiteOpen) return;
+    void loadSuiteMedia();
+    // Leaving the suite mid-load: that load may no longer set anything.
+    return () => { suiteLoadSeq.current++; setSuiteModelsLoading(false); };
+  }, [suiteOpen, prod?.meta.id, loadSuiteMedia]);
+  // The provider switched (or its models changed) while the suite is open: read it all again, whether it is
+  // available included (the step-gated load above sets that on step 3 only). A newer load also drops a slower one
+  // still reading the old provider.
+  useEffect(() => {
+    if (!suiteOpen) return;
+    const again = (): void => void loadSuiteMedia();
+    window.addEventListener("cascade:media-provider-changed", again);
+    const offModels = typeof window.cascade.onModelsChanged === "function" ? window.cascade.onModelsChanged(again) : undefined;
+    return () => {
+      window.removeEventListener("cascade:media-provider-changed", again);
+      offModels?.();
+    };
+  }, [suiteOpen, loadSuiteMedia]);
+
   // Animatic proxies (Item 6): ready proxy per source, refreshed on
   // production switch and after a generation pass. Preview prefers
   // proxies; render/export never read them.
@@ -1476,7 +1535,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   /** The suites with work running (a dot on their nav buttons): from the same jobs Generations lists. */
   const working = useMemo(() => suitesWorking(ledgerJobs), [ledgerJobs]);
   /** A Generations row asked Mograph Suite for a video, on the tab that shows its job. */
-  const [mographShow, setMographShow] = useState<{ videoId: string; tab: "chat" | "export" } | null>(null);
+  const [mographShow, setMographShow] = useState<MographShow | null>(null);
   /** The nav scrolls sideways in a narrow window: the page or tool in front is scrolled into it (the suites sit at
    *  the far end, where a narrow window cuts them off). */
   const navRef = useRef<HTMLElement>(null);
@@ -3086,9 +3145,10 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     const suite = jobSuite(job.kind);
     if (suite) {
       showPanel(suite);
-      const show = suite === "mograph" && job.itemId ? { videoId: job.itemId, tab: job.kind === "mographExport" ? ("export" as const) : ("chat" as const) } : null;
-      // Popped out, Mograph Suite shows it in its own window.
-      if (show && mographAway) popOutMograph(show);
+      const show: MographShow | null = suite === "mograph" && job.itemId ? { videoId: job.itemId, tab: mographTab(job.kind) } : null;
+      // Popped out, Mograph Suite shows it in its own window. (That window's context names only the Assistant and
+      // Export tabs, so a loop's row opens its video there on the Assistant.)
+      if (show && mographAway) popOutMograph({ videoId: show.videoId, tab: show.tab === "export" ? "export" : "chat" });
       else if (show) setMographShow(show);
       setQueueOpen(false);
       return;
@@ -4758,6 +4818,8 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
             providerName={mediaProviderName}
             providerAvailable={mediaOk !== false}
             upscaleUnavailable={upscaleUnavailable}
+            modelsLoading={suiteModelsLoading}
+            onRefreshModels={() => void loadSuiteMedia(true)}
             seed={suiteSeed}
             onSeedConsumed={() => setSuiteSeed(null)}
           />

@@ -42,10 +42,12 @@ const pad4 = (b, fill = 0) => (b.length % 4 ? Buffer.concat([b, Buffer.alloc(4 -
 
 /**
  * The textured cube as a .glb. `half`: half its edge (0.25: a 0.5 m cube); `lift`: how far its centre sits above the
- * origin (a model standing on the ground, as Forma's do).
+ * origin (a model standing on the ground, as Forma's do). `uvs` (2026-12-08): "atlas", its six faces packed side by
+ * side in the 0-1 square (3 x 2, as a textured model's are); "faces", each face over the whole square (they overlap:
+ * not packed); "none", no UVs at all; "zero", every UV at the square's corner (collapsed: nothing to paint).
  */
-export function texturedCubeGlb({ half = 0.25, lift = 0 } = {}) {
-  return cubeGltf({ half, lift }).glb();
+export function texturedCubeGlb({ half = 0.25, lift = 0, uvs = "atlas" } = {}) {
+  return cubeGltf({ half, lift, uvs }).glb();
 }
 
 /**
@@ -126,7 +128,7 @@ function packed(json, bin) {
   return Buffer.concat([header, jh, text, bh, bin]);
 }
 
-function cubeGltf({ half, lift }) {
+function cubeGltf({ half, lift, uvs = "atlas" }) {
   const s = half;
   // Six faces, four corners each: position, normal, uv.
   const faces = [
@@ -138,6 +140,14 @@ function cubeGltf({ half, lift }) {
     [[0, -1, 0], [[-s, -s, -s], [s, -s, -s], [s, -s, s], [-s, -s, s]]],
   ];
   const uv = [[0, 1], [1, 1], [1, 0], [0, 0]];
+  /** A face's corner in the square: the whole square, or its cell of a 3 x 2 atlas (a 1% margin round each). */
+  const place = (f, [u, v]) => {
+    if (uvs === "zero") return [0, 0];
+    if (uvs !== "atlas") return [u, v];
+    const m = 0.01;
+    const [c, r] = [f % 3, Math.floor(f / 3)];
+    return [c / 3 + m + u * (1 / 3 - 2 * m), r / 2 + m + v * (1 / 2 - 2 * m)];
+  };
   const pos = [];
   const nrm = [];
   const tex = [];
@@ -146,7 +156,7 @@ function cubeGltf({ half, lift }) {
     for (let i = 0; i < 4; i++) {
       pos.push(corners[i][0], corners[i][1] + lift, corners[i][2]);
       nrm.push(...n);
-      tex.push(...uv[i]);
+      tex.push(...place(f, uv[i]));
     }
     const b = f * 4;
     idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
@@ -168,7 +178,7 @@ function cubeGltf({ half, lift }) {
     scene: 0,
     scenes: [{ nodes: [0] }],
     nodes: [{ mesh: 0, name: "crate" }],
-    meshes: [{ name: "crate", primitives: [{ attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_0: 2 }, indices: 3, material: 0 }] }],
+    meshes: [{ name: "crate", primitives: [{ attributes: { POSITION: 0, NORMAL: 1, ...(uvs === "none" ? {} : { TEXCOORD_0: 2 }) }, indices: 3, material: 0 }] }],
     materials: [{ name: "painted", pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0, roughnessFactor: 0.8 } }],
     textures: [{ source: 0, sampler: 0 }],
     samplers: [{ magFilter: 9729, minFilter: 9987 }],

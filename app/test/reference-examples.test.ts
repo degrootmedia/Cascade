@@ -36,7 +36,7 @@ describe("the suites' examples", () => {
   it("3D: a model from the first picture, first in Tripo mode, third in Forma mode", () => {
     expect(model3dExamples([], PLAIN, "forma")).toEqual(PLAIN);
     expect(model3dExamples([ref("Lamp")], PLAIN.slice(0, 3), "tripo")).toEqual(["A 3D model of @[Lamp], made from its picture: about 40 cm tall, textured like the picture.", "one", "two"]);
-    expect(model3dExamples([ref("Lamp")], PLAIN, "forma")).toEqual(["one", "two", "Use Tripo to make a 3D model of @[Lamp] from its picture, about 40 cm tall.", "four"]);
+    expect(model3dExamples([ref("Lamp")], PLAIN, "forma")).toEqual(["one", "two", "Build @[Lamp] with Forma, after its picture: its main shapes and proportions, about 40 cm tall.", "four"]);
   });
 
   it("an example's tags read as the names, marked", async () => {

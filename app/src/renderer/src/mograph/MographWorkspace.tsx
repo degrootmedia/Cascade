@@ -44,8 +44,16 @@ import { VideoMenu } from "./VideoMenu.js";
 import type { PromptReference } from "../components/production/references.js";
 import type { ProductionBrand } from "../../../shared/look.js";
 import type { PickableShot } from "../components/production/ShotPicker.js";
+import { RefinePanel, useRefineOpenSetup } from "../components/refine/RefinePanel.js";
+import { defaultBrief } from "../components/refine/refine-format.js";
+import type { RefineSetupPrefill } from "../../../shared/refine/types.js";
 
-type SideTab = "chat" | "storyboard" | "assets" | "versions" | "export";
+type SideTab = "chat" | "storyboard" | "assets" | "versions" | "export" | "refine";
+/** A video to open, on the tab that shows what was asked for (a Generations row's job: a request, an export, a loop). */
+export interface MographShow {
+  videoId: string;
+  tab: "chat" | "export" | "refine";
+}
 const noWarnings = (): void => undefined;
 const NO_REFERENCES: PromptReference[] = [];
 const NO_SHOTS: PickableShot[] = [];
@@ -101,7 +109,7 @@ export interface PanelUndo {
   redo(): void;
 }
 
-export function MographWorkspace({ productionId, active, model, references = NO_REFERENCES, categories = NO_CATEGORIES, brand = null, shots = NO_SHOTS, show = null, onUndo, onPopOut, onPutBack }: { /** Open the suite in a window of its own, on this video (its edits written first). */ onPopOut?: (videoId: string | null) => void; /** In that window: close it, and the suite is back in the main window. */ onPutBack?: () => void; /** A Generations row's video, and the tab that shows its job (each click a new object). */ show?: { videoId: string; tab: "chat" | "export" } | null; /** The production whose videos these are. */ productionId: string; active: boolean; model: string; /** The production's references, for the chat's @ tags. */ references?: PromptReference[]; /** The production's reference categories, for "Save as reference…". */ categories?: Array<{ id: string; name: string }>; /** The production's brand (Design), for "Use production brand"; null: it has none, and the switch is not shown. */ brand?: ProductionBrand | null; /** The production's shots, for the Export tab's "Use in storyboard". */ shots?: PickableShot[]; /** Told the video's Undo/Redo as they change, and null on unmount. */ onUndo?: (u: PanelUndo | null) => void }) {
+export function MographWorkspace({ productionId, active, model, references = NO_REFERENCES, categories = NO_CATEGORIES, brand = null, shots = NO_SHOTS, show = null, onUndo, onPopOut, onPutBack }: { /** Open the suite in a window of its own, on this video (its edits written first). */ onPopOut?: (videoId: string | null) => void; /** In that window: close it, and the suite is back in the main window. */ onPutBack?: () => void; /** A Generations row's video, and the tab that shows its job (each click a new object). */ show?: MographShow | null; /** The production whose videos these are. */ productionId: string; active: boolean; model: string; /** The production's references, for the chat's @ tags. */ references?: PromptReference[]; /** The production's reference categories, for "Save as reference…". */ categories?: Array<{ id: string; name: string }>; /** The production's brand (Design), for "Use production brand"; null: it has none, and the switch is not shown. */ brand?: ProductionBrand | null; /** The production's shots, for the Export tab's "Use in storyboard". */ shots?: PickableShot[]; /** Told the video's Undo/Redo as they change, and null on unmount. */ onUndo?: (u: PanelUndo | null) => void }) {
   const ctl = useMographProject(productionId);
   const { spec } = ctl;
   const clock = useMemo(() => createClock(), []);
@@ -126,6 +134,18 @@ export function MographWorkspace({ productionId, active, model, references = NO_
     setSide(show.tab);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [show, ctl.loading]);
+  /** The Refine tab was opened: its panel stays mounted (hidden) from then on, so its live lines survive a look at another tab. */
+  const [refineSeen, setRefineSeen] = useState(false);
+  useEffect(() => {
+    if (side === "refine") setRefineSeen(true);
+  }, [side]);
+  /** Mograph Suite's agent asked for a loop of a video ("keep improving this"): the Refine tab opens on it, pre-filled. */
+  const [refinePrefill, setRefinePrefill] = useState<RefineSetupPrefill | null>(null);
+  useRefineOpenSetup(productionId, ["mograph"], (setup) => {
+    if (ctl.meta?.id !== setup.subject.id && ctl.list.some((m) => m.id === setup.subject.id)) void ctl.open(setup.subject.id);
+    setRefinePrefill(setup);
+    setSide("refine");
+  });
   const [warnings, setWarnings] = useState<string[]>([]);
   /** A quicker preview: no bloom, half the particles. Only the preview; an export chooses for itself. */
   const [draft, setDraft] = useState(false);
@@ -746,8 +766,8 @@ export function MographWorkspace({ productionId, active, model, references = NO_
 
       <aside className={"mg-side" + (sideDrop.over ? " mg-drop" : "")} {...sideDrop.on}>
         <nav className="mg-side-tabs" role="tablist" aria-label="Mograph panels">
-          {(["chat", "storyboard", "assets", "versions", "export"] as const).map((t) => {
-            const name = t === "chat" ? "Assistant" : t === "storyboard" ? "Storyboard" : t === "assets" ? "Assets" : t === "versions" ? "Versions" : "Export";
+          {(["chat", "storyboard", "assets", "versions", "export", "refine"] as const).map((t) => {
+            const name = t === "chat" ? "Assistant" : t === "storyboard" ? "Storyboard" : t === "assets" ? "Assets" : t === "versions" ? "Versions" : t === "export" ? "Export" : "Refine";
             // The dot and the count are never cut: in a narrow panel the name gives way first.
             const badge = t === "storyboard" ? (boardWaits ? " •" : "") : t === "assets" ? ` (${ctl.assets.filter((a) => a.kind !== "audio").length})` : t === "versions" ? ` (${ctl.versions.length})` : "";
             // (The title is the whole label.)
@@ -788,6 +808,13 @@ export function MographWorkspace({ productionId, active, model, references = NO_
         {side === "export" && (
           <div className="mg-side-body">
             <ExportPanel ctl={ctl} spec={spec} clock={clock} shots={shots} productionId={productionId} references={references} categories={categories} />
+          </div>
+        )}
+        {(refineSeen || side === "refine") && (
+          <div className="mg-side-body" hidden={side !== "refine"} data-testid="mograph-refine">
+            <div className="mg-refine">
+              <RefinePanel key={`refine:${meta.id}`} productionId={productionId} backend="mograph" subject={{ id: meta.id, label: meta.title }} defaultBrief={defaultBrief("mograph", meta.title)} references={references} prefill={refinePrefill?.subject.id === meta.id ? refinePrefill : null} />
+            </div>
           </div>
         )}
       </aside>

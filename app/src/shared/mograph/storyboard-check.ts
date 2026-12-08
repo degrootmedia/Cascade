@@ -262,6 +262,17 @@ function hookSeen(spec: MographSpec, draft: StoryboardDraft, ms: number): boolea
   });
 }
 
+/** What kind of board problem a finding is: code that acts on it routes by this, never by the words. */
+export type BoardCode = "board-no-folder" | "board-window" | "board-length" | "board-hold-moves" | "board-hold-still" | "board-hook";
+
+/** One board problem by its code, with the shots it is about and its words (the same words boardIssues gives). */
+export interface BoardFinding {
+  code: BoardCode;
+  /** The shots it is about (the first shot for the hook, the last for the length and the hold). */
+  ids: string[];
+  text: string;
+}
+
 /**
  * What in `spec` does not follow the approved board `draft`, one line each.
  * `clipMs` gives the length of a project's video or Lottie file, when known,
@@ -275,8 +286,15 @@ function hookSeen(spec: MographSpec, draft: StoryboardDraft, ms: number): boolea
  * `opts.skip`: shots an approved change leaves as they are, not checked.
  */
 export function boardIssues(spec: MographSpec, draft: StoryboardDraft, clipMs?: (src: string) => number | undefined, opts: BoardCheckOptions = {}): string[] {
+  return boardFindings(spec, draft, clipMs, opts).map((f) => f.text);
+}
+
+/** boardIssues by code: the same problems, in the same order, each with its code and its shots. */
+export function boardFindings(spec: MographSpec, draft: StoryboardDraft, clipMs?: (src: string) => number | undefined, opts: BoardCheckOptions = {}): BoardFinding[] {
   if (!draft.shots.length) return [];
-  const issues: string[] = [];
+  const issues: BoardFinding[] = [];
+  const firstShot = draft.shots[0].id;
+  const lastShot = draft.shots[draft.shots.length - 1].id;
   const D = spec.meta.durationMs;
   const byId = new Map(spec.elements.map((e) => [e.id, e]));
   const tol = STORYBOARD_LIMITS.windowToleranceMs;
@@ -292,7 +310,7 @@ export function boardIssues(spec: MographSpec, draft: StoryboardDraft, clipMs?: 
     draft.shots.forEach((shot, i) => {
       if (skip.has(shot.id)) return;
       if (!filed.get(shot.id)) {
-        issues.push(`Shot ${shot.id} (${span(shot.startMs, shot.endMs)}) has no folder named ${shot.id} with its objects in it. Set "folder": "${shot.id}" on the shot's objects (what runs under every shot stays unfiled).`);
+        issues.push({ code: "board-no-folder", ids: [shot.id], text: `Shot ${shot.id} (${span(shot.startMs, shot.endMs)}) has no folder named ${shot.id} with its objects in it. Set "folder": "${shot.id}" on the shot's objects (what runs under every shot stays unfiled).` });
         return;
       }
       const trim = own(spec.folders ?? {}, shot.id);
@@ -300,16 +318,16 @@ export function boardIssues(spec: MographSpec, draft: StoryboardDraft, clipMs?: 
       // The last shot's folder may run to the end, however long the video is: the length is checked on its own.
       const to = i === draft.shots.length - 1 && trim?.out === undefined ? shot.endMs : block.to;
       if (Math.abs(block.from - shot.startMs) > tol || Math.abs(to - shot.endMs) > tol) {
-        issues.push(`Folder ${shot.id} runs ${span(block.from, to)}; its shot is ${span(shot.startMs, shot.endMs)}. Set folders["${shot.id}"] to "in": ${shot.startMs}, "out": ${shot.endMs}.`);
+        issues.push({ code: "board-window", ids: [shot.id], text: `Folder ${shot.id} runs ${span(block.from, to)}; its shot is ${span(shot.startMs, shot.endMs)}. Set folders["${shot.id}"] to "in": ${shot.startMs}, "out": ${shot.endMs}.` });
       }
     });
   }
 
   // The last shot as it was, left alone by an approved change: the length and the hold are as they were.
-  if (!skip.has(draft.shots[draft.shots.length - 1].id)) {
+  if (!skip.has(lastShot)) {
     const length = storyboardLength(draft);
     const lengthOk = Math.abs(D - length) <= frame;
-    if (!lengthOk) issues.push(`The video is ${formatTime(D)}; the approved storyboard is ${formatTime(length)}. Set meta.durationMs to ${length}.`);
+    if (!lengthOk) issues.push({ code: "board-length", ids: [lastShot], text: `The video is ${formatTime(D)}; the approved storyboard is ${formatTime(length)}. Set meta.durationMs to ${length}.` });
 
     const moves = holdMoves(spec, draft.holdMs, clipMs, opts.animations).sort((a, b) => a.at - b.at);
     if (moves.length) {
@@ -320,14 +338,14 @@ export function boardIssues(spec: MographSpec, draft: StoryboardDraft, clipMs?: 
       const models = moves.flatMap((m) => (m.model ? [m.model] : []));
       const them = models.length === 1 ? "it" : "them";
       const still = models.length ? ` A 3D model plays its own animation all the time it is on screen: set "animation": "none" on ${models.join(" and ")} and move ${them} with tracks; or, if ${them === "it" ? "it is" : "they are"} not in the last frame, end ${them} by ${formatTime(stop)} ("out": ${Math.round(stop)}).` : "";
-      issues.push(`Something still moves in the final hold: ${shown.join("; ")}. The storyboard holds the last ${seconds(draft.holdMs)} still: end every move by ${formatTime(stop)}.${still}`);
+      issues.push({ code: "board-hold-moves", ids: [lastShot], text: `Something still moves in the final hold: ${shown.join("; ")}. The storyboard holds the last ${seconds(draft.holdMs)} still: end every move by ${formatTime(stop)}.${still}` });
     } else if (lengthOk) {
       // Still from the end of the last move anywhere in the video (a wrong length is said on its own).
       const last = Math.max(0, ...holdMoves(spec, D, clipMs, opts.animations).map((m) => m.at));
-      if (D - last > STORYBOARD_LIMITS.maxHoldMs + frame) issues.push(`The video stands still for the last ${seconds(D - last)} (from ${formatTime(last)}); the storyboard holds the last ${seconds(draft.holdMs)}, at most ${seconds(STORYBOARD_LIMITS.maxHoldMs)}. Keep something of the last shot moving gently until ${formatTime(D - draft.holdMs)} (a slow push or a settle), then hold.`);
+      if (D - last > STORYBOARD_LIMITS.maxHoldMs + frame) issues.push({ code: "board-hold-still", ids: [lastShot], text: `The video stands still for the last ${seconds(D - last)} (from ${formatTime(last)}); the storyboard holds the last ${seconds(draft.holdMs)}, at most ${seconds(STORYBOARD_LIMITS.maxHoldMs)}. Keep something of the last shot moving gently until ${formatTime(D - draft.holdMs)} (a slow push or a settle), then hold.` });
     }
   }
 
-  if (!skip.has(draft.shots[0].id) && !hookSeen(spec, draft, draft.hookMs)) issues.push(`Nothing of the first shot ("${draft.shots[0].id}") is on screen at ${formatTime(draft.hookMs)}, where the storyboard puts the hook. Bring something of it in by then.`);
+  if (!skip.has(firstShot) && !hookSeen(spec, draft, draft.hookMs)) issues.push({ code: "board-hook", ids: [firstShot], text: `Nothing of the first shot ("${firstShot}") is on screen at ${formatTime(draft.hookMs)}, where the storyboard puts the hook. Bring something of it in by then.` });
   return issues;
 }

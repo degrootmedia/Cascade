@@ -170,6 +170,12 @@ function buildApi(): CascadeApi {
     ipcRenderer.on("model3d:event", listener);
     return () => ipcRenderer.removeListener("model3d:event", listener);
   };
+  // Refinement loops: a loop's document after each step, its progress lines, the learned constraints.
+  api.onRefineEvent = (cb: (e: import("../shared/refine/types.js").RefineEvent) => void) => {
+    const listener = (_e: unknown, e: import("../shared/refine/types.js").RefineEvent) => cb(e);
+    ipcRenderer.on("refine:event", listener);
+    return () => ipcRenderer.removeListener("refine:event", listener);
+  };
   // Only the preload can tell where a dropped file is on disk; main gets the paths.
   api.addMographAssetFiles = (id: string, files: File[]) => ipcRenderer.invoke("mograph:addAssetFiles", id, files.map((f) => webUtils.getPathForFile(f)));
   api.onUpdateReady = (cb: (version: string) => void) => {

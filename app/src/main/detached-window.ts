@@ -66,8 +66,8 @@ export const DETACHED_TARGETS: readonly DetachedCanvasTarget[] = ["graph", "mood
 function validateMographShow(v: unknown): DetachedMographShow | null {
   if (v === undefined || v === null) return null;
   const o = v as Record<string, unknown>;
-  if (typeof v !== "object" || typeof o.videoId !== "string" || !o.videoId || o.videoId.length > 256 || (o.tab !== "chat" && o.tab !== "export")) {
-    throw new Error("Detached canvas: mograph must name a video and a tab (chat or export)");
+  if (typeof v !== "object" || typeof o.videoId !== "string" || !o.videoId || o.videoId.length > 256 || (o.tab !== "chat" && o.tab !== "export" && o.tab !== "refine")) {
+    throw new Error("Detached canvas: mograph must name a video and a tab (chat, export or refine)");
   }
   return { videoId: o.videoId, tab: o.tab };
 }

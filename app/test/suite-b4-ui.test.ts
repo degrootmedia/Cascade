@@ -92,23 +92,42 @@ const key = async (el: Element, k: string) => {
   await act(async () => { el.dispatchEvent(new W.KeyboardEvent("keydown", { key: k, bubbles: true })); });
 };
 
+/** An image made from another suite image (an Edit, or an Upscale): its source is that image's file. */
+const madeFrom = (id: string, from: string, n: number, kind: "edit" | "upscale" = "edit"): SuiteEntry =>
+  entry(id, null, n, { kind, sourcePath: `out/suite/${from}.png` });
+
 describe("History groups", () => {
-  it("a run of tries sits one level under the image it started from; the group with the newest image is first", () => {
-    const groups = suiteHistoryGroups([entry("a", null, 1), entry("b", "a", 2), entry("c", null, 3), entry("d", "b", 4), entry("e", "c", 5)]);
+  it("an edit or upscale sits one level under the image it was made from (an edit of an edit too); the group with the newest image is first", () => {
+    const groups = suiteHistoryGroups([entry("a", null, 1), madeFrom("b", "a", 2), entry("c", null, 3), madeFrom("d", "b", 4), madeFrom("e", "c", 5, "upscale")]);
     expect(groups.map((g) => [g.root.id, g.variations.map((v) => v.id)])).toEqual([
       ["c", ["e"]],
       ["a", ["d", "b"]],
     ]);
   });
 
-  it("an image whose parent was deleted heads its own group; a loop in the parents does not hang", () => {
-    const groups = suiteHistoryGroups([entry("a", "gone", 1), entry("x", "y", 2), entry("y", "x", 3)]);
+  it("a Generate is never under another image, even one an older suite filed it under (the image selected when it was made)", () => {
+    // `b` and `c` were filed under `a` by the suite before 2026-12-08 (a stored parentId, no source): they regroup.
+    const groups = suiteHistoryGroups([entry("a", null, 1), entry("b", "a", 2), entry("c", "b", 3)]);
+    expect(groups.map((g) => [g.root.id, g.variations.map((v) => v.id)])).toEqual([
+      ["c", []],
+      ["b", []],
+      ["a", []],
+    ]);
+  });
+
+  it("an edit of a reference or a frame heads its own group: its source is not in History", () => {
+    const groups = suiteHistoryGroups([entry("a", null, 1), entry("b", null, 2, { kind: "edit", sourceRefId: "r1" }), entry("c", null, 3, { kind: "edit", sourcePath: "boards/0100/shot-0100-a.jpg" })]);
+    expect(groups.map((g) => g.root.id)).toEqual(["c", "b", "a"]);
+  });
+
+  it("an image whose source was deleted heads its own group; a loop in the sources does not hang", () => {
+    const groups = suiteHistoryGroups([madeFrom("a", "gone", 1), madeFrom("x", "y", 2), madeFrom("y", "x", 3)]);
     expect(groups.map((g) => g.root.id).sort()).toEqual(["a", "x"]);
   });
 
   it("the rail folds a group away from its head, and shows it again", async () => {
     await act(async () => {
-      root!.render(createElement(SuiteHistoryRail, { prodId: "p1", entries: [entry("a", null, 1), entry("b", "a", 2), entry("c", "a", 3)], selectedId: null, onSelect: () => {}, onDelete: () => {} }));
+      root!.render(createElement(SuiteHistoryRail, { prodId: "p1", entries: [entry("a", null, 1), madeFrom("b", "a", 2), madeFrom("c", "a", 3)], selectedId: null, onSelect: () => {}, onDelete: () => {} }));
     });
     const prompts = () => Array.from(document.querySelectorAll(".suite-rail-list .suite-rail-prompt")).map((p) => p.textContent);
     expect(prompts()).toEqual(["prompt a", "prompt c", "prompt b"]);
@@ -219,8 +238,6 @@ function panelProps(draft: SuiteDraft, over: Record<string, unknown> = {}) {
     providerName: "OpenArt",
     providerAvailable: true,
     entries: [],
-    branchParent: null,
-    onStartFresh: () => {},
     onSubmit: () => {},
     ...over,
   };
@@ -234,16 +251,11 @@ describe("the prompt panel", () => {
     expect(document.body.textContent).not.toMatch(/Last quote/);
   });
 
-  it("Starting from [image] · Start fresh", async () => {
-    const onStartFresh = vi.fn();
-    const parent = entry("a", null, 1, { prompt: "a red velvet gondola interior" });
-    await act(async () => { root!.render(createElement(SuitePromptPanel, panelProps(gen, { branchParent: parent, onStartFresh }))); });
-    const banner = document.querySelector('[data-testid="suite-starting-from"]')!;
-    expect(banner.querySelector("img")?.getAttribute("src")).toBe("cascade-media://p1/out%2Fsuite%2Fa.png?thumb=1");
-    expect(banner.querySelector(".suite-branch-words")?.textContent).toBe("Starting from “a red velvet gondola interior”");
-    await click(buttonNamed("Start fresh", banner));
-    expect(onStartFresh).toHaveBeenCalledTimes(1);
-    expect(document.body.textContent).not.toMatch(/Branching from|Run as new root/);
+  it("says nothing about where the next image is filed (no Starting from, no Start fresh), with a picture shown", async () => {
+    const shown = entry("a", null, 1, { prompt: "a red velvet gondola interior" });
+    await act(async () => { root!.render(createElement(SuitePromptPanel, panelProps(gen, { entries: [shown], shown }))); });
+    expect(document.querySelector('[data-testid="suite-starting-from"]')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Starting from|Start fresh|Branching from|Run as new root/);
   });
 
   it("Edit takes the image on the canvas when none is chosen", async () => {

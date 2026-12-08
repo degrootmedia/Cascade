@@ -17,7 +17,10 @@ import { cameraGridChannels } from "./ipc-channels/camera-grid.js";
 import { voiceChannels } from "./ipc-channels/voice.js";
 import { mographChannels } from "./ipc-channels/mograph.js";
 import { model3dChannels } from "./ipc-channels/model3d.js";
-import type { Model3dEvent, Model3dMode, Model3dModel, Model3dTripo, Model3dView } from "./model3d.js";
+import { refineChannels } from "./ipc-channels/refine.js";
+import type { Model3dAsk, Model3dEvent, Model3dMode, Model3dModel, Model3dPictureFormat, Model3dTexturing, Model3dTripo, Model3dView } from "./model3d.js";
+import type { LoopEstimate } from "./refine/limits.js";
+import type { LearnedConstraint, RefineBackendKind, RefineEvent, RefineGoalPicture, RefineLimits, RefineLoop } from "./refine/types.js";
 import type { MographSpec } from "./mograph/spec.js";
 import type { MographAsset, MographEventIpc, MographExport, MographMeta, MographProjectView, MographSaveResult, MographVersion, MographVersionMeta, ProductionMediaItem, TtsStatus, TtsVoice, VoiceoverOutcome } from "./mograph/types.js";
 import type { MographStoryboard, StoryboardApproval } from "./mograph/storyboard.js";
@@ -133,6 +136,8 @@ export interface ApprovalRequestIpc {
   tool: string;
   summary: string;
   detail: string;
+  /** It spends the user's money (a Tripo Studio job): the card offers no "Always", and Deny has the focus. */
+  paid?: boolean;
 }
 
 export type ApprovalDecisionIpc = "allow" | "allow-session" | "allow-group-session" | "deny";
@@ -1450,7 +1455,84 @@ export interface CascadeApi {
   signOutTripo(): Promise<Model3dTripo>;
   /** Add a model of the production's gallery (its .glb, by file name) to one of the production's Mograph videos. */
   addModel3dToMograph(productionId: string, projectId: string, fileName: string): Promise<{ ok: true; rel: string } | { ok: false; error: string }>;
+  /** A production's gallery as it is on disk now, newest first. */
+  listModel3dModels(productionId: string): Promise<Model3dModel[]>;
+  /** Whether a gallery model can be textured (its UVs, its script, a change made outside Cascade); null when it has no .glb. */
+  model3dTexturing(productionId: string, stem: string): Promise<Model3dTexturing | null>;
+  /** Add packed UVs to a Forma model of the gallery (rebuilt from its script, checked before it is replaced). Throws in words. */
+  addModel3dUvs(productionId: string, stem: string): Promise<Model3dTexturing>;
+  /**
+   * Write a picture drawn from a model's file over its picture (in that picture's format: `pictureTarget`), raw bytes
+   * like `addReferenceMedia`. Refused when the model file is no longer the one drawn (`modelMtimeMs`). The gallery after.
+   */
+  saveModel3dPreview(productionId: string, stem: string, bytes: ArrayBuffer, format: Model3dPictureFormat, modelMtimeMs: number): Promise<Model3dModel[]>;
+  /** What was asked for a gallery model: its record's messages, or the chat's before the model was first named (empty: unknown). */
+  model3dAsked(productionId: string, stem: string): Promise<Model3dAsk[]>;
   onModel3dEvent(cb: (e: Model3dEvent) => void): () => void;
+
+  /* Refinement loops (3D Suite's Forma models and Blender scenes, Mograph Suite's videos): bounded, opt-in, on a copy. */
+  listRefineLoops(productionId: string): Promise<RefineLoop[]>;
+  getRefineLoop(id: string): Promise<RefineLoop | null>;
+  /** Before Start: what the loop would cost at its limits, its judge, and whether the judge is the builder's own model. */
+  estimateRefineLoop(req: RefineEstimateRequest): Promise<RefineEstimate>;
+  /** Start a loop (the user's click on Start, which shows the limits it approves). Throws when the subject is busy. */
+  startRefineLoop(req: RefineStartRequest): Promise<RefineLoop>;
+  /** Stop a loop: it puts the best back and keeps every checkpoint. */
+  stopRefineLoop(id: string): Promise<RefineLoop | null>;
+  approveRefinePass(id: string): Promise<RefineLoop>;
+  /** A better candidate that waited for the user: make it the best (`use`), or keep the best. */
+  resolveRefineHeld(id: string, use: boolean): Promise<RefineLoop>;
+  resumeRefineLoop(id: string): Promise<RefineLoop>;
+  /** Put the loop's working copy back to any checkpoint (the user's own model is written only by Accept). */
+  restoreRefineCandidate(id: string, candidateId: string): Promise<RefineLoop>;
+  /** Write a candidate to the user's own model, scene or video ("replace" asks on a card first), or beside it ("new"). */
+  acceptRefineCandidate(id: string, candidateId: string, how: "replace" | "new"): Promise<RefineLoop>;
+  /** A new loop from one of this loop's candidates (default: what its working copy holds), with a budget of its own. */
+  continueRefineLoop(id: string, limits?: Partial<RefineLimits>, brief?: string, candidateId?: string): Promise<RefineLoop>;
+  listRefineConstraints(): Promise<LearnedConstraint[]>;
+  /** Save a suggested rule for the loop's production (optionally edited first). */
+  saveRefineSuggestion(loopId: string, suggestionId: string, text?: string): Promise<LearnedConstraint[]>;
+  dismissRefineSuggestion(loopId: string, suggestionId: string): Promise<RefineLoop>;
+  updateRefineConstraint(id: string, patch: { text?: string; active?: boolean; backends?: RefineBackendKind[] }): Promise<LearnedConstraint[]>;
+  deleteRefineConstraint(id: string): Promise<LearnedConstraint[]>;
+  /** "all": every production on this computer (asked on a card); "project": back to its own production. */
+  setRefineConstraintScope(id: string, scope: "project" | "all"): Promise<LearnedConstraint[]>;
+  onRefineEvent(cb: (e: RefineEvent) => void): () => void;
+}
+
+/** What a loop refines, and how: the setup's fields. */
+export interface RefineStartRequest {
+  productionId: string;
+  backend: RefineBackendKind;
+  subject: { id: string; label: string; detail?: Record<string, string> };
+  brief: string;
+  limits?: Partial<RefineLimits>;
+  judgeModel?: string;
+  /** Pictures of what the result should look like (at most REFINE_GOAL_MAX): sent with every revision and judge call. */
+  goal?: RefineGoalPicture[];
+}
+
+export interface RefineEstimateRequest {
+  productionId: string;
+  backend: RefineBackendKind;
+  limits?: Partial<RefineLimits>;
+  judgeModel?: string;
+  /** How many goal pictures the loop would carry (they are read by every model call). */
+  goalPictures?: number;
+}
+
+export interface RefineEstimate {
+  estimate: LoopEstimate;
+  limits: RefineLimits;
+  /** The builder's model (the suite's), and the judge's. */
+  builder: string | null;
+  judge: string | null;
+  /** The judge is the builder's own model: it grades its own work. */
+  sameAsBuilder: boolean;
+  /** The judge's model is known to see pictures (a judge that cannot see is refused). */
+  judgeSees: boolean;
+  /** The builder's model is known to see pictures (goal pictures are shown to it; otherwise only named). */
+  builderSees: boolean;
 }
 
 /* ---------- IPC channel contract ----------
@@ -1488,6 +1570,7 @@ export const ipcContract = {
   ...voiceChannels,
   ...mographChannels,
   ...model3dChannels,
+  ...refineChannels,
   ...updateChannels,
 } as const satisfies Record<string, IpcChannelSpec>;
 
@@ -1515,6 +1598,7 @@ type SubscriptionMethod =
   | "onVoiceProgress"
   | "onMographEvent"
   | "onModel3dEvent"
+  | "onRefineEvent"
   | "onUpdateReady"
   | "onModelsChanged"
   | "onUndoRequest"

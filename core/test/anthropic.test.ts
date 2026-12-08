@@ -427,6 +427,32 @@ describe("AnthropicClient against the stub API", () => {
     expect(JSON.stringify(stub.messageRequests[1].body.messages)).not.toContain("sig-x");
   });
 
+  // 3D Suite's Forma/Tripo toggle (2026-12-08): a chat made a model with a Tripo tool, then the toggle went to Forma,
+  // whose requests no longer define that tool. The round stays a matched tool_use/tool_result pair, and the stored
+  // thinking goes (the documented rule for a changed tool set: earlier thinking blocks are no longer valid).
+  it("keeps a tool round whose tool the request no longer defines as a matched pair, and drops the stored thinking", async () => {
+    stub.enqueue(
+      { blocks: [{ type: "thinking", thinking: "", signature: "sig-tripo" }, { type: "tool_use", id: "toolu_t", name: "tripo_image_to_model", input: { name: "dummy" } }] },
+      { blocks: [{ type: "text", text: "Made dummy.glb." }] },
+      { blocks: [{ type: "text", text: "Built with Forma." }] }
+    );
+    const client = new AnthropicClient(KEY, stub.url);
+    const history: ChatMessage[] = [{ role: "user", content: "make a dummy" }];
+    const tripoTools = [tool("tripo_image_to_model"), tool("tripo_texture_model")];
+    const first = await client.complete(SONNET, history, tripoTools, () => {});
+    history.push(first.message, { role: "tool", tool_call_id: "toolu_t", content: "Made dummy.glb with Tripo Studio." });
+    const second = await client.complete(SONNET, history, tripoTools, () => {});
+    history.push(second.message, { role: "user", content: "now build it with Forma" });
+
+    await client.complete(SONNET, history, [tool("forma__eval"), tool("tripo_texture_model"), tool("model3d_add_uvs")], () => {});
+    const body = stub.messageRequests[2].body;
+    expect(body.tools.map((t: { name: string }) => t.name)).toEqual(["forma__eval", "tripo_texture_model", "model3d_add_uvs"]);
+    const blocks = body.messages.flatMap((m: { content: unknown }) => (Array.isArray(m.content) ? m.content : []));
+    expect(blocks.filter((b: { type: string }) => b.type === "tool_use")).toEqual([{ type: "tool_use", id: "toolu_t", name: "tripo_image_to_model", input: { name: "dummy" } }]);
+    expect(blocks.filter((b: { type: string }) => b.type === "tool_result").map((b: { tool_use_id: string }) => b.tool_use_id)).toEqual(["toolu_t"]);
+    expect(JSON.stringify(body.messages)).not.toContain("sig-tripo");
+  });
+
   it("recovers from a rejected thinking block by stripping all of them and retrying once", async () => {
     stub.enqueue({ blocks: [{ type: "thinking", thinking: "", signature: "sig-stale" }, { type: "text", text: "one" }] });
     const client = new AnthropicClient(KEY, stub.url);

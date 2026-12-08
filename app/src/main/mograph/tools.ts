@@ -129,6 +129,11 @@ export interface MographToolHost {
   storyboard?: StoryboardToolHost;
   /** 3D Suite: its gallery and its models. Absent: no 3D tools. */
   model3d?: Model3dToolHost;
+  /**
+   * Ask the page to open the refinement loop's setup for this video, pre-filled ("keep improving this"). It never
+   * starts a loop: the user checks the brief, the limits and the cost there, and starts it. Absent: no such tool.
+   */
+  openRefinement?(o: { brief: string; maxPasses?: number }): void;
 }
 
 /** 3D Suite as the Mograph tools reach it. */
@@ -676,6 +681,28 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
         }
         if (!added.length) return `Nothing was added from "${file}".`;
         return `Added to the assets:\n${assetList(added)}\nUse the asset path as an element's src.`;
+      },
+    };
+  }
+  if (host.openRefinement) {
+    const open = host.openRefinement;
+    tools.mograph_open_refinement = {
+      definition: def(
+        "mograph_open_refinement",
+        'Open the refinement loop\'s setup for this video, filled in, when the user asks you to keep improving the video until it is right ("keep improving this", "refine it", "iterate on it"). The loop renders the video, checks it, has it judged against a brief and corrects only the shots that fail, within limits of passes, time and money. This tool never starts it: the user reads the brief, the limits and the cost estimate in the setup and starts it there.',
+        {
+          brief: { type: "string", description: "What the finished video must be, one requirement per line, taken from what the user asked and the approved storyboard: what each shot must show or say, the look, the pace. Only what the user wants; nothing they did not ask for." },
+          passes: { type: "integer", description: "How many refinement passes to suggest (1 to 10). Leave it out for the usual 3." },
+        },
+        ["brief"]
+      ),
+      requiresApproval: false,
+      run: async (args) => {
+        const brief = String(args.brief ?? "").trim();
+        if (!brief) return "Nothing was opened: write the brief (what the finished video must be, one requirement per line).";
+        const passes = Number(args.passes);
+        open({ brief, ...(Number.isInteger(passes) && passes >= 1 && passes <= 10 ? { maxPasses: passes } : {}) });
+        return "The refinement setup is open, filled in with your brief. Nothing has run: the user checks the brief, the limits and the cost there and starts the loop. Tell them so in one line.";
       },
     };
   }

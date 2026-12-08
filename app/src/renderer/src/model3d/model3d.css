@@ -59,6 +59,10 @@
 .m3-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; background: none; border: 1px solid transparent; border-radius: 6px; color: var(--text-dim); font-size: 1.15rem; line-height: 1; cursor: pointer; }
 .m3-icon-btn:hover { border-color: var(--border); color: var(--text); }
 .m3-detail-img { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 4px; background: #f4f6f9; }
+/* A picture being drawn again from its model file (it showed the model from before an edit): said over its foot. */
+.m3-card-picture, .m3-detail-picture { position: relative; display: block; }
+.m3-detail-picture .m3-detail-img { display: block; }
+.m3-redrawing { position: absolute; left: 0; right: 0; bottom: 0; padding: 4px 6px; font-size: 0.72rem; text-align: center; color: var(--text); background: color-mix(in srgb, var(--bg-panel) 85%, transparent); border-radius: 0 0 4px 4px; }
 .m3-detail-made { font-size: 0.8rem; }
 .m3-look { align-self: flex-start; }
 /* The model in 3D: a square canvas, turned and zoomed by the pointer. */
@@ -80,6 +84,17 @@
 .m3-files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 0.82rem; }
 .m3-files li { display: flex; gap: 8px; align-items: baseline; }
 .m3-files .m3-link { margin-left: 0; padding: 0; }
+/* Refinement loops: the entry under a Forma model's actions, the side panel when the loop panel shows (wider: its
+   history and setup are one column of their own), and the open Blender scene's card above the gallery. */
+.m3-refine-entry { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 0.8rem; }
+.m3-refine-open { padding: 5px 10px; border: 1px solid var(--accent); border-radius: 6px; background: var(--bg-raised); color: var(--text); font: inherit; font-size: 0.82rem; cursor: pointer; }
+.m3-refine-open:hover { background: var(--surface-hover); }
+.m3-detail.m3-refining { flex-basis: clamp(280px, 46%, 560px); }
+.m3-detail.m3-refining .m3-detail-head .m3-link { margin-left: 0; white-space: nowrap; }
+.m3-scene { display: flex; flex-direction: column; gap: 2px; margin: 14px 14px 0; padding: 8px 12px; width: calc(100% - 28px); background: var(--bg-panel); border: 1px dashed var(--border); border-radius: 8px; color: var(--text); font: inherit; font-size: 0.84rem; text-align: left; cursor: pointer; }
+.m3-scene:hover { border-color: var(--text-dim); }
+.m3-scene.selected { border-style: solid; border-color: var(--accent); }
+.m3-scene .m3-dim { font-size: 0.78rem; overflow-wrap: anywhere; }
 .m3-to-mograph { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.82rem; }
 .m3-to-mograph select { max-width: 220px; }
 
@@ -87,3 +102,20 @@
 .m3-pictures {
   padding: 8px 14px 0;
 }
+
+/* A model's texturing (2026-12-08): its UVs as checked, Add UVs (Forma) or Texture with Tripo, the Blender route. */
+.m3-texture { display: flex; flex-direction: column; gap: 6px; }
+.m3-uvs { display: flex; align-items: baseline; gap: 8px; }
+.m3-uvs-label { flex: none; font-size: 0.72rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-dim); }
+.m3-uvs.ready { color: var(--ok); }
+.m3-uvs.bad, .m3-uvs.parts, .m3-uvs.unreadable { color: var(--warn); }
+.m3-uvs.none { color: var(--text); }
+.m3-texture-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 0.8rem; }
+.m3-texture-go { padding: 5px 10px; border: 1px solid var(--accent); border-radius: 6px; background: var(--bg-raised); color: var(--text); font: inherit; font-size: 0.82rem; cursor: pointer; }
+.m3-texture-go:hover:not(:disabled) { background: var(--surface-hover); }
+.m3-texture-go:disabled, .m3-refine-open:disabled { opacity: 0.5; cursor: default; }
+.m3-refine-open:disabled:hover { background: var(--bg-raised); }
+.m3-blender-hint { font-size: 0.8rem; line-height: 1.45; }
+details.m3-blender-hint summary { cursor: pointer; color: var(--text-dim); }
+details.m3-blender-hint summary:hover { color: var(--text); }
+details.m3-blender-hint p { margin-top: 4px; }

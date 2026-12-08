@@ -9,7 +9,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { prettierFormat, Agent, ChatClient, LlmError, suggestChatTitle, friendlyApiError, restoreUserMessages, stopMessages, listAnthropicModels, overrideAnthropicEndpoint, protocolForBaseUrl, recommendedAnthropicModel, loadWorkspaceInstructions, workspaceInstructionsFile, planContinuation, continuationPrompt, type AgentEvent, type ChatMessage, type AgentTool, type GoalRecord } from "@core";
+import { prettierFormat, Agent, ChatClient, LlmError, ratesFor, suggestChatTitle, friendlyApiError, restoreUserMessages, stopMessages, listAnthropicModels, overrideAnthropicEndpoint, protocolForBaseUrl, recommendedAnthropicModel, loadWorkspaceInstructions, workspaceInstructionsFile, planContinuation, continuationPrompt, type AgentEvent, type ChatMessage, type AgentTool, type GoalRecord } from "@core";
 import { ReplyCalls, addToChat, estimateCalls } from "./chat-usage.js";
 import type { CallUsage } from "../shared/usage.js";
 import * as settings from "./settings.js";
@@ -62,6 +62,11 @@ import { capturePrimaryDisplay } from "./screen-capture.js";
 import { loadSkills, makeReadSkillTool, ensureSkillsDir, seedSkills, parseFrontmatter, MAX_SKILL_CHARS, FILM_SKILL, chatRoutableSkills, skillInstructions } from "./skills.js";
 import { registerMograph } from "./mograph/register.js";
 import { registerModel3d } from "./model3d/register.js";
+import { registerRefine } from "./refine/register.js";
+import { createBlenderRefineBackend } from "./refine/backends/blender.js";
+import { createFormaRefineBackend } from "./refine/backends/forma.js";
+import type { RefineBackend } from "./refine/backend.js";
+import type { RefineBackendKind } from "../shared/refine/types.js";
 import { RECORDER_SWITCHES, STAGE_PARTITION } from "./mograph/stage-window.js";
 import { overrideTtsEndpoint } from "./mograph/voiceover.js";
 import { loadSessionTasks, makeSessionTodoTools } from "./session-tasks.js";
@@ -84,7 +89,7 @@ import { loadSuiteSession, saveSuiteSession, removeSuiteEntry, upsertSuiteEntry,
 import { cutoutCameraGrid } from "./camera-grid.js";
 import { shrinkImageToJpeg, imageDataUrlToBuffer } from "./image-downsample.js";
 import { IMAGE_IMPORT_LIMIT_BYTES, OVERSIZE_IMAGE_MESSAGE, OVERSIZE_IMAGE_CONVERT_LABEL } from "../shared/image-import.js";
-import { emptySuiteSession, imageAspectRatio, normalizeSuiteSession, type SuiteSession, type SuiteGenerateRequest, type SuiteEntry, type SuiteExportTarget, type SuiteExportResult, type SuiteFrameResult } from "../shared/ipc.js";
+import { emptySuiteSession, imageAspectRatio, normalizeSuiteSession, suiteSourceParentId, type SuiteSession, type SuiteGenerateRequest, type SuiteEntry, type SuiteExportTarget, type SuiteExportResult, type SuiteFrameResult } from "../shared/ipc.js";
 import type { AgentEventIpc, ApprovalDecisionIpc, VerificationDecisionIpc, VerifyCommandIpc, SandboxModeIpc, Production, ProductionEvent, ReferencesExternalUpdate, ProductionShot, ShotSequence, VideoGenOptions, VideoModelOptions, ImageModelOptions, GenerationCostRequest, GenParams, CliModelSchema, ModelParamExposure, ModelParamDefaultValue, ModelProbeResult, HiggsfieldCliStatus, OpenArtCliStatus, ReferenceImageGenOptions, CustomRef, ReferenceSaveOptions, CharacterSheetGenOptions, CharacterSheetView, CharacterSheetBuilder, LedgerView, ExpensePriceRule, MediaModelLadder, CanvasBusySnapshot, DetachedCanvasContext, CameraGridCutoutRequest, CameraGridCutoutResult, CameraGridGenOptions, CameraGridImportResult, ImageGenAspectRatio, WorkspaceState, ActiveProductionInfo, GraphGenItem, GraphLayoutPatch, JobSnapshot, PendingImageGen, PendingImageTarget, PendingVideoGen, PendingVideoTarget } from "../shared/ipc.js";
 import type { SelectGraphTakeRequest } from "../shared/selected-output.js";
 import type { McpStatusIpc } from "../shared/ipc.js";
@@ -108,6 +113,8 @@ let detached: DetachedCanvasController | null = null;
 let mograph: ReturnType<typeof registerMograph> | null = null;
 /** The 3D Suite (beta) surface (its own agent and working folder; Forma over MCP). */
 let model3d: ReturnType<typeof registerModel3d> | null = null;
+/** The refinement loops' backends, given by the suites as they register (3D Suite: Forma, Blender; Mograph Suite). */
+const refineBackends: Partial<Record<RefineBackendKind, RefineBackend>> = {};
 
 /**
  * Append an internal error to `<userData>/crash.log` and surface a short notice
@@ -914,7 +921,7 @@ const approvalCard = (channel: "approval:request" | "approval:cancel", payload: 
 const stopFlashIfAnswered = (): void => {
   if (approvals.waiting() === 0 && verifications.waiting() === 0) win?.flashFrame(false);
 };
-const approvals = createUserPrompts<{ tool: string; summary: string; detail: string }, ApprovalDecisionIpc>(
+const approvals = createUserPrompts<{ tool: string; summary: string; detail: string; paid?: boolean }, ApprovalDecisionIpc>(
   {
     show: (card) => {
       approvalCard("approval:request", card);
@@ -938,7 +945,7 @@ const verifications = createUserPrompts<{ commands: VerifyCommandIpc[] }, Verifi
 );
 
 /** `signal`: the asking request's Stop; once it stops, this card is withdrawn (denied), and no other. */
-function requestApprovalFromUser(req: { tool: string; summary: string; detail: string }, signal?: AbortSignal) {
+function requestApprovalFromUser(req: { tool: string; summary: string; detail: string; paid?: boolean }, signal?: AbortSignal) {
   return approvals.ask(req, { signal });
 }
 
@@ -4573,9 +4580,11 @@ function registerIpc() {
     // suite passed no sink at all, so a timed-out wait orphaned the job.)
     const entryId = `suite-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     const createdAt = new Date().toISOString();
+    // The suite image this one is made from (an Edit's or Upscale's source), never what happened to be selected.
+    const parentId = suiteSourceParentId({ id: entryId, kind, ...(sourcePath ? { sourcePath } : {}) }, loadSuiteSession(id).entries);
     const buildEntry = (outputPath: string, pending?: PendingImageGen, error?: string): SuiteEntry => ({
       id: entryId,
-      parentId: typeof req?.parentId === "string" && req.parentId ? req.parentId : null,
+      parentId,
       kind,
       createdAt,
       model: typeof req?.model === "string" ? req.model : "",
@@ -7271,7 +7280,10 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     log: (line) => mainLog(line),
     // 3D Suite is registered just below: its agent makes models for Mograph Suite (model3d_make).
     model3d: () => model3d,
+    // The video's agent can open a refinement loop's setup, pre-filled (starting it stays the user's click).
+    refineEvent: (e) => safeSend("refine:event", e),
   });
+  refineBackends.mograph = mograph.refineBackend;
 
   // ---- 3D Suite (beta): its own agent, and its own processes of the MCP servers ticked "3D Suite" (Forma first) ----
   // Its instructions are the bundled 3d:forma skill (the same file Chat lists), read from the app, not the user's copy.
@@ -7346,7 +7358,43 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     },
     missingKeyMessage: apiKeyRequired,
     log: (line) => mainLog(line),
+    // The suite's agent can open a refinement loop's setup, pre-filled (starting it stays the user's click).
+    openRefineSetup: (setup) => safeSend("refine:event", { type: "open-setup", setup }),
   });
+
+  // ---- Refinement loops: bounded evaluate-and-correct loops over 3D Suite's models and Mograph Suite's videos ----
+  // The judge is one call with a fresh context on the production's provider (a client per call, so a Stop aborts only
+  // its own). Cards are the shared approval cards; a loop's run is a row in Generations.
+  const refineController = registerRefine({
+    handle,
+    send: safeSend,
+    backends: () => refineBackends,
+    complete: (model, messages, maxTokens, signal) => {
+      const apiKey = settings.getApiKey();
+      if (!apiKey) throw new Error(apiKeyRequired());
+      return new ChatClient(apiKey, settings.getBaseUrl()).completeOnce(model, messages, maxTokens, signal);
+    },
+    // The provider's listed prices, else Anthropic's published table (the one core prices its calls from).
+    rates: (model) => {
+      const listed = modelRatesCache.get(model);
+      if (listed) return listed;
+      const published = ratesFor(model);
+      return published ? { input: published.input, output: published.output } : null;
+    },
+    sees: (model) => modelVisionCache.get(model) === true,
+    productionDir: (id) => productions.productionFolder(id),
+    // A goal picture named by a reference is that reference's picture.
+    references: suiteReferences,
+    shrinkPicture: (bytes, limit) => shrinkImageToJpeg(bytes, { decode: (b) => nativeImage.createFromBuffer(b) }, limit),
+    requestApproval: (req, signal) => requestApprovalFromUser(req, signal),
+    track: createSuiteJobs(jobLedger),
+    log: (line) => mainLog(line),
+  });
+  // 3D Suite's two backends: a Forma model of the gallery, the open Blender scene. Each holds the suite while its loop
+  // runs; the suite bar's Stop stops the loop.
+  const suite3d = model3d;
+  refineBackends.forma = createFormaRefineBackend({ suite: suite3d, builderModel: () => settings.getModel() || null, stopLoop: (id) => void refineController.stop(id), log: (line) => mainLog(line) });
+  refineBackends.blender = createBlenderRefineBackend({ suite: suite3d, builderModel: () => settings.getModel() || null, productionDir: (id) => productions.productionFolder(id), stopLoop: (id) => void refineController.stop(id), log: (line) => mainLog(line) });
 
   // Every declared channel must be handled — catches contract drift.
   for (const channel of Object.keys(ipcContract)) {

@@ -22,6 +22,8 @@
  *       makes a new line, Enter sends, and the transcript shows the tag as the reference's chip;
  *   6b. its gallery is the production's 3d folder, served from the production's media host;
  *   6g. the node graph's prompt boxes: @ opens the same reference menu, at the caret, above the zoomed canvas;
+ *   5g. Pop out: Mograph Suite in a window of its own, this window saying where it went; its events reach the
+ *       window; Bring it back here;
  *   7. reopening the app lands on the production and the tool it was left on;
  *   8. no renderer or main errors;
  *   9. Image Suite: its tabs, no second quote line, History grouped, "Starting from"; "Use as frame for shot…" puts a
@@ -409,6 +411,71 @@ try {
     "Save this frame shows the frame as a picture, with Use as frame for shot… · Save as reference… · Edit in Image Suite · Show in folder",
     !!still && still.width > 0 && JSON.stringify(still.actions) === JSON.stringify(["Use as frame for shot…", "Save as reference…", "Edit in Image Suite", "Show in folder"]),
     JSON.stringify(still),
+  );
+
+  /* 5g. Pop out: Mograph Suite in a window of its own; this window says where it went; the suite's events reach the
+     window; Bring it back here closes it and the suite is back */
+  const popVideo = await page.locator('[data-testid="mograph-root"]').getAttribute("data-project-id");
+  const popTitle = (await page.locator('[data-testid="mograph-video-menu"]').textContent())?.replace(/\s*▾\s*$/, "").trim();
+  const detachedPage = () => run.browser.contexts().flatMap((c) => c.pages()).find((p) => p.url().includes("window=detached"));
+  await page.locator('[data-testid="mograph-pop-out"]').click();
+  let pop = null;
+  for (let i = 0; i < 60 && !pop; i++) {
+    pop = detachedPage() ?? null;
+    if (!pop) await sleep(250);
+  }
+  if (pop) {
+    pop.on("pageerror", (e) => problems.push(`pageerror (popped out): ${e.message}`));
+    pop.on("console", (m) => m.type() === "error" && problems.push(`console.error (popped out): ${m.text()}`));
+    await pop.locator('[data-testid="mograph-root"]').waitFor({ timeout: 15_000 }).catch(() => {});
+  }
+  const popState = pop
+    ? await pop.evaluate(() => ({
+        bar: document.querySelector(".detached-canvas-title")?.textContent ?? null,
+        video: document.querySelector('[data-testid="mograph-root"]')?.getAttribute("data-project-id") ?? null,
+        putBack: !!document.querySelector('[data-testid="mograph-put-back"]'),
+        popOut: !!document.querySelector('[data-testid="mograph-pop-out"]'),
+        nav: !!document.querySelector("nav.prod-steps:not([hidden])") && getComputedStyle(document.querySelector("nav.prod-steps")).display !== "none",
+      }))
+    : null;
+  await sleep(300);
+  const away = await page.evaluate(() => ({
+    text: document.querySelector('[data-testid="mograph-away"]')?.textContent ?? null,
+    editors: document.querySelectorAll('[data-testid="mograph-root"]').length,
+  }));
+  if (pop) await shot(pop, "04h-mograph-popped-out");
+  await shot(page, "04i-mograph-away");
+  check(
+    "5g",
+    "Pop out opens Mograph Suite in its own window on the same video, with Put back; this window says where it went and has no editor of its own",
+    !!popState && popState.video === popVideo && popState.bar === "Bright Future — Mograph Suite" && popState.putBack && !popState.popOut && !popState.nav && /open in its own window/.test(away.text ?? "") && away.editors === 0,
+    JSON.stringify({ popVideo, popState, away }),
+  );
+  // The suite's events reach the window: a rename (main sends the video's new spec) shows in its header.
+  await page.evaluate(([id]) => window.cascade.renameMograph(id, "Opening titles, popped"), [popVideo]);
+  const renamedThere = pop ? await pop.locator('[data-testid="mograph-video-menu"]', { hasText: "Opening titles, popped" }).waitFor({ timeout: 5000 }).then(() => true).catch(() => false) : false;
+  await page.evaluate(([id, t]) => window.cascade.renameMograph(id, t), [popVideo, popTitle]);
+  // A Generations row of the suite's (the export of 5e), clicked here, shows its job in that window: the Export tab.
+  await page.locator(".prod-queue-btn").click();
+  await page.locator(".prod-queue-row", { hasText: "Opening titles (draft)" }).first().locator(".prod-queue-row-open").click().catch(() => {});
+  const popTab = pop
+    ? await pop.locator('.mg-side-tab[aria-selected="true"]', { hasText: "Export" }).waitFor({ timeout: 5000 }).then(() => "Export").catch(async () => (await pop.locator('.mg-side-tab[aria-selected="true"]').textContent().catch(() => null)))
+    : null;
+  const stillAway = await page.locator('[data-testid="mograph-away"]').count();
+  check("5g", "popped out, a Mograph job's Generations row shows the job in that window (its video, on the Export tab); this window keeps saying where the suite went", popTab === "Export" && stillAway === 1, JSON.stringify({ popTab, stillAway }));
+  await page.locator('[data-testid="mograph-away-back"]').click();
+  let closed = false;
+  for (let i = 0; i < 40 && !closed; i++) {
+    closed = !detachedPage();
+    if (!closed) await sleep(250);
+  }
+  await page.locator('[data-testid="mograph-root"]').waitFor({ timeout: 10_000 }).catch(() => {});
+  const popBack = await page.evaluate(() => ({ video: document.querySelector('[data-testid="mograph-root"]')?.getAttribute("data-project-id") ?? null, away: !!document.querySelector('[data-testid="mograph-away"]') }));
+  check(
+    "5g",
+    "the popped-out window gets the suite's events (a rename shows there); Bring it back here closes it and the suite is back here on the same video",
+    renamedThere && closed && popBack.video === popVideo && !popBack.away,
+    JSON.stringify({ renamedThere, closed, popBack }),
   );
 
   /* 9. Image Suite: a history of two images (one made from the other), as its document and files */

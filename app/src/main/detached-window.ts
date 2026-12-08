@@ -1,8 +1,8 @@
 /**
  * Detached canvas window (Spec 03).
  *
- * Owns the single `BrowserWindow` that hosts either the node graph or the
- * reference moodboard on a second monitor. Everything Electron-specific is
+ * Owns the single `BrowserWindow` that hosts the node graph, the reference
+ * moodboard, a shot sequence or Mograph Suite on a second monitor. Everything Electron-specific is
  * injected (`createWindow`, `resolveLoadUrl`, `onClosed`, `ensureVisible`) so
  * the controller is unit-testable with a fake window — the injection IS the
  * test surface, same pattern as `OpenArtClient`.
@@ -10,10 +10,10 @@
  * Security invariants (asserted in tests):
  *  - same preload as the main window, contextIsolation on, sandboxed,
  *    `nodeIntegration: false` — never looser than the main window.
- *  - the target is validated against the two known canvases before the window
+ *  - the target is validated against the known canvases before the window
  *    is created or a context is pushed.
  */
-import type { DetachedCanvasContext, DetachedCanvasState, DetachedCanvasTarget } from "../shared/ipc/window.js";
+import type { DetachedCanvasContext, DetachedCanvasState, DetachedCanvasTarget, DetachedMographShow } from "../shared/ipc/window.js";
 
 /** The slice of `BrowserWindow` the controller needs — real windows satisfy it,
  *  and tests pass a fake. */
@@ -60,7 +60,16 @@ export interface DetachedCanvasDeps {
   ensureVisible?(win: DetachedWindow): void;
 }
 
-export const DETACHED_TARGETS: readonly DetachedCanvasTarget[] = ["graph", "moodboard", "sequence"];
+export const DETACHED_TARGETS: readonly DetachedCanvasTarget[] = ["graph", "moodboard", "sequence", "mograph"];
+
+function validateMographShow(v: unknown): DetachedMographShow | null {
+  if (v === undefined || v === null) return null;
+  const o = v as Record<string, unknown>;
+  if (typeof v !== "object" || typeof o.videoId !== "string" || !o.videoId || o.videoId.length > 256 || (o.tab !== "chat" && o.tab !== "export")) {
+    throw new Error("Detached canvas: mograph must name a video and a tab (chat or export)");
+  }
+  return { videoId: o.videoId, tab: o.tab };
+}
 
 /** Validate an untrusted context payload. Throws on a malformed target/id. */
 export function validateDetachedContext(ctx: unknown): DetachedCanvasContext {
@@ -69,9 +78,10 @@ export function validateDetachedContext(ctx: unknown): DetachedCanvasContext {
   if (typeof c.productionId !== "string" || c.productionId.length === 0) {
     throw new Error("Detached canvas: productionId is required");
   }
-  if (c.target !== "graph" && c.target !== "moodboard" && c.target !== "sequence") {
-    throw new Error(`Detached canvas: target must be "graph", "moodboard", or "sequence" (got ${String(c.target)})`);
+  if (!DETACHED_TARGETS.includes(c.target as DetachedCanvasTarget)) {
+    throw new Error(`Detached canvas: target must be "graph", "moodboard", "sequence", or "mograph" (got ${String(c.target)})`);
   }
+  const target = c.target as DetachedCanvasTarget;
   const frameId = c.frameId === undefined || c.frameId === null ? null : c.frameId;
   if (frameId !== null && typeof frameId !== "string") {
     throw new Error("Detached canvas: frameId must be a string or null");
@@ -80,10 +90,11 @@ export function validateDetachedContext(ctx: unknown): DetachedCanvasContext {
   if (sequenceId !== null && typeof sequenceId !== "string") {
     throw new Error("Detached canvas: sequenceId must be a string or null");
   }
-  if (c.target === "sequence" && !sequenceId) {
+  if (target === "sequence" && !sequenceId) {
     throw new Error("Detached canvas: sequenceId is required for the sequence target");
   }
-  return { productionId: c.productionId, target: c.target, frameId, sequenceId };
+  const mograph = validateMographShow(c.mograph);
+  return { productionId: c.productionId, target, frameId, sequenceId, ...(target === "mograph" ? { mograph } : {}) };
 }
 
 /** Owns the single detached window + the current context. */
@@ -160,6 +171,13 @@ export class DetachedCanvasController {
     win.webContents.send("canvas:selectionChanged", { frameId });
   }
 
+  /** Mograph Suite's events, to the detached window while it hosts Mograph Suite (the main window gets them too). */
+  forwardMograph(channel: string, payload: unknown): void {
+    const win = this.win;
+    if (!win || win.isDestroyed() || this.ctx?.target !== "mograph") return;
+    win.webContents.send(channel, payload);
+  }
+
   isOpen(): boolean {
     return !!this.win && !this.win.isDestroyed();
   }
@@ -175,6 +193,7 @@ export class DetachedCanvasController {
       target: this.ctx?.target ?? null,
       frameId: this.ctx?.frameId ?? null,
       sequenceId: this.ctx?.sequenceId ?? null,
+      ...(this.ctx?.target === "mograph" ? { mograph: this.ctx.mograph ?? null } : {}),
     };
   }
 }

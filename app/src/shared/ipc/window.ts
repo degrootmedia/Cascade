@@ -1,13 +1,19 @@
 /** Detached canvas window (Spec 03) — IPC types.
  *
- *  The node graph and the reference moodboard can be "popped out" into a second
+ *  The node graph, the reference moodboard and Mograph Suite can be "popped out" into a second
  *  window the user can drag to another monitor. Exactly one detached window
  *  exists at a time; opening it again retargets the existing one. Main owns the
  *  context (production + target + selected frame) so a late-loading window gets
  *  the latest state on `did-finish-load`. */
 
 /** Which canvas a detached window hosts. */
-export type DetachedCanvasTarget = "graph" | "moodboard" | "sequence";
+export type DetachedCanvasTarget = "graph" | "moodboard" | "sequence" | "mograph";
+
+/** What a popped-out Mograph Suite shows: a video, on the tab that shows what was asked for. */
+export interface DetachedMographShow {
+  videoId: string;
+  tab: "chat" | "export";
+}
 
 /** The context main pushes to the detached window (and tracks as "current"). */
 export interface DetachedCanvasContext {
@@ -17,6 +23,8 @@ export interface DetachedCanvasContext {
   frameId: string | null;
   /** The shot sequence the detached canvas hosts (`target: "sequence"`). */
   sequenceId?: string | null;
+  /** The video a popped-out Mograph Suite opens on (`target: "mograph"`; null: the one it last had open). */
+  mograph?: DetachedMographShow | null;
 }
 
 /** Snapshot of the detached window's state, returned by the window: channels. */
@@ -26,6 +34,8 @@ export interface DetachedCanvasState {
   target: DetachedCanvasTarget | null;
   frameId: string | null;
   sequenceId: string | null;
+  /** (`target: "mograph"`) The video it was last asked to show. */
+  mograph?: DetachedMographShow | null;
 }
 
 /** In-flight canvas jobs for one production, mirrored between the main and the

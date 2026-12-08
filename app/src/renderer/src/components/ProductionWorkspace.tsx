@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { clipboardText } from "../clipboard.js";
-import { TWEEN_KEY_IMGGEN, TWEEN_KEY_EDITGEN, TWEEN_KEY_EDITGEN_PREFIX, isImageModel, isVideoModel, modelOnSurface, styleFrameOverride, providerSupportsUpscale, unusableRefsMessage, providerSupportsVideoEdit, providerSupportsGenjutsu, isVideoEditFamilyMode, providerSupportsDraftUpgrade, createShotSequence, sequenceOverlapReason, sequenceOutputMedia, sequenceSelectedTake, effectiveTimeline, reconcileTimelineShotMedia, type ProductionTimeline, type MediaProviderId, type Production, type ProductionMeta, type ProductionShot, type ShotColorTag, type OpenArtModelChoice, type SuggestedReference, type ReferenceCategory, type CustomRef, type VideoGenOptions, type RefSwap, type Retry720pAction, type VideoModelOptions, type CliModelSchema, type GenerationCostRequest, type GraphLayout, type GraphLayoutPatch, type GraphEditNode, type GraphVideoNode, type ReferenceImageGenOptions, type CharacterSheetGenOptions, type DetachedCanvasContext, type CanvasBusySnapshot, type CameraGridGenOptions, type CameraGridCutoutRequest, type CameraGridImportResult, type GraphSource, type ShotSequence, type HistoryCommitMeta, type ProductionHistoryState } from "../../../shared/ipc.js";
+import { TWEEN_KEY_IMGGEN, TWEEN_KEY_EDITGEN, TWEEN_KEY_EDITGEN_PREFIX, isImageModel, isVideoModel, modelOnSurface, styleFrameOverride, providerSupportsUpscale, unusableRefsMessage, providerSupportsVideoEdit, providerSupportsGenjutsu, isVideoEditFamilyMode, providerSupportsDraftUpgrade, createShotSequence, sequenceOverlapReason, sequenceOutputMedia, sequenceSelectedTake, effectiveTimeline, reconcileTimelineShotMedia, type ProductionTimeline, type MediaProviderId, type Production, type ProductionMeta, type ProductionShot, type ShotColorTag, type OpenArtModelChoice, type SuggestedReference, type ReferenceCategory, type CustomRef, type VideoGenOptions, type RefSwap, type Retry720pAction, type VideoModelOptions, type CliModelSchema, type GenerationCostRequest, type GraphLayout, type GraphLayoutPatch, type GraphEditNode, type GraphVideoNode, type ReferenceImageGenOptions, type CharacterSheetGenOptions, type DetachedCanvasContext, type DetachedMographShow, type CanvasBusySnapshot, type CameraGridGenOptions, type CameraGridCutoutRequest, type CameraGridImportResult, type GraphSource, type ShotSequence, type HistoryCommitMeta, type ProductionHistoryState } from "../../../shared/ipc.js";
 import { addRefTag, composePromptBoxes, parsePromptBoxes, refTagNames } from "../../../shared/prompt-grammar.js";
 import { productionBrandOf } from "../../../shared/look.js";
 import { applySavedRevision, isForCurrentProduction, isFresh, isStaleRevisionError, revOf, sameSnapshotExceptRev } from "../../../shared/snapshot-freshness.js";
@@ -1374,12 +1374,13 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   // window's frame selection (the context's `frameId`).
   useEffect(() => {
     if (!detached || !prod || prod.meta.id !== detached.productionId) return;
-    if (detached.target === "moodboard") {
-      showPanel("moodboard");
+    if (detached.target === "moodboard" || detached.target === "mograph") {
+      showPanel(detached.target);
       return;
     }
     // The graph and the sequence canvas render inside the Step-3 surface;
-    // force it there.
+    // force it there (and off a tool a retargeted window showed before).
+    showPanel(null);
     if (prod.currentStep !== 3) {
       const next: Production = { ...prod, currentStep: 3 };
       prodRef.current = next;
@@ -1407,6 +1408,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     if (!detached || !onDetachedTitle) return;
     if (!prod || prod.meta.id !== detached.productionId) { onDetachedTitle("Canvas"); return; }
     if (detached.target === "moodboard") { onDetachedTitle(`${prod.meta.name} — Moodboard`); return; }
+    if (detached.target === "mograph") { onDetachedTitle(`${prod.meta.name} — Mograph Suite`); return; }
     if (detached.target === "sequence") {
       const seq = (prod.shotSequences ?? []).find((s) => s.id === detached.sequenceId);
       onDetachedTitle(seq ? `${prod.meta.name} — ${seq.name}` : `${prod.meta.name} — Sequence`);
@@ -1443,7 +1445,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   // on open self-heals a stale lock; an accurate `open:true` still locks.
   useEffect(() => {
     if (detached) return;
-    if (!graphShotId && !seqCanvasId && panel !== "moodboard") return;
+    if (!graphShotId && !seqCanvasId && panel !== "moodboard" && panel !== "mograph") return;
     if (typeof window.cascade.getDetachedCanvasState !== "function") return;
     let live = true;
     void window.cascade.getDetachedCanvasState().then((s) => { if (live) setDetachedWindow(s); }).catch(() => {});
@@ -1475,6 +1477,8 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   const working = useMemo(() => suitesWorking(ledgerJobs), [ledgerJobs]);
   /** A Generations row asked Mograph Suite for a video, on the tab that shows its job. */
   const [mographShow, setMographShow] = useState<{ videoId: string; tab: "chat" | "export" } | null>(null);
+  /** Mograph Suite is popped out (this production's, into the detached window): this window shows where it went. */
+  const mographAway = !detached && detachedWindow?.open === true && detachedWindow.target === "mograph" && detachedWindow.productionId === prod?.meta.id;
   const [queueOpen, setQueueOpen] = useState(false);
   const queueBtnRef = useRef<HTMLButtonElement>(null);
   const queueBtn = useQueueButton(ledgerJobs);
@@ -3075,7 +3079,10 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     const suite = jobSuite(job.kind);
     if (suite) {
       showPanel(suite);
-      if (suite === "mograph" && job.itemId) setMographShow({ videoId: job.itemId, tab: job.kind === "mographExport" ? "export" : "chat" });
+      const show = suite === "mograph" && job.itemId ? { videoId: job.itemId, tab: job.kind === "mographExport" ? ("export" as const) : ("chat" as const) } : null;
+      // Popped out, Mograph Suite shows it in its own window.
+      if (show && mographAway) popOutMograph(show);
+      else if (show) setMographShow(show);
       setQueueOpen(false);
       return;
     }
@@ -3132,6 +3139,21 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
       .openDetachedCanvas({ productionId: prod.meta.id, target: "sequence", frameId: null, sequenceId: seqCanvasId })
       .then((s) => { setDetachedWindow(s); setSeqCanvasId(null); })
       .catch((e) => setErr(String(e).replace(/^Error:\s*/, "")));
+  }
+
+  /** Pop Mograph Suite out into the detached canvas window, on `show` (null: the video it had open). This window
+   *  keeps the panel, saying where the suite went, so only one Mograph editor is ever live. */
+  function popOutMograph(show: DetachedMographShow | null) {
+    if (!prod) return;
+    void window.cascade
+      .openDetachedCanvas({ productionId: prod.meta.id, target: "mograph", frameId: null, mograph: show })
+      .then((s) => setDetachedWindow(s))
+      .catch((e) => setErr(String(e).replace(/^Error:\s*/, "")));
+  }
+
+  /** Close the popped-out Mograph Suite: it comes back here (on the detached window's close). */
+  function putBackMograph() {
+    void window.cascade.closeDetachedCanvas().catch(() => {});
   }
 
   /** After a Magic Prompt state change, both the classic side panel and the
@@ -5640,9 +5662,32 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
         )}
         {/* Mograph Suite and 3D Suite stay mounted (hidden) once opened, so a
             visit to a page keeps their undo, playhead and running request. */}
-        {!detached && mountedSuites.includes("mograph") && (
+        {(detached ? detached.target === "mograph" : mountedSuites.includes("mograph")) && (
           <div className="prod-suite-host" hidden={panel !== "mograph"} style={panel !== "mograph" ? { display: "none" } : undefined}>
-            <MographWorkspace productionId={prod.meta.id} active={active && panel === "mograph"} model={model} references={suiteRefs} categories={prod.referenceCategories} brand={suiteBrand} shots={suiteShots} show={mographShow} onUndo={onPanelUndo} />
+            {mographAway ? (
+              <div className="prod-suite-away" data-testid="mograph-away">
+                <p className="prod-suite-away-title">Mograph Suite is open in its own window.</p>
+                <p className="hint">Work on your videos there. Everything else in this production stays here.</p>
+                <div className="prod-suite-away-actions">
+                  <button className="prod-btn primary" onClick={() => popOutMograph(detachedWindow?.mograph ?? null)} data-testid="mograph-away-show">Show its window</button>
+                  <button className="prod-btn" onClick={putBackMograph} data-testid="mograph-away-back">Bring it back here</button>
+                </div>
+              </div>
+            ) : (
+              <MographWorkspace
+                productionId={prod.meta.id}
+                active={active && panel === "mograph"}
+                model={model}
+                references={suiteRefs}
+                categories={prod.referenceCategories}
+                brand={suiteBrand}
+                shots={suiteShots}
+                show={detached ? detached.mograph ?? null : mographShow}
+                onUndo={onPanelUndo}
+                onPopOut={detached ? undefined : (videoId) => popOutMograph(videoId ? { videoId, tab: "chat" } : null)}
+                onPutBack={detached ? putBackMograph : undefined}
+              />
+            )}
           </div>
         )}
         {!detached && mountedSuites.includes("model3d") && (

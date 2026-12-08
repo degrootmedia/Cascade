@@ -172,3 +172,33 @@ describe("DetachedCanvasController", () => {
     expect(FakeWindow.created).toHaveLength(0);
   });
 });
+
+describe("Mograph Suite, popped out", () => {
+  const mographCtx = (videoId = "mv-1", tab: "chat" | "export" = "chat") => ({ productionId: "p1", target: "mograph" as const, frameId: null, mograph: { videoId, tab } });
+
+  it("is a target: it opens on a video and a tab, or on the one it had open", () => {
+    expect(validateDetachedContext(mographCtx())).toEqual({ productionId: "p1", target: "mograph", frameId: null, sequenceId: null, mograph: { videoId: "mv-1", tab: "chat" } });
+    expect(validateDetachedContext({ productionId: "p1", target: "mograph" })).toMatchObject({ target: "mograph", mograph: null });
+    for (const mograph of [{ videoId: "", tab: "chat" }, { videoId: "mv-1", tab: "assets" }, { tab: "chat" }, "mv-1"]) {
+      expect(() => validateDetachedContext({ productionId: "p1", target: "mograph", mograph }), JSON.stringify(mograph)).toThrow(/mograph/);
+    }
+    // Another canvas carries no video.
+    expect(validateDetachedContext({ productionId: "p1", target: "graph", mograph: { videoId: "mv-1", tab: "chat" } })).not.toHaveProperty("mograph");
+  });
+
+  it("its events reach the window only while it hosts Mograph Suite; the state says which video it was asked for", () => {
+    FakeWindow.reset();
+    const c = controller();
+    c.forwardMograph("mograph:event", { projectId: "mv-1" }); // none open
+    c.open(graphCtx());
+    const w = FakeWindow.created[0];
+    c.forwardMograph("mograph:event", { projectId: "mv-1" }); // the graph's window
+    expect(w.sent.filter((m) => m.channel === "mograph:event")).toEqual([]);
+    c.open(mographCtx("mv-2", "export"));
+    expect(c.state()).toMatchObject({ open: true, target: "mograph", mograph: { videoId: "mv-2", tab: "export" } });
+    expect(w.sent.at(-1)).toEqual({ channel: "canvas:context", args: [expect.objectContaining({ target: "mograph", mograph: { videoId: "mv-2", tab: "export" } })] });
+    c.forwardMograph("mograph:event", { projectId: "mv-2" });
+    expect(w.sent.at(-1)).toEqual({ channel: "mograph:event", args: [{ projectId: "mv-2" }] });
+    expect(FakeWindow.created).toHaveLength(1);
+  });
+});

@@ -9,7 +9,8 @@
  *   - "Use production brand", in the header when the production has a brand: on by default, kept per video;
  *   - the Assets tab's "From this production": its files, grouped, put in by "Add to video" or by a drop on the preview;
  *   - the Export tab's result actions (ResultActions): an export as a shot's clip, Save as reference…, Show in folder,
- *     Delete…; the saved frame as a shot's frame, Save as reference…, Edit in Image Suite, Show in folder.
+ *     Delete…; the saved frame as a shot's frame, Save as reference…, Edit in Image Suite, Show in folder;
+ *   - Pop out (a window of its own) and Put back, with an edit not yet written written as the suite goes away.
  * The workspace with its real project hook and panels; main and the name and confirm dialogs are stand-ins.
  */
 import { act, createElement } from "react";
@@ -19,6 +20,7 @@ import { starterSpec, type MographSpec } from "../src/shared/mograph/spec.js";
 import { PRODUCTION_DRAG } from "../src/renderer/src/mograph/asset-drag.js";
 import type { MographMeta, MographProjectView } from "../src/shared/mograph/types.js";
 import { MographWorkspace } from "../src/renderer/src/mograph/MographWorkspace.js";
+import { useMographProject, type MographController } from "../src/renderer/src/mograph/useMographProject.js";
 import { titleFrom } from "../src/shared/mograph/title.js";
 import type { PickableShot } from "../src/renderer/src/components/production/ShotPicker.js";
 import { takePendingSuiteSeed } from "../src/renderer/src/features/suite/suite-handoff.js";
@@ -505,6 +507,41 @@ describe("From this production, in the Assets tab", () => {
     await act(async () => void $(".mg-stages")!.dispatchEvent(drop));
     expect(calls).toContainEqual(["fromProduction", "a", "image:e2"]);
     await vi.waitFor(() => expect(inVideo()).toEqual(["assets/Logo.png"]));
+  });
+});
+
+describe("Pop out: Mograph Suite in a window of its own", () => {
+  it("the header's Pop out opens it on this video; in that window, Put back closes it; without either, no button", async () => {
+    videos = [view("a", "Metro"), view("b", "Opening titles")];
+    const onPopOut = vi.fn();
+    await mount({ onPopOut });
+    expect(buttonNamed("Put back")).toBeNull();
+    await click(testId("mograph-pop-out"));
+    expect(onPopOut).toHaveBeenCalledWith("a");
+    const onPutBack = vi.fn();
+    await act(async () => root.render(createElement(MographWorkspace, { productionId: "prod-1", active: true, model: "test-model", onPutBack })));
+    expect(testId("mograph-pop-out")).toBeNull();
+    await click(testId("mograph-put-back"));
+    expect(onPutBack).toHaveBeenCalledTimes(1);
+    await act(async () => root.render(createElement(MographWorkspace, { productionId: "prod-1", active: true, model: "test-model" })));
+    expect(testId("mograph-pop-out")).toBeNull();
+    expect(testId("mograph-put-back")).toBeNull();
+  });
+
+  it("an edit not yet written is written when the suite goes away (popped out, put back), so the other window opens it", async () => {
+    videos = [view("a", "Metro")];
+    let ctl: MographController | null = null;
+    const Probe = (): null => {
+      ctl = useMographProject("prod-1");
+      return null;
+    };
+    await act(async () => root.render(createElement(Probe)));
+    await vi.waitFor(() => expect(ctl!.meta?.id).toBe("a"));
+    await act(async () => ctl!.edit((spec) => ({ ...spec, meta: { ...spec.meta, durationMs: 9000 } })));
+    expect(saved).toEqual([]);
+    // At once, not when the save timer would have fired: the other window opens the video right away.
+    await act(async () => root.render(createElement("div")));
+    expect(saved.map((sp) => sp.meta.durationMs)).toEqual([9000]);
   });
 });
 

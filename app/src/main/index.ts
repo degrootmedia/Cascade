@@ -7201,7 +7201,11 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       saveJobResult(p);
       return { shot: r.shotNumber, reference: r.refName };
     },
-    send: safeSend,
+    // Popped out, Mograph Suite lives in the detached window: its events go there as well.
+    send: (channel, payload) => {
+      safeSend(channel, payload);
+      detached?.forwardMograph(channel, payload);
+    },
     mainWindow: () => win,
     provider: () => ({
       id: settings.getProviderId(),
@@ -7458,7 +7462,7 @@ function saveWindowState(): void {
 /** Build the detached window's boot URL — the dev-server URL or the packaged
  *  file URL, both carrying `?window=detached&target=…`. The rest of the context
  *  (production + frame) arrives over `canvas:context`. */
-function detachedLoadUrl(target: "graph" | "moodboard" | "sequence"): string {
+function detachedLoadUrl(target: DetachedCanvasContext["target"]): string {
   const query = `window=detached&target=${encodeURIComponent(target)}`;
   if (process.env.ELECTRON_RENDERER_URL) {
     const u = new URL(process.env.ELECTRON_RENDERER_URL);

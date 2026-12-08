@@ -153,6 +153,23 @@ describe("the suites' shared result actions, IPC checks", () => {
   });
 });
 
+describe("the detached window's IPC check", () => {
+  const ok = (ctx: unknown): void => expect(() => validateIpcArgs("window:openDetachedCanvas", [ctx]), JSON.stringify(ctx)).not.toThrow();
+  const bad = (ctx: unknown): void => expect(() => validateIpcArgs("window:openDetachedCanvas", [ctx]), JSON.stringify(ctx)).toThrow(/IPC validation/);
+
+  it("takes every canvas: the graph, the moodboard, a shot sequence (it refused one before) and Mograph Suite on a video", () => {
+    ok({ productionId: "p1", target: "graph", frameId: "shot-0100" });
+    ok({ productionId: "p1", target: "moodboard", frameId: null });
+    ok({ productionId: "p1", target: "sequence", frameId: null, sequenceId: "sq1" });
+    ok({ productionId: "p1", target: "mograph", frameId: null, mograph: { videoId: "mv-1", tab: "export" } });
+    ok({ productionId: "p1", target: "mograph", frameId: null, mograph: null });
+    bad({ productionId: "p1", target: "image" });
+    bad({ productionId: "p1", target: "sequence", sequenceId: 4 });
+    bad({ productionId: "p1", target: "mograph", mograph: { videoId: "mv-1", tab: "assets" } });
+    bad({ productionId: "p1", target: "mograph", mograph: { videoId: "", tab: "chat" } });
+  });
+});
+
 describe("portrait sizes", () => {
   it("every model is offered 1:1, 4:3 and 16:9; the upright ones only when it lists them", () => {
     expect(offeredAspectRatios(null)).toEqual(["1:1", "4:3", "16:9"]);

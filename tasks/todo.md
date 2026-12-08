@@ -351,7 +351,14 @@ B5 PA shell
 - [x] (first pass) The page headings lose their leftover numbers too ("1 · Script ingestion", "3 · Storyboard",
       `ProductionWorkspace.tsx:4664,4700,5023,5517`, `assembly.tsx:67`), and help texts say "from Design", not
       "from Step 2".
-- [ ] Later: "Pop out" for Mograph Suite, as Moodboard has, for a second monitor.
+- [x] Later: "Pop out" for Mograph Suite, as Moodboard has, for a second monitor.
+      Done: "Pop out" in Mograph's header writes any pending edit, then opens the detached window (new target
+      `mograph`, with the video and tab to show) on that video. That window has "Put back". The main window keeps the
+      panel and says where the suite went ("Show its window", "Bring it back here"), with no editor of its own, so
+      only one is ever live. Mograph's events go to that window too. A Mograph row in Generations shows its job
+      there. The suite also writes a pending edit at once when it goes away, so the other window opens it.
+      Fixed on the way: the IPC check refused the `sequence` target, so a shot sequence's Pop out failed.
+      Proof: detached-window (+2), suite-frame (IPC check), mograph-videos-ui (+2); pa-suites-verify 5g, 49/49.
 
 Decided (2026-12-07, the user):
 1. Video documents (spec, versions, chat) stay in app data, like the rest of the PA. Every file goes in the

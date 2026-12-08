@@ -5815,6 +5815,11 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
    mounted hidden while another page or tool shows. */
 .prod-body--suite { overflow: hidden; display: flex; flex-direction: column; }
 .prod-suite-host { flex: 1; min-height: 0; min-width: 0; display: flex; }
+/* A suite popped out into its own window: its place here says where it went. */
+.prod-suite-away { margin: auto; max-width: 420px; padding: 24px 28px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-raised); text-align: center; }
+.prod-suite-away-title { margin: 0 0 6px; font-weight: 600; }
+.prod-suite-away .hint { margin: 0 0 16px; }
+.prod-suite-away-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
 
 
 /* ---------- Reference Moodboard (Spec 02) ---------- */

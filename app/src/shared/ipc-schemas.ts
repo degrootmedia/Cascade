@@ -599,17 +599,22 @@ const validators: Record<string, (args: unknown[]) => void> = {
   "suite:generate": (args) => {
     checkPathString(args[0], "productionId", 256);
   },
-  // Detached canvas (Spec 03): the target must be one of the two canvases and
+  // Detached canvas (Spec 03): the target must be one of the canvases and
   // the production id a real id — the main handler re-validates before sending.
   "window:openDetachedCanvas": (args) => {
-    const o = args[0] as { productionId?: unknown; target?: unknown; frameId?: unknown } | undefined;
+    const o = args[0] as { productionId?: unknown; target?: unknown; frameId?: unknown; sequenceId?: unknown; mograph?: unknown } | undefined;
     if (!o || typeof o !== "object") throw new Error("IPC validation: window:openDetachedCanvas expects a context object");
     checkPathString(o.productionId, "productionId", 256);
-    if (o.target !== "graph" && o.target !== "moodboard") {
-      throw new Error('IPC validation: detached canvas target must be "graph" or "moodboard"');
+    if (o.target !== "graph" && o.target !== "moodboard" && o.target !== "sequence" && o.target !== "mograph") {
+      throw new Error('IPC validation: detached canvas target must be "graph", "moodboard", "sequence" or "mograph"');
     }
-    if (o.frameId !== null && o.frameId !== undefined && typeof o.frameId !== "string") {
-      throw new Error("IPC validation: detached canvas frameId must be a string or null");
+    for (const [key, v] of [["frameId", o.frameId], ["sequenceId", o.sequenceId]] as const) {
+      if (v !== null && v !== undefined && typeof v !== "string") throw new Error(`IPC validation: detached canvas ${key} must be a string or null`);
+    }
+    if (o.mograph !== null && o.mograph !== undefined) {
+      const m = o.mograph as { videoId?: unknown; tab?: unknown };
+      if (typeof m !== "object" || (m.tab !== "chat" && m.tab !== "export")) throw new Error("IPC validation: detached canvas mograph must name a video and a tab");
+      checkPathString(m.videoId, "mograph.videoId", 256);
     }
   },
   // Panel-aware Ctrl+wheel page zoom: one finite level delta per wheel event.

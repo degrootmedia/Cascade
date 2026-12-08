@@ -101,7 +101,7 @@ export interface PanelUndo {
   redo(): void;
 }
 
-export function MographWorkspace({ productionId, active, model, references = NO_REFERENCES, categories = NO_CATEGORIES, brand = null, shots = NO_SHOTS, show = null, onUndo }: { /** A Generations row's video, and the tab that shows its job (each click a new object). */ show?: { videoId: string; tab: "chat" | "export" } | null; /** The production whose videos these are. */ productionId: string; active: boolean; model: string; /** The production's references, for the chat's @ tags. */ references?: PromptReference[]; /** The production's reference categories, for "Save as reference…". */ categories?: Array<{ id: string; name: string }>; /** The production's brand (Design), for "Use production brand"; null: it has none, and the switch is not shown. */ brand?: ProductionBrand | null; /** The production's shots, for the Export tab's "Use in storyboard". */ shots?: PickableShot[]; /** Told the video's Undo/Redo as they change, and null on unmount. */ onUndo?: (u: PanelUndo | null) => void }) {
+export function MographWorkspace({ productionId, active, model, references = NO_REFERENCES, categories = NO_CATEGORIES, brand = null, shots = NO_SHOTS, show = null, onUndo, onPopOut, onPutBack }: { /** Open the suite in a window of its own, on this video (its edits written first). */ onPopOut?: (videoId: string | null) => void; /** In that window: close it, and the suite is back in the main window. */ onPutBack?: () => void; /** A Generations row's video, and the tab that shows its job (each click a new object). */ show?: { videoId: string; tab: "chat" | "export" } | null; /** The production whose videos these are. */ productionId: string; active: boolean; model: string; /** The production's references, for the chat's @ tags. */ references?: PromptReference[]; /** The production's reference categories, for "Save as reference…". */ categories?: Array<{ id: string; name: string }>; /** The production's brand (Design), for "Use production brand"; null: it has none, and the switch is not shown. */ brand?: ProductionBrand | null; /** The production's shots, for the Export tab's "Use in storyboard". */ shots?: PickableShot[]; /** Told the video's Undo/Redo as they change, and null on unmount. */ onUndo?: (u: PanelUndo | null) => void }) {
   const ctl = useMographProject(productionId);
   const { spec } = ctl;
   const clock = useMemo(() => createClock(), []);
@@ -539,6 +539,16 @@ export function MographWorkspace({ productionId, active, model, references = NO_
           <button className="mg-btn" onClick={() => void newVideo()} data-testid="mograph-new-video" title="Start another video in this production">
             New video
           </button>
+          {onPopOut && (
+            <button className="mg-btn" onClick={() => void ctl.flush().then(() => onPopOut(meta.id))} data-testid="mograph-pop-out" title="Open Mograph Suite in a separate window you can move to another monitor">
+              Pop out
+            </button>
+          )}
+          {onPutBack && (
+            <button className="mg-btn" onClick={onPutBack} data-testid="mograph-put-back" title="Close this window: Mograph Suite goes back to the main window">
+              Put back
+            </button>
+          )}
         </header>
         <div className={"mg-stages" + (compare ? " compare" : "") + (stageDrop.over ? " mg-drop" : "")} {...stageDrop.on}>
           {compare && <StageView key="compare" spec={compare.spec} assetBase={ctl.meta.assetBase} clock={clock} assetsKey={assetsKey} onWarnings={noWarnings} caption={`Version: ${compare.label}`} quality={quality} testId="mograph-stage-compare" />}

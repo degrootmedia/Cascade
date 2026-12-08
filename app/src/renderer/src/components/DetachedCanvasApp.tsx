@@ -1,7 +1,7 @@
 /**
  * Detached canvas window (Spec 03) — the renderer booted with
  * `?window=detached&target=…`. It hosts the production workspace scoped to a
- * single canvas (node graph or reference moodboard) with all chrome hidden, and
+ * single canvas (node graph, reference moodboard, shot sequence or Mograph Suite) with all chrome hidden, and
  * follows the main window's storyboard selection.
  *
  * The window is the same bundle and the same `window.cascade` API — there is no
@@ -17,13 +17,15 @@ import { applyAccent, applyIconSet, applyTheme, normalizeIconSet, normalizeTheme
 export function DetachedCanvasApp() {
   const [ctx, setCtx] = useState<DetachedCanvasContext | null>(null);
   const [title, setTitle] = useState("Canvas");
+  /** The chat model, for a popped-out Mograph Suite's composer (as of the window's opening). */
+  const [model, setModel] = useState("");
 
   useEffect(() => {
     // Authoritative appearance for this window too (main.tsx already painted
     // the cached theme pre-render; accent had no detached coverage before).
     void window.cascade
       .getSettings()
-      .then((s) => { applyAccent(s.accent); applyTheme(normalizeTheme(s.theme)); applyIconSet(normalizeIconSet(s.iconSet)); })
+      .then((s) => { applyAccent(s.accent); applyTheme(normalizeTheme(s.theme)); applyIconSet(normalizeIconSet(s.iconSet)); setModel(s.model ?? ""); })
       .catch(() => {});
     const offCtx = window.cascade.onCanvasContext((next) => setCtx(next));
     const offSel = window.cascade.onCanvasSelectionChanged((e) => {
@@ -61,7 +63,7 @@ export function DetachedCanvasApp() {
         <span className="detached-canvas-title">{title}</span>
       </header>
       <div className="detached-canvas-body">
-        <ProductionWorkspace detached={ctx} onDetachedTitle={setTitle} />
+        <ProductionWorkspace detached={ctx} onDetachedTitle={setTitle} model={model} />
         <ConfirmHost />
         <NamePromptHost />
       </div>

@@ -303,11 +303,15 @@ export function useMographProject(productionId: string) {
     return off;
   }, [adopt, takeAgentSpec, productionId]);
 
-  // Leaving the page with an edit not yet written: write it.
+  // Leaving the page, or the suite going away (popped out into a window of its own, put back, another production),
+  // with an edit not yet written: write it.
   useEffect(() => {
     const onHide = (): void => void flush();
     window.addEventListener("beforeunload", onHide);
-    return () => window.removeEventListener("beforeunload", onHide);
+    return () => {
+      window.removeEventListener("beforeunload", onHide);
+      void flush();
+    };
   }, [flush]);
 
   const commit = useCallback(

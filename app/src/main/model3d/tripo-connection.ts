@@ -81,6 +81,10 @@ export function createTripoConnection(deps: TripoConnectionDeps) {
   const scope = deps.scope ?? TRIPO_SCOPES;
   /** True only while the Sign-in button's flow runs: then, and only then, the browser may open. */
   let interactive = false;
+  /** "Switch account" (Settings → Accounts): Tripo's sign-in page is asked to ask who you are. */
+  let promptLogin = false;
+  /** The sign-in page the browser was sent to, while a sign-in runs (offered again if the browser did not open). */
+  let signInUrl: string | null = null;
   let retryAfter: number | null = null;
   const fetchFn: FetchLike = async (input, init) => {
     const res = await fetch(input, init);
@@ -92,6 +96,11 @@ export function createTripoConnection(deps: TripoConnectionDeps) {
   };
   const provider = new McpOAuthProvider("tripo", deps.authDir, {
     interactive: () => interactive,
+    promptLogin: () => promptLogin,
+    onAuthorizationUrl: (u) => {
+      signInUrl = u;
+      deps.changed();
+    },
     scope,
     ...(deps.openUrl ? { openUrl: deps.openUrl } : {}),
     ...(deps.callbackPort ? { callbackPort: deps.callbackPort } : {}),
@@ -107,7 +116,7 @@ export function createTripoConnection(deps: TripoConnectionDeps) {
 
   const state = (): Model3dTripo => {
     if (client) return { state: "connected", tools: tools.map((t) => t.name) };
-    if (signingIn) return { state: "signing-in" };
+    if (signingIn) return { state: "signing-in", ...(signInUrl ? { url: signInUrl } : {}) };
     if (connecting) return { state: "connecting" };
     if (failed) return { state: "error", message: note ?? "Tripo could not be reached." };
     return provider.hasTokens() ? { state: "signed-in" } : { state: "signed-out", ...(note ? { message: note } : {}) };
@@ -186,11 +195,16 @@ export function createTripoConnection(deps: TripoConnectionDeps) {
     return connecting;
   }
 
-  /** The "Sign in to Tripo" button: the browser opens on Tripo's sign-in page; resolves when connected. */
-  function signIn(): Promise<void> {
+  /**
+   * The "Sign in to Tripo" button: the browser opens on Tripo's sign-in page; resolves when connected. `promptLogin`
+   * ("Switch account"): Tripo's page asks who you are even when the browser is still signed in to Tripo.
+   */
+  function signIn(opts: { promptLogin?: boolean } = {}): Promise<void> {
     if (signingIn) return signingIn.promise;
     const listener = listenForAuthorizationCode(deps.signInTimeoutMs ?? SIGN_IN_TIMEOUT_MS, deps.callbackPort, () => provider.expectedState());
     let cancelled = false;
+    promptLogin = !!opts.promptLogin;
+    signInUrl = null;
     const promise = (async () => {
       note = null;
       failed = false;
@@ -217,6 +231,8 @@ export function createTripoConnection(deps: TripoConnectionDeps) {
         throw new Error(note);
       } finally {
         interactive = false;
+        promptLogin = false;
+        signInUrl = null;
         listener.close();
       }
     })();
@@ -241,7 +257,7 @@ export function createTripoConnection(deps: TripoConnectionDeps) {
 
   async function call(name: string, args: Record<string, unknown>, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<CallToolResult> {
     await ensure();
-    if (!client) throw new Error(state().state === "signed-out" ? "You are not signed in to Tripo. Sign in from 3D Suite (Tripo mode), then try again." : (note ?? "Tripo is not connected."));
+    if (!client) throw new Error(state().state === "signed-out" ? "You are not signed in to Tripo. Sign in from 3D Suite (Tripo mode) or Settings → Models & Providers → Accounts, then try again." : (note ?? "Tripo is not connected."));
     // Each request gets its own signal, tied to the caller's for as long as the request runs: the SDK adds an abort
     // listener to the signal it is given and never removes it, and a job's polls share one Stop signal for up to 30
     // minutes (hundreds of listeners, and on Stop a cancellation sent for every finished poll).

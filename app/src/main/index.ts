@@ -41,7 +41,9 @@ import { MEDIA_MENU_LABELS } from "../shared/menu-labels.js";
 import { createRefWatcher, type RefChange } from "./ref-watch.js";
 import { boardFrameHistory } from "../shared/board-frames.js";
 import { createProviders, listAllModelLadders, applyKindOverrides, applyModelSurfaces, resolveProviderId, mediaForModel, getMediaCredits, PROVIDER_IDS, PROVIDER_META } from "./providers/registry.js";
-import { getHiggsfieldCliStatus, resolveHiggsfieldCliBinary, getOpenArtCliStatus, resolveOpenArtCliBinary, applyOptionExposure } from "./providers/api.js";
+import { getHiggsfieldCliStatus, resolveHiggsfieldCliBinary, setHiggsfieldCliWorkspace, getOpenArtCliStatus, resolveOpenArtCliBinary, applyOptionExposure, startCliSignIn, defaultCliRun } from "./providers/api.js";
+import { createAccounts, accountJobProvider, type Accounts } from "./accounts.js";
+import type { AccountSignInSpec } from "../shared/accounts.js";
 import { resolvePromptRefs } from "./providers/refs.js";
 import { styleTaggedRefIds } from "../shared/magic-refs.js";
 import { applyRefSwapsToIds, applyRefSwapsToPrompt, mergeRefSwaps, proactive720pSwaps, probeVideoInputs, resolveRefSwaps, retry720pOffer, unionVideoInputs, videoRefForEditSource, videoRefsForIds, videoRefsForPromptTags, type ResolvedRefSwap, type VideoInputRef } from "./video-retry.js";
@@ -108,6 +110,8 @@ let detached: DetachedCanvasController | null = null;
 let mograph: ReturnType<typeof registerMograph> | null = null;
 /** The 3D Suite (beta) surface (its own agent and working folder; Forma over MCP). */
 let model3d: ReturnType<typeof registerModel3d> | null = null;
+/** Settings → Models & Providers → Accounts (made in registerIpc, after 3D Suite: it drives Tripo's connection). */
+let accounts: Accounts | null = null;
 
 /**
  * Append an internal error to `<userData>/crash.log` and surface a short notice
@@ -1402,6 +1406,8 @@ function registerIpc() {
     mograph?.resetAgents();
     // The tab's own servers restart only if a ticked server's entry changed.
     model3d?.serversChanged();
+    // Settings → Accounts: the MCP sign-in lines follow the servers' new states.
+    accounts?.recheck("mcp");
   };
   /** MCP statuses for the renderer, with media-backed servers carrying
    *  their model-discovery truth alongside the transport state. */
@@ -7346,7 +7352,71 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     },
     missingKeyMessage: apiKeyRequired,
     log: (line) => mainLog(line),
+    tripoChanged: () => accounts?.recheck("app"),
   });
+
+  // ---- Settings → Models & Providers → Accounts (shared/accounts.ts lists the sign-ins) ----
+  // A CLI vendor needs its binary resolver and its account reader here (and its workspace command, if its accounts
+  // can require one); an MCP vendor needs nothing but its entry.
+  const cliAccounts: Record<string, { binary(): Promise<string | null>; status(binary: string): Promise<HiggsfieldCliStatus | OpenArtCliStatus>; setWorkspace?(binary: string, id: string): Promise<void> }> = {
+    "higgsfield-cli": { binary: refreshHiggsCliBinary, status: (b) => getHiggsfieldCliStatus(b), setWorkspace: (b, id) => setHiggsfieldCliWorkspace(b, id) },
+    "openart-cli": { binary: refreshOpenArtCliBinary, status: (b) => getOpenArtCliStatus(b) },
+  };
+  const cliAccount = (spec: AccountSignInSpec) => {
+    const c = cliAccounts[spec.id];
+    if (!c) throw new Error(`No CLI is wired for ${spec.id}.`);
+    return c;
+  };
+  accounts = createAccounts({
+    cli: {
+      binary: (spec) => cliAccount(spec).binary(),
+      status: (spec, binary) => cliAccount(spec).status(binary),
+      setWorkspace: async (spec, binary, id) => {
+        const set = cliAccount(spec).setWorkspace;
+        if (!set) throw new Error(`The ${spec.cli?.name ?? spec.id} CLI has no workspace to choose.`);
+        await set(binary, id);
+      },
+      signIn: (binary, args, opts) => startCliSignIn(binary, args, opts),
+      run: (binary, args) => defaultCliRun(binary)(args, { timeoutMs: 30_000 }),
+    },
+    mcp,
+    tripo: model3d?.tripoAccount ?? null,
+    openJobs: (spec) => {
+      const provider = accountJobProvider(spec);
+      if (!provider) return 0;
+      return jobLedger
+        .snapshot()
+        .jobs.filter((j) => (provider === "model3d" ? j.kind === "model3d" : j.provider === provider) && (isActiveJobState(j.state) || j.state === "interrupted"))
+        .length;
+    },
+    changed: (rows) => {
+      for (const w of BrowserWindow.getAllWindows()) {
+        try {
+          if (!w.isDestroyed()) w.webContents.send("accounts:changed", rows);
+        } catch { /* a destroyed window must not break the broadcast */ }
+      }
+    },
+    signInChanged: (spec) => {
+      // Another account may offer other models and has other credits; the agents' MCP tools changed with an MCP sign-in.
+      if (spec.mediaProvider) providers[spec.mediaProvider].refreshProbes?.();
+      rediscoverMediaModels();
+      broadcastModelsChanged();
+      if (spec.kind === "mcp") {
+        resetAllAgents();
+        model3d?.serversChanged();
+      }
+    },
+    log: (line) => mainLog(line),
+  });
+  // A job started or ended: the Accounts lines' "jobs still open" counts.
+  jobLedger.subscribe(() => accounts?.jobsChanged());
+  handle("accounts:list", (_e, fresh?: unknown) => accounts!.list(fresh === true));
+  handle("accounts:signIn", (_e, id: unknown, opts?: unknown) =>
+    accounts!.signIn(id, { switchAccount: !!(opts && typeof opts === "object" && (opts as { switchAccount?: unknown }).switchAccount === true) })
+  );
+  on("accounts:cancelSignIn", (_e, id: unknown) => accounts?.cancelSignIn(id));
+  handle("accounts:signOut", (_e, id: unknown) => accounts!.signOut(id));
+  handle("accounts:setWorkspace", (_e, id: unknown, workspaceId: unknown) => accounts!.setWorkspace(id, workspaceId));
 
   // Every declared channel must be handled — catches contract drift.
   for (const channel of Object.keys(ipcContract)) {

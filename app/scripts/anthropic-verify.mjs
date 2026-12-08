@@ -281,7 +281,7 @@ try {
   check("b", "the Test connection button passes too", true);
 
   // Item 3: the default model is the current Sonnet, taken from the API's list.
-  await openSection(page, "Models");
+  await openSection(page, "Default LLM");
   const modelSelect = page.locator("#settings-panel-models select").first();
   await page.waitForFunction(() => document.querySelectorAll("#settings-panel-models select option").length >= 6, null, { timeout: 15_000 });
   const modelValue = await modelSelect.inputValue();
@@ -444,7 +444,7 @@ try {
   check("a", "the restored key is the one that was saved (Test Connection passes)", (await providersPanel(page).locator(".test-result.ok").count()) === 1, restoredText);
   check("3", "the model in use is the one shown: the test request went to the newer Sonnet", restoredText.includes(`${NEWER_SONNET} answered a test request`) && messageRequests().at(-1)?.body?.model === NEWER_SONNET, `last request model: ${messageRequests().at(-1)?.body?.model}`);
   await shot(page, "09-after-restart-still-masked");
-  await openSection(page, "Models");
+  await openSection(page, "Default LLM");
   await page.waitForFunction(() => document.querySelectorAll("#settings-panel-models select option").length >= 7, null, { timeout: 15_000 });
   check("3", "Settings shows the same model", (await page.locator("#settings-panel-models select").first().inputValue()) === NEWER_SONNET);
   await shot(page, "10-newer-sonnet-is-the-default");

@@ -9,7 +9,8 @@
  * Generation itself goes through the registry (`createProviders` / `mediaFor`)
  * and the shared `generation-queue`; this file is the status/utility surface.
  */
-export { getHiggsfieldCliStatus, resolveHiggsfieldCliBinary } from "./higgsfield-cli.js";
+export { getHiggsfieldCliStatus, resolveHiggsfieldCliBinary, setHiggsfieldCliWorkspace } from "./higgsfield-cli.js";
 export { getOpenArtCliStatus, resolveOpenArtCliBinary } from "./openart-cli.js";
 export { applyOptionExposure } from "./model-schema.js";
+export { startCliSignIn, defaultCliRun, type CliSignIn } from "./cli-run.js";
 export { createGenerationQueue, runBatch, type GenerationQueue } from "./generation-queue.js";

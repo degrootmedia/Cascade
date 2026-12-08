@@ -17,7 +17,7 @@ import * as path from "node:path";
 import { shell } from "electron";
 import type { ApprovalDecision, ApprovalRequest, Attachment } from "@core";
 import { refTagMatches } from "../../shared/prompt-grammar.js";
-import { MODEL3D_DIR, MODEL3D_MODES, MODEL3D_PICTURES, validPictures, type Model3dEvent, type Model3dMode, type Model3dModel, type Model3dView } from "../../shared/model3d.js";
+import { MODEL3D_DIR, MODEL3D_MODES, MODEL3D_PICTURES, validPictures, type Model3dEvent, type Model3dMode, type Model3dModel, type Model3dTripo, type Model3dView } from "../../shared/model3d.js";
 import type { ListRates } from "../../shared/usage.js";
 import { referencePictureNamed, tagsIn, type TaggableRef } from "../reference-tags.js";
 import { createModel3dServers } from "./servers.js";
@@ -79,6 +79,8 @@ export interface Model3dHostDeps {
   trash?(abs: string): Promise<void>;
   missingKeyMessage(): string;
   log(line: string): void;
+  /** Tripo signed in or out, connected, or failed: Settings → Accounts reads its line again. */
+  tripoChanged?(): void;
 }
 
 /** Where a production's gallery is, inside its folder (shared with the page, which names the files to the production). */
@@ -105,6 +107,16 @@ export interface Model3dHost {
   fileInWork(productionId: string, name: string): string | null;
   /** The suite's toggle, and whether Tripo Studio is signed in (connected or about to be). */
   status(): { mode: Model3dMode; tripo: boolean };
+  /**
+   * Tripo's sign-in for Settings → Accounts: the same connection 3D Suite's button drives, so both show one state.
+   * Sign-out is refused while the suite is working, as from the suite.
+   */
+  tripoAccount: {
+    state(): Model3dTripo;
+    signIn(opts?: { promptLogin?: boolean }): Promise<void>;
+    cancelSignIn(): void;
+    signOut(): Promise<void>;
+  };
 }
 
 export function registerModel3d(deps: Model3dHostDeps): Model3dHost {
@@ -134,6 +146,7 @@ export function registerModel3d(deps: Model3dHostDeps): Model3dHost {
     changed: () => {
       session.reset();
       emit({ type: "tripo", tripo: tripo.state() });
+      deps.tripoChanged?.();
     },
     log: deps.log,
   });
@@ -411,6 +424,15 @@ export function registerModel3d(deps: Model3dHostDeps): Model3dHost {
       }
     },
     status: () => ({ mode: deps.mode(), tripo: ["signed-in", "connecting", "connected"].includes(tripo.state().state) }),
+    tripoAccount: {
+      state: () => tripo.state(),
+      signIn: (opts) => tripo.signIn(opts),
+      cancelSignIn: () => tripo.cancelSignIn(),
+      signOut: async () => {
+        if (session.isBusy()) throw new Error(BUSY);
+        await tripo.signOut();
+      },
+    },
     // The MCP servers file was saved or reloaded, or a "3D Suite" switch changed. The suite's servers start again only if a
     // ticked server's entry or the ticks changed (then `reset` above runs); Chat's reloads never restart them.
     serversChanged: () => {

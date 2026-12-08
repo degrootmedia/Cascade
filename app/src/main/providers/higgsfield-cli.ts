@@ -91,6 +91,7 @@ import type { GenerationRecorder, MediaProvider, ProviderEmit, WorkflowFetchResu
 import { citePrompt, resolvePromptRefs, styleRefNames } from "./refs.js";
 import { buildModelSchema, OWNED_FLAGS, type RawModelParam } from "./model-schema.js";
 import { imagePixelSize } from "./image-size.js";
+import { accountFromJson } from "../../shared/accounts.js";
 
 /** Prefix marking model ids that belong to this provider (see types.ts).
  *  The raw id is the CLI job_type (`seedance_2_5`); the legacy MCP prefix
@@ -1173,9 +1174,11 @@ export class HiggsfieldCliProvider implements MediaProvider {
     const res = await run(args, { timeoutMs });
     if (res.code !== 0) {
       const err = `${res.stderr.trim() || res.stdout.trim() || `exit code ${res.code}`}`.slice(0, 600);
-      const authHint = /not authenticated|session expired|no workspace selected|auth login/i.test(err)
-        ? " Run `higgsfield auth login` in a terminal (and `higgsfield workspace set <id>` if it asks for a workspace), then retry."
-        : "";
+      const authHint = HIGGSFIELD_WORKSPACE_REQUIRED.test(err)
+        ? " This Higgsfield account needs a workspace chosen: choose one under Settings → Models & Providers → Accounts (or run `higgsfield workspace set <id>` in a terminal), then retry."
+        : /not authenticated|session expired|auth login/i.test(err)
+          ? " Sign in under Settings → Models & Providers → Accounts, or run `higgsfield auth login` in a terminal, then retry."
+          : "";
       throw new Error(`higgsfield ${args.slice(0, 2).join(" ")} failed: ${err}.${authHint}`);
     }
     return res.stdout;
@@ -1841,7 +1844,7 @@ export class HiggsfieldCliProvider implements MediaProvider {
     const name = higgsfieldWorkflowName(req.workflow);
     if (!name || name === "auto") throw new Error(`Unknown workflow "${req.workflow}" — pick one from the workflow list. Nothing was submitted.`);
     const wf = await this.workflowDetail(name).catch(() => null);
-    if (!wf) throw new Error(`Couldn't read workflow "${name}" from the Higgsfield CLI — sign in (\`higgsfield auth login\`) and retry. Nothing was submitted.`);
+    if (!wf) throw new Error(`Couldn't read workflow "${name}" from the Higgsfield CLI — sign in (Settings → Models & Providers → Accounts, or \`higgsfield auth login\`) and retry. Nothing was submitted.`);
     const kind = wf.type;
     const video = kind === "video";
     const namespaced = `${HIGGSFIELD_CLI_WORKFLOW_ID_PREFIX}${name}`;
@@ -2178,7 +2181,7 @@ export class HiggsfieldCliProvider implements MediaProvider {
         throw new Error(`"${higgsfieldWorkflowName(choice)}" is a workflow, not an image model — run it through the workflow path instead. Nothing was submitted.`);
       }
       const modelId = await this.resolveImageModel(choice, items);
-      if (!modelId) throw new Error("The Higgsfield CLI listed no image models — sign in (`higgsfield auth login`) and retry.");
+      if (!modelId) throw new Error("The Higgsfield CLI listed no image models — sign in (Settings → Models & Providers → Accounts, or `higgsfield auth login`) and retry.");
       const detail = await this.modelDetail(modelId).catch(() => null);
       const roles = detail ? HiggsfieldCliProvider.roles(detail) : [];
 
@@ -2543,7 +2546,7 @@ export class HiggsfieldCliProvider implements MediaProvider {
     // 720p-copy retry the IPC handler offers, not a silent universal downscale.
 
     const modelId = await this.resolveVideoModel(opts.model, items, Boolean(frameRefs?.end));
-    if (!modelId) throw new Error("The Higgsfield CLI listed no video models — sign in (`higgsfield auth login`) and retry.");
+    if (!modelId) throw new Error("The Higgsfield CLI listed no video models — sign in (Settings → Models & Providers → Accounts, or `higgsfield auth login`) and retry.");
     const detail = await this.modelDetail(modelId).catch(() => null);
     const roles = detail ? HiggsfieldCliProvider.roles(detail) : [];
     const accepts = (cands: string[]): boolean =>
@@ -2812,7 +2815,7 @@ export class HiggsfieldCliProvider implements MediaProvider {
     // the same policy the generate path uses (see generateVideoClip).
 
     const modelId = await this.resolveVideoModel(opts.model, items, false);
-    if (!modelId) throw new Error("The Higgsfield CLI listed no video models — sign in (`higgsfield auth login`) and retry.");
+    if (!modelId) throw new Error("The Higgsfield CLI listed no video models — sign in (Settings → Models & Providers → Accounts, or `higgsfield auth login`) and retry.");
     const detail = await this.modelDetail(modelId).catch(() => null);
     const roles = detail ? HiggsfieldCliProvider.roles(detail) : [];
     const accepts = (cands: string[]): boolean => !roles.length || roles.some((r) => cands.includes(r));
@@ -3016,6 +3019,42 @@ export interface HiggsfieldCliStatusInfo {
   version: string | null;
   authenticated: boolean;
   account: string | null;
+  /** The subscription plan, when the reply names one. */
+  plan?: string | null;
+  /** The credit balance, when the reply gives one. */
+  credits?: number | null;
+  /** Signed in, but the account belongs to a workspace and none is chosen: nothing but the model list works yet. */
+  needsWorkspace?: boolean;
+  /** The account's workspaces, read when one has to be chosen. */
+  workspaces?: HiggsfieldCliWorkspace[];
+}
+
+/** One of the account's billing workspaces (`workspace list --json`). */
+export interface HiggsfieldCliWorkspace {
+  id: string;
+  name: string | null;
+  plan: string | null;
+  credits: number | null;
+  selected: boolean;
+}
+
+/**
+ * What Higgsfield answers (exit 3, on stderr) to every account-scoped command of an account that belongs to a
+ * workspace and has none chosen: `account status`, `generate cost`, `generate list`, `account transactions`. The
+ * sign-in is good; only `model list` works until `workspace set <id>` (probed 2026-12-08, higgsfield 1.1.25).
+ */
+export const HIGGSFIELD_WORKSPACE_REQUIRED = /workspace_membership_required|no workspace selected/i;
+
+/** `workspace list --json`: `[{ id, name, plan_type, credits, is_selected, user_role }]`. */
+export function parseHiggsfieldWorkspaces(stdout: string): HiggsfieldCliWorkspace[] {
+  return (parseJsonLooseArray(stdout) ?? []).flatMap((w) => {
+    if (!w || typeof w !== "object") return [];
+    const o = w as Record<string, unknown>;
+    const id = typeof o.id === "string" ? o.id.trim() : "";
+    if (!id) return [];
+    const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+    return [{ id, name: text(o.name), plan: text(o.plan_type) ?? text(o.plan), credits: typeof o.credits === "number" && Number.isFinite(o.credits) ? o.credits : null, selected: o.is_selected === true }];
+  });
 }
 
 export async function getHiggsfieldCliStatus(binary: string | null, run?: CliRun): Promise<HiggsfieldCliStatusInfo> {
@@ -3033,8 +3072,21 @@ export async function getHiggsfieldCliStatus(binary: string | null, run?: CliRun
       const account = obj
         ? strField(obj as Record<string, unknown>, "email", "account", "user") || null
         : null;
-      return { binary, version, authenticated: true, account };
+      const found = accountFromJson(obj);
+      return { binary, version, authenticated: true, account, plan: found.plan ?? null, credits: found.credits ?? null };
+    }
+    if (HIGGSFIELD_WORKSPACE_REQUIRED.test(`${a.stderr}\n${a.stdout}`)) {
+      // Signed in: which workspaces it can choose from (none listed still says "choose one", with the CLI command).
+      const w = await runCli(["workspace", "list", "--json", "--no-color"], { timeoutMs: 30_000 }).catch(() => null);
+      const workspaces = w?.code === 0 ? parseHiggsfieldWorkspaces(w.stdout) : [];
+      return { binary, version, authenticated: true, account: null, plan: null, credits: null, needsWorkspace: true, workspaces };
     }
   } catch { /* not authenticated */ }
   return { binary, version, authenticated: false, account: null };
+}
+
+/** Choose the account's billing workspace (`workspace set <id>`); throws the CLI's own words when it refuses. */
+export async function setHiggsfieldCliWorkspace(binary: string, id: string, run?: CliRun): Promise<void> {
+  const r = await (run ?? defaultCliRun(binary))(["workspace", "set", id, "--no-color"], { timeoutMs: 30_000 });
+  if (r.code !== 0) throw new Error(`Higgsfield did not select that workspace: ${(r.stderr.trim() || r.stdout.trim() || `exit code ${r.code}`).replace(/^Error:\s*/, "").slice(0, 300)}`);
 }

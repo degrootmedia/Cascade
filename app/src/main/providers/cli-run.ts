@@ -13,6 +13,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { dataUrlToBytes } from "../../shared/prompt-grammar.js";
+import { linkInText } from "../../shared/accounts.js";
 
 /** One finished CLI invocation. */
 export interface CliRunResult {
@@ -61,6 +62,79 @@ function spawnCapture(bin: string, args: string[], timeoutMs: number): Promise<C
     child.on("error", (e) => finish(null, `: ${e.message}`));
     child.on("close", (code) => finish(code));
   });
+}
+
+/** A CLI's browser sign-in while it runs (see `startCliSignIn`). */
+export interface CliSignIn {
+  /** Resolves when the command ends. `cancelled`: `cancel()` ended it; `timedOut`: the time limit did. */
+  done: Promise<{ code: number | null; output: string; cancelled: boolean; timedOut: boolean }>;
+  cancel(): void;
+}
+
+/**
+ * Run a CLI's sign-in command (`higgsfield auth login`, `openart login`). It opens the browser itself and waits for it
+ * to come back, so it runs until the person finishes, `cancel()`, or `timeoutMs`. What it prints (stdout and stderr)
+ * is searched for the first link, its sign-in page, which `onUrl` is told so it can be offered again when the browser
+ * did not open. Cancel ends the process: it holds the loopback port the browser comes back to. Shell-free, as every run
+ * here. The output kept for an error message is the last 8 KB.
+ */
+export function startCliSignIn(
+  bin: string,
+  args: string[],
+  opts: { timeoutMs?: number; onUrl?: (url: string) => void } = {}
+): CliSignIn {
+  let output = "";
+  let urlSeen = false;
+  let cancelled = false;
+  let timedOut = false;
+  let child: ReturnType<typeof spawn> | null = null;
+  const kill = (): void => {
+    try {
+      child?.kill("SIGKILL");
+    } catch { /* already gone */ }
+  };
+  const done = new Promise<{ code: number | null; output: string; cancelled: boolean; timedOut: boolean }>((resolve) => {
+    let finished = false;
+    const finish = (code: number | null, extra = ""): void => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      resolve({ code, output: `${output}${extra}`.slice(-8192), cancelled, timedOut });
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      kill();
+      finish(null);
+    }, opts.timeoutMs ?? 10 * 60_000);
+    try {
+      child = spawn(bin, args, { windowsHide: true, shell: false, stdio: ["ignore", "pipe", "pipe"] });
+    } catch (e) {
+      finish(null, e instanceof Error ? e.message : String(e));
+      return;
+    }
+    const take = (d: unknown): void => {
+      const text = String(d);
+      output = `${output}${text}`.slice(-64 * 1024);
+      if (urlSeen) return;
+      // Whole lines only: a link split across two chunks must not be reported cut short.
+      const url = linkInText(output.slice(0, output.lastIndexOf("\n") + 1));
+      if (url) {
+        urlSeen = true;
+        opts.onUrl?.(url);
+      }
+    };
+    child.stdout?.on("data", take);
+    child.stderr?.on("data", take);
+    child.on("error", (e) => finish(null, `: ${e.message}`));
+    child.on("close", (code) => finish(code));
+  });
+  return {
+    done,
+    cancel: () => {
+      cancelled = true;
+      kill();
+    },
+  };
 }
 
 /** The production runner: spawn the resolved binary directly. */

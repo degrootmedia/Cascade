@@ -7,6 +7,8 @@ interface CliStatus {
   version: string | null;
   authenticated: boolean;
   account: string | null;
+  /** Higgsfield: signed in, but no workspace chosen for an account that needs one. */
+  needsWorkspace?: boolean;
 }
 
 const SECTION_ID = "cli-tools";
@@ -106,7 +108,7 @@ export function CliToolsSection() {
           <p className="hint">
             {hfStatus.binary ? `Binary: ${hfStatus.binary}` : "Binary: not found"}
             {hfStatus.version ? ` · ${hfStatus.version}` : ""}
-            {` · ${hfStatus.authenticated ? `signed in${hfStatus.account ? ` as ${hfStatus.account}` : ""}` : "not signed in — run `higgsfield auth login` in a terminal"}`}
+            {` · ${hfStatus.needsWorkspace ? "signed in, no workspace chosen — choose one under Models & Providers → Accounts" : hfStatus.authenticated ? `signed in${hfStatus.account ? ` as ${hfStatus.account}` : ""}` : "not signed in — sign in under Models & Providers → Accounts"}`}
           </p>
         )}
       </SettingField>
@@ -135,7 +137,7 @@ export function CliToolsSection() {
           <p className="hint">
             {oaStatus.binary ? `Binary: ${oaStatus.binary}` : "Binary: not found"}
             {oaStatus.version ? ` · ${oaStatus.version}` : ""}
-            {` · ${oaStatus.authenticated ? `signed in${oaStatus.account ? ` as ${oaStatus.account}` : ""}` : "not signed in — run `openart login` in a terminal"}`}
+            {` · ${oaStatus.authenticated ? `signed in${oaStatus.account ? ` as ${oaStatus.account}` : ""}` : "not signed in — sign in under Models & Providers → Accounts"}`}
           </p>
         )}
       </SettingField>

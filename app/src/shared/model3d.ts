@@ -126,7 +126,8 @@ export const MODEL3D_MODES: readonly Model3dMode[] = ["forma", "tripo"];
 export type Model3dTripo =
   | { state: "signed-out"; message?: string }
   | { state: "signed-in" }
-  | { state: "signing-in" }
+  /** `url`: Tripo's sign-in page, once the browser was sent there. */
+  | { state: "signing-in"; url?: string }
   | { state: "connecting" }
   | { state: "connected"; tools: string[] }
   | { state: "error"; message: string };

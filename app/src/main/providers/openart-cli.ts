@@ -59,6 +59,7 @@ import type {
 } from "../../shared/ipc.js";
 import type { GenerationRecorder, MediaProvider, ProviderEmit } from "./types.js";
 import { citePrompt, isAudioRef, resolvePromptRefs, styleRefNames } from "./refs.js";
+import { accountFromJson } from "../../shared/accounts.js";
 import {
   defaultCliRun,
   resolveCliOnPath,
@@ -231,7 +232,7 @@ export class OpenArtCliProvider implements MediaProvider {
     if (res.code !== 0) {
       const err = `${res.stderr.trim() || res.stdout.trim() || `exit code ${res.code}`}`.slice(0, 600);
       const authHint = /not logged in|not authenticated|session expired|auth login|login/i.test(err)
-        ? " Run `openart login` in a terminal, then retry."
+        ? " Sign in under Settings → Models & Providers → Accounts, or run `openart login` in a terminal, then retry."
         : "";
       throw new Error(`openart ${args.slice(0, 2).join(" ")} failed: ${err}.${authHint}`);
     }
@@ -616,7 +617,7 @@ export class OpenArtCliProvider implements MediaProvider {
         ...(resolutionOverride ? { resolution: resolutionOverride } as Partial<OpenArtBoardConfig> : {}),
       };
       const modelId = this.resolveModel(cfgUsed.model, refs.length ? models.filter((m) => m.imageInput) : models, false);
-      if (!modelId) throw new Error("The OpenArt CLI listed no image models — sign in (`openart login`) and retry.");
+      if (!modelId) throw new Error("The OpenArt CLI listed no image models — sign in (Settings → Models & Providers → Accounts, or `openart login`) and retry.");
 
       // Reference art (images only — the CLI has no video/image-edit input
       // on image generation beyond --image files).
@@ -806,7 +807,7 @@ export class OpenArtCliProvider implements MediaProvider {
     }
 
     const modelId = this.resolveModel(opts.model, models, true);
-    if (!modelId) throw new Error("The OpenArt CLI listed no video models — sign in (`openart login`) and retry.");
+    if (!modelId) throw new Error("The OpenArt CLI listed no video models — sign in (Settings → Models & Providers → Accounts, or `openart login`) and retry.");
 
     // Fail loudly when the live form proves the model can't do the
     // requested length (mirrors the MCP transport — never coerce).
@@ -904,6 +905,10 @@ export interface OpenArtCliStatusInfo {
   version: string | null;
   authenticated: boolean;
   account: string | null;
+  /** The subscription plan, when the reply names one. */
+  plan?: string | null;
+  /** The credit balance, when the reply gives one. */
+  credits?: number | null;
 }
 
 export async function getOpenArtCliStatus(binary: string | null, run?: CliRun): Promise<OpenArtCliStatusInfo> {
@@ -918,14 +923,12 @@ export async function getOpenArtCliStatus(binary: string | null, run?: CliRun): 
     const a = await runCli(["account", "--json"], { timeoutMs: 30_000 });
     if (a.code === 0) {
       const obj = parseJsonLooseObject(a.stdout);
-      const account = obj
-        ? String(
-            (obj as Record<string, unknown>).email ??
-            (obj as Record<string, unknown>).account ??
-            (obj as Record<string, unknown>).user ?? ""
-          ).trim() || null
-        : null;
-      return { binary, version, authenticated: true, account };
+      // A top-level string first (as before); an `account` / `user` object is read inside, never shown as "[object Object]".
+      const o = (obj ?? {}) as Record<string, unknown>;
+      const direct = [o.email, o.account, o.user].find((v): v is string => typeof v === "string" && !!v.trim());
+      const found = accountFromJson(obj);
+      const account = direct?.trim() || found.account || null;
+      return { binary, version, authenticated: true, account, plan: found.plan ?? null, credits: found.credits ?? null };
     }
   } catch { /* not authenticated */ }
   return { binary, version, authenticated: false, account: null };

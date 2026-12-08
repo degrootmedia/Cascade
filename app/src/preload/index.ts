@@ -170,6 +170,12 @@ function buildApi(): CascadeApi {
     ipcRenderer.on("model3d:event", listener);
     return () => ipcRenderer.removeListener("model3d:event", listener);
   };
+  // Settings → Accounts: a sign-in line changed (checked, signing in, signed in or out).
+  api.onAccountsChanged = (cb: (rows: import("../shared/accounts.js").AccountRow[]) => void) => {
+    const listener = (_e: unknown, rows: import("../shared/accounts.js").AccountRow[]) => cb(rows);
+    ipcRenderer.on("accounts:changed", listener);
+    return () => ipcRenderer.removeListener("accounts:changed", listener);
+  };
   // Only the preload can tell where a dropped file is on disk; main gets the paths.
   api.addMographAssetFiles = (id: string, files: File[]) => ipcRenderer.invoke("mograph:addAssetFiles", id, files.map((f) => webUtils.getPathForFile(f)));
   api.onUpdateReady = (cb: (version: string) => void) => {

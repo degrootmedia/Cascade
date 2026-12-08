@@ -10,6 +10,7 @@ import { WorkspaceSection, resetWorkspace } from "./sections/WorkspaceSection.js
 import { MediaStorageSection } from "./sections/MediaStorageSection.js";
 import { ProvidersSection, resetProviders } from "./sections/ProvidersSection.js";
 import { ModelsSection } from "./sections/ModelsSection.js";
+import { AccountsSection } from "./sections/AccountsSection.js";
 import { ModelExposureSection } from "./sections/ModelExposureSection.js";
 import { CliToolsSection } from "./sections/CliToolsSection.js";
 import { AudioEditorSection, resetAudioEditor } from "./sections/AudioEditorSection.js";
@@ -74,11 +75,20 @@ export function buildSettingsRegistry(): SettingsCategory[] {
           onReset: resetProviders,
         },
         {
+          id: "accounts",
+          title: "Accounts",
+          category: "models",
+          description: "Sign in and out of Higgsfield, OpenArt and Tripo.",
+          keywords: ["account", "accounts", "sign in", "sign out", "log in", "log out", "login", "logout", "signin", "signout", "oauth", "switch account", "higgsfield", "openart", "tripo", "credits", "browser"],
+          owns: [],
+          render: () => <AccountsSection />,
+        },
+        {
           id: "models",
-          title: "Models",
+          title: "Default LLM",
           category: "models",
           description: "Default chat and pipeline model.",
-          keywords: ["model", "models", "default", "chat", "pipeline", "cost", "cheapest"],
+          keywords: ["model", "models", "default", "llm", "default llm", "language model", "chat", "pipeline", "cost", "cheapest"],
           owns: ["model"],
           render: () => <ModelsSection />,
         },

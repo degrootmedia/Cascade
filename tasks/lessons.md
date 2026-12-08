@@ -86,7 +86,7 @@ store tests. Each entry below: what happened, what to do instead, how you can te
 - Do: X means close, trashcan means delete. Reset checkboxes inside `.settings` (`flex: none; width: auto`) and scope label overrides as `.settings .my-label` (a guard test checks the reset exists).
 
 ## Editing files
-- Do: use the Edit tool for all text changes. Encoding damage is caught by `lessons-guards.test.ts`.
+- Do: use the Edit tool for all text changes. Encoding damage is caught by `lessons-guards.test.ts`. (2026-12-08: slipped twice in one task, a Python rewrite of `shared/accounts.ts` and a `sed -i` on a comment line, each because the change looked too small for Edit. Size is not the test: every text change goes through Edit.)
 - When editing files with near-identical sibling blocks (e.g. `NodeGraphModal.tsx`), include a component-unique anchor in the edit and grep the intended component afterwards.
 
 ## Audio, media and timeline UI
@@ -410,3 +410,13 @@ store tests. Each entry below: what happened, what to do instead, how you can te
 - Happened: (2026-12-07, corrected by the user) the suites plan proposed numbering the nav ("1 Script ... 5 Assembly") to match the page headings. The user: "we don't show numbers anymore because users will go back and forth during a normal production." The headings ("1 · Script ingestion", "3 · Storyboard") and help texts ("from Step 2") were leftovers, not the current design.
 - Do: name the PA's pages by what they are (Script, Design, Storyboard, Animatic, Assembly); never add or copy a step number or "Step N" into UI text, tooltips or agent-facing prompts. When older text disagrees with how the user describes the product, the user's description wins; flag the leftovers instead of matching them.
 - Tell: a digit or "Step" in front of a PA page name in new UI text.
+
+## Probe the vendor's real states before trusting a stand-in's two
+- Happened: (2026-12-08, found by the user) the Accounts check passed 8/8, and the Higgsfield CLI sign-in still failed live: the browser signed in, but Cascade showed signed out. The account belonged to a workspace with none chosen. Higgsfield answered `account status` with exit 3 and `workspace_membership_required`, and the status reader took any failure as "not signed in". My fake CLI knew only "signed in" and "signed out", so no check could see it. The help text already said "signed in with a workspace" and the generation hint mentioned `workspace set`, both unheeded.
+- Do: before building a stand-in, run the live CLI's read-only commands (`--help` of every subcommand involved, the status and list commands) and list every state they can report. Classify a vendor's failure by its words: only a known auth error means signed out; anything else gets its own state or note.
+- Tell: a status function with `if (code === 0) … else signed out`, or a stand-in written from the vendor's README alone.
+
+## Add to an OAuth parameter the SDK already set; never overwrite it
+- Happened: (2026-12-08) "Switch account" set `prompt=login` on the authorization URL. The built-app check showed Tripo's first sign-in already carried `prompt=consent`: the MCP SDK adds it with `offline_access`, and OpenID Connect requires it for a refresh token. Overwriting it would have left a switched account with no refresh token, signed out again within the hour. The unit tests missed it: their stand-in asked for no `offline_access`, so nothing was there to overwrite.
+- Do: before setting a query parameter on a URL a library built, read what it already holds. `prompt` and `scope` are space-separated lists: add the value (`prompt=login consent`). Test with the scopes the real vendor gets.
+- Tell: `searchParams.set(...)` on a URL that came from someone else's code.

@@ -42,8 +42,9 @@ describe("getHiggsfieldCliStatus", () => {
   it("reads version + signed-in account", async () => {
     const { run, calls } = fakeRun((args) =>
       args[0] === "version" ? ok("higgsfield 1.2.3\n") : ok(JSON.stringify({ email: "a@b.c", credits: 10 })));
+    // Plan and credits too, for Settings → Accounts (the reply names no plan).
     await expect(getHiggsfieldCliStatus("C:/bin/hf.exe", run)).resolves.toEqual({
-      binary: "C:/bin/hf.exe", version: "higgsfield 1.2.3", authenticated: true, account: "a@b.c",
+      binary: "C:/bin/hf.exe", version: "higgsfield 1.2.3", authenticated: true, account: "a@b.c", plan: null, credits: 10,
     });
     expect(calls).toEqual([["version"], ["account", "status", "--json", "--no-color"]]);
   });
@@ -53,6 +54,21 @@ describe("getHiggsfieldCliStatus", () => {
     await expect(getHiggsfieldCliStatus("C:/bin/higgsfield.cmd", run)).resolves.toEqual({
       binary: "C:/bin/higgsfield.cmd", version: null, authenticated: false, account: null,
     });
+  });
+
+  // As higgsfield 1.1.25 answered a signed-in account of a workspace with none chosen (probed 2026-12-08).
+  it("reads a sign-in whose account has to choose a workspace as signed in, with the workspaces to choose from", async () => {
+    const { run, calls } = fakeRun((args) => {
+      if (args[0] === "version") return ok("higgsfield 1.1.25");
+      if (args[0] === "account") return { code: 3, stdout: "", stderr: 'Error: {"error_type":"workspace_membership_required"}\n' };
+      return ok(JSON.stringify([{ id: "c3e124d5-6267-490c-a0bd-896d2949b872", name: null, plan_type: "ultra", credits: 3050, is_selected: false, user_role: "owner" }, { name: "no id" }]));
+    });
+    await expect(getHiggsfieldCliStatus("C:/bin/hf.exe", run)).resolves.toEqual({
+      binary: "C:/bin/hf.exe", version: "higgsfield 1.1.25", authenticated: true, account: null, plan: null, credits: null,
+      needsWorkspace: true,
+      workspaces: [{ id: "c3e124d5-6267-490c-a0bd-896d2949b872", name: null, plan: "ultra", credits: 3050, selected: false }],
+    });
+    expect(calls.at(-1)).toEqual(["workspace", "list", "--json", "--no-color"]);
   });
 
   it("reports not-signed-in when account status fails but version works", async () => {
@@ -76,9 +92,15 @@ describe("getOpenArtCliStatus", () => {
     const { run, calls } = fakeRun((args) =>
       args[0] === "version" ? ok("openart 0.9.1") : ok(JSON.stringify({ email: "x@y.z" })));
     await expect(getOpenArtCliStatus("C:/bin/openart.exe", run)).resolves.toEqual({
-      binary: "C:/bin/openart.exe", version: "openart 0.9.1", authenticated: true, account: "x@y.z",
+      binary: "C:/bin/openart.exe", version: "openart 0.9.1", authenticated: true, account: "x@y.z", plan: null, credits: null,
     });
     expect(calls).toEqual([["version"], ["account", "--json"]]);
+  });
+
+  it("reads the account inside a `user` object, never showing it as [object Object] (Settings → Accounts, 2026-12-08)", async () => {
+    const { run } = fakeRun((args) =>
+      args[0] === "version" ? ok("openart 0.9.1") : ok(JSON.stringify({ user: { email: "x@y.z" }, plan: "pro", credits: 42 })));
+    await expect(getOpenArtCliStatus("C:/bin/openart.exe", run)).resolves.toMatchObject({ account: "x@y.z", plan: "pro", credits: 42 });
   });
 
   it("survives a spawn failure (code null)", async () => {

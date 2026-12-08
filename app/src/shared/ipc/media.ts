@@ -133,10 +133,18 @@ export interface HiggsfieldCliStatus {
   binary: string | null;
   /** `higgsfield version` output, or null when the binary is missing. */
   version: string | null;
-  /** Whether `account status` succeeds (signed in with a workspace). */
+  /** Whether the CLI is signed in (`account status` answers, or asks for a workspace). */
   authenticated: boolean;
   /** The signed-in account email, when known. */
   account: string | null;
+  /** The subscription plan, when the reply names one. */
+  plan?: string | null;
+  /** The credit balance, when the reply gives one. */
+  credits?: number | null;
+  /** Signed in, but the account belongs to a workspace and none is chosen: it cannot generate until one is. */
+  needsWorkspace?: boolean;
+  /** The account's workspaces, read when one has to be chosen. */
+  workspaces?: { id: string; name: string | null; plan: string | null; credits: number | null; selected: boolean }[];
 }
 
 /** The OpenArt CLI transport status (Settings → Media generation). */
@@ -149,6 +157,10 @@ export interface OpenArtCliStatus {
   authenticated: boolean;
   /** The signed-in account email, when known. */
   account: string | null;
+  /** The subscription plan, when the reply names one. */
+  plan?: string | null;
+  /** The credit balance, when the reply gives one. */
+  credits?: number | null;
 }
 
 export type ModelSurface =

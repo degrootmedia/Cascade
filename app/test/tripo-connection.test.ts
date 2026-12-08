@@ -209,6 +209,21 @@ describe("Sign in to Tripo", () => {
     expect(standin.state.registrations.length).toBe(regs);
   });
 
+  it("Switch account asks Tripo's page to sign in again beside the consent offline_access needs, and only that once (2026-12-08)", async () => {
+    // Found by the built-app check: `prompt=login` replaced the SDK's `prompt=consent`, which OpenID Connect requires
+    // for a refresh token, so the switched account would have been signed out again within the hour.
+    const { conn } = await connection();
+    await conn.signIn();
+    expect(standin.state.authorizations.at(-1)!.prompt).toBe("consent");
+    await conn.signOut();
+    await conn.signIn({ promptLogin: true });
+    expect(standin.state.authorizations.at(-1)!.prompt).toBe("login consent");
+    expect(conn.state().state).toBe("connected");
+    await conn.signOut();
+    await conn.signIn();
+    expect(standin.state.authorizations.at(-1)!.prompt).toBe("consent");
+  });
+
   it("signing out forgets the sign-in but keeps the registration", async () => {
     const { conn, authDir } = await connection();
     await conn.signIn();

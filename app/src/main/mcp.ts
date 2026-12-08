@@ -21,8 +21,8 @@ void import("electron")
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
-import { McpOAuthProvider, waitForAuthorizationCode } from "./mcp-auth.js";
+import { UnauthorizedError, auth } from "@modelcontextprotocol/sdk/client/auth.js";
+import { McpOAuthProvider, listenForAuthorizationCode, waitForAuthorizationCode } from "./mcp-auth.js";
 import type { AgentTool } from "@core";
 import { IMAGE_URL_RX } from "../shared/prompt-grammar.js";
 import type { McpConfigFile, McpServerConfig } from "../shared/mcp-config.js";
@@ -32,13 +32,43 @@ export type { McpConfigFile, McpServerConfig } from "../shared/mcp-config.js";
 
 export interface McpServerStatus {
   name: string;
-  status: "connected" | "error" | "disabled";
+  /** `signed-out`: signed out on purpose (Settings → Accounts); not connected, and no browser opens, until a sign-in. */
+  status: "connected" | "error" | "disabled" | "signed-out";
   toolCount: number;
   error?: string;
 }
 
 const CONNECT_TIMEOUT_MS = 20_000;
 const CALL_TIMEOUT_MS = 120_000;
+/** How long a sign-in from Settings → Accounts waits for the browser. */
+const SIGN_IN_TIMEOUT_MS = 10 * 60_000;
+
+/** A server signed out on purpose: it is not connected (see `McpServerStatus`). */
+export class McpSignedOutError extends Error {
+  constructor(readonly server: string) {
+    super(`signed out of ${server}`);
+  }
+}
+
+/**
+ * Every manager made, so a sign-out reaches each process of a server: Chat's and 3D Suite's managers read the same
+ * mcp.json and keep the same sign-ins, and a manager that still held the old sign-in would go on using it.
+ */
+const liveManagers = new Set<McpManager>();
+
+export interface McpSignInOptions {
+  /** Ends the sign-in (Cancel): it rejects with "sign-in cancelled". */
+  signal?: AbortSignal;
+  /** "Switch account": ask the sign-in page to ask who you are (see `McpOAuthOptions.promptLogin`). */
+  promptLogin?: boolean;
+  /** Told the authorization page the browser is sent to. */
+  onUrl?: (url: string) => void;
+  /** The browser hand-off (default: the system browser). */
+  openUrl?: (url: string) => void;
+  timeoutMs?: number;
+  /** The loopback port (default: Cascade's MCP callback port). */
+  callbackPort?: number;
+}
 
 const BASE_ENV_ALLOW = new Set(
   [
@@ -99,6 +129,8 @@ export class McpManager {
   private clients = new Map<string, Client>();
   private statuses: McpServerStatus[] = [];
   private tools: Record<string, AgentTool> = {};
+  /** Each connected server's tools, by their qualified names, so one server can be dropped alone. */
+  private serverTools = new Map<string, string[]>();
 
   /** Fired after every reload completes (startup, config save, manual
    *  reconnect). The host wires media model re-discovery here so a
@@ -112,7 +144,19 @@ export class McpManager {
   constructor(
     private configPath: string,
     private opts: { only?: () => readonly string[] } = {}
-  ) {}
+  ) {
+    liveManagers.add(this);
+  }
+
+  /** Where the servers' OAuth sign-ins are kept (one encrypted file per server name). */
+  private authDir(): string {
+    return path.join(path.dirname(this.configPath), "mcp-auth");
+  }
+
+  /** The managers that read the same MCP list, this one included. */
+  private siblings(): McpManager[] {
+    return [...liveManagers].filter((m) => m.configPath === this.configPath);
+  }
 
   readConfigText(): string {
     try {
@@ -149,6 +193,16 @@ export class McpManager {
     return (await this.callRawFull(serverName, toolName, args)).text;
   }
 
+  /** The server's client, or the reason there is none (a server signed out says where to sign in). */
+  private connectedClient(serverName: string): Client {
+    const client = this.clients.get(serverName);
+    if (client) return client;
+    if (this.statuses.some((s) => s.name === serverName && s.status === "signed-out")) {
+      throw new Error(`MCP server "${serverName}" is not connected: you are signed out of it. Sign in from Settings → Models & Providers → Accounts.`);
+    }
+    throw new Error(`MCP server "${serverName}" is not connected`);
+  }
+
   /**
    * Like callRaw, but also returns any binary image content items as Buffers
    * (base64-decoded). Host-side generation helpers (storyboards) need the
@@ -159,8 +213,7 @@ export class McpManager {
     toolName: string,
     args: Record<string, unknown>
   ): Promise<{ text: string; images: Buffer[] }> {
-    const client = this.clients.get(serverName);
-    if (!client) throw new Error(`MCP server "${serverName}" is not connected`);
+    const client = this.connectedClient(serverName);
     const result = await withTimeout(
       client.callTool({ name: toolName, arguments: args }),
       CALL_TIMEOUT_MS,
@@ -193,8 +246,7 @@ export class McpManager {
     toolName: string,
     args: Record<string, unknown>
   ): Promise<{ text: string; images: Buffer[]; uris: string[] }> {
-    const client = this.clients.get(serverName);
-    if (!client) throw new Error(`MCP server "${serverName}" is not connected`);
+    const client = this.connectedClient(serverName);
     const result = await withTimeout(
       client.callTool({ name: toolName, arguments: args }),
       CALL_TIMEOUT_MS,
@@ -226,6 +278,7 @@ export class McpManager {
     await this.shutdown();
     this.statuses = [];
     this.tools = {};
+    this.serverTools.clear();
 
     let config: McpConfigFile;
     try {
@@ -247,18 +300,173 @@ export class McpManager {
         const count = await this.connectServer(name, server);
         this.statuses.push({ name, status: "connected", toolCount: count });
       } catch (e) {
-        this.statuses.push({ name, status: "error", toolCount: 0, error: String(e).slice(0, 300) });
+        this.statuses.push(statusForError(name, e));
       }
     }
     this.onReloaded?.();
     return this.statuses;
   }
 
-  private async connectServer(name: string, server: McpServerConfig): Promise<number> {
+  /** The server's entry in the MCP list, or null (no such server, or the list cannot be read). */
+  serverEntry(name: string): McpServerConfig | null {
+    try {
+      return (JSON.parse(this.readConfigText()) as McpConfigFile).mcpServers?.[name] ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Every entry of the MCP list (empty when it cannot be read). */
+  serverEntries(): Record<string, McpServerConfig> {
+    try {
+      return (JSON.parse(this.readConfigText()) as McpConfigFile).mcpServers ?? {};
+    } catch {
+      return {};
+    }
+  }
+
+  /** Whether a sign-in is stored for the server, and whether it was signed out on purpose. Reads the file. */
+  signInState(name: string): { tokens: boolean; signedOut: boolean } {
+    const provider = new McpOAuthProvider(name, this.authDir());
+    return { tokens: provider.hasTokens(), signedOut: provider.isSignedOut() };
+  }
+
+  /** Put the server's status in place of its old one (or add it). */
+  private setStatus(status: McpServerStatus): void {
+    const i = this.statuses.findIndex((s) => s.name === status.name);
+    if (i >= 0) this.statuses[i] = status;
+    else this.statuses.push(status);
+  }
+
+  /** Close one server and take its tools away; the others stay as they are. */
+  private async dropServer(name: string): Promise<void> {
+    const client = this.clients.get(name);
+    this.clients.delete(name);
+    for (const tool of this.serverTools.get(name) ?? []) delete this.tools[tool];
+    this.serverTools.delete(name);
+    try {
+      await client?.close();
+    } catch {
+      /* already closed */
+    }
+  }
+
+  /**
+   * Sign out of a URL server on this computer (Settings → Accounts): its sign-in is forgotten and it stays signed out,
+   * across restarts, until `signIn`. Every manager reading this MCP list closes the server and drops its tools, so
+   * none goes on with the old sign-in. The client registration is kept.
+   */
+  async signOut(name: string): Promise<void> {
+    // The file first: nothing that connects from here on finds the old sign-in.
+    new McpOAuthProvider(name, this.authDir()).signOut();
+    for (const m of this.siblings()) {
+      const had = m.clients.has(name) || m.statuses.some((s) => s.name === name);
+      await m.dropServer(name);
+      if (had) m.setStatus({ name, status: "signed-out", toolCount: 0 });
+    }
+  }
+
+  /**
+   * Sign in to one URL server through the browser and connect it (Settings → Accounts), leaving the other servers
+   * alone. The loopback callback listens before the browser opens. A sign-in that does not finish (cancelled, declined,
+   * timed out) leaves the server signed out, so no browser opens for it at the next start. Then every other manager
+   * reading this MCP list that runs the server connects it again on the new sign-in (never with a browser).
+   */
+  async signIn(name: string, opts: McpSignInOptions = {}): Promise<McpServerStatus> {
+    const server = this.serverEntry(name);
+    if (!server?.url) throw new Error(`"${name}" is not a URL server of the MCP list.`);
+    if (server.disabled) throw new Error(`"${name}" is turned off in the MCP list.`);
+    const serverUrl = new URL(server.url);
+    let interactive = true;
+    const provider = new McpOAuthProvider(name, this.authDir(), {
+      interactive: () => interactive,
+      promptLogin: () => !!opts.promptLogin,
+      ...(opts.onUrl ? { onAuthorizationUrl: opts.onUrl } : {}),
+      ...(opts.openUrl ? { openUrl: opts.openUrl } : {}),
+      ...(opts.callbackPort ? { callbackPort: opts.callbackPort } : {}),
+    });
+    // A switch never reuses the sign-in it replaces.
+    if (opts.promptLogin) provider.invalidateCredentials("tokens");
+    provider.allowSignIn();
+    await this.dropServer(name);
+    const listener = listenForAuthorizationCode(opts.timeoutMs ?? SIGN_IN_TIMEOUT_MS, opts.callbackPort, () => provider.expectedState());
+    const cancel = (): void => {
+      interactive = false;
+      listener.close();
+    };
+    if (opts.signal?.aborted) cancel();
+    else opts.signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      // A Cancel before the callback server is up closes it before it listens: `code` says so, `listening` never would.
+      await Promise.race([listener.listening, listener.code]);
+      const first = await auth(provider, { serverUrl });
+      if (first === "REDIRECT") {
+        const code = await listener.code;
+        await auth(provider, { serverUrl, authorizationCode: code });
+      }
+    } catch (e) {
+      // Not signed in: stay signed out (the registration stays), rather than open a browser at the next start.
+      if (provider.hasTokens()) this.setStatus(statusForError(name, e));
+      else {
+        provider.signOut();
+        this.setStatus({ name, status: "signed-out", toolCount: 0 });
+      }
+      throw e;
+    } finally {
+      interactive = false;
+      listener.close();
+      opts.signal?.removeEventListener("abort", cancel);
+    }
+    let status: McpServerStatus;
+    try {
+      status = { name, status: "connected", toolCount: await this.connectServer(name, server, false) };
+    } catch (e) {
+      status = statusForError(name, e);
+    }
+    this.setStatus(status);
+    for (const m of this.siblings()) if (m !== this) await m.reconnectServer(name);
+    this.onReloaded?.();
+    return status;
+  }
+
+  /**
+   * Connect one server again on the sign-in stored now, never opening a browser: another manager signed in. Only a
+   * server this manager runs (it has a status for it) is touched.
+   */
+  private async reconnectServer(name: string): Promise<void> {
+    if (!this.statuses.some((s) => s.name === name)) return;
+    const server = this.serverEntry(name);
+    await this.dropServer(name);
+    if (!server || server.disabled) {
+      this.setStatus({ name, status: server ? "disabled" : "error", toolCount: 0, ...(server ? {} : { error: "not in the MCP servers list" }) });
+      return;
+    }
+    try {
+      this.setStatus({ name, status: "connected", toolCount: await this.connectServer(name, server, false) });
+    } catch (e) {
+      this.setStatus(statusForError(name, e));
+    }
+    this.onReloaded?.();
+  }
+
+  /**
+   * Add a URL server to the MCP list (Settings → Accounts' "Add"), without connecting anything: `signIn` follows.
+   * Refused when the name is taken.
+   */
+  addUrlServer(name: string, url: string): void {
+    const parsed = JSON.parse(this.readConfigText()) as McpConfigFile;
+    parsed.mcpServers ??= {};
+    if (parsed.mcpServers[name]) throw new Error(`The MCP list already has a server named "${name}".`);
+    parsed.mcpServers[name] = { url };
+    this.writeConfigText(JSON.stringify(parsed));
+  }
+
+  /** `interactive` false: a server that needs a sign-in fails instead of opening the browser. */
+  private async connectServer(name: string, server: McpServerConfig, interactive = true): Promise<number> {
     let client: Client;
 
     if (server.url) {
-      client = await this.connectHttp(name, server.url);
+      client = await this.connectHttp(name, server.url, interactive);
     } else if (server.command) {
       client = new Client({ name: "cascade", version: "0.1.0" });
       const transport = new StdioClientTransport({
@@ -274,8 +482,11 @@ export class McpManager {
     this.clients.set(name, client);
 
     const { tools } = await withTimeout(client.listTools(), CONNECT_TIMEOUT_MS, `list tools of ${name}`);
+    const names: string[] = [];
+    this.serverTools.set(name, names);
     for (const tool of tools) {
       const qualified = sanitizeName(name, tool.name);
+      names.push(qualified);
       this.tools[qualified] = {
         requiresApproval: true,
         definition: {
@@ -313,8 +524,10 @@ export class McpManager {
    * SDK opens the user's browser (via our provider); we catch the redirect
    * on the loopback server, complete the token exchange, and reconnect.
    */
-  private async connectHttp(name: string, url: string): Promise<Client> {
-    const authProvider = new McpOAuthProvider(name, path.join(path.dirname(this.configPath), "mcp-auth"));
+  private async connectHttp(name: string, url: string, interactive = true): Promise<Client> {
+    const authProvider = new McpOAuthProvider(name, this.authDir(), { interactive: () => interactive });
+    // Signed out on purpose: no request at all, so no browser either.
+    if (authProvider.isSignedOut()) throw new McpSignedOutError(name);
 
     const attempt = async () => {
       const client = new Client({ name: "cascade", version: "0.1.0" });
@@ -328,6 +541,7 @@ export class McpManager {
       return client;
     } catch (e) {
       if (!(e instanceof UnauthorizedError)) throw e;
+      if (!interactive) throw new Error(`${name} needs you to sign in again (Settings → Models & Providers → Accounts).`);
     }
 
     // Browser has been opened to the authorization page; wait for the code.
@@ -352,7 +566,14 @@ export class McpManager {
       }
     }
     this.clients.clear();
+    this.serverTools.clear();
   }
+}
+
+/** A server's status after a failed connection: signed out on purpose, or the error. */
+function statusForError(name: string, e: unknown): McpServerStatus {
+  if (e instanceof McpSignedOutError) return { name, status: "signed-out", toolCount: 0 };
+  return { name, status: "error", toolCount: 0, error: String(e).slice(0, 300) };
 }
 
 interface McpContentItem {

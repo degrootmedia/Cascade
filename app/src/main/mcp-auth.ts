@@ -35,6 +35,11 @@ interface AuthState {
   client?: OAuthClientInformationMixed;
   tokens?: OAuthTokens;
   verifier?: string;
+  /**
+   * Signed out on purpose (Settings → Accounts): the server is not connected, and no browser opens for it, until the
+   * person signs in again. Without it, a server with no sign-in sends the browser to its sign-in page at every start.
+   */
+  signedOut?: boolean;
 }
 
 export interface McpOAuthOptions {
@@ -50,6 +55,14 @@ export interface McpOAuthOptions {
   openUrl?: (url: string) => void;
   /** The loopback port the browser comes back to (default CALLBACK_PORT); the listener must use the same one. */
   callbackPort?: number;
+  /**
+   * "Switch account": the authorization page is asked to make the person sign in (`prompt=login`, beside the
+   * `consent` the SDK asks for with offline_access), even when the browser is still signed in to the vendor's website.
+   * A server that does not know the parameter ignores it.
+   */
+  promptLogin?: () => boolean;
+  /** Told the authorization page the browser is sent to (Accounts offers it again if the browser did not open). */
+  onAuthorizationUrl?: (url: string) => void;
 }
 
 export class McpOAuthProvider implements OAuthClientProvider {
@@ -90,6 +103,39 @@ export class McpOAuthProvider implements OAuthClientProvider {
       throw new Error("OS encryption unavailable; refusing to store OAuth tokens in plain text");
     }
     fs.writeFileSync(this.file, safeStorage.encryptString(JSON.stringify(this.auth)));
+  }
+
+  /** Signed out on purpose: connect nothing and open no browser for this server until `allowSignIn`. */
+  isSignedOut(): boolean {
+    return !!this.auth.signedOut;
+  }
+
+  /**
+   * Sign out on this computer and stay signed out: the tokens go, the flag is kept. The client registration stays, so
+   * signing in again does not register again (some vendors rate-limit registrations).
+   */
+  signOut(): void {
+    delete this.auth.tokens;
+    delete this.auth.verifier;
+    this.auth.signedOut = true;
+    try {
+      this.save();
+    } catch {
+      // Nothing could have been stored encrypted either; without the file there is no sign-in left to use.
+      this.clear();
+      this.auth = { signedOut: true };
+    }
+  }
+
+  /** A sign-in starts: the server may connect (and open the browser) again. */
+  allowSignIn(): void {
+    if (!this.auth.signedOut) return;
+    delete this.auth.signedOut;
+    try {
+      this.save();
+    } catch {
+      /* the flag is cleared in memory; the sign-in that follows saves the file */
+    }
   }
 
   /** Wipe stored credentials (used when the server rejects them). */
@@ -136,10 +182,18 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   redirectToAuthorization(authorizationUrl: URL): void {
+    if (this.opts.promptLogin?.()) {
+      // Added to what the SDK asked for, never in its place: with offline_access it asks for `consent`, which a
+      // refresh token needs (OpenID Connect); without it, the switched account would have to sign in again within
+      // the hour. `none` cannot stand beside another value.
+      const asked = (authorizationUrl.searchParams.get("prompt") ?? "").split(" ").filter((p) => p && p !== "none" && p !== "login");
+      authorizationUrl.searchParams.set("prompt", ["login", ...asked].join(" "));
+    }
     if (this.opts.interactive && !this.opts.interactive()) {
       this.blockedRedirect = authorizationUrl;
       return;
     }
+    this.opts.onAuthorizationUrl?.(authorizationUrl.toString());
     if (this.opts.openUrl) {
       this.opts.openUrl(authorizationUrl.toString());
       return;

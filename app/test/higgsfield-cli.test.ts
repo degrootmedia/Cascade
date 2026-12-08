@@ -903,6 +903,15 @@ describe("HiggsfieldCliProvider.imageGenFn", () => {
     await expect(gen("x", [])).rejects.toThrow(/higgsfield auth login/);
   });
 
+  it("says to choose a workspace, not to sign in, when the account has none chosen (2026-12-08)", async () => {
+    // As the live CLI: the model list answers without a workspace; the generation is refused.
+    const { run } = fakeRun(
+      baseHandler({ "generate create gpt_image_2_5": () => ({ code: 3, stdout: "", stderr: 'Error: {"error_type":"workspace_membership_required"}' }) })
+    );
+    const gen = provider(run).imageGenFn(makeProduction())!;
+    await expect(gen("x", [])).rejects.toThrow(/needs a workspace chosen: choose one under Settings → Models & Providers → Accounts/);
+  });
+
   it("surfaces the vendor reason when a job fails", async () => {
     const jobId = "44444444-5555-6666-7777-888888888888";
     const { run } = fakeRun(

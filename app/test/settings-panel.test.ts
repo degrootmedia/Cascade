@@ -164,6 +164,8 @@ function installCascade(mcpConfigText = "", overrides: Record<string, unknown> =
     clearDefaultWorkspace: async () => { writes.push(["clearDefaultWorkspace", null]); },
     openSkillsFolder: async () => {},
     openSubmissionLog: async () => {},
+    listAccounts: async () => [],
+    onAccountsChanged: () => () => {},
     ...overrides,
   };
 }
@@ -404,6 +406,110 @@ describe("settings MCP section", () => {
     expect(writes.filter(([w]) => w === "setMcpMograph" || w === "setMcpOnDemand")).toEqual([]);
     await act(async () => { box("Blender", "mcp-model3d").click(); });
     expect(writes).toContainEqual(["setMcpModel3d", ["forma"]]);
+    await act(async () => { root.unmount(); });
+    document.body.removeChild(container);
+  });
+});
+
+/* ---------- Models & Providers → Accounts (2026-12-08) ---------- */
+
+describe("settings Accounts section", () => {
+  const base = { kind: "cli" as const, vendorId: "higgsfield", vendorLabel: "Higgsfield", website: "https://higgsfield.ai", via: "CLI", openJobs: 0, promptLogin: false };
+  const ROWS = [
+    { ...base, id: "higgsfield-cli", purpose: "Media generation", status: { state: "signed-in", account: "hf@example.com", plan: "ultimate", credits: 1271.14 } },
+    { ...base, id: "higgsfield-mcp", kind: "mcp" as const, via: "MCP", purpose: "Chat tools", promptLogin: true, serverName: "higgsfield", status: { state: "signed-out" } },
+    { ...base, id: "openart-mcp", kind: "mcp" as const, via: "MCP", vendorId: "openart", vendorLabel: "OpenArt", website: "https://openart.ai", purpose: "Media generation and Chat", promptLogin: true, openJobs: 2, status: { state: "signed-in", credits: 300 } },
+    { ...base, id: "openart-cli", vendorId: "openart", vendorLabel: "OpenArt", website: "https://openart.ai", purpose: "Media generation", install: "https://github.com/OpenArt-AI/cli", status: { state: "unavailable", reason: "The openart CLI is not installed.", fix: "install-cli" } },
+  ];
+
+  it("finds the section by what people call signing in and out", () => {
+    const registry = buildSettingsRegistry();
+    const ranked = (q: string) => matchSections(registry, q).flatMap((g) => g.sections.map((s) => s.section.id));
+    expect(ranked("sign out")[0]).toBe("accounts");
+    expect(ranked("switch account")[0]).toBe("accounts");
+    expect(ranked("tripo")[0]).toBe("accounts");
+  });
+
+  it("shows each vendor's sign-ins with who is signed in, and its buttons sign in, switch and wait for a confirm", async () => {
+    const calls: Array<[string, unknown]> = [];
+    let push: ((rows: unknown[]) => void) | null = null;
+    const { container, root } = await mount("#settings/accounts", "", {
+      listAccounts: async () => ROWS,
+      onAccountsChanged: (cb: (rows: unknown[]) => void) => {
+        push = cb;
+        return () => {};
+      },
+      signInAccount: async (id: string, opts: unknown) => {
+        calls.push([id, opts]);
+        return ROWS;
+      },
+      cancelAccountSignIn: (id: string) => calls.push(["cancel", id]),
+    });
+    expect(activeTabId(container)).toBe("accounts");
+    const lineOf = (id: string) => container.querySelector(`[data-testid="account-line-${id}"]`) as HTMLElement;
+    const button = (id: string, text: string) => [...lineOf(id).querySelectorAll("button")].find((b) => b.textContent === text) as HTMLButtonElement;
+    expect(container.querySelectorAll(".account-card")).toHaveLength(2);
+    expect(lineOf("higgsfield-cli").textContent).toContain("Signed in as hf@example.com · ultimate · 1,271 credits");
+    expect(lineOf("openart-cli").textContent).toContain("The openart CLI is not installed.");
+    expect(lineOf("openart-mcp").textContent).toContain("2 jobs on this account are not finished yet.");
+
+    // A sign-in that ends tells the top bar and the open pickers to read again (they listen for this event).
+    let pickersTold = 0;
+    const onProviderChanged = () => void pickersTold++;
+    window.addEventListener("cascade:media-provider-changed", onProviderChanged);
+    await act(async () => { button("higgsfield-mcp", "Sign in").click(); });
+    expect(calls).toEqual([["higgsfield-mcp", { switchAccount: false }]]);
+    expect(pickersTold).toBe(1);
+    window.removeEventListener("cascade:media-provider-changed", onProviderChanged);
+    await act(async () => { button("higgsfield-cli", "Switch account").click(); });
+    expect(calls.at(-1)).toEqual(["higgsfield-cli", { switchAccount: true }]);
+    // Open jobs: nothing happens without the person's yes (no dialog host here, so no yes).
+    calls.length = 0;
+    await act(async () => { button("openart-mcp", "Switch account").click(); });
+    expect(calls).toEqual([]);
+
+    // A sign-in under way, told by main: its page can be opened again, and Cancel cancels it.
+    await act(async () => {
+      push!([{ ...ROWS[0], status: { state: "signing-in", url: "https://higgsfield.ai/oauth?x=1", switching: true } }, ...ROWS.slice(1)]);
+    });
+    const link = lineOf("higgsfield-cli").querySelector("a") as HTMLAnchorElement;
+    expect(link.href).toBe("https://higgsfield.ai/oauth?x=1");
+    expect(lineOf("higgsfield-cli").textContent).toContain("sign out on higgsfield.ai first");
+    await act(async () => { button("higgsfield-cli", "Cancel").click(); });
+    expect(calls.at(-1)).toEqual(["cancel", "higgsfield-cli"]);
+
+    await act(async () => { root.unmount(); });
+    document.body.removeChild(container);
+  });
+
+  it("a sign-in that still has to choose a workspace says so and offers the account's workspaces (2026-12-08)", async () => {
+    const needs = {
+      ...ROWS[0],
+      status: { state: "signed-in", workspaces: [{ id: "ws-aaaaaaaa-1", name: null, plan: "ultra", credits: 3050 }, { id: "ws-2", name: "Studio", plan: "pro", credits: null }] },
+    };
+    const chosen: Array<[string, string]> = [];
+    const { container, root } = await mount("#settings/accounts", "", {
+      listAccounts: async () => [needs, ...ROWS.slice(1)],
+      setAccountWorkspace: async (id: string, ws: string) => {
+        chosen.push([id, ws]);
+        return ROWS;
+      },
+    });
+    const line = container.querySelector('[data-testid="account-line-higgsfield-cli"]') as HTMLElement;
+    expect(line.textContent).toContain("Signed in · choose a workspace");
+    expect(line.textContent).toContain("runs this account through a workspace, and none is chosen yet");
+    expect(line.className).toContain("warn");
+    const select = line.querySelector('select[aria-label="Workspace"]') as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(["Workspace ws-aaaaa · ultra · 3,050 credits", "Studio · pro"]);
+    await act(async () => {
+      select.value = "ws-2";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const use = [...line.querySelectorAll("button")].find((b) => b.textContent === "Use workspace") as HTMLButtonElement;
+    await act(async () => { use.click(); });
+    expect(chosen).toEqual([["higgsfield-cli", "ws-2"]]);
+    // The account read again: signed in as itself, no chooser left.
+    expect(container.querySelector('[data-testid="account-line-higgsfield-cli"] select')).toBeNull();
     await act(async () => { root.unmount(); });
     document.body.removeChild(container);
   });

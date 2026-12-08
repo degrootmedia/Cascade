@@ -1,5 +1,130 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Accounts: sign in and out of Higgsfield, OpenArt and Tripo from Settings (2026-12-08, approved; building on master)
+
+Asked: in Settings → Models & Providers, add Higgsfield, OpenArt and Tripo (and any provider added later), so users
+can sign out and sign in to different accounts, by OAuth or whatever each provider needs.
+
+Found:
+- Models & Providers today is LLM-only: Providers (API key), Models, Model Exposure (`settings/registry.tsx:62`).
+- Each media vendor has more than one sign-in, each stored apart, so they can be on different accounts today:
+
+  | Vendor     | Sign-in                         | Used by                         | Stored in                                  | How to sign in today |
+  |------------|---------------------------------|---------------------------------|--------------------------------------------|----------------------|
+  | Higgsfield | CLI (`hf.exe`, OAuth PKCE)      | media generation                | the CLI's own credentials file             | `higgsfield auth login` in a terminal |
+  | Higgsfield | MCP `mcp.higgsfield.ai/mcp`     | Chat's tools only               | `userData/mcp-auth/higgsfield.bin`         | browser pops up when the server connects |
+  | OpenArt    | MCP `mcp.openart.ai/mcp`        | media generation (MCP) and Chat | `userData/mcp-auth/openart.bin`            | browser pops up when the server connects |
+  | OpenArt    | CLI (`openart`, OAuth PKCE)     | media generation (CLI)          | `%USERPROFILE%\.openart\cli-credentials.json` | `openart login` in a terminal |
+  | Tripo      | app-owned MCP (OAuth)           | 3D Suite                        | `userData/model3d/tripo-auth/`             | "Sign in to Tripo" in 3D Suite |
+
+- No sign-out exists anywhere except Tripo's (3D Suite). For an MCP server the only way out is deleting the `.bin`.
+- Worse: every MCP reload (startup, saving the MCP config) opens the browser for any server without a sign-in
+  (`mcp.ts:316-345`). So a sign-out built on "delete the tokens" would pop the browser at the next start.
+- CLIs (probed, `higgsfield 1.1.25`; OpenArt from its README): `higgsfield auth login [--port]` opens the browser
+  itself and prints `If browser does not open, visit: <url>`; `higgsfield auth logout` prints `Logged out.`;
+  `higgsfield account status --json` gives email, plan and credits. OpenArt: `openart login`, `openart logout`
+  (revokes and clears), `openart account --json`. Neither needs a terminal or an API key.
+- The CLI binaries are spawned shell-free (`cli-run.ts`), with no way yet to keep a long-running login or cancel it.
+- Two `McpManager`s read the same `mcp.json` and the same `mcp-auth/` files: Chat's (`index.ts:7642`) and 3D Suite's
+  (`model3d/servers.ts:30`). A sign-out must reach both (lesson: a second caller of a one-owner subsystem).
+- Switching accounts: every one of these is a browser OAuth flow, and the vendor's website session stays signed in.
+  Signing out here and in again silently picks the same account unless the vendor is told to show its login page.
+
+How it reads to the user:
+1. Settings → Models & Providers → **Accounts**, right under Providers. One card per vendor; one line per sign-in,
+   named by what it is for ("Media generation · CLI", "Chat tools · MCP", "3D Suite").
+2. Each line says who is signed in when the vendor tells us (email, plan, credits), or "Signed in" when it does not,
+   and has Sign in, or Switch account and Sign out. While a browser sign-in runs: "Waiting for the browser…", Cancel,
+   and "Open the sign-in page again" (the link the CLI printed, or the OAuth page).
+3. A sign-in that is not set up says why and offers the fix: CLI not installed (install hint, link to CLI Tools),
+   MCP server not in the config (an "Add OpenArt" button that adds the server and signs in).
+4. Switch account says plainly that the browser may still be signed in to the vendor's website, with a link to it.
+5. Signing out or switching while that vendor has jobs running or pending asks first: those jobs belong to the
+   account they were started on and may not be fetchable from another one.
+
+Plan:
+- [x] B1 Registry (`shared/accounts.ts`): the vendors and their sign-ins as data (kind `cli` | `mcp` | `app`, label,
+      purpose, website, CLI login/logout/status argv, MCP host). Adding a vendor later = one entry here, plus an
+      adapter only if it is a new kind. A test fails if a media provider id (`PROVIDER_IDS`) has no sign-in row.
+- [x] B2 MCP sign-out that stays signed out:
+      - `McpOAuthProvider` keeps a `signedOut` flag in its encrypted file. Sign-out deletes the tokens and sets it;
+        the client registration stays (as Tripo does), so signing in again does not register again.
+      - `McpManager`: a signed-out server is not connected at reload (no browser, no request) and reports a new
+        status, `signed-out`. New per-server `signOut(name)` / `signIn(name)` that touch only that server (close
+        it, drop its tools; or connect it interactively, with a cancellable listener instead of the bare 3-minute
+        wait). Both managers sharing `mcp.json` drop the server on sign-out.
+      - After either: model re-discovery and agent reset run, as after a reload today. McpSection renders
+        `signed-out` ("Signed out · sign in from Accounts").
+- [x] B3 CLI login runner (`cli-run.ts`): a long-running, cancellable spawn (10-minute cap) that reports the URL the
+      CLI prints. Cancel kills the process (it holds the loopback port). Logout and status reuse the existing runner
+      and `get*CliStatus`. After a change: the vendor's model catalog and credits are re-read, and the
+      `cascade:media-provider-changed` event fires so pickers follow the new account.
+- [x] B4 Tripo: the Accounts line drives the existing connection (`signIn`, `cancelSignIn`, `signOut`, busy guard);
+      3D Suite's own button stays and both show the same state (one connection, one event).
+- [x] B5 Switch account: sign out, then sign in asking the vendor for its login page (`prompt=login`) where a live
+      check shows the vendor honours it (Tripo's server is an Ory Hydra, which does); where it does not, or for the
+      CLIs (they build their own URL), the note and the website link from point 4 above.
+- [x] B6 `accounts:*` IPC (list, signIn, cancelSignIn, signOut, add MCP server) and one `accounts:event` push, so
+      the section, 3D Suite and the MCP list never disagree. Status reads run in parallel, one vendor never blocks
+      another, and nothing opens a browser except a click.
+- [x] B7 UI: `AccountsSection` in the registry (search keywords: account, sign in/out, log in/out, login, logout,
+      oauth, switch, higgsfield, openart, tripo, credits). CLI Tools' "run `higgsfield auth login` in a terminal"
+      hints and the CLI auth hints in error messages point to Settings → Accounts instead.
+- [x] B8 Tests: registry coverage; signed-out MCP server is never connected and never opens a browser at reload;
+      sign-out reaches both managers; sign-in after sign-out reuses the client registration; CLI login cancel kills
+      the process and reports cancelled; URL parsing from the CLI's output; switch-account warning when jobs are
+      running; settings search finds the section.
+- [x] B9 Built-app check (side build, `ui-verify.mjs`): the section with stand-in vendors (fake CLI, local OAuth
+      stand-in as `tripo-connection` tests use), sign-in, cancel, sign-out, restart signed out without a browser
+      opening. Screenshots in light and dark.
+- [ ] B10 Live check with you at the keyboard (opens your browser): Higgsfield CLI sign out and in, OpenArt MCP
+      sign out and in, Tripo switch account. Nothing paid.
+
+Not doing: changing which vendor generates media (stays in Media & Storage), workspace selection inside an account
+(Higgsfield and OpenArt both have one; a possible follow-up), token revocation at the vendor beyond what
+`openart logout` already does.
+
+## Review (B1–B9 done 2026-12-08; B10 waits for the user)
+
+Built as planned, with these differences:
+- B3: main broadcasts `media:modelsChanged` after a sign-in, but the top bar's media status and the node graph's
+  pickers listen only for the renderer's `cascade:media-provider-changed`. Accounts now fires that event when a
+  sign-in or sign-out ends (pinned in `settings-panel.test.ts`). Without it they waited up to 60 s for their poll.
+- B5: the built-app check found that `prompt=login` *replaced* the `prompt=consent` the MCP SDK sends with
+  `offline_access` (OpenID Connect requires it for a refresh token). Switch account now sends `prompt=login consent`
+  (`mcp-auth.ts`, new test in `tripo-connection.test.ts`, lesson added). The unit tests had missed it because their
+  stand-in asked for no `offline_access`.
+- B6: the push is `accounts:changed`. "Add MCP server" is part of `accounts:signIn`, not a channel of its own.
+- B7: the CLI auth hints name both ways: Settings → Accounts, or the CLI command in a terminal.
+- B9: `app/scripts/accounts-verify.mjs` (not `ui-verify.mjs`), with `app/test/fixtures/fake-account-cli.cs` as the
+  CLI stand-in. It is compiled with the .NET Framework's csc.exe, because the app spawns CLIs shell-free and needs a
+  real .exe. 9/9 checks pass (with the workspace step below):
+  `tasks/screenshots/2026-12-08T20-55-53-736Z-accounts/` (dark and light, the confirm dialog, switching, choosing a
+  workspace, after a restart). The hosted MCP lines' own sign-in is not pressed there, because that would open the real vendor's page.
+  It is covered by `mcp-accounts.test.ts` (the real McpManager against the OAuth stand-in) and by B10.
+
+Proof: `npm run typecheck` clean; `npx vitest run`: 348 files, 4042 passed, 15 skipped (one test more than before
+the Review: the Tripo switch-account test; the settings-panel test gained an assertion).
+
+B10 live check, first round (user, 2026-12-08): everything worked except the Higgsfield CLI. The browser signed in,
+but the line stayed signed out. Cause, probed on the user's CLI (read-only commands only): the new account belongs to a
+workspace (Ultra plan) and none was chosen. Higgsfield then refuses `account status`, `generate cost`, `generate list`
+and `account transactions` with exit 3 and `{"error_type":"workspace_membership_required"}`; only `model list` works.
+`getHiggsfieldCliStatus` read every failure as signed out. Fixed:
+- [x] that reply reads as signed in with a workspace to choose; the account's workspaces come from `workspace list --json`
+- [x] the line says why it cannot generate yet and offers the workspaces; **Use workspace** runs `workspace set <id>`
+      (only an id the CLI listed), then reads the account again (`accounts:setWorkspace`)
+- [x] a generation refused for this reason says to choose a workspace in Accounts, not to sign in; CLI Tools says the same
+- [x] tests: the status reader on the probed replies, the accounts module, the section, the generation hint; the
+      built-app check's fake CLI can require a workspace (check 5b)
+- [ ] the user clicks **Use workspace** on their own account (not done for them: it picks the billing workspace)
+
+Also asked: the Models tab is now **Default LLM** (title and search words; its id stays `models`, so links into it
+still work). `anthropic-verify.mjs` opens it by the new name.
+
+Open: B10 (unchecked above). It also shows whether Higgsfield's and OpenArt's hosted sign-in pages honour
+`prompt=login`. If one does not, its line keeps the "sign out on <site> first" hint that the CLIs already show.
+
 # Mograph Suite and 3D Suite inside the Production Assistant (2026-12-07, approved; building)
 
 Asked: move the Mograph Assistant and the 3D Assistant into the Production Assistant (PA), as "Mograph Suite (beta)"

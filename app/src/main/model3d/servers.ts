@@ -93,7 +93,10 @@ export function createModel3dServers(deps: Model3dServersDeps) {
       const all = entries();
       return ticked().map((name) => {
         const s = statuses.find((x) => x.name === name);
-        if (s) return { name, connected: s.status === "connected", toolCount: s.toolCount, ...(s.status !== "connected" ? { error: s.error ?? s.status } : {}) };
+        if (s) {
+          const why = s.error ?? (s.status === "signed-out" ? "signed out: sign in from Settings → Models & Providers → Accounts" : s.status);
+          return { name, connected: s.status === "connected", toolCount: s.toolCount, ...(s.status !== "connected" ? { error: why } : {}) };
+        }
         if (config) return { name, connected: false, toolCount: 0, error: config.error ?? "the MCP servers file cannot be read" };
         if (all && !(name in all)) return { name, connected: false, toolCount: 0, error: "not in the MCP servers list" };
         return { name, connected: false, toolCount: 0 };

@@ -255,7 +255,7 @@ export function makeProductionAgentTools(host: ProductionToolHost): Record<strin
         }))
         .filter((m) => m.id && (!kind || m.kind === kind));
       if (!base.length) {
-        return "No models returned — the media provider may not be connected. Check Settings → Media generation (Higgsfield CLI also needs the `higgsfield` binary installed and `higgsfield auth login`).";
+        return "No models returned — the media provider may not be connected. Check Settings → Media generation (Higgsfield CLI also needs the `higgsfield` binary installed and a sign-in: Settings → Models & Providers → Accounts).";
       }
       if (!includeOptions) {
         return JSON.stringify({ count: base.length, models: base }, null, 2);

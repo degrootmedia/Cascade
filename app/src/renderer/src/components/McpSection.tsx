@@ -131,6 +131,7 @@ export function discoveryNeedsRetry(status: McpStatusIpc | undefined): boolean {
 function statusLabel(server: McpServerConfig, status: McpStatusIpc | undefined): string {
   if (status?.status === "connected") return connectedLabel(status);
   if (status?.status === "error") return status.error ?? "Connection failed";
+  if (status?.status === "signed-out") return "Signed out · sign in from Models & Providers → Accounts";
   if (status?.status === "disabled" || server.disabled) return "Disabled";
   return "Not connected";
 }

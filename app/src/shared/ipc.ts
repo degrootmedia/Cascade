@@ -17,6 +17,8 @@ import { cameraGridChannels } from "./ipc-channels/camera-grid.js";
 import { voiceChannels } from "./ipc-channels/voice.js";
 import { mographChannels } from "./ipc-channels/mograph.js";
 import { model3dChannels } from "./ipc-channels/model3d.js";
+import { accountChannels } from "./ipc-channels/accounts.js";
+import type { AccountRow } from "./accounts.js";
 import type { Model3dEvent, Model3dMode, Model3dModel, Model3dTripo, Model3dView } from "./model3d.js";
 import type { MographSpec } from "./mograph/spec.js";
 import type { MographAsset, MographEventIpc, MographExport, MographMeta, MographProjectView, MographSaveResult, MographVersion, MographVersionMeta, ProductionMediaItem, TtsStatus, TtsVoice, VoiceoverOutcome } from "./mograph/types.js";
@@ -349,7 +351,8 @@ export interface McpStatusIpc {
    *  transport can be "connected" while no models are loaded. */
   discovery?: ModelDiscoveryState;
   name: string;
-  status: "connected" | "error" | "disabled";
+  /** `signed-out`: signed out on purpose (Settings → Accounts); it stays unconnected until signed in again. */
+  status: "connected" | "error" | "disabled" | "signed-out";
   toolCount: number;
   error?: string;
 }
@@ -1451,6 +1454,18 @@ export interface CascadeApi {
   /** Add a model of the production's gallery (its .glb, by file name) to one of the production's Mograph videos. */
   addModel3dToMograph(productionId: string, projectId: string, fileName: string): Promise<{ ok: true; rel: string } | { ok: false; error: string }>;
   onModel3dEvent(cb: (e: Model3dEvent) => void): () => void;
+
+  /* Settings → Models & Providers → Accounts: every outside account the app signs in to (shared/accounts.ts). */
+  /** The lines as known now; `fresh` reads every one again. Each line that changes arrives by `onAccountsChanged`. */
+  listAccounts(fresh?: boolean): Promise<AccountRow[]>;
+  /** Sign in through the browser; `switchAccount` signs out first and asks the vendor to ask who you are. Resolves
+   *  with the lines once the sign-in ended (the line says how). */
+  signInAccount(id: string, opts?: { switchAccount?: boolean }): Promise<AccountRow[]>;
+  cancelAccountSignIn(id: string): void;
+  signOutAccount(id: string): Promise<AccountRow[]>;
+  /** Choose the billing workspace of an account that has to have one; resolves with the lines, read again. */
+  setAccountWorkspace(id: string, workspaceId: string): Promise<AccountRow[]>;
+  onAccountsChanged(cb: (rows: AccountRow[]) => void): () => void;
 }
 
 /* ---------- IPC channel contract ----------
@@ -1488,6 +1503,7 @@ export const ipcContract = {
   ...voiceChannels,
   ...mographChannels,
   ...model3dChannels,
+  ...accountChannels,
   ...updateChannels,
 } as const satisfies Record<string, IpcChannelSpec>;
 
@@ -1515,6 +1531,7 @@ type SubscriptionMethod =
   | "onVoiceProgress"
   | "onMographEvent"
   | "onModel3dEvent"
+  | "onAccountsChanged"
   | "onUpdateReady"
   | "onModelsChanged"
   | "onUndoRequest"

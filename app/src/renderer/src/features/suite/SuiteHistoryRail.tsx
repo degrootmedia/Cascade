@@ -15,6 +15,7 @@ import { suiteHistoryGroups } from "./suite-history.js";
 import { cascadeMedia } from "../../components/production/animatic.js";
 import { GenerationMenu, useGenerationMenu } from "../../components/generation-menu.js";
 import { resultMenuItems, type ResultActionSpec } from "../../components/production/ResultActions.js";
+import { ExampleText, tagOf } from "../../components/production/reference-examples.js";
 
 export function SuiteHistoryRail({
   prodId,
@@ -24,6 +25,7 @@ export function SuiteHistoryRail({
   onSelect,
   onDelete,
   actionsFor,
+  exampleRef,
 }: {
   prodId: string;
   entries: SuiteEntry[];
@@ -33,6 +35,8 @@ export function SuiteHistoryRail({
   onDelete: (id: string) => void;
   /** What can be done with an image, for its right-click. */
   actionsFor?: (entry: SuiteEntry) => ResultActionSpec;
+  /** One of the production's references, named in the empty History ("like Logo"). */
+  exampleRef?: string;
 }) {
   const genMenu = useGenerationMenu();
   const groups = useMemo(() => suiteHistoryGroups(entries), [entries]);
@@ -101,7 +105,16 @@ export function SuiteHistoryRail({
           <span className="suite-spinner" aria-hidden="true" /> Generating…
         </div>
       )}
-      {entries.length === 0 && !busy && <p className="hint suite-rail-empty">No images yet: describe one and press Generate.</p>}
+      {entries.length === 0 && !busy && (
+        <p className="hint suite-rail-empty">
+          No images yet: describe one and press Generate.
+          {exampleRef && (
+            <>
+              {" "}Type @ to use a reference, like <ExampleText text={tagOf(exampleRef)} />.
+            </>
+          )}
+        </p>
+      )}
       <div className="suite-rail-list">
         {groups.map((g) => (
           <div key={g.root.id} className="suite-rail-group">

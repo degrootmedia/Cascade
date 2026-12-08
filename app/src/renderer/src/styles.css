@@ -2944,6 +2944,9 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
 .ctx-item.danger { color: var(--danger); }
 .ctx-item.danger:hover { background: var(--bg-panel); }
 
+/* A reference named in an example (reference-examples.tsx): the name, marked as the composer's chip would be. */
+.example-tag { color: var(--accent); font-weight: 600; white-space: nowrap; }
+
 /* A suite result's actions (ResultActions.tsx): the suite's own buttons in a row; "Use in… ▾" opens its places in
    a small menu under it, drawn like the right-click menu. The 3D panel's row styles every button in it, so the menu's
    items undo that. */

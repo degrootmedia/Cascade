@@ -218,8 +218,15 @@ B1 Across all three suites
       - Proof: suite-jobs (6, new), mograph-videos-ui (24); full suite green (342 files); pa-suites-verify 43/43
         (5e the dot while an export runs and gone after; 9 Generations lists the export as Mograph Suite's and its
         row opens the video's Export tab).
-- [ ] (first pass) Empty states use this production's real references in their examples ("Animate [Logo] in over
+- [x] (first pass) Empty states use this production's real references in their examples ("Animate [Logo] in over
       [City night]").
+      - Done (`reference-examples.tsx`): Mograph's start card (a title card with the first picture reference, an
+        opener over the second, and its "Type @ … like Logo"), 3D Suite's empty chat (a model from the first picture
+        reference: first in Tripo mode, third in Forma mode), Image Suite's empty History ("Type @ to use a reference,
+        like Logo."). A click puts the example in the composer with its tags as chips; on the button they read as
+        the names, marked. No reference: the plain examples, as before.
+      - Proof: reference-examples (4, new), mograph-videos-ui (25), suite-b4-ui (21); full suite green (343 files);
+        pa-suites-verify 44/44 (5: the start card's first example names Logo).
 - [x] (first pass) Undo and Redo in the header act on what is in front:
       - in Mograph Suite, the video, so its second Undo/Redo pair in the transport bar goes;
       - in 3D Suite, disabled;

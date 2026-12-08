@@ -211,11 +211,13 @@ try {
     return {
       composer: !!card.querySelector('[role="textbox"][aria-label="Message to Mograph Suite"]'),
       examples: card.querySelectorAll(".mg-example").length,
+      tags: [...card.querySelectorAll(".mg-example")].map((b) => [...b.querySelectorAll(".example-tag")].map((t) => t.textContent).join("+")),
       empty: card.querySelector('[data-testid="mograph-start-empty"]')?.textContent ?? null,
       videos: prod ? (await window.cascade.listMographs(prod.id)).length : -1,
     };
   });
   check("5", "a production with no video shows one card (composer, three examples, Start empty) and makes no video on its own", startCard.composer && startCard.examples === 3 && startCard.empty === "Start empty" && startCard.videos === 0, JSON.stringify(startCard));
+  check("5", "the start card's first example names the production's reference (Logo)", startCard.tags[0] === "Logo", JSON.stringify(startCard.tags));
   await shot(page, "04a-mograph-start");
   await page.locator('[data-testid="mograph-start-empty"]').click();
   await page.locator('form.modal[aria-label="Name the new video"] input.name-prompt-input').fill("Opening");

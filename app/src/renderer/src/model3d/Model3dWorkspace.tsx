@@ -23,6 +23,7 @@ import { MographVideoPicker } from "../components/production/MographVideoPicker.
 import { ShotPicker, type PickableShot } from "../components/production/ShotPicker.js";
 import { GenerationMenu, useGenerationMenu } from "../components/generation-menu.js";
 import { openImageSuite } from "../features/suite/suite-handoff.js";
+import { ExampleText, model3dExamples } from "../components/production/reference-examples.js";
 import { hasDraggedFiles } from "../drag-files.js";
 import { applyEvent, clearStreaming } from "../../../shared/chat-events.js";
 import type { ChatAttachment, DisplayItem } from "../../../shared/ipc.js";
@@ -636,7 +637,7 @@ export function Model3dWorkspace({
               )}
               <p className="m3-dim">Use a preview as a storyboard reference or start frame; open the .glb in Blender or add it to a Mograph video. Mograph Suite can ask for models too: they land in the same gallery.</p>
               <div className="m3-examples">
-                {EXAMPLES[mode].map((ex) => (
+                {model3dExamples(references, EXAMPLES[mode], mode).map((ex) => (
                   <button
                     key={ex}
                     className="m3-example"
@@ -645,7 +646,7 @@ export function Model3dWorkspace({
                       boxRef.current?.focus();
                     }}
                   >
-                    {ex}
+                    <ExampleText text={ex} />
                   </button>
                 ))}
               </div>

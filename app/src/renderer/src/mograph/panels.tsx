@@ -1,5 +1,5 @@
 /** The Mograph side panels: the assistant chat, the project's images and videos, and export with voiceover. */
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { AssistantComposer, type ComposerCost } from "../components/AssistantComposer.js";
 import type { PromptContentHandle } from "../components/PromptContentEditor.js";
 import type { PromptReference } from "../components/production/references.js";
@@ -21,6 +21,7 @@ import { GenerationMenu, useGenerationMenu } from "../components/generation-menu
 import { askReferenceSave } from "../components/NamePromptDialog.js";
 import { openImageSuite } from "../features/suite/suite-handoff.js";
 import { nextNumberedRefName, sanitizeReferenceName } from "../../../shared/ref-names.js";
+import { ExampleText, exampleRefNames, mographExamples } from "../components/production/reference-examples.js";
 
 const EXAMPLES = [
   "A 6-second title card for a product called Northwind: dark background, the name builds in word by word, a thin accent line draws under it.",
@@ -47,6 +48,9 @@ export function StartCard({ model, references, notice, onStart }: { model: strin
   const [text, setText] = useState("");
   const boxRef = useRef<PromptContentHandle>(null);
   const starting = useRef(false);
+  // The examples name this production's references when it has some.
+  const examples = useMemo(() => mographExamples(references, EXAMPLES), [references]);
+  const [firstRef] = exampleRefNames(references, { videos: true }, 1);
   const start = async (message: string | null): Promise<void> => {
     if (starting.current) return;
     starting.current = true;
@@ -62,7 +66,9 @@ export function StartCard({ model, references, notice, onStart }: { model: strin
       <div className="mg-start-card">
         <h2>Make a video for this production</h2>
         <p>Describe it and the assistant answers with a storyboard first: the shots, their timing, and what each one shows and says. Once you approve it, the assistant writes the video. You can then fine-tune it by hand and export an MP4.</p>
-        <p className="mg-dim">Type @ to tag one of the production's references: its picture or video goes into the video's assets.</p>
+        <p className="mg-dim">
+          Type @ to tag one of the production's references{firstRef ? <>, like <ExampleText text={`@[${firstRef}]`} /></> : ""}: its picture or video goes into the video's assets.
+        </p>
         <AssistantComposer
           className="mg-composer"
           value={text}
@@ -80,7 +86,7 @@ export function StartCard({ model, references, notice, onStart }: { model: strin
           model={model}
         />
         <div className="mg-examples">
-          {EXAMPLES.map((ex) => (
+          {examples.map((ex) => (
             <button
               key={ex}
               className="mg-example"
@@ -89,7 +95,7 @@ export function StartCard({ model, references, notice, onStart }: { model: strin
                 boxRef.current?.focus();
               }}
             >
-              {ex}
+              <ExampleText text={ex} />
             </button>
           ))}
         </div>

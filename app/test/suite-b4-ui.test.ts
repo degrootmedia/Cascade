@@ -422,6 +422,16 @@ describe("Add to Mograph video…, from Image Suite", () => {
   });
 });
 
+describe("History, empty", () => {
+  it("names one of the production's references for @, when it has one", async () => {
+    await act(async () => { root!.render(createElement(SuiteHistoryRail, { prodId: "p1", entries: [], selectedId: null, onSelect: () => {}, onDelete: () => {}, exampleRef: "Logo" })); });
+    expect(document.querySelector(".suite-rail-empty")?.textContent).toBe("No images yet: describe one and press Generate. Type @ to use a reference, like Logo.");
+    expect(document.querySelector(".suite-rail-empty .example-tag")?.textContent).toBe("Logo");
+    await act(async () => { root!.render(createElement(SuiteHistoryRail, { prodId: "p1", entries: [], selectedId: null, onSelect: () => {}, onDelete: () => {} })); });
+    expect(document.querySelector(".suite-rail-empty")?.textContent).toBe("No images yet: describe one and press Generate.");
+  });
+});
+
 describe("History's right-click", () => {
   it("acts on the image right-clicked, not the one shown, and names it", async () => {
     const session: SuiteSession = { version: 1, entries: [entry("a", null, 1), entry("b", null, 2, { prompt: "a gondola at dusk" })], selectedId: "a", draft: { ...gen } };

@@ -40,6 +40,7 @@ import { reconcileSuiteDraftStyle, stripSuiteStyle, suiteDraftForMode } from "./
 import { genQueue, genKeys, useGenStatus } from "../../components/production/gen-queue.js";
 import { ShotPicker, pickableShots } from "../../components/production/ShotPicker.js";
 import { MographVideoPicker } from "../../components/production/MographVideoPicker.js";
+import { exampleRefNames } from "../../components/production/reference-examples.js";
 import type { ResultActionSpec } from "../../components/production/ResultActions.js";
 import type { SuiteEntry } from "./suite-types.js";
 import type { MographMeta } from "../../../../shared/mograph/types.js";
@@ -492,6 +493,7 @@ export function ImageSuite({
         onSelect={selectEntry}
         onDelete={(id) => void deleteEntry(id)}
         actionsFor={actionsFor}
+        exampleRef={exampleRefNames(promptRefs, {}, 1)[0]}
       />
       <SuiteCanvas
         prodId={prodId}

@@ -181,6 +181,22 @@ describe("a production with no video", () => {
     expect($(".mg-projects")).toBeNull();
   });
 
+  it("its examples name the production's references; a click puts the example in the composer, its tags as chips", async () => {
+    const references = [
+      { id: "r1", name: "Logo", artwork: "cascade-media://prod-1/references%2FLogo.png" },
+      { id: "r2", name: "City night", artwork: "", media: "video" as const, mediaPath: "references/city.mp4" },
+    ];
+    await mount({ references });
+    const card = testId<HTMLElement>("mograph-start")!;
+    const examples = [...card.querySelectorAll<HTMLButtonElement>(".mg-example")];
+    expect(examples.map((b) => [...b.querySelectorAll(".example-tag")].map((t) => t.textContent))).toEqual([["Logo"], ["City night", "Logo"], []]);
+    expect(examples[1].textContent).toBe("A 10-second opener: City night fills the frame with a slow push in, then Logo fades up in the middle and the title types on under it.");
+    expect(card.querySelector(".mg-dim .example-tag")!.textContent).toBe("Logo");
+    await click(examples[0]);
+    const box = card.querySelector('[role="textbox"][aria-label="Message to Mograph Suite"]')!;
+    expect([...box.querySelectorAll(".prompt-tag-chip")].map((c) => c.textContent)).toEqual(["@[Logo]"]);
+  });
+
   it("a message sent from the card names the video first (from the message), then goes to the assistant", async () => {
     await mount();
     await click(host.querySelector(".mg-example"));

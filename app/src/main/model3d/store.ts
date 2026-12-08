@@ -124,10 +124,14 @@ export function createModel3dStore(places: Model3dPlaces) {
     records(): Record<string, Model3dMade> {
       return current().gallery;
     },
-    /** Note who made `stem` (a model saved again gets a new record). A failed write is logged by the caller, not fatal. */
+    /**
+     * Note who made `stem` (a model saved again gets a new record; what was asked stays when the new one says nothing of
+     * it, as when a loop replaces the model). A failed write is logged by the caller, not fatal.
+     */
     record(stem: string, made: Omit<Model3dMade, "at">): void {
       const now = current();
-      write({ ...now, gallery: { ...now.gallery, [stem]: { ...made, at: new Date().toISOString() } } });
+      const asked = made.asked?.length ? made.asked : now.gallery[stem]?.asked;
+      write({ ...now, gallery: { ...now.gallery, [stem]: { ...made, ...(asked?.length ? { asked } : {}), at: new Date().toISOString() } } });
     },
     /**
      * Rename a model: each of its files (its picture, views, exports and script) takes the new name, and so does its

@@ -22,6 +22,8 @@
  *       makes a new line, Enter sends, and the transcript shows the tag as the reference's chip;
  *   6b. its gallery is the production's 3d folder, served from the production's media host;
  *   6g. the node graph's prompt boxes: @ opens the same reference menu, at the caret, above the zoomed canvas;
+ *   6i. the @ menu's pictures: the wheel over the open menu zooms them (a grid from 80 px) and back; the size is kept
+ *       for the next menu, and the menu stays in the window (run it with --scale 1.5 too);
  *   6h. the app's zoom in and out with Mograph Suite in front: its nav button in view, nothing sideways, all reachable;
  *   5g. Pop out: Mograph Suite in a window of its own, this window saying where it went; its events reach the
  *       window; Bring it back here;
@@ -123,6 +125,14 @@ async function shot(page, name) {
   shots.push(file);
 }
 
+/** The page's size in CSS px at the window's own scale. Never `page.setViewportSize`: over CDP it also sets
+ *  devicePixelRatio to 1, so a `--scale 1.5` run would go on at 1 (tasks/lessons.md, "--scale"). */
+const cdpOf = new WeakMap();
+async function setSize(page, width, height) {
+  if (!cdpOf.has(page)) cdpOf.set(page, await page.context().newCDPSession(page));
+  await cdpOf.get(page).send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+}
+
 const navLabels = (page) => page.locator("nav.prod-steps button").evaluateAll((bs) => bs.map((b) => b.textContent.trim()));
 const navRows = (page) => page.locator("nav.prod-steps button").evaluateAll((bs) => new Set(bs.map((b) => Math.round(b.getBoundingClientRect().top))).size);
 
@@ -130,7 +140,7 @@ let run;
 try {
   run = await launch();
   let { page } = run;
-  await page.setViewportSize({ width: 1280, height: 860 });
+  await setSize(page, 1280, 860);
 
   /* 1. top bar */
   const tabs = (await page.locator(".view-tabs [role=tab]").allTextContents()).map((t) => t.trim());
@@ -189,7 +199,7 @@ try {
 
   /* 4. widths */
   check("4", "at 1280 px the nav is one row", (await navRows(page)) === 1, `rows: ${await navRows(page)}`);
-  await page.setViewportSize({ width: 900, height: 860 });
+  await setSize(page, 900, 860);
   await sleep(300);
   const reachable = await page.locator("nav.prod-steps").evaluate((nav) => {
     const tools = [...nav.querySelectorAll("button[data-panel]")];
@@ -202,7 +212,7 @@ try {
   });
   check("4", "at 900 px every tool can be scrolled into view and clicked", reachable);
   await shot(page, "03-nav-900");
-  await page.setViewportSize({ width: 1280, height: 860 });
+  await setSize(page, 1280, 860);
   await page.locator("nav.prod-steps").evaluate((nav) => (nav.scrollLeft = 0));
   await sleep(300);
 
@@ -492,8 +502,8 @@ try {
     return c.toDataURL("image/png").split(",")[1];
   });
   fs.mkdirSync(path.join(prodFolder, "out", "suite"), { recursive: true });
-  for (const f of ["gondola-dusk.png", "gondola-night.png"]) fs.writeFileSync(path.join(prodFolder, "out", "suite", f), Buffer.from(suitePng, "base64"));
-  const suiteEntry = (id, parentId, prompt, file, n) => ({ id, parentId, kind: "generate", createdAt: `2026-12-07T10:00:0${n}.000Z`, model: "openart:x", resolution: "1k", prompt, promptRefs: [], outputPath: `out/suite/${file}`, refIds: [] });
+  for (const f of ["gondola-dusk.png", "gondola-night.png", "gondola-dusk-darker.png"]) fs.writeFileSync(path.join(prodFolder, "out", "suite", f), Buffer.from(suitePng, "base64"));
+  const suiteEntry = (id, parentId, prompt, file, n, over = {}) => ({ id, parentId, kind: "generate", createdAt: `2026-12-07T10:00:0${n}.000Z`, model: "openart:x", resolution: "1k", prompt, promptRefs: [], outputPath: `out/suite/${file}`, refIds: [], ...over });
   fs.mkdirSync(path.join(userData, "suites"), { recursive: true });
   fs.writeFileSync(
     path.join(userData, "suites", `${prodId}.json`),
@@ -501,7 +511,13 @@ try {
       productionId: prodId,
       session: {
         version: 1,
-        entries: [suiteEntry("e1", null, "A red gondola at dusk", "gondola-dusk.png", 1), suiteEntry("e2", "e1", "A red gondola at night", "gondola-night.png", 2)],
+        // e2 is a Generate an older suite filed under the image selected then (e1): History puts it at the top level.
+        // e3 is an Edit of e1: it sits under e1.
+        entries: [
+          suiteEntry("e1", null, "A red gondola at dusk", "gondola-dusk.png", 1),
+          suiteEntry("e2", "e1", "A red gondola at night", "gondola-night.png", 2),
+          suiteEntry("e3", null, "Make the sky darker", "gondola-dusk-darker.png", 3, { kind: "edit", sourcePath: "out/suite/gondola-dusk.png" }),
+        ],
         selectedId: "e2",
         draft: { mode: "generate", prompt: "A red gondola at night", model: "openart:x", resolution: "1k", refIds: [] },
       },
@@ -515,18 +531,16 @@ try {
     tabs: [...document.querySelectorAll(".suite-prompt-tab")].map((t) => t.textContent),
     quote: /Last quote/.test(document.querySelector(".suite-prompt")?.textContent ?? ""),
     rail: [...document.querySelectorAll(".suite-rail-list .suite-rail-row")].map((r) => `${r.classList.contains("variation") ? "  " : ""}${r.querySelector(".suite-rail-prompt")?.textContent}`),
-    banner: document.querySelector('[data-testid="suite-starting-from"] .suite-branch-words')?.textContent ?? null,
-    bannerImg: !!document.querySelector('[data-testid="suite-starting-from"] img'),
+    banner: !!document.querySelector('[data-testid="suite-starting-from"]') || /Starting from|Start fresh/.test(document.querySelector(".suite-prompt")?.textContent ?? ""),
     actions: [...document.querySelectorAll(".suite-canvas-actions button")].map((b) => b.textContent),
   }));
   check(
     "9",
-    "Image Suite: tabs Generate · Edit · Upscale, no quote line; History puts the image made from another under it; Starting from [image] · Start fresh; the image's actions as in every suite",
+    "Image Suite: tabs Generate · Edit · Upscale, no quote line; History puts an edit under the image it was made from and every Generate at the top level (an old file's filing too); no Starting from / Start fresh; the image's actions as in every suite",
     JSON.stringify(imageSuite.tabs) === JSON.stringify(["Generate", "Edit", "Upscale"]) &&
       !imageSuite.quote &&
-      JSON.stringify(imageSuite.rail) === JSON.stringify(["A red gondola at dusk", "  A red gondola at night"]) &&
-      imageSuite.banner === "Starting from “A red gondola at night”" &&
-      imageSuite.bannerImg &&
+      JSON.stringify(imageSuite.rail) === JSON.stringify(["A red gondola at dusk", "  Make the sky darker", "A red gondola at night"]) &&
+      !imageSuite.banner &&
       JSON.stringify(imageSuite.actions) === JSON.stringify(["Use in… ▾", "Save as reference…", "Edit this image", "Show in folder", "Delete…"]),
     JSON.stringify(imageSuite),
   );
@@ -601,7 +615,7 @@ try {
   check(
     "9",
     "Edit starts from the image on the canvas; Change… groups recent results, storyboard frames and references, and a search plus Enter picks one",
-    editFrom === "A red gondola at night" && JSON.stringify(srcGroups) === JSON.stringify(["Recent results 2", "Storyboard frames 1", "Uncategorized 1"]) && picked === "Logo",
+    editFrom === "A red gondola at night" && JSON.stringify(srcGroups) === JSON.stringify(["Recent results 3", "Storyboard frames 1", "Uncategorized 1"]) && picked === "Logo",
     JSON.stringify({ editFrom, srcGroups, picked }),
   );
   await page.locator(".suite-prompt-tab", { hasText: "Generate" }).click();
@@ -737,8 +751,10 @@ try {
   check("6d", "Rename… renames every file of the model and keeps it open under its new name", JSON.stringify(renamed) === JSON.stringify(["pyramid.obj", "pyramid.png"]) && openName === "pyramid", JSON.stringify({ renamed, openName }));
   /* the model in 3D: three.js loads only now; a drag turns it, Reset view puts it back */
   // three.js is not in the page's own script: it loads with the viewer (and the Mograph stage's 3D), on demand.
-  const pageScript = /src="\.\/assets\/(index-[^"]+\.js)"/.exec(fs.readFileSync(path.join(launchDir, "out", "renderer", "index.html"), "utf8"))?.[1];
-  const threeInPage = pageScript ? fs.readFileSync(path.join(launchDir, "out", "renderer", "assets", pageScript), "utf8").includes("THREE.WebGLRenderer") : null;
+  // The renderer sits beside main in the build (out/renderer, or _verify-build/renderer for a side build).
+  const rendererDir = path.join(path.dirname(mainEntry), "..", "renderer");
+  const pageScript = /src="\.\/assets\/(index-[^"]+\.js)"/.exec(fs.readFileSync(path.join(rendererDir, "index.html"), "utf8"))?.[1];
+  const threeInPage = pageScript ? fs.readFileSync(path.join(rendererDir, "assets", pageScript), "utf8").includes("THREE.WebGLRenderer") : null;
   await page.locator('[data-testid="model3d-look"] button', { hasText: "3D" }).click();
   const canvas3d = page.locator('[data-testid="model3d-viewer"] .m3-viewer-canvas');
   await canvas3d.locator("canvas").waitFor({ timeout: 15_000 }).catch(() => {});
@@ -797,6 +813,58 @@ try {
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
   check("6d", "the attach button offers pictures or a production reference; the latter opens the @ menu of references", JSON.stringify(attachItems) === JSON.stringify(["Pictures from this computer…", "Production reference…"]) && atMenu.includes("@[Logo]"), JSON.stringify({ attachItems, atMenu }));
+
+  /* 6i. the @ menu's pictures (2026-12-08): the wheel over the open menu makes them bigger, a grid from 80 px, and
+     smaller again; the size is kept for the next menu; the menu stays inside the window at the app's scale */
+  const atBox = page.locator('.m3-chat [role="textbox"][aria-label="Message to 3D Suite"]');
+  const menuNow = () =>
+    page.evaluate(() => {
+      const m = document.querySelector(".prod-ref-autocomplete");
+      if (!m) return null;
+      const r = m.getBoundingClientRect();
+      const img = m.querySelector("img:not(.cascade-icon)")?.getBoundingClientRect();
+      // The pointer goes by the caret: the menu's edge there stays put as the menu grows and shrinks (its left edge,
+      // and its bottom when it opens above the box, its top when below).
+      const box = document.querySelector('.m3-chat [role="textbox"][aria-label="Message to 3D Suite"]').getBoundingClientRect();
+      const above = r.top < box.top;
+      return { pic: img ? Math.round(img.width) : null, grid: m.classList.contains("grid"), inside: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, hint: m.querySelector(".prod-ref-autocomplete-hint")?.textContent ?? null, above, x: r.left + 20, y: above ? r.bottom - 14 : r.top + 14 };
+    });
+  const wheelOnMenu = async (notches) => {
+    const m = await menuNow();
+    await page.mouse.move(m.x, m.y);
+    for (let i = 0; i < Math.abs(notches); i++) {
+      await page.mouse.wheel(0, notches < 0 ? -120 : 120);
+      await sleep(120);
+    }
+    await sleep(200);
+  };
+  const dpr = await page.evaluate(() => devicePixelRatio);
+  await atBox.click();
+  await page.keyboard.type("@");
+  await sleep(250);
+  const atSmall = await menuNow();
+  await shot(page, "05g-at-menu-small");
+  await wheelOnMenu(-3);
+  const atBig = await menuNow();
+  await shot(page, "05h-at-menu-zoomed");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("@");
+  await sleep(250);
+  const atKept = await menuNow();
+  await wheelOnMenu(3);
+  const atBack = await menuNow();
+  await page.keyboard.press("Escape");
+  await atBox.evaluate((el) => {
+    el.textContent = "";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  check(
+    "6i",
+    "the @ menu: the wheel over it zooms its pictures (three notches: 28 to 128 px, a grid) and back; the size is kept for the next menu; the menu stays in the window",
+    (!scale || dpr === Number(scale)) && atSmall?.pic === 28 && !atSmall.grid && atBig?.pic === 128 && atBig.grid && atBig.inside && atKept?.pic === 128 && atBack?.pic === 28 && !atBack.grid && /Wheel: picture size/.test(atSmall.hint ?? ""),
+    JSON.stringify({ scale, devicePixelRatio: dpr, atSmall, atBig, atKept, atBack }),
+  );
 
   /* 6c. 3D Suite's composer: the same @ tags; Shift+Enter makes a new line; Enter sends */
   const m3Box = page.locator('.m3-chat [role="textbox"][aria-label="Message to 3D Suite"]');
@@ -902,7 +970,7 @@ try {
   await quit(run);
   run = await launch();
   page = run.page;
-  await page.setViewportSize({ width: 1280, height: 860 });
+  await setSize(page, 1280, 860);
   await page.locator('[data-testid="model3d-workspace"]').waitFor({ timeout: 15_000 }).catch(() => {});
   const active = await page.locator("nav.prod-steps button.active").getAttribute("data-panel").catch(() => null);
   check("7", "reopening the app lands on the production and the tool it was left on (3D Suite)", active === "model3d", String(active));

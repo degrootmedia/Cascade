@@ -173,6 +173,27 @@ describe("agent approval gate", () => {
     }
   });
 
+  it("a paid call (it spends the user's money) is asked every time: an 'always' answer counts once, and no grant covers it (2026-12-08)", async () => {
+    const paid: AgentTool = { ...dangerTool("tripo_texture_model"), describe: () => ({ tool: "tripo_texture_model", summary: "Tripo Studio: texture", detail: "", paid: true }) };
+    for (const always of ["allow-session", "allow-group-session"] as const) {
+      state.script = [{ tool_calls: [toolCall("tripo_texture_model", "1")] }, { tool_calls: [toolCall("tripo_texture_model", "2")] }, { content: "done" }];
+      const onApprovalGrant = vi.fn();
+      const requestApproval = vi.fn(async (_req: ApprovalRequest): Promise<ApprovalDecision> => always);
+      const agent = makeAgent({ requestApproval, extraTools: { tripo_texture_model: paid }, onApprovalGrant });
+      await agent.send("go");
+      expect(requestApproval).toHaveBeenCalledTimes(2);
+      expect(requestApproval.mock.calls[0]![0]).toMatchObject({ paid: true });
+      expect(onApprovalGrant).not.toHaveBeenCalled();
+    }
+    // Granted before (a seeded grant of the tool): still asked.
+    state.script = [{ tool_calls: [toolCall("tripo_texture_model")] }, { content: "done" }];
+    const requestApproval = vi.fn(async (): Promise<ApprovalDecision> => "deny");
+    const agent = makeAgent({ requestApproval, extraTools: { tripo_texture_model: paid }, initialAllowedTools: ["tripo_texture_model"] });
+    await agent.send("go");
+    expect(requestApproval).toHaveBeenCalledTimes(1);
+    expect(agent.getHistory().find((m) => m.role === "tool")?.content).toBe("DENIED: the user rejected this action.");
+  });
+
   it("reports an allow-group-session grant with the server prefix", async () => {
     state.script = [{ tool_calls: [toolCall("openart__generate")] }, { content: "done" }];
     const onApprovalGrant = vi.fn();

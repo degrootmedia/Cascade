@@ -44,15 +44,15 @@ export interface Bounds {
   max: [number, number, number];
 }
 
-type Mat = number[];
-const IDENTITY: Mat = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+export type Mat = number[];
+export const IDENTITY: Mat = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 /** Column-major 4x4 product a·b, as glTF stores matrices. */
-function mul(a: Mat, b: Mat): Mat {
+export function mul(a: Mat, b: Mat): Mat {
   const r = new Array<number>(16).fill(0);
   for (let col = 0; col < 4; col++) for (let row = 0; row < 4; row++) for (let k = 0; k < 4; k++) r[col * 4 + row] += a[k * 4 + row] * b[col * 4 + k];
   return r;
 }
-interface Node {
+export interface GlbNode {
   matrix?: Mat;
   translation?: number[];
   rotation?: number[];
@@ -61,7 +61,9 @@ interface Node {
   children?: number[];
   [key: string]: unknown;
 }
-function local(n: Node): Mat {
+type Node = GlbNode;
+/** A node's own transform (its matrix, or its translation, rotation and scale), column-major. */
+export function local(n: Node): Mat {
   if (n.matrix) return n.matrix;
   const [x, y, z, w] = n.rotation ?? [0, 0, 0, 1];
   const [sx, sy, sz] = n.scale ?? [1, 1, 1];
@@ -74,7 +76,7 @@ function local(n: Node): Mat {
   ];
 }
 /** What a normalized integer component is divided by (KHR_mesh_quantization). */
-const NORMALIZED: Record<number, number> = { 5120: 127, 5121: 255, 5122: 32767, 5123: 65535 };
+export const NORMALIZED: Record<number, number> = { 5120: 127, 5121: 255, 5122: 32767, 5123: 65535 };
 
 /**
  * The model's box in its world: every mesh's POSITION bounds (which glTF requires) through its node's transforms, for

@@ -12,7 +12,8 @@ export type DetachedCanvasTarget = "graph" | "moodboard" | "sequence" | "mograph
 /** What a popped-out Mograph Suite shows: a video, on the tab that shows what was asked for. */
 export interface DetachedMographShow {
   videoId: string;
-  tab: "chat" | "export";
+  /** "refine": the video's refinement loop (a Generations row of one opens it). */
+  tab: "chat" | "export" | "refine";
 }
 
 /** The context main pushes to the detached window (and tracks as "current"). */

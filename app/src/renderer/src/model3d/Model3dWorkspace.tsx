@@ -27,12 +27,16 @@ import { ExampleText, model3dExamples } from "../components/production/reference
 import { hasDraggedFiles } from "../drag-files.js";
 import { applyEvent, clearStreaming } from "../../../shared/chat-events.js";
 import type { ChatAttachment, DisplayItem } from "../../../shared/ipc.js";
-import { MODEL3D_DIR, MODEL3D_MAX_PICTURES, MODEL3D_VIEWABLE, fileSize, madeByWords, model3dCostLine, model3dCostMoney, modelNameError, originWords, type Model3dCost, type Model3dExternal, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dOwner, type Model3dServer, type Model3dTripo, type Model3dViewable } from "../../../shared/model3d.js";
+import { MODEL3D_DIR, MODEL3D_MAX_PICTURES, viewableFileOf, blenderUvSteps, fileSize, madeByWords, model3dCostLine, model3dCostMoney, modelNameError, originWords, type Model3dCost, type Model3dExternal, type Model3dAsk, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dOwner, type Model3dServer, type Model3dTexturing, type Model3dTripo, type Model3dViewable } from "../../../shared/model3d.js";
 import type { MographMeta } from "../../../shared/mograph/types.js";
 import { nextNumberedRefName, sanitizeReferenceName } from "../../../shared/ref-names.js";
 import { SegmentedToggle } from "../components/SegmentedToggle.js";
+import { RefinePanel, useRefineOpenSetup } from "../components/refine/RefinePanel.js";
+import { askedBrief, askedPictures, defaultBrief } from "../components/refine/refine-format.js";
+import type { RefineSetupPrefill } from "../../../shared/refine/types.js";
 import { isPictureType, toPicture } from "./pictures.js";
 import { Viewer3d } from "./Viewer3d.js";
+import { usePictureRedraw } from "./picture-redraw.js";
 import "./model3d.css";
 
 const NO_REFERENCES: PromptReference[] = [];
@@ -46,11 +50,8 @@ const LOOKS = [
 ];
 /** The file of a model the viewer shows (a .glb first), or null when it has none three.js reads. */
 function viewableFile(model: Model3dModel): { name: string; kind: Model3dViewable; mtimeMs: number } | null {
-  for (const kind of MODEL3D_VIEWABLE) {
-    const f = model.files.find((x) => x.ext === kind);
-    if (f) return { name: f.name, kind, mtimeMs: f.mtimeMs };
-  }
-  return null;
+  const f = viewableFileOf(model);
+  return f ? { name: f.name, kind: f.ext, mtimeMs: f.mtimeMs } : null;
 }
 
 const EXAMPLES: Record<Model3dMode, string[]> = {
@@ -58,7 +59,6 @@ const EXAMPLES: Record<Model3dMode, string[]> = {
     "A rusted valve wheel from a Soviet-era metro tunnel: five spokes, a thick rim, a hub on a short stem, about 40 cm across.",
     "A heavy metro car door, about 2 m tall: a riveted steel panel with a small round window and a recessed handle.",
     "A product mock-up of a ceramic diffuser bottle with a rounded shoulder and a wooden cap, about 18 cm tall.",
-    "Use Tripo to make a cartoon fox sitting upright, then rig it and make it wave.",
   ],
   tripo: [
     "A weathered wooden treasure chest with iron bands and a brass lock, about 60 cm wide.",
@@ -68,11 +68,11 @@ const EXAMPLES: Record<Model3dMode, string[]> = {
 };
 
 /**
- * The modes as the toggle shows them: who builds a new shape when the message does not say (naming Tripo wins). Both
- * have all of Tripo Studio's tools when signed in.
+ * The modes as the toggle shows them. The toggle decides who builds (2026-12-08): in Forma mode Forma builds every model
+ * and Tripo only textures, when the user asks; Tripo mode has all of Tripo Studio.
  */
 const MODES = [
-  { id: "forma" as const, label: "Forma", title: "Forma builds new shapes to exact sizes, locally; Tripo paints them and does anything you ask Tripo for (Tripo Studio credits)" },
+  { id: "forma" as const, label: "Forma", title: "Forma builds every model, to exact sizes, locally. Texturing with Tripo waits for you (Tripo Studio credits)" },
   { id: "tripo" as const, label: "Tripo", title: "Tripo Studio does it all: models from words or pictures, textures, rigs, animation, remeshing (Tripo Studio credits)" },
 ];
 
@@ -95,7 +95,7 @@ export function formaStatus(servers: Model3dServer[]): { words: string; tone: To
 
 /** Tripo's state in the setup strip. In Tripo mode a missing sign-in is a warning; in Forma mode Tripo is optional. */
 export function tripoStatus(t: Model3dTripo, mode: Model3dMode): { words: string; tone: Tone; title: string } {
-  const why = mode === "tripo" ? "Tripo makes the models and their textures, rigs and animation." : "Tripo textures Forma's models, and makes, rigs or animates a model when you ask for Tripo.";
+  const why = mode === "tripo" ? "Tripo makes the models and their textures, rigs and animation." : "In Forma mode Tripo only textures models, when you ask.";
   switch (t.state) {
     case "connected":
     case "signed-in":
@@ -130,12 +130,166 @@ function MadeChips({ made }: { made: Model3dMade }) {
 /** A file's address in the page: its mtime keeps the browser from showing an older picture under the same name. */
 const fileUrl = (base: string, name: string, mtimeMs: number): string => `${base}${encodeURIComponent(name)}?v=${Math.round(mtimeMs)}`;
 const clean = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+/** Escape closes the side panel, but not from a field being typed in (the refinement setup has several). */
+const typing = (t: EventTarget | null): boolean => {
+  const el = t as HTMLElement | null;
+  // A prompt box (the loop's brief) is a contenteditable; its tag chips are elements inside it.
+  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable || !!el.closest?.('[contenteditable="true"]'));
+};
+/** The open Blender scene, as a refinement loop names it (one per production: the scene Blender has open). */
+const BLENDER_SCENE = { id: "blender-scene", label: "Blender scene" };
+
+/** Why a model changed outside Cascade has Add UVs and Refine off. */
+const OUTSIDE_WHY = "Its .glb was changed outside Cascade after its Forma script was saved, so the script no longer builds it.";
+
+/** Packing UVs by hand, where the panel says it (the route for a model Forma cannot unwrap). */
+const blenderSteps = (stem: string): string => `${blenderUvSteps(stem)} Cascade checks it again when you come back to this window.`;
+
+/**
+ * A model's texturing (2026-12-08): its UVs as checked (Tripo paints onto them, and Cascade sends a model for texturing
+ * only with packed ones), how to get them (Add UVs with Forma, or Blender), and "Texture with Tripo…", which starts a
+ * message for the user to finish: a texture is always the user's request, and each Tripo job asks first.
+ */
+function TextureBlock({
+  stem,
+  texturing,
+  checked,
+  busy,
+  adding,
+  tripoReady,
+  onAddUvs,
+  onTexture,
+}: {
+  stem: string;
+  texturing: Model3dTexturing | null;
+  checked: boolean;
+  busy: boolean;
+  adding: boolean;
+  tripoReady: boolean;
+  onAddUvs(): void;
+  onTexture(): void;
+}) {
+  const t = texturing;
+  /** Forma can add them: a script that still builds the .glb. */
+  const canAdd = !!t && t.uvs !== "ready" && t.script && !t.outside;
+  return (
+    <section className="m3-texture" data-testid="model3d-texture" aria-label="Texture">
+      <h5 className="m3-detail-sub">Texture</h5>
+      {!t ? (
+        <p className="m3-dim">{checked ? "Its UVs cannot be checked now." : "Checking its UVs…"}</p>
+      ) : (
+        <>
+          <p className={`m3-uvs ${t.uvs}`} data-testid="model3d-uvs" title={t.detail || undefined}>
+            <span className="m3-uvs-label">UVs</span>
+            {t.words}
+          </p>
+          {t.outside && (
+            <p className="m3-dim" data-testid="model3d-outside" title={OUTSIDE_WHY}>
+              Changed outside Cascade{t.outside.by ? ` (written by ${t.outside.by})` : ""}.
+            </p>
+          )}
+          {t.uvs === "ready" ? (
+            <div className="m3-texture-row">
+              <button
+                className="m3-texture-go"
+                onClick={onTexture}
+                disabled={!tripoReady || busy}
+                data-testid="model3d-texture-tripo"
+                title={!tripoReady ? "Sign in to Tripo first (at the top of 3D Suite)." : busy ? "Wait until the assistant is done." : "Start a message to texture it with Tripo: say the materials and colours, then send. Tripo asks before each job (Tripo Studio credits)."}
+              >
+                Texture with Tripo…
+              </button>
+              <span className="m3-dim">{tripoReady ? "Tripo Studio credits; it asks first." : "Needs the Tripo sign-in."}</span>
+            </div>
+          ) : canAdd ? (
+            <>
+              <div className="m3-texture-row">
+                <button
+                  className="m3-texture-go"
+                  onClick={onAddUvs}
+                  disabled={busy || adding}
+                  data-testid="model3d-add-uvs"
+                  title={
+                    busy && !adding
+                      ? "Wait until the assistant is done."
+                      : t.uvs === "parts"
+                        ? "Cascade packs the UVs of parts that share a material together into one square, so that material's texture lands on each part once. Each material keeps a square of its own. The .glb is replaced only once the shape checks out exactly the same."
+                        : "Forma rebuilds the model from its script and unwraps every part, then Cascade packs the parts that share a material together into one square. The .glb is replaced only once the shape checks out exactly the same and the UVs are packed."
+                  }
+                >
+                  {t.uvs === "parts" ? (adding ? "Packing UVs…" : "Pack UVs together") : adding ? "Adding UVs…" : "Add UVs"}
+                </button>
+                <span className="m3-dim">{t.uvs === "parts" ? "Free. Only the UVs change." : "With Forma, free. The shape stays exactly as it is."}</span>
+              </div>
+              <details className="m3-blender-hint">
+                <summary>Or pack them in Blender</summary>
+                <p className="m3-dim">{blenderSteps(stem)} Refine is off for it afterwards, as its Forma script no longer builds it.</p>
+              </details>
+            </>
+          ) : t.uvs === "unreadable" ? (
+            <p className="m3-dim m3-blender-hint" data-testid="model3d-blender-hint">
+              Export it again as glTF Binary (.glb) with Compression off, over {stem}.glb.
+            </p>
+          ) : (
+            <p className="m3-dim m3-blender-hint" data-testid="model3d-blender-hint">
+              {t.script ? "" : "It has no Forma script, so Forma cannot add UVs. "}
+              {blenderSteps(stem)}
+            </p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+/** "Refresh picture" in a model picture's right-click menu: draw it again from its model file, as that is now. */
+function RefreshPictureItem({ stem, file, onClick, close }: { stem: string; file: string; onClick(): void; close(): void }) {
+  return (
+    <button
+      className="ctx-item"
+      title={`Draw the picture of ${stem} again from ${file}, as it is now`}
+      data-testid="model3d-refresh-picture"
+      onClick={() => {
+        close();
+        onClick();
+      }}
+    >
+      Refresh picture
+    </button>
+  );
+}
 
 /**
  * A model, beside the gallery: its picture, who made it, what can be done with it (the result actions of every
  * suite, also on the picture's right-click), and its files. `locked`: a request of this production is running (it
- * may be writing the model's files), so Rename and Delete wait.
+ * may be writing the model's files), so Rename and Delete wait. A Forma model with its script (`.forma`) can be refined
+ * in a loop: Refine shows the loop panel in its place.
  */
+/**
+ * A Forma model's refinement panel. Its setup opens with what was asked for the model in the 3D chat (the messages as
+ * the brief, their attached pictures as goal pictures), read when the panel opens; a model with no record gets the
+ * generic brief.
+ */
+function RefineModel({ productionId, stem, references, prefill }: { productionId: string; stem: string; references: PromptReference[]; prefill: RefineSetupPrefill | null }) {
+  const [asked, setAsked] = useState<Model3dAsk[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    setAsked(null);
+    const read = typeof window.cascade.model3dAsked === "function" ? window.cascade.model3dAsked(productionId, stem) : Promise.resolve([]);
+    read.then(
+      (a) => live && setAsked(a),
+      () => live && setAsked([])
+    );
+    return () => {
+      live = false;
+    };
+  }, [productionId, stem]);
+  const brief = useMemo(() => (asked ? askedBrief(asked, stem) : null) ?? defaultBrief("forma", stem), [asked, stem]);
+  const pictures = useMemo(() => (asked ? askedPictures(asked) : []), [asked]);
+  if (!asked) return <p className="rf-dim">Loading…</p>;
+  return <RefinePanel productionId={productionId} backend="forma" subject={{ id: stem, label: stem }} defaultBrief={brief} goalPictures={pictures} references={references} prefill={prefill} />;
+}
+
 function ModelDetail({
   model,
   mediaBase,
@@ -148,11 +302,26 @@ function ModelDetail({
   onLook,
   onClose,
   onModels,
+  refining,
+  onRefine,
+  refinePrefill,
+  busy,
+  tripoReady,
+  onTexture,
+  redraw,
 }: {
   model: Model3dModel;
   mediaBase: string;
   productionId: string;
   locked: boolean;
+  /** Its picture drawn again from its model file: being drawn now, why it could not be, and "Refresh picture". */
+  redraw: { drawing: boolean; failed?: string; refresh(): void };
+  /** A request holds the 3D Suite (any production's): Add UVs and texturing wait. */
+  busy: boolean;
+  /** Tripo Studio is signed in: the model can go for texturing. */
+  tripoReady: boolean;
+  /** "Texture with Tripo…": start a message about this model, for the user to finish. */
+  onTexture(stem: string): void;
   /** Picture or 3D: the suite keeps the choice from model to model. */
   look: Look;
   onLook(look: Look): void;
@@ -163,6 +332,11 @@ function ModelDetail({
   onClose(): void;
   /** The gallery after a rename or delete, and the model to show (null: none). */
   onModels(models: Model3dModel[], show: string | null): void;
+  /** The refinement loop panel is showing for this model. */
+  refining: boolean;
+  onRefine(on: boolean): void;
+  /** 3D Suite's agent asked for a loop of this model: the setup opens with what it said. */
+  refinePrefill: RefineSetupPrefill | null;
 }) {
   // (Keyed by the model's name: another model, or a renamed one, starts with no note.)
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
@@ -176,6 +350,58 @@ function ModelDetail({
   const pictureRel = model.preview ? `${MODEL3D_DIR}/${model.preview}` : null;
   const viewable = viewableFile(model);
   const in3d = look === "3d" && viewable !== null;
+  const glbFile = model.files.find((f) => f.ext === "glb");
+  const formaFile = model.files.find((f) => f.ext === "forma");
+  /** Whether it can be textured: read again whenever its .glb or its script changes (Add UVs, an export from Blender). */
+  const [texturing, setTexturing] = useState<Model3dTexturing | null>(null);
+  const [checked, setChecked] = useState(false);
+  const [addingUvs, setAddingUvs] = useState(false);
+  const filesKey = `${glbFile?.mtimeMs ?? 0}:${glbFile?.bytes ?? 0}:${formaFile?.mtimeMs ?? 0}`;
+  useEffect(() => {
+    let live = true;
+    setChecked(false);
+    if (!glbFile) {
+      setTexturing(null);
+      setChecked(true);
+      return;
+    }
+    window.cascade.model3dTexturing(productionId, model.stem).then(
+      (t) => {
+        if (!live) return;
+        setTexturing(t);
+        setChecked(true);
+      },
+      () => {
+        if (!live) return;
+        setTexturing(null);
+        setChecked(true);
+      }
+    );
+    return () => {
+      live = false;
+    };
+    // filesKey stands for the files' state: a change of the .glb or the script reads it again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [productionId, model.stem, filesKey]);
+  const addUvs = async (): Promise<void> => {
+    setAddingUvs(true);
+    setNote(null);
+    // Parts that share a material overlapped each other: only the packing ran ("Pack UVs together").
+    const packing = texturing?.uvs === "parts";
+    try {
+      setTexturing(await window.cascade.addModel3dUvs(productionId, model.stem));
+      setNote({
+        ok: true,
+        text: packing
+          ? `Packed together the UVs of ${model.stem}'s parts that share a material. Its shape is unchanged: it can be textured now.`
+          : `Added packed UVs to ${model.stem} with Forma. Its shape is unchanged: it can be textured now.`,
+      });
+    } catch (e) {
+      setNote({ ok: false, text: clean(e) });
+    } finally {
+      setAddingUvs(false);
+    }
+  };
 
   const rename = async (): Promise<void> => {
     const name = await askName({ title: "Rename model", initial: model.stem, label: "Its files are renamed too.", confirmLabel: "Rename", validate: modelNameError });
@@ -262,6 +488,34 @@ function ModelDetail({
     rename: { onClick: () => void rename(), disabled: locked, title: wait, testId: "model3d-rename" },
     remove: { onClick: () => void remove(), disabled: locked, title: wait, testId: "model3d-delete" },
   };
+  /** Forma's script beside the model: a loop can rebuild and revise it. */
+  const script = model.files.some((f) => f.ext === "forma");
+  /** Its .glb was changed outside Cascade (UVs packed in Blender): its script no longer builds it. */
+  const outside = texturing?.outside ?? null;
+
+  if (refining && script) {
+    return (
+      <aside
+        className="m3-detail m3-refining"
+        data-testid="model3d-detail"
+        aria-label={`Refine ${model.stem}`}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && !typing(e.target)) onClose();
+        }}
+      >
+        <header className="m3-detail-head">
+          <strong title={model.stem}>Refine {model.stem}</strong>
+          <button className="m3-link" onClick={() => onRefine(false)} data-testid="model3d-refine-back">
+            Back to the model
+          </button>
+          <button className="m3-icon-btn" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+            ×
+          </button>
+        </header>
+        <RefineModel key={`refine:forma:${model.stem}`} productionId={productionId} stem={model.stem} references={references} prefill={refinePrefill} />
+      </aside>
+    );
+  }
 
   return (
     <aside
@@ -269,7 +523,7 @@ function ModelDetail({
       data-testid="model3d-detail"
       aria-label={`Model ${model.stem}`}
       onKeyDown={(e) => {
-        if (e.key === "Escape") onClose();
+        if (e.key === "Escape" && !typing(e.target)) onClose();
       }}
     >
       <header className="m3-detail-head">
@@ -282,15 +536,33 @@ function ModelDetail({
       {in3d ? (
         <Viewer3d url={fileUrl(mediaBase, viewable.name, viewable.mtimeMs)} kind={viewable.kind} name={model.stem} />
       ) : model.preview ? (
-        <img
-          className="m3-detail-img"
-          src={fileUrl(mediaBase, model.preview, model.mtimeMs)}
-          alt={`Preview of ${model.stem}`}
-          title="Right-click for what can be done with it"
-          onContextMenu={(e) => pictureRel && genMenu.open(e, pictureRel, { src: `${mediaBase}${encodeURIComponent(model.preview!)}`, media: "image" })}
-        />
+        <div className="m3-detail-picture">
+          <img
+            className="m3-detail-img"
+            src={fileUrl(mediaBase, model.preview, model.mtimeMs)}
+            alt={`Preview of ${model.stem}`}
+            title="Right-click for what can be done with it"
+            onContextMenu={(e) => pictureRel && genMenu.open(e, pictureRel, { src: `${mediaBase}${encodeURIComponent(model.preview!)}`, media: "image" })}
+          />
+          {redraw.drawing && <span className="m3-redrawing" data-testid="model3d-redrawing">Updating the picture…</span>}
+        </div>
       ) : (
-        <div className="m3-noimg">No preview</div>
+        <div className="m3-noimg">
+          {redraw.drawing ? (
+            "Drawing a picture…"
+          ) : viewable ? (
+            <button className="m3-link" onClick={redraw.refresh} disabled={locked} title={locked ? wait : `Draw a picture of ${model.stem} from ${viewable.name}`} data-testid="model3d-draw-picture">
+              Draw a picture
+            </button>
+          ) : (
+            "No preview"
+          )}
+        </div>
+      )}
+      {redraw.failed && (
+        <p className="m3-error" role="status" data-testid="model3d-redraw-failed">
+          The picture could not be drawn again: {redraw.failed}
+        </p>
       )}
       {model.made && (
         <span className="m3-dim m3-detail-made" data-testid="model3d-made">
@@ -300,6 +572,32 @@ function ModelDetail({
         </span>
       )}
       <ResultActionBar spec={actions} className="m3-detail-actions" />
+      {script && (
+        <div className="m3-refine-entry">
+          <button
+            className="m3-refine-open"
+            onClick={() => onRefine(true)}
+            disabled={!!outside}
+            data-testid="model3d-refine"
+            title={outside ? `${OUTSIDE_WHY} A refinement loop rebuilds the model from that script, so it would undo the change.` : "Keep improving this model in bounded passes: Cascade works on a copy, and the gallery model changes only when you accept a result"}
+          >
+            Refine…
+          </button>
+          <span className="m3-dim">{outside ? "Off: the model was changed outside Cascade." : "Keep improving it in bounded passes, on a copy."}</span>
+        </div>
+      )}
+      {glbFile && (
+        <TextureBlock
+          stem={model.stem}
+          texturing={texturing}
+          checked={checked}
+          busy={busy}
+          adding={addingUvs}
+          tripoReady={tripoReady}
+          onAddUvs={() => void addUvs()}
+          onTexture={() => onTexture(model.stem)}
+        />
+      )}
       {note && (
         <p className={note.ok ? "m3-dim" : "m3-error"} role="status" data-testid="model3d-note">
           {note.text}
@@ -316,7 +614,22 @@ function ModelDetail({
           </li>
         ))}
       </ul>
-      <GenerationMenu menu={genMenu.menu} onClose={genMenu.close} extra={resultMenuItems(actions, genMenu.close)} hideFolder={!!actions.folder} />
+      <GenerationMenu
+        menu={genMenu.menu}
+        onClose={genMenu.close}
+        extra={
+          <>
+            {resultMenuItems(actions, genMenu.close)}
+            {viewable && !locked && !redraw.drawing && (
+              <>
+                <RefreshPictureItem stem={model.stem} file={viewable.name} onClick={redraw.refresh} close={genMenu.close} />
+                <div className="ctx-sep" />
+              </>
+            )}
+          </>
+        }
+        hideFolder={!!actions.folder}
+      />
       {picking === "shot" && (
         <ShotPicker
           title="Use as frame for shot"
@@ -377,6 +690,23 @@ export function Model3dWorkspace({
   const [owner, setOwner] = useState<Model3dOwner | null>(null);
   /** Picture or 3D in the side panel, kept from model to model. */
   const [look, setLook] = useState<Look>("picture");
+  /** The model whose refinement loop panel is showing (in its side panel), or null. */
+  const [refineStem, setRefineStem] = useState<string | null>(null);
+  /** The open Blender scene's loop panel is showing in the side panel (instead of a model). */
+  const [sceneOpen, setSceneOpen] = useState(false);
+  /** 3D Suite's agent asked for a loop ("keep improving this"): the setup opens with what it said. */
+  const [refinePrefill, setRefinePrefill] = useState<RefineSetupPrefill | null>(null);
+  useRefineOpenSetup(productionId, ["forma", "blender"], (setup) => {
+    if (setup.backend === "blender") {
+      setSelected(null);
+      setSceneOpen(true);
+    } else {
+      setSceneOpen(false);
+      setSelected(setup.subject.id);
+      setRefineStem(setup.subject.id);
+    }
+    setRefinePrefill(setup);
+  });
   /** Files are being dragged over the suite: it says what a drop does. */
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
@@ -411,6 +741,15 @@ export function Model3dWorkspace({
   useEffect(() => {
     if (active) void reload();
   }, [active, reload]);
+  // The window came back (from Blender, say, where a model was exported over its .glb): the gallery as it is on disk.
+  useEffect(() => {
+    if (!active) return;
+    const back = (): void => {
+      window.cascade.listModel3dModels(productionId).then(setModels, () => {});
+    };
+    window.addEventListener("focus", back);
+    return () => window.removeEventListener("focus", back);
+  }, [active, productionId]);
 
   useEffect(
     () =>
@@ -486,6 +825,20 @@ export function Model3dWorkspace({
     });
   };
 
+  /**
+   * "Texture with Tripo…" in a model's panel: a message the user finishes with the materials and colours, then sends.
+   * What is typed already stays, after it.
+   */
+  const textureWith = (stem: string): void => {
+    const start = `Texture ${stem} with Tripo: `;
+    const next = text.trim() ? `${start}${text.trim()}` : start;
+    setText(next);
+    requestAnimationFrame(() => {
+      boxRef.current?.focus();
+      boxRef.current?.setSelectionRange(start.length, start.length);
+    });
+  };
+
   const newChat = async (): Promise<void> => {
     const ok = await confirmDestructive({ title: "Start a new chat?", body: "The conversation is cleared. The models stay in the gallery and in the folder.", confirmLabel: "New chat", danger: false });
     if (!ok) return;
@@ -524,9 +877,19 @@ export function Model3dWorkspace({
   };
 
   const formaReady = servers.some((s) => s.connected);
+  /** A Blender MCP server is connected: the open scene can be refined in a loop. */
+  const blenderReady = servers.some((s) => s.connected && s.kind === "blender");
   const tripoReady = tripo.state === "connected" || tripo.state === "signed-in" || tripo.state === "connecting";
   const last = costs[costs.length - 1];
   const chosen = models.find((m) => m.stem === selected) ?? null;
+  /** A request of this production holds the suite: it may be writing the gallery's files. */
+  const locked = busy && owner?.productionId === productionId;
+  // A picture older than its model file (a .glb exported over it) is drawn again; "Refresh picture" draws one now.
+  const redraw = usePictureRedraw({ productionId, mediaBase, models, enabled: active && loaded && !locked, onModels: setModels });
+  /** The gallery card whose picture's right-click menu is open (by name). */
+  const [cardMenuStem, setCardMenuStem] = useState<string | null>(null);
+  const cardMenu = useGenerationMenu();
+  const cardMenuModel = cardMenu.menu ? models.find((m) => m.stem === cardMenuStem) ?? null : null;
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return q ? models.filter((m) => m.stem.toLowerCase().includes(q)) : models;
@@ -617,7 +980,7 @@ export function Model3dWorkspace({
               <span className="m3-external-line" title={`In ${external.mode === "tripo" ? "Tripo" : "Forma"} mode, in a context of its own: this chat does not show it.`}>
                 {external.line}
               </span>
-              <button className="m3-link" onClick={() => window.cascade.stopModel3d()} title="Stop the model Mograph Suite asked for">
+              <button className="m3-link" onClick={() => window.cascade.stopModel3d()} title={`Stop: ${external.from}`}>
                 Stop
               </button>
             </div>
@@ -633,7 +996,7 @@ export function Model3dWorkspace({
               {mode === "tripo" ? (
                 <p>Tripo Studio makes the model from your words or a picture and textures it; it can also rig, animate, remesh or export it. The .glb and a preview picture land in the gallery on the right. Each job spends your Tripo Studio credits.</p>
               ) : (
-                <p>The assistant models it with Forma, checks that it is a closed, valid solid, then has Tripo paint a texture on it. Name Tripo for anything else: a model from a picture, a character, rigging or animation. Tripo jobs spend your Tripo Studio credits. The .glb and a preview picture land in the gallery on the right.</p>
+                <p>The assistant builds it with Forma, to exact sizes, and checks that it is a closed, valid solid. The .glb and a preview picture land in the gallery on the right. When you are happy with the shape, texture it with Tripo from the model’s panel (Tripo Studio credits). For a character, a creature or a model made from a picture, switch to Tripo.</p>
               )}
               <p className="m3-dim">Use a preview as a storyboard reference or start frame; open the .glb in Blender or add it to a Mograph video. Mograph Suite can ask for models too: they land in the same gallery.</p>
               <div className="m3-examples">
@@ -723,6 +1086,21 @@ export function Model3dWorkspace({
           </header>
           <div className="m3-gallery-body">
             <div className="m3-grid-scroll">
+              {(blenderReady || sceneOpen) && (
+                <button
+                  className={"m3-scene" + (sceneOpen ? " selected" : "")}
+                  aria-pressed={sceneOpen}
+                  data-testid="model3d-blender-scene"
+                  title="Refine the scene Blender has open, in bounded passes: Cascade works on a copy of the .blend file"
+                  onClick={() => {
+                    setSceneOpen(!sceneOpen);
+                    setSelected(null);
+                  }}
+                >
+                  <strong>Blender scene</strong>
+                  <span className="m3-dim">{blenderReady ? "The scene open in Blender. Refine it in a loop, on a copy." : "Blender is not connected now. Its loops stay here."}</span>
+                </button>
+              )}
               {models.length === 0 ? (
                 <div className="m3-gallery-empty m3-dim">The models the assistant makes appear here.</div>
               ) : shown.length === 0 ? (
@@ -730,8 +1108,31 @@ export function Model3dWorkspace({
               ) : (
                 <div className="m3-grid" data-testid="model3d-grid">
                   {shown.map((m) => (
-                    <button key={m.stem} className={"m3-card" + (m.stem === selected ? " selected" : "")} aria-pressed={m.stem === selected} onClick={() => setSelected(m.stem === selected ? null : m.stem)} data-stem={m.stem}>
-                      {m.preview ? <img src={fileUrl(mediaBase, m.preview, m.mtimeMs)} alt="" loading="lazy" /> : <span className="m3-noimg">No preview</span>}
+                    <button
+                      key={m.stem}
+                      className={"m3-card" + (m.stem === selected ? " selected" : "")}
+                      aria-pressed={m.stem === selected}
+                      onClick={() => {
+                        setSceneOpen(false);
+                        setSelected(m.stem === selected ? null : m.stem);
+                      }}
+                      data-stem={m.stem}
+                      title={redraw.failed[m.stem] ? `The picture could not be drawn again: ${redraw.failed[m.stem]}` : undefined}
+                      onContextMenu={(e) => {
+                        // The picture's menu: what is done with any picture, and "Refresh picture" from the model file.
+                        if (!m.preview && !viewableFileOf(m)) return;
+                        setCardMenuStem(m.stem);
+                        cardMenu.open(e, `${MODEL3D_DIR}/${m.preview ?? m.stem}`, m.preview ? { src: `${mediaBase}${encodeURIComponent(m.preview)}`, media: "image" } : undefined);
+                      }}
+                    >
+                      {m.preview ? (
+                        <span className="m3-card-picture">
+                          <img src={fileUrl(mediaBase, m.preview, m.mtimeMs)} alt="" loading="lazy" />
+                          {redraw.drawing === m.stem && <span className="m3-redrawing">Updating the picture…</span>}
+                        </span>
+                      ) : (
+                        <span className="m3-noimg">{redraw.drawing === m.stem ? "Drawing a picture…" : "No preview"}</span>
+                      )}
                       <span className="m3-card-name">{m.stem}</span>
                       {m.made && <MadeChips made={m.made} />}
                       <span className="m3-card-files">{m.files.map((f) => f.ext).join(" · ")}</span>
@@ -739,25 +1140,66 @@ export function Model3dWorkspace({
                   ))}
                 </div>
               )}
-            </div>
-            {chosen && (
-              <ModelDetail
-                key={chosen.stem}
-                model={chosen}
-                mediaBase={mediaBase}
-                productionId={productionId}
-                locked={busy && owner?.productionId === productionId}
-                references={references}
-                categories={categories}
-                shots={shots}
-                look={look}
-                onLook={setLook}
-                onClose={() => setSelected(null)}
-                onModels={(next, show) => {
-                  setModels(next);
-                  setSelected(show);
-                }}
+              <GenerationMenu
+                menu={cardMenu.menu}
+                onClose={cardMenu.close}
+                extra={
+                  cardMenuModel && viewableFileOf(cardMenuModel) && !locked && redraw.drawing !== cardMenuModel.stem ? (
+                    <>
+                      <RefreshPictureItem stem={cardMenuModel.stem} file={viewableFileOf(cardMenuModel)!.name} onClick={() => redraw.refresh(cardMenuModel.stem)} close={cardMenu.close} />
+                      <div className="ctx-sep" />
+                    </>
+                  ) : undefined
+                }
               />
+            </div>
+            {sceneOpen ? (
+              <aside
+                className="m3-detail m3-refining"
+                data-testid="model3d-scene-detail"
+                aria-label="Refine the Blender scene"
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && !typing(e.target)) setSceneOpen(false);
+                }}
+              >
+                <header className="m3-detail-head">
+                  <strong>Refine the Blender scene</strong>
+                  <button className="m3-icon-btn" aria-label="Close" title="Close (Esc)" onClick={() => setSceneOpen(false)}>
+                    ×
+                  </button>
+                </header>
+                <RefinePanel key="refine:blender" productionId={productionId} backend="blender" subject={BLENDER_SCENE} defaultBrief={defaultBrief("blender", BLENDER_SCENE.label)} references={references} prefill={refinePrefill?.backend === "blender" ? refinePrefill : null} />
+              </aside>
+            ) : (
+              chosen && (
+                <ModelDetail
+                  key={chosen.stem}
+                  model={chosen}
+                  mediaBase={mediaBase}
+                  productionId={productionId}
+                  locked={locked}
+                  redraw={{ drawing: redraw.drawing === chosen.stem, failed: redraw.failed[chosen.stem], refresh: () => redraw.refresh(chosen.stem) }}
+                  references={references}
+                  categories={categories}
+                  shots={shots}
+                  look={look}
+                  onLook={setLook}
+                  onClose={() => {
+                    setSelected(null);
+                    setRefineStem(null);
+                  }}
+                  onModels={(next, show) => {
+                    setModels(next);
+                    setSelected(show);
+                  }}
+                  busy={busy}
+                  tripoReady={tripoReady}
+                  onTexture={textureWith}
+                  refining={refineStem === chosen.stem}
+                  onRefine={(on) => setRefineStem(on ? chosen.stem : null)}
+                  refinePrefill={refinePrefill?.backend === "forma" && refinePrefill.subject.id === chosen.stem ? refinePrefill : null}
+                />
+              )
             )}
           </div>
         </section>

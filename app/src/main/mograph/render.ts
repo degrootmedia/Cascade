@@ -28,7 +28,10 @@ export interface RenderCheck {
 
 export async function renderCheck(stage: StageDriver, spec: MographSpec, assetBase: string, wantShots: boolean): Promise<RenderCheck> {
   const loaded = await stage.load(spec, assetBase);
-  if (!loaded.ok) return { report: { issues: loaded.errors.map((e) => `The renderer rejected the spec: ${e}`), times: [] }, shots: [], shotTimes: [] };
+  if (!loaded.ok) {
+    const issues = loaded.errors.map((e) => `The renderer rejected the spec: ${e}`);
+    return { report: { issues, times: [], findings: issues.map((text) => ({ code: "stage-error", ids: [], text })) }, shots: [], shotTimes: [] };
+  }
   const samples = await stage.measure(sampleTimes(spec));
   const report = analyzeLayout(spec, samples, loaded.warnings);
   const shots: Buffer[] = [];
@@ -69,13 +72,26 @@ export async function recordFrames(stage: StageDriver, spec: MographSpec, assetB
 
 /** One frame of the video as PNG bytes, rendered exactly as the recorder renders it. */
 export async function captureFrame(stage: StageDriver, spec: MographSpec, assetBase: string, timeMs: number): Promise<Buffer> {
+  return (await captureFrames(stage, spec, assetBase, [timeMs]))[0];
+}
+
+/**
+ * Frames of the video at `times` (ms) as PNG bytes, rendered exactly as the recorder renders them, with one load for
+ * all of them. `signal`: checked before each frame (a Stop ends it with an error, never a short list).
+ */
+export async function captureFrames(stage: StageDriver, spec: MographSpec, assetBase: string, times: readonly number[], signal?: AbortSignal): Promise<Buffer[]> {
   const loaded = await stage.load(spec, assetBase, outputSize(spec));
   if (!loaded.ok) throw new Error(`The spec could not be rendered: ${loaded.errors.join("; ")}`);
   if (loaded.warnings.length) throw new Error(loaded.warnings.join(" "));
-  // The frame the video shows at that moment: time snapped down to a whole frame.
-  const frame = Math.min(frameCount(spec) - 1, Math.max(0, Math.floor((timeMs * spec.meta.fps) / 1000 + 1e-6)));
-  await stage.seek(frameTimeMs(spec, frame));
-  return stage.screenshotPng();
+  const out: Buffer[] = [];
+  for (const timeMs of times) {
+    signal?.throwIfAborted();
+    // The frame the video shows at that moment: time snapped down to a whole frame.
+    const frame = Math.min(frameCount(spec) - 1, Math.max(0, Math.floor((timeMs * spec.meta.fps) / 1000 + 1e-6)));
+    await stage.seek(frameTimeMs(spec, frame));
+    out.push(await stage.screenshotPng());
+  }
+  return out;
 }
 
 /** PNG frames -> H.264 MP4. yuv420p for players everywhere; near-lossless quality. */

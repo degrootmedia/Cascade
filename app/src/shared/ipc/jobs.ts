@@ -40,7 +40,11 @@ export type JobKind =
    *  request, a Mograph video's MP4 export, a 3D Suite request. */
   | "mograph"
   | "mographExport"
-  | "model3d";
+  | "model3d"
+  /** A refinement loop (main/refine/), entered by main as it runs: of a 3D Suite model or Blender scene, or of a
+   *  Mograph video. Cancel in Generations stops the loop (the best is kept). */
+  | "refine3d"
+  | "refineMograph";
 
 /** Lifecycle: queued -> submitting -> running -> fetching -> succeeded.
  *  `failed`, `cancelled` and `succeeded` are final; `interrupted` stays until
@@ -290,6 +294,8 @@ export function jobLabel(kind: JobKind): string {
     mograph: "Mograph Suite request",
     mographExport: "Exporting a Mograph video",
     model3d: "3D Suite request",
+    refine3d: "Refining in 3D Suite",
+    refineMograph: "Refining a Mograph video",
   };
   return labels[kind];
 }

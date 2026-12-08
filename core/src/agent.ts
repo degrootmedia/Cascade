@@ -17,7 +17,7 @@ import { CHARS_PER_TOKEN, DEFAULT_COMPACT_TOKENS, SUMMARY_MAX_TOKENS, applyCompa
 import { formatVerificationFeedback, maxRepairRounds, passed, runVerification, type VerificationConfig, type VerifyResult } from "./verify.js";
 import { routeSkill, routedSkillOf, skillMessage } from "./skill-router.js";
 import { takeUsages } from "./llm-error.js";
-import { contentText, attachmentParts, toolImageContent, type AgentConfig, type AgentTool, type Attachment, type ChatMessage, type ToolCall, type ToolDefinition } from "./types.js";
+import { contentText, attachmentParts, toolImageContent, type AgentConfig, type AgentTool, type ApprovalRequest, type Attachment, type ChatMessage, type ToolCall, type ToolDefinition } from "./types.js";
 
 /** Fallback turn cap for long agentic tasks; the host may override it. */
 const DEFAULT_MAX_ITERATIONS = 250;
@@ -541,8 +541,8 @@ export class Agent {
     const preApproved =
       this.sessionAllowed.has(call.function.name) || (group !== null && this.sessionAllowedGroups.has(group));
 
-    if (spec.requiresApproval && !preApproved && !this.config.autonomousMode) {
-      let req;
+    if (spec.requiresApproval && !this.config.autonomousMode) {
+      let req: ApprovalRequest;
       try {
         req = spec.describe
           ? spec.describe(args, ws)
@@ -554,24 +554,29 @@ export class Agent {
       } catch (e) {
         return { text: `ERROR: ${e instanceof Error ? e.message : e}`, isError: true };
       }
-      // With this request's Stop: a host can withdraw the card when the request stops, and only this request's card.
-      const decision = await requestApproval(req, this.abort?.signal);
-      if (decision === "deny") {
-        const result = "DENIED: the user rejected this action.";
-        onEvent({ type: "tool-result", name: call.function.name, result, isError: true });
-        return { text: result, isError: true };
-      }
-      if (decision === "allow-session") {
-        this.sessionAllowed.add(call.function.name);
-        this.config.onApprovalGrant?.({ kind: "tool", value: call.function.name });
-      }
-      if (decision === "allow-group-session") {
-        if (group) {
-          this.sessionAllowedGroups.add(group);
-          this.config.onApprovalGrant?.({ kind: "group", value: group });
-        } else {
-          this.sessionAllowed.add(call.function.name); // no group → same as allow-session
+      // A call that spends the user's money (`paid`) is asked every time: no standing grant covers it, and it makes none.
+      // Autonomous mode asks nothing, this included (the branch above): the 3D Suite, the only host of paid tools, never
+      // runs its agents autonomous.
+      if (!preApproved || req.paid) {
+        // With this request's Stop: a host can withdraw the card when the request stops, and only this request's card.
+        const decision = await requestApproval(req, this.abort?.signal);
+        if (decision === "deny") {
+          const result = "DENIED: the user rejected this action.";
+          onEvent({ type: "tool-result", name: call.function.name, result, isError: true });
+          return { text: result, isError: true };
+        }
+        if (decision === "allow-session" && !req.paid) {
+          this.sessionAllowed.add(call.function.name);
           this.config.onApprovalGrant?.({ kind: "tool", value: call.function.name });
+        }
+        if (decision === "allow-group-session" && !req.paid) {
+          if (group) {
+            this.sessionAllowedGroups.add(group);
+            this.config.onApprovalGrant?.({ kind: "group", value: group });
+          } else {
+            this.sessionAllowed.add(call.function.name); // no group → same as allow-session
+            this.config.onApprovalGrant?.({ kind: "tool", value: call.function.name });
+          }
         }
       }
     }

@@ -17,13 +17,16 @@ import * as path from "node:path";
 import { shell } from "electron";
 import type { ApprovalDecision, ApprovalRequest, Attachment } from "@core";
 import { refTagMatches } from "../../shared/prompt-grammar.js";
-import { MODEL3D_DIR, MODEL3D_MODES, MODEL3D_PICTURES, validPictures, type Model3dEvent, type Model3dMode, type Model3dModel, type Model3dView } from "../../shared/model3d.js";
+import { MODEL3D_DIR, MODEL3D_MODES, MODEL3D_PICTURES, MODEL3D_WORKING_HERE, modelNameError, validPictures, type Model3dEvent, type Model3dMode, type Model3dModel, type Model3dView } from "../../shared/model3d.js";
 import type { ListRates } from "../../shared/usage.js";
 import { referencePictureNamed, tagsIn, type TaggableRef } from "../reference-tags.js";
 import { createModel3dServers } from "./servers.js";
-import { BUSY, createModel3dSession, type Model3dGallery, type Model3dRunRequest, type Model3dRunResult } from "./session.js";
+import type { RefineSetupPrefill } from "../../shared/refine/types.js";
+import { BUSY, createModel3dSession, type Model3dGallery, type Model3dRefineHold, type Model3dRefineHoldRequest, type Model3dRunRequest, type Model3dRunResult } from "./session.js";
 import { MODEL_GONE, createModel3dStore, type Model3dStore } from "./store.js";
 import { createTripoConnection } from "./tripo-connection.js";
+import { texturingOf } from "./texturing.js";
+import { savePreview } from "./preview.js";
 import { createTripoTools } from "./tripo-tools.js";
 import { requestWords, type TrackSuiteJob } from "../suite-jobs.js";
 
@@ -77,6 +80,8 @@ export interface Model3dHostDeps {
   saveAsReference?(productionId: string, rel: string, opts: { name?: string; categoryId?: string }): { name: string };
   /** Move a file to the Recycle Bin (a model's Delete). */
   trash?(abs: string): Promise<void>;
+  /** The suite's agent asks the page to open a refinement loop's setup, filled in (the loop's panel; never started here). */
+  openRefineSetup?(setup: RefineSetupPrefill): void;
   missingKeyMessage(): string;
   log(line: string): void;
 }
@@ -99,6 +104,11 @@ export interface Model3dHost {
   productionRemoved(productionId: string, mode: "archive" | "delete"): void;
   /** Another surface asks 3D Suite for a model (a Mograph video's model3d_make). Never throws. */
   runFor(req: Model3dRunRequest): Promise<Model3dRunResult>;
+  /**
+   * A refinement loop takes the suite until it lets it go (main/refine/backends/forma.ts, blender.ts). Throws in words
+   * when the suite is busy.
+   */
+  refineHold(req: Model3dRefineHoldRequest): Promise<Model3dRefineHold>;
   /** A production's gallery, newest first (empty when the production is gone). */
   models(productionId: string): Model3dModel[];
   /** A file of a production's gallery by its bare name, as an absolute path, or null. */
@@ -151,9 +161,10 @@ export function registerModel3d(deps: Model3dHostDeps): Model3dHost {
   /**
    * The production references a message tags, for the agent: a picture (a video reference's still) is shown to a
    * seeing model and named for the Tripo tools, which read it where it is (nothing is copied). A style reference, an
-   * audio reference and one without a picture stay names.
+   * audio reference and one without a picture stay names. In Forma mode a picture is what Forma builds after: its name
+   * is for a texture later (2026-12-08: "A Tripo tool takes it" sent a Forma-mode request to Tripo).
    */
-  function tagged(productionId: string, text: string, vision: boolean): { note: string; pictures: Attachment[] } {
+  function tagged(productionId: string, text: string, vision: boolean, mode: Model3dMode): { note: string; pictures: Attachment[] } {
     if (!refTagMatches(text).length) return { note: "", pictures: [] };
     const lines: string[] = [];
     const pictures: Attachment[] = [];
@@ -190,7 +201,11 @@ export function registerModel3d(deps: Model3dHostDeps): Model3dHost {
         }
       }
       const what = ref.kind === "video" ? "the still picture of a video reference" : "a picture";
-      lines.push(`${tag}${named} is ${what} of the production's references${shown ? ", attached to this message" : ""}. A Tripo tool takes it by the name "${path.basename(file)}".`);
+      const use =
+        mode === "tripo"
+          ? `A Tripo tool takes it by the name "${path.basename(file)}".`
+          : `Build the shape with Forma after it${shown ? "" : " (you cannot see it, so go by its name and the message)"}; when the user asks for a texture, Tripo's texturing can take it by the name "${path.basename(file)}".`;
+      lines.push(`${tag}${named} is ${what} of the production's references${shown ? ", attached to this message" : ""}. ${use}`);
     }
     return { note: `The production references this message tags:\n${lines.map((l) => `- ${l}`).join("\n")}`, pictures };
   }
@@ -218,6 +233,7 @@ export function registerModel3d(deps: Model3dHostDeps): Model3dHost {
     tripoTools: (ctx) => (tripo.state().state === "connected" ? createTripoTools({ conn: tripo, ...ctx, modelRecord: path.join(deps.root, "tripo-models.json"), log: deps.log }) : {}),
     skill: deps.skill,
     emit,
+    ...(deps.openRefineSetup ? { openRefineSetup: deps.openRefineSetup } : {}),
     missingKeyMessage: deps.missingKeyMessage,
     friendlyError: friendly,
     log: deps.log,
@@ -330,7 +346,7 @@ export function registerModel3d(deps: Model3dHostDeps): Model3dHost {
   });
   /** Rename and Delete wait for a request of this production (it may be writing the model's files). */
   const notWorkingIn = (id: string): void => {
-    if (session.isBusy() && session.owner()?.productionId === id) throw new Error("3D Suite is working in this production. Try again when it is done.");
+    if (session.isBusy() && session.owner()?.productionId === id) throw new Error(MODEL3D_WORKING_HERE);
   };
   deps.handle("model3d:rename", (_e, productionId: unknown, stem: unknown, name: unknown) => {
     const id = productionArg(productionId);
@@ -365,6 +381,28 @@ export function registerModel3d(deps: Model3dHostDeps): Model3dHost {
     });
   });
   deps.handle("model3d:openFolder", async (_e, productionId: unknown) => !(await shell.openPath(gallery(productionArg(productionId)).store.workDir())));
+  deps.handle("model3d:models", (_e, productionId: unknown) => gallery(productionArg(productionId)).store.models());
+  const stemArg = (v: unknown): string => {
+    const stem = typeof v === "string" ? v : "";
+    const bad = modelNameError(stem);
+    if (bad) throw new Error(bad);
+    return stem;
+  };
+  deps.handle("model3d:texturing", (_e, productionId: unknown, stem: unknown) => texturingOf(gallery(productionArg(productionId)).store.workDir(), stemArg(stem)));
+  deps.handle("model3d:asked", (_e, productionId: unknown, stem: unknown) => session.asked(productionArg(productionId), stemArg(stem)));
+  // Local and free, a few seconds: the suite's bar shows it (with Stop), not Generations.
+  deps.handle("model3d:addUvs", (_e, productionId: unknown, stem: unknown) => session.addUvs(productionArg(productionId), stemArg(stem)));
+  // A picture the page drew again from the model's file (it showed the model from before an edit). Not while a request
+  // of this production may be writing the model's files.
+  deps.handle("model3d:savePreview", (_e, productionId: unknown, stem: unknown, bytes: unknown, format: unknown, modelMtimeMs: unknown) => {
+    const id = productionArg(productionId);
+    notWorkingIn(id);
+    const g = gallery(id);
+    savePreview(g.store.workDir(), g.store.models(), stemArg(stem), bytes, format, modelMtimeMs);
+    const models = g.store.models();
+    emit({ type: "models", productionId: id, models });
+    return models;
+  });
 
   return {
     resetAgent: () => session.reset(),
@@ -377,6 +415,7 @@ export function registerModel3d(deps: Model3dHostDeps): Model3dHost {
     },
     assistantBusy: () => session.isBusy(),
     runFor: (req) => session.runFor(req),
+    refineHold: (req) => session.refineHold(req),
     models: (productionId) => {
       try {
         return gallery(productionId).store.models();

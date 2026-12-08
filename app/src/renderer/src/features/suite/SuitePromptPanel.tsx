@@ -8,7 +8,7 @@
 import { useMemo, useState } from "react";
 
 import type { CliModelSchema, OpenArtModelChoice, Production } from "../../../../shared/ipc.js";
-import { DEFAULT_ASPECT_RATIO, UPSCALE_UNAVAILABLE_HINT, resolveAspectRatio } from "../../../../shared/ipc.js";
+import { DEFAULT_ASPECT_RATIO, UPSCALE_UNAVAILABLE_HINT, isImageModel, resolveAspectRatio } from "../../../../shared/ipc.js";
 import { SUITE_CUSTOM_STYLE_VALUE, stripSuiteStyle, suiteStyleSelectValue, withSuiteStyle } from "./suite-style.js";
 import { ImageGenForm } from "../../components/production/ImageGenForm.js";
 import type { PromptReference } from "../../components/production/references.js";
@@ -21,7 +21,7 @@ import { GenerationCostSuffix } from "../../components/production/generation-cos
 import { costAspect, isQuotableCostModel } from "../../components/production/generation-cost.js";
 import { resolveSuiteModel, resolveSuiteSurfacePool } from "./suite-models.js";
 import type { SuiteDraft, SuiteEntry, SuiteMode } from "./suite-types.js";
-import { chosenSource, resultName, suiteSources } from "./suite-sources.js";
+import { chosenSource, suiteSources } from "./suite-sources.js";
 import { SuiteSourcePicker } from "./SuiteSourcePicker.js";
 
 const MODE_LABEL: Record<SuiteMode, string> = { generate: "Generate", edit: "Edit", upscale: "Upscale" };
@@ -41,10 +41,10 @@ export function SuitePromptPanel({
   providerName,
   providerAvailable,
   upscaleUnavailable = false,
+  modelsLoading = false,
+  onRefreshModels,
   entries,
   shown,
-  branchParent,
-  onStartFresh,
   productionQuality,
   onSubmit,
 }: {
@@ -67,13 +67,14 @@ export function SuitePromptPanel({
   /** The active provider has no upscale path (OpenArt MCP) — Upscale mode is
    *  disabled with an explanatory hint. */
   upscaleUnavailable?: boolean;
+  /** The provider's models are being loaded again: an empty model box says so, and the button is off. */
+  modelsLoading?: boolean;
+  /** Run the provider's model discovery again (the empty model box's Refresh). */
+  onRefreshModels?: () => void;
   /** The suite's history: its results can be edited or upscaled. */
   entries: SuiteEntry[];
   /** The result on the canvas now: switching to Edit or Upscale with no image chosen takes it. */
   shown?: SuiteEntry | null;
-  /** The result the next one starts from (it goes under it in History). */
-  branchParent: SuiteEntry | null;
-  onStartFresh: () => void;
   productionQuality?: string;
   onSubmit: () => void;
 }) {
@@ -110,6 +111,37 @@ export function SuitePromptPanel({
     providerAvailable &&
     (needsSource ? !!(draft.sourceRefId || draft.sourcePath) : true) &&
     surfacePool.length > 0;
+  // The model box with no model to offer: loading, or empty after loading (with a Refresh). A box that has models
+  // keeps working while they load again. A provider that is not available says so under the form instead.
+  const noModelWords = surfacePool.length
+    ? null
+    : modelsLoading
+      ? `Loading ${providerName} models…`
+      : models.some(isImageModel)
+        ? `${providerName} has no model for ${MODE_LABEL[draft.mode]} right now.`
+        : `No image models from ${providerName} yet.`;
+  const noModels = !noModelWords
+    ? undefined
+    : modelsLoading
+      ? { option: noModelWords }
+      : {
+          option: "No models",
+          ...(providerAvailable
+            ? {
+                note: (
+                  <p className="hint suite-models-empty" data-testid="suite-models-empty">
+                    <span>{noModelWords}</span>
+                    {onRefreshModels && (
+                      <button type="button" className="prod-btn ghost" title={`Ask ${providerName} for its models again`} onClick={onRefreshModels}>
+                        Refresh
+                      </button>
+                    )}
+                  </p>
+                ),
+              }
+            : {}),
+        };
+  const submitTitle = submitting ? "Click to queue another generation" : noModelWords ?? undefined;
 
   const costReq = isQuotableCostModel(effectiveModel)
     ? {
@@ -151,24 +183,6 @@ export function SuitePromptPanel({
         })}
       </div>
 
-      {branchParent && (
-        <div className="suite-branch-banner" data-testid="suite-starting-from">
-          {branchParent.outputPath && !branchParent.pending && (
-            <img src={refThumbUrl(media(branchParent.outputPath))} alt="" loading="lazy" decoding="async" />
-          )}
-          <span className="suite-branch-words" title={branchParent.prompt || undefined}>
-            Starting from “{resultName(branchParent)}”
-          </span>
-          <button
-            className="prod-btn ghost"
-            title="The next image starts a group of its own in History. What you typed stays."
-            onClick={onStartFresh}
-          >
-            Start fresh
-          </button>
-        </div>
-      )}
-
       {needsSource && (
         <>
           <div className="prod-label">{sourceWord}</div>
@@ -206,6 +220,7 @@ export function SuitePromptPanel({
         models={surfacePool}
         model={draft.model}
         onModelChange={(m) => onDraftChange({ model: m })}
+        {...(noModels ? { noModels } : {})}
         resolution={draft.resolution}
         onResolutionChange={(r) => onDraftChange({ resolution: r })}
         aspectRatio={aspect}
@@ -258,7 +273,7 @@ export function SuitePromptPanel({
       <button
         className="prod-btn prod-edit-go"
         disabled={!canSubmit}
-        title={submitting ? "Click to queue another generation" : undefined}
+        title={submitTitle}
         onClick={() => void onSubmit()}
       >
         {submitting

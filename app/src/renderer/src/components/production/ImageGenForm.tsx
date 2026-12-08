@@ -30,6 +30,11 @@ export interface ImageGenFormProps {
   onModelChange: (id: string) => void;
   /** Tooltip for the model select. */
   modelTitle?: string;
+  /**
+   * What the model box says while it has no model, instead of the default hint: `option` fills the empty box
+   * ("Loading OpenArt models…"), `note` goes under it (a reason, a Refresh button).
+   */
+  noModels?: { option: string; note?: ReactNode };
   resolution: string;
   onResolutionChange: (r: string) => void;
   aspectRatio: ImageGenAspectRatio;
@@ -71,6 +76,7 @@ export function ImageGenForm({
   model,
   onModelChange,
   modelTitle,
+  noModels,
   resolution,
   onResolutionChange,
   aspectRatio,
@@ -119,13 +125,14 @@ export function ImageGenForm({
             title={modelTitle ?? "Image model"}
             disabled={imageModels.length === 0}
           >
+            {imageModels.length === 0 && noModels && <option value="">{noModels.option}</option>}
             {imageModels.map((m) => (
               <option key={m.id} value={m.id} title={m.description}>{m.displayName}</option>
             ))}
           </select>
-          {imageModels.length === 0 && (
+          {imageModels.length === 0 && (noModels ? noModels.note ?? null : (
             <p className="hint">No image models reported — connect the media provider.</p>
-          )}
+          ))}
 
           <div className="prod-video-row">
             <label className="prod-label">Resolution

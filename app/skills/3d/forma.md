@@ -50,6 +50,8 @@ Within one chat the parts are still in the scene: evaluate only what changes and
 
 A model with no `.forma` beside it (made in Chat, or before scripts were saved) cannot be rebuilt this way: say so and offer to model it again.
 
+When `model3d_read_script` warns that the `.glb` was changed outside Cascade (its UVs packed in Blender, say), rebuilding it from the script and exporting over it would undo that work: make the change under a new name, or ask the user first.
+
 ## Reference pictures
 
 The user may attach pictures to a message: photos of the real object, sketches, a frame from the film. Match what a solid model can carry: the overall proportions, the main masses, the layout and count of visible details (buttons, bolts, panels). Take the real size from the user or from something of known size in the picture (a hand, a door, a person), and say what you assumed. Surface texture, printed text, logos and wear cannot be modeled: say so instead of imitating them, and never reproduce a brand's logo or name.
@@ -119,4 +121,5 @@ The recess goes 3 deep into the front face (y = -70 to -67). The lights and the 
 ## Using the result in Cascade
 
 - The `.png` preview works as a storyboard reference or a blockout start frame: shape, proportion and layout are right, surface detail is not. For a photoreal frame, use it as the composition reference for an image model, or light and render the `.glb` in Blender.
+- **Texturing, in 3D Suite:** Forma's models are untextured, and a texture is the user's call: with Tripo, from the model's panel or when the user asks you. Never texture a model on your own. Tripo paints onto the model's UVs, so a Forma model needs packed UVs first, with the parts that share a material together in one square (each material gets its own texture): `model3d_add_uvs {name}` rebuilds it from its script, unwraps every part, and Cascade packs the parts that share a material together (free; the shape stays exactly as it is). Use that tool rather than writing `unwrap()` into a model yourself: `unwrap()` gives each part the whole square, and the tool checks the result before it replaces the gallery's file.
 - The `.glb` goes into a Mograph video as a 3D model asset, or into Blender as it is.

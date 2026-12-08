@@ -44,6 +44,8 @@ beforeEach(() => {
       return () => (listener = null);
     },
     listMographs: async () => [],
+    listModel3dModels: async () => view.models,
+    model3dTexturing: async () => null,
   };
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -101,7 +103,7 @@ describe("the Forma/Tripo toggle", () => {
 
   it("switches the saved mode, and the empty chat and examples follow it", async () => {
     await render();
-    expect(container.textContent).toContain("models it with Forma");
+    expect(container.textContent).toContain("builds it with Forma");
     await act(async () => halves()[1].click());
     expect(calls).toEqual([["setModel3dMode", "tripo"]]);
     expect(halves()[1].className).toBe("media-half active");
@@ -112,14 +114,17 @@ describe("the Forma/Tripo toggle", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("says what each mode means in its tooltip, the same words as the empty chat (2026-12-06)", async () => {
+  it("says what each mode means in its tooltip, the same words as the empty chat (2026-12-08: the toggle decides)", async () => {
     await render();
     const [forma, tripo] = halves();
-    expect(forma.title).toBe("Forma builds new shapes to exact sizes, locally; Tripo paints them and does anything you ask Tripo for (Tripo Studio credits)");
+    expect(forma.title).toBe("Forma builds every model, to exact sizes, locally. Texturing with Tripo waits for you (Tripo Studio credits)");
     expect(tripo.title).toBe("Tripo Studio does it all: models from words or pictures, textures, rigs, animation, remeshing (Tripo Studio credits)");
-    // Forma mode: Tripo by name for anything else, and an example that does so.
-    expect(container.textContent).toContain("Name Tripo for anything else: a model from a picture, a character, rigging or animation.");
-    expect(container.textContent).toContain("Use Tripo to make a cartoon fox sitting upright, then rig it and make it wave.");
+    // Forma mode: Forma builds; texturing is the user's, from the model's panel; Tripo's models are Tripo mode's.
+    expect(container.textContent).toContain("When you are happy with the shape, texture it with Tripo from the model’s panel (Tripo Studio credits).");
+    expect(container.textContent).toContain("For a character, a creature or a model made from a picture, switch to Tripo.");
+    // No example asks Tripo for a model in Forma mode (2026-12-08: the fox example did).
+    expect(container.textContent).not.toContain("Use Tripo");
+    expect(container.textContent).not.toContain("Name Tripo");
     expect(container.textContent).toContain("Mograph Suite can ask for models too: they land in the same gallery.");
   });
 
@@ -189,10 +194,10 @@ describe("the setup strip: Tripo's sign-in (B3: one strip across the suite, not 
     expect(missing()).toBeNull();
   });
 
-  it("in Forma mode Tripo is optional (texturing, and what Tripo is asked for); while the browser is open, Cancel", async () => {
+  it("in Forma mode Tripo is optional (texturing only, when asked); while the browser is open, Cancel", async () => {
     await render();
     expect(pill().className).toBe("m3-state dim");
-    expect(pill().title).toContain("Tripo textures Forma's models, and makes, rigs or animates a model when you ask for Tripo.");
+    expect(pill().title).toContain("In Forma mode Tripo only textures models, when you ask.");
     expect(missing()).toBeNull();
     await act(async () => listener!({ type: "tripo", tripo: { state: "signing-in" } }));
     expect(pill().textContent).toBe("Tripo: waiting for the browser…Cancel");

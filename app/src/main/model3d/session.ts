@@ -9,17 +9,22 @@
  * gets its script beside it (`script.ts`), which the agent can read back to change the model later. Pictures the user
  * attaches are references for the model and stay in the conversation; the tools' previews do not.
  */
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { APP_CONTEXT_MARK, Agent, TOOL_IMAGES_TEXT, restoreUserMessages, stopMessages, type AgentEvent, type AgentTool, type ApprovalDecision, type ApprovalRequest, type Attachment, type ChatMessage } from "@core";
-import type { AgentEventIpc, DisplayItem } from "../../shared/ipc.js";
+import { APP_CONTEXT_MARK, Agent, TOOL_IMAGES_TEXT, restoreUserMessages, stopMessages, type AgentEvent, type AgentTool, type ApprovalDecision, type ApprovalRequest, type Attachment, type ChatMessage, type Usage } from "@core";
+import type { AgentEventIpc, ChatAttachment, DisplayItem } from "../../shared/ipc.js";
 import { applyEvent, clearStreaming } from "../../shared/chat-events.js";
-import { MODEL3D_PICTURES, model3dCostLine, originWords, type Model3dCost, type Model3dEvent, type Model3dExternal, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dOrigin, type Model3dOwner } from "../../shared/model3d.js";
+import { MODEL3D_ASKED, MODEL3D_DIR, MODEL3D_PICTURES, askedChain, blenderUvSteps, model3dCostLine, modelNameError, originWords, type Model3dAsk, type Model3dCost, type Model3dEvent, type Model3dExternal, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dOrigin, type Model3dOwner, type Model3dTexturing } from "../../shared/model3d.js";
+import type { RefineGoalPicture, RefineSetupPrefill } from "../../shared/refine/types.js";
 import { addUsage, emptyTally, estimateUsd, promptTokens, type ListRates, type UsageTally } from "../../shared/usage.js";
-import { mcpGroups, type McpToolSet } from "../mcp-tools.js";
+import { blenderServers, mcpGroups, type McpToolSet } from "../mcp-tools.js";
 import { PATH_KEYS, confineArgs } from "./paths.js";
-import { createSceneScript, formaServers, scriptText, type SceneScript } from "./script.js";
+import { createSceneScript, formaServers, scriptText, scriptUvPack, type SceneScript } from "./script.js";
+import { goalForReviser } from "../refine/goal.js";
+import { packFormaExport } from "./uv-pack.js";
 import type { Model3dStore } from "./store.js";
+import { UNWRAP, addUvs, glbAgainstScript, inSentence, keptGlbSha, outsideWords, replaceFile, texturingOf } from "./texturing.js";
 
 /** One production's 3D gallery and conversation, with the production's name (for the bar other productions show). */
 export interface Model3dGallery {
@@ -60,13 +65,84 @@ export interface Model3dSessionDeps {
    * The production references a message tags (`@[Logo]`): what the agent is told of them, and the pictures a seeing
    * model is shown. Nothing is copied: a Tripo tool reads a tagged picture where it is (`referencePicture`).
    */
-  tagged?(productionId: string, text: string, vision: boolean): { note: string; pictures: Attachment[] };
+  tagged?(productionId: string, text: string, vision: boolean, mode: Model3dMode): { note: string; pictures: Attachment[] };
   /** A picture of a production's references by its file's bare name, or null. */
   referencePicture?(productionId: string, name: string): string | null;
   emit(event: Model3dEvent): void;
+  /**
+   * The suite's agent asks the page to open a refinement loop's setup, filled in (model3d_refine_setup). Starting the
+   * loop stays the user's click. Absent: the agent has no such tool.
+   */
+  openRefineSetup?(setup: RefineSetupPrefill): void;
   missingKeyMessage(): string;
   friendlyError(e: unknown): string;
   log?(line: string): void;
+}
+
+/** A refinement loop takes 3D Suite for its whole length (main/refine/backends/forma.ts and blender.ts). */
+export interface Model3dRefineHoldRequest {
+  productionId: string;
+  /** Who the suite's bar says it works for: "Refinement loop · kettle". */
+  from: string;
+  /** The suite's own Stop (its bar, the production removed, the window closing): the loop stops. */
+  onStop(): void;
+  /**
+   * The loop builds in the suite's Forma scene (a Forma loop): the scene is the loop's until `release`, which empties
+   * it, so the chat never builds on (or is told of) it. A Blender loop leaves the Forma scene alone.
+   */
+  scene: boolean;
+}
+
+/** One revision of a loop's pass, by 3D Suite's agent in a context of its own. */
+export interface Model3dRefineRunRequest {
+  /** The servers (tool prefixes) whose tools the agent gets, and no others (no Tripo, no app tools). */
+  servers: readonly string[];
+  /** What the agent is told it does here, after the suite's role. */
+  intro: string;
+  /** Give it the Forma skill too (a Forma loop). */
+  formaSkill: boolean;
+  /** The correction request. */
+  message: string;
+  /** The loop's goal pictures (absolute files): attached when the model can see, and named in the message. */
+  pictures?: Array<{ name: string; file: string }>;
+  /** The loop's own folder for the run: Forma's file paths are confined to it, and core saves the tools' pictures there. */
+  folder: string;
+  /** Each tool as the backend needs it under the gate (the Blender loop turns a lost link into an error). */
+  inner?(name: string, tool: AgentTool): AgentTool;
+  /** The loop's tool gate: counts, classifies and asks for every call (the agent's own approval does not ask again). */
+  wrap(tools: Record<string, AgentTool>): Record<string, AgentTool>;
+  /** Each model call's usage, as billed (failed calls too), once each. */
+  onUsage(u: Usage, model: string): void;
+  progress(line: string): void;
+  signal: AbortSignal;
+}
+
+export interface Model3dRefineRunResult {
+  /** The agent ran to its end (false: it failed or gave up). */
+  ok: boolean;
+  /** Its last words, or what went wrong. */
+  text: string;
+}
+
+/** 3D Suite, held by a refinement loop until `release`. */
+export interface Model3dRefineHold {
+  /** The production's gallery folder. */
+  work: string;
+  /** The suite's MCP tools as they are now (its own processes), by their MCP names. */
+  tools(): Record<string, AgentTool>;
+  /** The script the suite keeps of a Forma server's scene (the loop records its own calls in it). */
+  script(server: string): SceneScript;
+  /** The production's gallery, newest first. */
+  models(): Model3dModel[];
+  /** The gallery's files changed (an Accept): the page reads them again. */
+  galleryChanged(): void;
+  /** The gallery's record of a model the loop saved: Forma made it, asked as `from` was (a copy beside it). */
+  recordMade(stem: string, from?: string): void;
+  /** What the loop is doing, on the suite's bar. */
+  say(line: string): void;
+  refineRun(req: Model3dRefineRunRequest): Promise<Model3dRefineRunResult>;
+  /** The suite is free again (the loop's scene is emptied first, so the chat never builds on it). */
+  release(): void;
 }
 
 /** What the Tripo tools get from the session. */
@@ -150,11 +226,15 @@ export function toolWords(name: string): string {
   return name.replace(/_/g, " ");
 }
 
-/** What 3D Suite's agent is told for a run: who asks, that nobody can answer, the request and its terms. */
-export function runMessage(req: Pick<Model3dRunRequest, "brief" | "name" | "engine" | "from">, tripoSignedIn: boolean, pictures: readonly string[]): string {
-  const engine = req.engine === "tripo" ? " Make it with Tripo Studio." : req.engine === "forma" ? ` Build the shape with Forma${tripoSignedIn ? " (texture it with Tripo, as usual)" : ""}.` : "";
+/**
+ * What 3D Suite's agent is told for a run: who asks, that nobody can answer, the request and its terms. `mode`: the
+ * engine the run uses (the one asked for, else the suite's toggle). A Forma run delivers an untextured model: texturing
+ * waits for the user in 3D Suite (2026-12-08).
+ */
+export function runMessage(req: Pick<Model3dRunRequest, "brief" | "name" | "engine" | "from">, mode: Model3dMode, pictures: readonly string[]): string {
+  const engine = mode === "tripo" ? " Make it with Tripo Studio." : " Build it with Forma, untextured: texturing waits for the user in 3D Suite.";
   const name = req.name ? ` Save it in the gallery as "${req.name}".` : "";
-  const seen = pictures.length ? ` The pictures for it are saved for the Tripo tools as: ${pictures.join(", ")}.` : "";
+  const seen = pictures.length ? (mode === "tripo" ? ` The pictures for it are saved for the Tripo tools as: ${pictures.join(", ")}.` : ` The pictures for it: ${pictures.join(", ")} (attached to this message when you can see pictures).`) : "";
   return `This request comes from Mograph Suite, for the motion-graphics video "${req.from.projectName}": the user is not in this chat and cannot answer, so ask nothing; decide sensibly and say what you decided. Mograph Suite puts the finished .glb into the video.${engine}${name}${seen}
 
 Request: ${req.brief}`;
@@ -187,15 +267,29 @@ Finish every model with a .glb and a .png preview of it, then say in two or thre
 const TRIPO_CAN = "it makes models from words, pictures or views, textures them, adds PBR materials, remeshes them or makes low-poly versions, splits them into parts, rigs and animates them, draws views and upscales pictures, and exports other formats";
 
 /**
- * Forma mode's word on Tripo, after the intro (2026-12-06: it used to say only that Tripo paints textures, and the agent
- * told a user who asked Tripo for a model that it could not). The toggle picks who builds a new shape when the user does
- * not say; naming Tripo wins.
+ * The Tripo tools Forma mode offers (2026-12-08): texturing only. The toggle is a switch in code: in Forma mode the
+ * agent has no Tripo tool that makes, reshapes, rigs or animates a model (it used to have all of them and a rule to
+ * use Tripo for "a model from a picture", and so a tagged picture sent a Forma-mode request to Tripo).
+ */
+export const FORMA_MODE_TRIPO: readonly string[] = ["tripo_texture_model", "tripo_generate_pbr", "tripo_texture_upscale"];
+
+/**
+ * Forma mode's rules, after the intro: Forma builds every model; Tripo only textures, only when the user asks
+ * (2026-12-08: it used to texture every finished Forma model on its own).
  */
 export function formaTripo(connected: boolean): string {
+  const builds =
+    "Forma builds every model in this mode, whatever the request or its pictures: a figure, a creature or an organic shape too (build the best Forma version you can, and say that Tripo mode suits it better). Here Tripo does not make, reshape, rig or animate models, even when the user names it: for that the user switches the toggle above the chat to Tripo, so say so.";
   return connected
-    ? `Tripo Studio: the user is signed in to Tripo, so you also have Tripo Studio's tools (names starting with tripo_; the Tripo instructions below say which does what): ${TRIPO_CAN}. Each Tripo job spends the user's Tripo Studio credits and asks the user first. Who builds a new shape: Forma, unless the user names Tripo ("use Tripo to...") or asks for what Forma cannot do well (an organic or character shape, a model from a picture, rigging or animation); then Tripo makes it (tripo_text_to_model, tripo_image_to_model). When a Forma model is finished, texture it with tripo_texture_model unless the user asked for an untextured model: the textured copy is saved beside it as "<name>-textured", at the Forma model's size. Tripo jobs take minutes. Tripo does not report what a job costs: never state a credit figure.`
-    : `Tripo Studio: the user has not signed in to Tripo here, so you cannot use it now (${TRIPO_CAN}). Deliver untextured Forma models; when the user asks for Tripo or a texture, say that it needs the "Sign in to Tripo" button above the gallery.`;
+    ? `${builds}
+
+Texturing with Tripo Studio: the user is signed in to Tripo, so you have three of its tools: tripo_texture_model (paints a texture on a gallery model; the textured copy is saved beside it as "<name>-textured", at its size), tripo_generate_pbr (material maps on a textured model) and tripo_texture_upscale (sharper textures). Use them only when the user's latest message asks for a texture, never on your own. When a model is finished, stop: say what you made and that it can be textured with Tripo once the user is happy with the shape ("Texture with Tripo" under the model, or ask you). Cascade textures only a model with packed UVs, where parts that share a material are packed together in one square (each material has its own texture, so parts of different materials may each fill the square): tripo_texture_model refuses one without them, or one whose parts that share a material overlap each other, and says why. For a Forma model with its script, call model3d_add_uvs first (free and local; the shape stays exactly as it is). Write the texture prompt like a prop list, part by part: materials, colours and condition ("satin tan vinyl body, brushed steel joints, black rubber belly, scuffed edges"); a picture the user tagged can be its picture or style_picture. Each Tripo job spends the user's Tripo Studio credits and asks the user first; it takes a minute or more. Tripo does not report what a job costs: never state a credit figure.`
+    : `${builds} The user has not signed in to Tripo here, so there is no texturing now: deliver untextured Forma models, and when the user asks for a texture, say that it needs the "Sign in" link next to "Tripo: signed out" at the top of 3D Suite.`;
 }
+
+/** Forma mode's rules for a run of another surface (Mograph Suite): no Tripo at all; texturing is the user's, in 3D Suite. */
+export const FORMA_RUN =
+  "Forma builds every model in this mode, whatever the request or its pictures (a figure or an organic shape too: build the best Forma version you can, and say that Tripo suits it better). There is no Tripo here: deliver the model untextured. Texturing waits for the user in 3D Suite.";
 
 /** The opening of the agent's instructions in Tripo mode. `work`: the working folder. */
 export function tripoIntro(work: string): string {
@@ -206,6 +300,17 @@ In this mode Tripo Studio does the modelling: your tools are Tripo Studio's (nam
 Files: the tools save what they make in the 3D working folder, ${work}, which the user sees as a gallery beside this chat: a model is "<name>.glb" with its preview picture. Use short lowercase names with hyphens. Never reuse the name of an earlier model unless the user asks you to replace it; for a variant use a new name ("treasure-chest-v2").
 
 Finish with what was asked in the gallery, then say in two or three sentences what you made and anything you could not do. Tripo does not report what a job costs: never state a credit figure.`;
+}
+
+/** How long a refinement loop's Stop waits for a tool call under way before it goes on without it. */
+const REFINE_STOP_WAIT_MS = 60_000;
+
+/** Wait until every promise in `inflight` settles, or `ms` passes. */
+async function settled(inflight: ReadonlySet<Promise<unknown>>, ms: number): Promise<void> {
+  if (!inflight.size) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([Promise.allSettled([...inflight]), new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))]);
+  clearTimeout(timer);
 }
 
 /** An MCP tool whose pictures (its previews) reach the model as well as the chat. Core sends them only to a model that can see. */
@@ -281,6 +386,15 @@ function writtenPaths(args: Record<string, unknown>): string[] {
   });
 }
 
+/** Whether the script saved beside a model says Cascade packed its .glb's UVs (kept when the .glb is not written again). */
+function keptUvPack(dir: string, stem: string): boolean {
+  try {
+    return scriptUvPack(fs.readFileSync(path.join(dir, `${stem}.forma`), "utf8"));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * A Forma tool that keeps the scene's script: evals and tx calls are recorded, and each model file a call writes
  * gets `<name>.forma` beside it with the script as it is now.
@@ -297,6 +411,16 @@ export function scripted(tool: AgentTool, op: string, script: SceneScript, log?:
       if (ok && (op === "eval" || op === "export")) {
         const written = writtenPaths(args);
         const models = written.filter((p) => MODEL_EXTENSIONS.has(path.extname(p).slice(1).toLowerCase()));
+        // Forma's unwrap gives each part the whole square: a .glb whose parts that share a material overlap each other
+        // is packed now (uv-pack.ts), before its hash is kept, so the gallery and every rebuild in Cascade hold the same
+        // file.
+        const packed = new Set<string>();
+        for (const model of models) {
+          if (path.extname(model).toLowerCase() !== ".glb") continue;
+          const r = packFormaExport(model);
+          if (r.packed) packed.add(path.resolve(model));
+          if (r.error) log?.(`[model3d] ${path.basename(model)}: ${r.error}`);
+        }
         for (const model of models) {
           const stem = path.basename(model, path.extname(model));
           made?.(stem);
@@ -306,8 +430,19 @@ export function scripted(tool: AgentTool, op: string, script: SceneScript, log?:
           }
           const files = written.filter((p) => path.dirname(p) === path.dirname(model) && path.basename(p, path.extname(p)) === stem).map((p) => path.basename(p));
           try {
-            const text = scriptText({ stem, files, blocks: script.blocks(), unsure: script.unsure(), partial: args.scene !== true, at: new Date() });
-            fs.writeFileSync(path.join(path.dirname(model), `${stem}.forma`), text);
+            const dir = path.dirname(model);
+            const glb = path.join(dir, `${stem}.glb`);
+            // The .glb written now: its hash. Not written now: its mark kept (texturing.ts), or the script kept when the
+            // .glb was changed outside Cascade (a new script would hide that).
+            const glbSha = files.includes(`${stem}.glb`) && fs.existsSync(glb) ? createHash("sha256").update(fs.readFileSync(glb)).digest("hex") : keptGlbSha(dir, stem);
+            if (glbSha === null) {
+              log?.(`[model3d] kept ${stem}.forma as it was: ${stem}.glb was changed outside Cascade, and a new script would hide that`);
+              continue;
+            }
+            // Packed now; or the .glb not written now, and the script before said its .glb was packed.
+            const uvPack = packed.has(path.resolve(glb)) || (!files.includes(`${stem}.glb`) && keptUvPack(dir, stem));
+            const text = scriptText({ stem, files, blocks: script.blocks(), unsure: script.unsure(), partial: args.scene !== true, at: new Date(), ...(glbSha ? { glbSha } : {}), ...(uvPack ? { uvPack } : {}) });
+            replaceFile(path.join(dir, `${stem}.forma`), text);
           } catch (e) {
             log?.(`[model3d] could not save ${stem}.forma: ${e instanceof Error ? e.message : String(e)}`);
           }
@@ -342,7 +477,106 @@ export function readScriptTool(store: Model3dStore): AgentTool {
       const stem = ext === "forma" || MODEL_EXTENSIONS.has(ext) || ext === "png" ? raw.slice(0, -(ext.length + 1)) : raw;
       const file = store.fileInWork(`${stem}.forma`);
       if (!file) return `ERROR: there is no saved script "${stem}.forma" in the gallery. A model made before scripts were saved, or one whose scene the app did not see being built, has none.`;
-      return fs.readFileSync(file, "utf8");
+      const text = fs.readFileSync(file, "utf8");
+      const { outside } = glbAgainstScript(path.dirname(file), stem);
+      return outside ? `WARNING: ${outsideWords(stem, outside.by)}. Do not rebuild it from this script or export over ${stem}.glb unless the user asks for that, knowing it loses the change; build a change under a new name.\n\n${text}` : text;
+    },
+  };
+}
+
+/**
+ * The app's own tool: ask the page to open a refinement loop's setup, filled in (a gallery model built with Forma, or
+ * the open Blender scene). It never starts the loop: the user checks the setup and presses Start.
+ */
+export function refineSetupTool(g: Model3dGallery, tools: Record<string, AgentTool>, open: (setup: RefineSetupPrefill) => void): AgentTool {
+  return {
+    definition: {
+      type: "function",
+      function: {
+        name: "model3d_refine_setup",
+        description:
+          "Open a refinement loop's setup for the user, filled in. A refinement loop keeps improving one model by itself, pass after pass: it changes what failed, renders fixed views, checks the geometry, has a judge score it against the brief, keeps the best and stops within limits the user approves. Use it when the user asks to keep improving, polish or iterate on a model on its own. It does not start anything: the user reviews the setup and presses Start. A Forma loop works on a gallery model that has its script (<name>.forma); a Blender loop works on the scene open in Blender.",
+        parameters: {
+          type: "object",
+          properties: {
+            backend: { type: "string", enum: ["forma", "blender"], description: '"forma": a gallery model built with Forma; "blender": the scene open in Blender (a Blender server must be connected here).' },
+            name: { type: "string", description: 'Forma: the gallery model\'s name, e.g. "metro-valve".' },
+            brief: { type: "string", description: "What the model must be when the loop is done, one requirement per line: the user's own words first, then what you know of it (purpose, size, style, what must not change)." },
+            passes: { type: "integer", minimum: 1, maximum: 10, description: "How many refinement passes to suggest (the user can change it). Leave it out for the default." },
+            size: { type: "string", description: 'Optional target size, width x depth x height, e.g. "0.45 x 0.40 x 0.50 m" or "45 x 40 x 50 cm".' },
+          },
+          required: ["backend", "brief"],
+          additionalProperties: false,
+        },
+      },
+    },
+    requiresApproval: false,
+    run: async (args) => {
+      const brief = typeof args.brief === "string" ? args.brief.trim() : "";
+      if (!brief) return "ERROR: a brief is required: what the model must be when the loop is done.";
+      const passes = typeof args.passes === "number" && Number.isInteger(args.passes) && args.passes >= 1 && args.passes <= 10 ? args.passes : undefined;
+      const size = typeof args.size === "string" && args.size.trim() ? args.size.trim() : undefined;
+      const common = { productionId: g.productionId, brief, ...(passes ? { limits: { maxPasses: passes } } : {}) };
+      if (args.backend === "blender") {
+        const server = blenderServers(tools)[0];
+        if (!server) return 'ERROR: no Blender server is connected to 3D Suite. The user ticks "3D Suite" next to the Blender server in Settings > MCP servers (with Blender open and its add-on connected).';
+        open({ ...common, backend: "blender", subject: { id: server, label: "The open Blender scene", ...(size ? { detail: { size } } : {}) } });
+        return "The refinement setup is open on the 3D Suite page, filled in for the open Blender scene. The user reviews it and presses Start; nothing has run yet.";
+      }
+      if (args.backend !== "forma") return 'ERROR: backend is "forma" or "blender".';
+      const stem = typeof args.name === "string" ? args.name.trim().replace(/\.(glb|forma|png)$/i, "") : "";
+      const model = g.store.models().find((m) => m.stem === stem);
+      if (!model) return `ERROR: there is no model "${stem}" in the gallery.`;
+      if (!model.files.some((f) => f.ext === "forma")) return `ERROR: "${stem}" has no saved Forma script (${stem}.forma), so a loop cannot rebuild it. Only models built with Forma in 3D Suite have one.`;
+      const { outside } = glbAgainstScript(g.store.workDir(), stem);
+      if (outside) return `ERROR: ${outsideWords(stem, outside.by)}: a Forma loop rebuilds from the script, so it cannot refine this model.`;
+      open({ ...common, backend: "forma", subject: { id: stem, label: stem, ...(size ? { detail: { size } } : {}) } });
+      return `The refinement setup is open on the 3D Suite page, filled in for "${stem}". The user reviews it and presses Start; nothing has run yet.`;
+    },
+  };
+}
+
+/** A gallery model's name from a tool's argument ("crate", "crate.glb"). */
+const stemArg = (args: Record<string, unknown>): string =>
+  String(args.name ?? "")
+    .trim()
+    .replace(/\.(glb|forma|png)$/i, "");
+
+/**
+ * The app's own tool, in Forma mode's chat: add packed UVs to a gallery model so that Tripo can texture it
+ * (texturing.ts). `add` runs it with the suite's Forma server; `refuse` says, before the user is asked, why it cannot.
+ */
+export function addUvsTool(add: (stem: string) => Promise<string>, refuse: (stem: string) => string | null): AgentTool {
+  return {
+    definition: {
+      type: "function",
+      function: {
+        name: "model3d_add_uvs",
+        description: `Add packed UVs to a Forma model of the gallery, so that it can be textured with Tripo (tripo_texture_model refuses a model without them). Cascade rebuilds the model from its script (<name>.forma), unwraps every part that has no UVs with Forma (${UNWRAP}), packs the UVs of parts that share a material together into one square (Forma alone gives each part the whole square; each material keeps a square of its own), checks that the shape is exactly as it was and that the UVs are packed, then replaces <name>.glb and its script. Also for a model whose parts that share a material overlap each other ("Pack UVs together"). Free and local; the user approves it. Forma's scene holds the model, with its UVs, afterwards.`,
+        parameters: {
+          type: "object",
+          properties: { name: { type: "string", description: 'The model\'s name in the gallery, e.g. "metro-valve".' } },
+          required: ["name"],
+          additionalProperties: false,
+        },
+      },
+    },
+    requiresApproval: true,
+    refuse: (args) => refuse(stemArg(args)),
+    describe: (args) => {
+      const stem = stemArg(args);
+      return {
+        tool: "model3d_add_uvs",
+        summary: `Add UVs to ${stem}.glb with Forma (free)`,
+        detail: `Cascade rebuilds ${stem} from its script ${stem}.forma, unwraps every part that has no UVs with Forma (${UNWRAP}), packs the UVs of parts that share a material together into one square, and checks that the shape is unchanged and that the UVs are packed. Only then does it replace ${stem}.glb and ${stem}.forma. Nothing is uploaded or spent. Forma's scene is emptied for it: afterwards it holds ${stem} with its UVs, not what it holds now.`,
+      };
+    },
+    run: async (args) => {
+      try {
+        return await add(stemArg(args));
+      } catch (e) {
+        return `ERROR: ${e instanceof Error ? e.message : String(e)}`;
+      }
     },
   };
 }
@@ -429,6 +663,10 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
   let running: Agent | null = null;
   /** Runs waiting for the suite to be free. */
   const waiters: Array<() => void> = [];
+  /** The refinement loop holding the suite now (the suite's Stop stops it), or null. */
+  let hold: { onStop(): void } | null = null;
+  /** The last loop letting the suite go (its scene being emptied): the next loop waits for it. */
+  let freeing: Promise<void> | null = null;
   const setExternal = (next: Model3dExternal | null): void => {
     external = next;
     deps.emit({ type: "external", external: next });
@@ -443,18 +681,79 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     busy = false;
     running = null;
     owner = null;
+    askedNow = null;
     deps.emit({ type: "busy", busy: false, owner: null });
     waiters.shift()?.();
   }
 
-  /** The gallery's record of a model (who made it, where it was asked for). Never fails a tool. */
+  /**
+   * What the running request asked (the chat's messages so far, or a run's request): the record of each model it saves.
+   * Set when a request starts, cleared when the suite is free.
+   */
+  let askedNow: (() => Model3dAsk[]) | null = null;
+
+  /** The gallery's record of a model (who made it, where it was asked for, what was asked). Never fails a tool. */
   const note = (g: Model3dGallery, stem: string, made: Omit<Model3dMade, "at">): void => {
     try {
-      g.store.record(stem, made);
+      const asked = made.asked ?? askedNow?.();
+      g.store.record(stem, { ...made, ...(asked?.length ? { asked } : {}) });
     } catch (e) {
       deps.log?.(`[model3d] could not keep the gallery's record of ${stem}: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
+
+  /**
+   * Pictures attached to a chat message, saved in `3d/pictures/` by their content ("attached-1a2b3c4d5e6f.png", so a
+   * picture is written once however often it is read), by their path in the production's folder.
+   */
+  function attachedPictures(g: Model3dGallery, attachments: readonly ChatAttachment[]): RefineGoalPicture[] {
+    const out: RefineGoalPicture[] = [];
+    for (const a of attachments) {
+      const m = /^data:image\/(png|jpeg|webp);base64,(.*)$/s.exec(a.dataUrl);
+      if (!m) continue;
+      const name = `attached-${createHash("sha256").update(m[2]).digest("hex").slice(0, 12)}.${m[1] === "jpeg" ? "jpg" : m[1]}`;
+      const abs = path.join(g.store.pictures, name);
+      try {
+        if (!fs.existsSync(abs)) {
+          fs.mkdirSync(g.store.pictures, { recursive: true });
+          fs.writeFileSync(abs, Buffer.from(m[2], "base64"));
+        }
+        out.push({ name: a.name || name, path: `${MODEL3D_DIR}/pictures/${name}` });
+      } catch (e) {
+        deps.log?.(`[model3d] could not keep an attached picture: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The user's messages of a chat as shown, before `end`, as a model's record keeps them (`askedChain`), with their
+   * attached pictures. Tagged references stay as their tags in the words.
+   */
+  function askedFrom(g: Model3dGallery, display: readonly DisplayItem[], end = display.length): Model3dAsk[] {
+    const said = display
+      .slice(0, end)
+      .flatMap((d) => (d.kind === "user" ? [d] : []))
+      .slice(-MODEL3D_ASKED.messages);
+    return askedChain(said.map((d) => ({ text: d.text, pictures: attachedPictures(g, d.attachments ?? []) })));
+  }
+
+  /**
+   * What was asked for a gallery model: its record's, or, for a model saved before records kept it, the chat's messages
+   * before the first tool call that worked on its model file: one naming `<name>.glb` (a Forma export, a script that
+   * loads it), or a Tripo job named after it. A call that only reads it by name (its script, say) is not one: in a chat
+   * started after the model was made, it would make that chat's messages the model's. Empty when there is none.
+   */
+  function askedOf(g: Model3dGallery, stem: string): Model3dAsk[] {
+    const kept = g.store.records()[stem]?.asked;
+    if (kept?.length) return kept;
+    const display = g.store.load().display;
+    const name = stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const file = new RegExp(`(?<![\\w-])${name}\\.(?:glb|gltf|obj|stl|fbx)(?![\\w-])`, "i");
+    const tripoJob = new RegExp(`"name"\\s*:\\s*"${name}"`, "i");
+    const end = display.findIndex((d) => d.kind === "tool" && (file.test(d.args) || (d.name.startsWith("tripo_") && tripoJob.test(d.args))));
+    return end > 0 ? askedFrom(g, display, end) : [];
+  }
 
   /**
    * Tripo's tools for a request on a production's gallery: its jobs counted once each (and in the production's
@@ -478,6 +777,49 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
         ...(progress ? { progress } : {}),
       }) ?? {}
     );
+  }
+
+  /** Why Add UVs cannot run on a gallery model now, or null (said before the user is asked). */
+  function uvsRefusal(g: Model3dGallery, stem: string): string | null {
+    const bad = modelNameError(stem);
+    if (bad) return bad;
+    const work = g.store.workDir();
+    const t = texturingOf(work, stem);
+    if (!t) return `There is no model "${stem}.glb" in the gallery.`;
+    if (t.uvs === "ready") return `${stem}.glb already has packed UVs (${inSentence(t.words)}): it can be textured as it is.`;
+    if (!t.script) return `${stem} has no Forma script (${stem}.forma), so Cascade cannot add UVs to it. The user packs them by hand. ${blenderUvSteps(stem)}`;
+    if (t.outside) return `${outsideWords(stem, t.outside.by)}. Its UVs are packed in that program instead, exported over ${stem}.glb.`;
+    return null;
+  }
+
+  /**
+   * Add UVs to a gallery model with the suite's Forma server (texturing.ts): its scene is rebuilt for it and holds the
+   * model with its UVs afterwards. `tools`: the suite's MCP tools as they are (the raw ones: addUvs records its calls).
+   */
+  async function uvsWith(g: Model3dGallery, tools: Record<string, AgentTool>, stem: string, progress?: (line: string) => void): Promise<{ text: string; texturing: Model3dTexturing }> {
+    const refused = uvsRefusal(g, stem);
+    if (refused) throw new Error(refused);
+    const server = formaServers(tools)[0];
+    if (!server) throw new Error(NO_TOOLS);
+    const work = g.store.workDir();
+    try {
+      return await addUvs({
+        work,
+        scratch: path.join(g.store.scratch, "uvs"),
+        stem,
+        call: async (op, args) => {
+          const tool = tools[`${server}__${op}`];
+          if (!tool) throw new Error(`Forma (${server}) has no "${op}" tool.`);
+          const out = await tool.run(args, work);
+          return typeof out === "string" ? out : out.text;
+        },
+        script: scriptOf(server),
+        signal: aborter.signal,
+        ...(progress ? { progress } : {}),
+      });
+    } finally {
+      emitModels(g);
+    }
   }
 
   /** The chat agent for a production's conversation: the live one when it was built for this production and mode. */
@@ -543,12 +885,15 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       })
     );
     if (mode === "forma") extraTools.model3d_read_script = readScriptTool(g.store);
-    // The app's own Tripo tools save into the gallery themselves; their previews reach a model that can see.
+    // The suite's own chat may offer a refinement loop (a run for another surface may not: it is not the user's chat).
+    if (!origin && deps.openRefineSetup) extraTools.model3d_refine_setup = refineSetupTool(g, tools, deps.openRefineSetup);
+    // Getting a model ready for texturing is the user's chat's, in Forma mode (a run delivers untextured models).
+    if (!origin && mode === "forma") extraTools.model3d_add_uvs = addUvsTool(async (stem) => (await uvsWith(g, tools, stem)).text, (stem) => uvsRefusal(g, stem));
+    // The app's own Tripo tools save into the gallery themselves; their previews reach a model that can see. In Forma
+    // mode the caller passes the texturing ones only (FORMA_MODE_TRIPO), and a run none.
     for (const [name, tool] of Object.entries(tripo)) extraTools[name] = seeing(tool);
     const connected = Object.keys(tripo).length > 0;
-    const intro = mode === "tripo" ? tripoIntro(work) : `${surfaceIntro(servers, work)}\n\n${formaTripo(connected)}`;
-    // Forma mode with Tripo's tools: the Tripo instructions come with them (Tripo mode's own skill is that file).
-    const tripoSkill = mode === "forma" && connected ? deps.skill("tripo") : null;
+    const intro = mode === "tripo" ? tripoIntro(work) : `${surfaceIntro(servers, work)}\n\n${origin ? FORMA_RUN : formaTripo(connected)}`;
     const next: Agent = new Agent({
       apiKey: prov.apiKey,
       model: prov.model,
@@ -558,7 +903,7 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       promptCache: prov.promptCache ?? false,
       compactAtTokens: prov.compactAtTokens,
       visionEnabled: vision,
-      surface: { systemPrompt: `${intro}\n\n${skill}${tripoSkill ? `\n\n${tripoSkill}` : ""}` },
+      surface: { systemPrompt: `${intro}\n\n${skill}` },
       // Where core saves the pictures a tool returns (cascade-images/): app data, not the production's folder.
       workspaceRoot: g.store.scratch,
       extraTools,
@@ -634,6 +979,8 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     const store = g.store;
     // Claimed before anything waits: the servers may still be starting, and no second message may slip in.
     claim(g);
+    // A model this request saves records the chat's messages up to this one (read when it is saved).
+    askedNow = () => askedFrom(g, store.load().display);
     const idle = release;
     let set: McpToolSet;
     const s = store.load();
@@ -669,7 +1016,9 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     const servers = mcpGroups({ tools, lazy: {} });
     // A new Stop for this request. The Tripo tools ask for the current one: a live agent keeps the tools it was built with.
     aborter = new AbortController();
-    const tripo = tripoFor(g);
+    // The toggle decides: in Forma mode Tripo only textures (FORMA_MODE_TRIPO), and only when the user asks.
+    const allTripo = tripoFor(g);
+    const tripo = mode === "tripo" ? allTripo : Object.fromEntries(Object.entries(allTripo).filter(([name]) => FORMA_MODE_TRIPO.includes(name)));
     const nothing = mode === "tripo" ? (Object.keys(tripo).length ? null : NO_TRIPO) : servers.length ? null : NO_TOOLS;
     if (nothing) {
       // Nothing to model with: say so without spending a model call.
@@ -694,7 +1043,7 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       // The Tripo tools take the person's pictures by name (a picture to model from, a texture reference).
       const kept = Object.keys(tripo).length && attachments.length ? keepReferences(g, attachments) : [];
       const pictures = kept.length ? `\nThe pictures attached to this message are saved for the Tripo tools as: ${kept.join(", ")}.` : "";
-      const tagged = deps.tagged?.(productionId, text, deps.modelHasVision(prov.model)) ?? { note: "", pictures: [] };
+      const tagged = deps.tagged?.(productionId, text, deps.modelHasVision(prov.model), mode) ?? { note: "", pictures: [] };
       const shown = [...attachments, ...tagged.pictures];
       const request = used.send(`${text}${tagged.note ? `\n\n${tagged.note}` : ""}\n\n${sessionState(models(g), scenes)}${pictures}`, shown.length ? shown : undefined);
       // The message is in the history now: save it as unfinished, so it is not lost if the app closes meanwhile.
@@ -734,12 +1083,13 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     return { error: stop.signal.aborted ? null : failed, stopped: stop.signal.aborted };
   }
 
-  /** The suite's Stop: the request that is running, the person's or a run's. */
+  /** The suite's Stop: the request that is running, the person's or a run's, or the refinement loop holding the suite. */
   function stop(): void {
     // Before the agent runs (the servers still starting), the request ends when they are up, without a model call.
     if (busy) stopped = true;
     aborter.abort();
     (running ?? agent)?.stop();
+    hold?.onStop();
   }
 
   /** The asker's pictures, copied where the Tripo tools read them; their names, and the ones a seeing model is shown. */
@@ -814,7 +1164,8 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       const set = mode === "tripo" ? { tools: {}, lazy: {} } : deps.mcpTools();
       const tools = { ...set.tools, ...set.lazy };
       const servers = mcpGroups({ tools, lazy: {} });
-      const tripo = tripoFor(g, req.from, say);
+      // A Forma run has no Tripo at all: its models are delivered untextured (texturing is the user's, in 3D Suite).
+      const tripo = mode === "tripo" ? tripoFor(g, req.from, say) : {};
       const signedIn = Object.keys(tripo).length > 0;
       const nothing = mode === "tripo" ? (signedIn ? null : NO_TRIPO_FOR) : servers.length ? null : NO_TOOLS;
       if (nothing) return done(false, nothing);
@@ -840,7 +1191,10 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
       // The scene the run builds on: empty (it is emptied at the run's first Forma call), or the suite's when it cannot be.
       const scenes = mode === "forma" ? formaServers(tools).map((server) => ({ server, evaluations: takeScene ? 0 : scriptOf(server).blocks().length })) : [];
       const kept = req.pictures?.length ? keepPictures(g, req.pictures, deps.modelHasVision(prov.model)) : { names: [], attachments: [] };
-      const asked = runMessage(req, signedIn, kept.names);
+      // A model the run saves records its request and its pictures (as saved for it in 3d/pictures/).
+      const runAsk: Model3dAsk = { text: req.brief, pictures: kept.names.map((name) => ({ name, path: `${MODEL3D_DIR}/pictures/${name}` })) };
+      askedNow = () => askedChain([runAsk]);
+      const asked = runMessage(req, mode, kept.names);
       await run.send(`${asked}\n\n${sessionState(models(g), scenes)}`, kept.attachments.length ? kept.attachments : undefined);
     } catch (e) {
       error = e instanceof Error && e.message === "NO_API_KEY" ? deps.missingKeyMessage() : deps.friendlyError(e);
@@ -862,18 +1216,224 @@ export function createModel3dSession(deps: Model3dSessionDeps) {
     return done(true, finalText || "3D Suite finished without a word.", made, [...fresh]);
   }
 
+  /**
+   * A refinement loop takes the suite for its whole length (main/refine/backends/forma.ts and blender.ts): busy as for
+   * any request, its bar with Stop on every production's suite, the chat refused and Mograph's runs waiting until
+   * `release`. Never waits: when the suite is busy now it throws, in words, and the loop does not start.
+   * `scene`: the loop builds in the suite's Forma scene, which is emptied when the loop lets the suite go, so the chat
+   * never builds on (or is told of) the loop's scene.
+   */
+  async function refineHold(req: Model3dRefineHoldRequest): Promise<Model3dRefineHold> {
+    // A loop that just let the suite go may still be emptying its scene (an Accept right after the loop ends).
+    if (freeing) await freeing;
+    if (busy) throw new Error(owner ? `3D Suite is working on a request of ${owner.name}: start the loop when it is done (or stop it first).` : BUSY);
+    const g = deps.gallery(req.productionId);
+    claim(g);
+    const mine = { onStop: req.onStop };
+    hold = mine;
+    aborter = new AbortController();
+    // The scene is the loop's now (it rebuilds it from its own checkpoints), not any chat's.
+    if (req.scene) sceneOf = null;
+    const started = Date.now();
+    let freed: Promise<void> | null = null;
+    const say = (line: string): void => {
+      if (!freed) setExternal({ from: req.from, mode: "forma", line, started });
+    };
+    const free = (): Promise<void> => {
+      if (freed) return freed;
+      freed = (async () => {
+        if (hold === mine) hold = null;
+        try {
+          // Still holding the suite while the scene is emptied: the chat's next message cannot slip in before.
+          if (req.scene && deps.resetScenes) await emptyScenes();
+        } finally {
+          setExternal(null);
+          emitModels(g);
+          release();
+        }
+      })();
+      // Settled once the suite is free (a settled one costs the next loop nothing to wait for).
+      freeing = freed;
+      return freed;
+    };
+    say("Starting");
+    try {
+      await deps.ready?.("forma");
+    } catch (e) {
+      await free();
+      throw e;
+    }
+    if (stopped) {
+      await free();
+      throw new Error("Stopped before 3D Suite started.");
+    }
+
+    async function refineRun(r: Model3dRefineRunRequest): Promise<Model3dRefineRunResult> {
+      if (freed) throw new Error("3D Suite is no longer held by this loop.");
+      r.signal.throwIfAborted();
+      const prov = deps.provider();
+      if (!prov.apiKey) return { ok: false, text: deps.missingKeyMessage() };
+      const set = deps.mcpTools();
+      const all = { ...set.tools, ...set.lazy };
+      const serverOf = (name: string): string => name.slice(0, Math.max(0, name.indexOf("__")));
+      const formas = formaServers(all);
+      // Only the loop's servers: no Tripo (its jobs are paid and unpriced), no gallery tools (the loop writes the gallery on Accept).
+      const picked = Object.entries(all).filter(([name]) => r.servers.includes(serverOf(name)));
+      if (!picked.length) return { ok: false, text: `The loop's 3D server (${r.servers.join(", ")}) is not running in 3D Suite.` };
+      const log = (line: string): void => deps.log?.(line);
+      // Inner to outer: the backend's own wrapper, the scene's script (Forma), the loop's gate, the paths made absolute in
+      // the loop's folder (before the gate classifies them: a bare name is the loop's own file, not one outside it).
+      const inner = Object.fromEntries(
+        picked.map(([name, tool]) => {
+          const own = r.inner ? r.inner(name, tool) : tool;
+          const server = serverOf(name);
+          return [name, formas.includes(server) ? scripted(own, name.slice(server.length + 2), scriptOf(server), log) : own];
+        })
+      );
+      const gated = r.wrap(inner);
+      // The calls under way: a Stop waits for them (a slow Blender script cannot be interrupted), so none of them lands
+      // after the loop has put its best back.
+      const inflight = new Set<Promise<unknown>>();
+      const tracked = (tool: AgentTool): AgentTool => ({
+        ...tool,
+        run: (args, ws) => {
+          const p = Promise.resolve(tool.run(args, ws));
+          inflight.add(p);
+          const done = (): void => void inflight.delete(p);
+          p.then(done, done);
+          return p;
+        },
+      });
+      const extraTools = Object.fromEntries(Object.entries(gated).map(([name, tool]) => [name, tracked(seeing(formas.includes(serverOf(name)) ? confinedTool(tool, r.folder, () => {}) : tool))]));
+      const skill = r.formaSkill ? deps.skill("forma") : null;
+      if (r.formaSkill && !skill) return { ok: false, text: "The 3D skill file for Forma is missing from this installation." };
+      fs.mkdirSync(r.folder, { recursive: true });
+      let finalText = "";
+      let error = "";
+      const run: Agent = new Agent({
+        apiKey: prov.apiKey,
+        model: prov.model,
+        baseUrl: prov.baseUrl,
+        helperModel: prov.helperModel,
+        maxIterations: Math.min(prov.maxIterations, 40),
+        promptCache: prov.promptCache ?? false,
+        compactAtTokens: prov.compactAtTokens,
+        visionEnabled: deps.modelHasVision(prov.model),
+        surface: { systemPrompt: `${ROLE}\n\n${r.intro}${skill ? `\n\n${skill}` : ""}` },
+        workspaceRoot: r.folder,
+        extraTools,
+        // Every tool went through the loop's gate, which asks on the loop's own card: nothing is left to approve here.
+        requestApproval: async () => "deny",
+        onEvent: (ev: AgentEvent) => {
+          if (ev.type === "turn-done") r.onUsage(ev.usage, ev.model ?? prov.model);
+          else if (ev.type === "usage") r.onUsage(ev.usage, ev.model);
+          else if (ev.type === "tool-start") {
+            const line = toolWords(ev.call.name);
+            say(line);
+            r.progress(line);
+          } else if (ev.type === "agent-done") finalText = ev.finalText;
+          else if (ev.type === "error") error = ev.message;
+        },
+        log: (line) => deps.log?.(`[model3d refine] ${line}`),
+      });
+      running = run;
+      // core's Stop ends the model call, not a tool call under way (a slow Blender script): the loop's Stop returns now.
+      let onAbort = (): void => {};
+      const aborted = new Promise<never>((_, reject) => {
+        onAbort = (): void => {
+          run.stop();
+          reject(r.signal.reason instanceof Error ? r.signal.reason : new Error("Stopped."));
+        };
+        r.signal.addEventListener("abort", onAbort, { once: true });
+      });
+      // The loop's goal pictures go with every revision: shown to a model that can see, named to one that cannot.
+      const goal = goalForReviser(r.pictures ?? [], deps.modelHasVision(prov.model));
+      const sent = run.send(goal.line ? `${r.message}\n\n${goal.line}` : r.message, goal.attachments.length ? goal.attachments : undefined);
+      sent.catch(() => {});
+      aborted.catch(() => {});
+      try {
+        await Promise.race([sent, aborted]);
+      } catch (e) {
+        if (r.signal.aborted) {
+          await settled(inflight, REFINE_STOP_WAIT_MS);
+          throw e;
+        }
+        error = e instanceof Error && e.message === "NO_API_KEY" ? deps.missingKeyMessage() : deps.friendlyError(e);
+      } finally {
+        r.signal.removeEventListener("abort", onAbort);
+        if (running === run) running = null;
+      }
+      r.signal.throwIfAborted();
+      return error ? { ok: false, text: error } : { ok: true, text: finalText || "Finished without a word." };
+    }
+
+    return {
+      work: g.store.workDir(),
+      tools: () => {
+        const set = deps.mcpTools();
+        return { ...set.tools, ...set.lazy };
+      },
+      script: scriptOf,
+      models: () => models(g),
+      galleryChanged: () => emitModels(g),
+      // A copy beside the model ("as new") was asked for as its model was; a replaced model keeps its own record.
+      recordMade: (stem, from) => note(g, stem, { by: "forma", ...(from ? { asked: askedOf(g, from) } : {}) }),
+      say,
+      refineRun,
+      release: () => void free(),
+    };
+  }
+
+  /**
+   * The panel's "Add UVs": the agent's model3d_add_uvs without a model call, as a request of the suite (busy, its bar
+   * with Stop). Never waits: when the suite is busy now it throws, in words. The panel's click is the user's approval.
+   */
+  async function addUvsFor(productionId: string, stem: string): Promise<Model3dTexturing> {
+    if (busy) throw new Error(owner ? `3D Suite is working on a request of ${owner.name}: add the UVs when it is done (or stop it first).` : BUSY);
+    const g = deps.gallery(productionId);
+    // Refused before the suite is taken (or Forma started) when it cannot run.
+    const refused = uvsRefusal(g, stem);
+    if (refused) throw new Error(refused);
+    claim(g);
+    aborter = new AbortController();
+    const started = Date.now();
+    const say = (line: string): void => setExternal({ from: `Add UVs · ${stem}`, mode: "forma", line, started });
+    say("Starting Forma");
+    try {
+      await deps.ready?.("forma");
+      if (stopped) throw new Error("Stopped.");
+      // The scenes hold what another production's chat built: emptied, as for a message of this production's chat.
+      if (sceneOf !== null && sceneOf !== productionId && deps.resetScenes) await emptyScenes();
+      const set = deps.mcpTools();
+      sceneOf = productionId;
+      return (await uvsWith(g, { ...set.tools, ...set.lazy }, stem, say)).texturing;
+    } catch (e) {
+      if (aborter.signal.aborted || stopped) throw new Error("Stopped: the model is as it was.");
+      throw e;
+    } finally {
+      // The chat did not build what the scene holds now: emptied, so its next message is told the scene is empty.
+      if (deps.resetScenes) await emptyScenes();
+      setExternal(null);
+      release();
+    }
+  }
+
   return {
     isBusy: (): boolean => busy,
+    addUvs: addUvsFor,
     /** The production whose request holds the 3D Suite now, or null. */
     owner: (): Model3dOwner | null => (owner ? { productionId: owner.productionId, productionName: owner.name } : null),
     /** The production whose chat built what the Forma scenes hold, or null. */
     sceneOf: (): string | null => sceneOf,
     send,
     runFor,
+    refineHold,
     /** The request of another surface running now, or null (for the page's first view). */
     external: (): Model3dExternal | null => external,
     /** A production's gallery, newest first. */
     models: (productionId: string): Model3dModel[] => models(deps.gallery(productionId)),
+    /** What was asked for a gallery model (its record, or the chat before it was first named): a loop's brief starts from it. */
+    asked: (productionId: string, stem: string): Model3dAsk[] => askedOf(deps.gallery(productionId), stem),
     stop,
     /** A new conversation for a production. The files stay. */
     clear(productionId: string): void {

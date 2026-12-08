@@ -19,6 +19,7 @@ import type { ProductionBrand } from "../../shared/look.js";
 import { addUsage as addToTally, emptyTally, estimateUsd, promptTokens, sumTallies, type UsageTally } from "../../shared/usage.js";
 import { lazyGroupNotes, mcpGroups, type McpToolSet } from "../mcp-tools.js";
 import type { Model3dRunRequest, Model3dRunResult } from "../model3d/session.js";
+import { goalForReviser } from "../refine/goal.js";
 import * as store from "./store.js";
 import { brandState } from "./brand.js";
 import { fixPassesUsed, makeMographTools, newGenerationState, type GenerationState, type ImageRequest, type MadeImage, type Model3dToolHost, type MographToolHost } from "./tools.js";
@@ -59,7 +60,37 @@ export interface MographSessionDeps {
   model3d?(): Model3dLink | null;
   /** Add a model file to a project's assets, as a drop on the Assets tab does: the asset's path. */
   addModelFile?(projectId: string, abs: string): Promise<string>;
+  /** Ask the page to open the refinement loop's setup for a video, pre-filled (never starts one). Absent: no such tool. */
+  openRefinement?(projectId: string, o: { brief: string; maxPasses?: number }): void;
 }
+
+/**
+ * One revision request of a refinement loop (main/refine/backends/mograph.ts): the video's own agent and tools, on
+ * the loop's working copy of the spec, never on the video's saved spec.
+ */
+export interface RefineSendRequest {
+  /** The correction request, as the loop wrote it. */
+  message: string;
+  /** The loop's goal pictures (absolute files): attached when the model can see, and named in the message. */
+  pictures?: Array<{ name: string; file: string }>;
+  /** The loop's working copy: the tools read and write it. */
+  draft: { get(): MographSpec; set(spec: MographSpec, label: string): void };
+  /** Shots (folders) that passed and must come out exactly as they are: the request's scope (GenerationState.scope). */
+  keep: readonly string[];
+  /** The loop's tool gate: every tool the reviser gets goes through it (it counts, refuses and asks on its own cards). */
+  wrap(tools: Record<string, AgentTool>): Record<string, AgentTool>;
+  /** Each model call's usage, as billed, once (failed calls the provider billed too). */
+  onUsage(usage: Usage, model: string): void;
+  progress(line: string): void;
+  signal: AbortSignal;
+}
+
+/** Why a video cannot be changed while a refinement loop holds it. */
+export const REFINE_HOLDS = "A refinement loop is working on this video. Stop it in Generations, or wait until it has finished.";
+/** The status row's line while a loop holds a video. */
+const REFINE_PROGRESS = "A refinement loop is working on a copy of this video.";
+/** What the reviser is told besides the request: where its writes go, and what it may not do. */
+const REFINE_NOTE = `This request comes from a refinement loop the user started. The spec tools read and write the loop's working copy of the video: the video the user sees changes only when they accept the loop's result. Correct only what the request lists. The storyboard cannot be changed here, and nothing is exported.`;
 
 /** 3D Suite as Mograph Suite reaches it (main/model3d/register.ts). */
 export interface Model3dLink {
@@ -120,6 +151,8 @@ interface Live {
   work?: string;
   /** What 3D Suite is doing for this request (the status row), for a video opened meanwhile. */
   progress?: string | null;
+  /** A refinement loop holds the video: it counts as busy (no request, no artist save) until the loop lets it go. */
+  held?: boolean;
 }
 
 const SURFACE_ROLE = `You are the Mograph Suite assistant inside Cascade, a desktop app. You make motion-graphics and software demo videos by writing a timeline spec: a JSON document that the app renders to HTML, lets an artist fine-tune in a visual timeline editor, and records to video.`;
@@ -280,6 +313,7 @@ export function createMographSessions(deps: MographSessionDeps) {
         : {}),
       ...(deps.captureUrl ? { captureUrl: (args) => deps.captureUrl!(projectId, args).then((a) => (deps.emit(projectId, { type: "assets", assets: deps.listAssets(projectId) }), a)) } : {}),
       ...(deps.captureScreen ? { captureScreen: (name) => deps.captureScreen!(projectId, name).then((a) => (deps.emit(projectId, { type: "assets", assets: deps.listAssets(projectId) }), a)) } : {}),
+      ...(deps.openRefinement ? { openRefinement: (o: { brief: string; maxPasses?: number }) => deps.openRefinement!(projectId, o) } : {}),
       storyboard: {
         get: () => store.loadProject(projectId).storyboard ?? null,
         needs: () => needsStoryboard(store.loadProject(projectId)),
@@ -309,6 +343,133 @@ export function createMographSessions(deps: MographSessionDeps) {
         },
       },
     };
+  }
+
+  /**
+   * The tools' host for a refinement loop's revision: the loop's working copy instead of the saved spec, the video's
+   * assets and renderer, the storyboard read only. No capture of a web page or the screen, no 3D Suite and no files
+   * from other programs: a correction works with what the video has. A renderer failure is marked as one, so the
+   * loop counts it as the renderer's and not the tool's.
+   */
+  function draftHost(projectId: string, req: RefineSendRequest): MographToolHost {
+    const renderer = (e: unknown): Error => Object.assign(new Error(e instanceof Error ? e.message : String(e)), { refineFailure: "renderer" as const });
+    return {
+      getSpec: () => req.draft.get(),
+      commitSpec: (spec, label) => {
+        // After a Stop the loop puts its best back: a tool that finishes later must not write over it.
+        if (req.signal.aborted) throw new Error("The refinement loop has stopped: nothing more is saved to its working copy.");
+        req.draft.set(spec, label);
+        req.progress(`Saved to the loop's working copy (${label.toLowerCase()}).`);
+      },
+      listAssets: () => deps.listAssets(projectId),
+      renderCheck: (spec, wantImages) =>
+        deps.renderCheck(projectId, spec, wantImages).catch((e: unknown) => {
+          throw renderer(e);
+        }),
+      onCheck: (_pass, issues) => req.progress(issues.length ? `The render check found ${issues.length} problem${issues.length === 1 ? "" : "s"}.` : "The render check passed."),
+      ...(deps.viewAsset ? { viewAsset: (rel: string, atMs: number, longEdge?: number) => deps.viewAsset!(projectId, rel, atMs, longEdge) } : {}),
+      ...(deps.art
+        ? {
+            generateImages: (requests: ImageRequest[], model?: string) => deps.art!.generate(projectId, requests, model, req.signal),
+            assetUrl: (rel: string) => `${store.assetBaseFor(projectId)}${encodeURIComponent(rel)}`,
+            mayShare: async (files: string[]) => {
+              const { name } = deps.art!.status();
+              const what = files.length === 1 ? "this file" : `these ${files.length} files`;
+              return (await deps.requestApproval({ tool: "mograph_generate_images", summary: `Send ${what} of yours to ${name}, as an example for new images`, detail: files.join("\n") }, req.signal)) !== "deny";
+            },
+          }
+        : {}),
+      storyboard: {
+        get: () => store.loadProject(projectId).storyboard ?? null,
+        // The loop works on a video that exists: no "storyboard first" gate.
+        needs: () => false,
+        skillsRead: () => skillsReadIn(store.loadProject(projectId).display),
+        propose: () => {
+          throw new Error("The storyboard cannot be changed during a refinement loop.");
+        },
+      },
+    };
+  }
+
+  /** What the reviser is doing, in words, from the tool it called. */
+  const REVISER_STEPS: Record<string, string> = {
+    mograph_get_spec: "Reading the working copy",
+    mograph_list_assets: "Looking at the assets",
+    mograph_view_asset: "Looking at an asset",
+    mograph_set_spec: "Rewriting the working copy",
+    mograph_patch_spec: "Changing the working copy",
+    mograph_build_explainer: "Rebuilding the working copy",
+    mograph_render_check: "Checking the render",
+    mograph_generate_images: "Making images",
+  };
+
+  /**
+   * One revision of a refinement loop: a new agent (no chat history: the request says everything) with the video's
+   * instructions and its tools on the loop's working copy, every tool through the loop's gate. The shots that passed are
+   * the request's scope, so a write that changes them is reported to the agent as it is for an approved storyboard
+   * change. Usage goes to the loop's meter, never to the video's cost line. A Stop (the loop's signal) ends it and
+   * throws: a stopped revision has no result.
+   */
+  async function refineSend(projectId: string, req: RefineSendRequest): Promise<{ ok: boolean; text: string }> {
+    if (!live.get(projectId)?.held) throw new Error("No refinement loop holds this video.");
+    req.signal.throwIfAborted();
+    const prov = deps.provider();
+    if (!prov.apiKey) throw new Error(deps.missingKeyMessage());
+    const vision = deps.modelHasVision(prov.model);
+    const skill = deps.skill();
+    const gen = newGenerationState();
+    if (req.keep.length) gen.scope = { shots: [...req.keep], prints: shotPrints(req.draft.get(), req.keep) };
+    const own = makeMographTools(draftHost(projectId, req), () => gen, { vision });
+    // The board is the user's: a loop corrects the video to it and never proposes another.
+    delete own.mograph_propose_storyboard;
+    const tools = req.wrap(own);
+    let final = "";
+    let failed: string | null = null;
+    const agent = new Agent({
+      apiKey: prov.apiKey,
+      model: prov.model,
+      baseUrl: prov.baseUrl,
+      helperModel: prov.helperModel,
+      maxIterations: Math.min(prov.maxIterations, 60),
+      promptCache: prov.promptCache ?? false,
+      compactAtTokens: prov.compactAtTokens,
+      visionEnabled: vision,
+      surface: { systemPrompt: `${surfaceIntro([])}\n\n${skill.instructions}\n\n${REFINE_NOTE}` },
+      extraTools: tools,
+      // Every tool is the gate's, which asks on the loop's own cards: nothing is left for the agent to ask about.
+      requestApproval: async () => "deny",
+      onEvent: (ev: AgentEvent) => {
+        if (ev.type === "turn-done") req.onUsage(ev.usage, ev.model ?? prov.model);
+        else if (ev.type === "usage") req.onUsage(ev.usage, ev.model);
+        else if (ev.type === "tool-start") req.progress(`${REVISER_STEPS[ev.call.name] ?? `Running ${ev.call.name}`}.`);
+        else if (ev.type === "agent-done") final = ev.finalText;
+        else if (ev.type === "error") failed = ev.message;
+      },
+      log: (line) => deps.log?.(`[mograph ${projectId} refine] ${line}`),
+    });
+    // core's Stop ends the model call, not a tool under way (a render check): the loop's Stop returns now, and the
+    // working copy refuses any later write (draftHost).
+    let onAbort = (): void => {};
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = (): void => {
+        agent.stop();
+        reject(req.signal.reason instanceof Error ? req.signal.reason : new Error("Stopped."));
+      };
+      if (req.signal.aborted) onAbort();
+      else req.signal.addEventListener("abort", onAbort, { once: true });
+    });
+    // The loop's goal pictures go with every revision: shown to a model that can see, named to one that cannot.
+    const goal = goalForReviser(req.pictures ?? [], vision);
+    const sent = agent.send(`${req.message}${goal.line ? `\n\n${goal.line}` : ""}\n\n${projectState(projectId, req.draft.get())}`, goal.attachments.length ? goal.attachments : undefined);
+    sent.catch(() => {});
+    aborted.catch(() => {});
+    try {
+      await Promise.race([sent, aborted]);
+    } finally {
+      req.signal.removeEventListener("abort", onAbort);
+    }
+    if (req.signal.aborted) throw req.signal.reason instanceof Error ? req.signal.reason : new Error("Stopped.");
+    return failed !== null ? { ok: false, text: failed } : { ok: true, text: final };
   }
 
   function ensureAgent(projectId: string, e: Live): Agent {
@@ -374,8 +535,11 @@ export function createMographSessions(deps: MographSessionDeps) {
     return agent;
   }
 
-  /** What the model is told about the project with each message (it changes between messages). */
-  function projectState(projectId: string): string {
+  /**
+   * What the model is told about the project with each message (it changes between messages). `draft`: a refinement
+   * loop's working copy, which its tools read and write instead of the saved spec.
+   */
+  function projectState(projectId: string, draft?: MographSpec): string {
     const p = store.loadProject(projectId);
     const last = p.versions[p.versions.length - 1];
     const edited = !!last && JSON.stringify(last.spec) !== JSON.stringify(p.spec);
@@ -385,20 +549,34 @@ export function createMographSessions(deps: MographSessionDeps) {
     const models = all.filter((a) => a.kind === "model");
     const lotties = all.filter((a) => a.kind === "lottie");
     const art = deps.art?.status();
-    const m3 = deps.model3d?.();
+    const m3 = draft ? null : deps.model3d?.();
     return [
       // Core knows this line: compaction keeps it with the newest message only, where it is current.
       APP_CONTEXT_MARK,
-      `Current spec: ${describeSpec(p.spec).replace(/\n/g, "; ")}`,
-      p.versions.length === 0 ? "No version of this video has been generated yet (the spec is a starter title card)." : edited ? "The artist has edited the spec since your last version: call mograph_get_spec before changing it, and keep their edits." : "The spec is your last version, unchanged.",
-      ...describeStoryboard(p.storyboard ?? null, needsStoryboard(p)),
+      `Current spec: ${describeSpec(draft ?? p.spec).replace(/\n/g, "; ")}`,
+      draft
+        ? "The spec tools read and write the refinement loop's working copy: call mograph_get_spec before changing it."
+        : p.versions.length === 0
+          ? "No version of this video has been generated yet (the spec is a starter title card)."
+          : edited
+            ? "The artist has edited the spec since your last version: call mograph_get_spec before changing it, and keep their edits."
+            : "The spec is your last version, unchanged.",
+      ...describeStoryboard(p.storyboard ?? null, draft ? false : needsStoryboard(p)),
       ...brandState(deps.brand?.(p.productionId) ?? null, !p.brandOff),
       assets.length ? `Image assets: ${assets.map((a) => `${a.rel}${a.width ? ` ${a.width}x${a.height}` : ""}`).join(", ")}` : "Image assets: none.",
       ...(clips.length ? [`Video assets: ${clips.map((a) => `${a.rel}${a.width ? ` ${a.width}x${a.height}` : ""}${a.durationMs ? ` ${a.durationMs} ms` : ""}`).join(", ")}`] : []),
       ...(models.length ? [`3D model assets: ${models.map((a) => a.rel).join(", ")}`] : []),
       ...(lotties.length ? [`Lottie animation assets: ${lotties.map((a) => `${a.rel}${a.width ? ` ${a.width}x${a.height}` : ""}${a.durationMs ? ` ${a.durationMs} ms` : ""}`).join(", ")}`] : []),
-      ...(live.get(projectId)?.work ? [`Working folder (for files from other programs, added with mograph_import_file): ${live.get(projectId)!.work}`] : []),
-      ...(art ? [art.ready ? `Art generator: ${art.name}, ready to make images. Photos and other scene pictures that are missing: make them yourself, do not ask the user for them.` : `Art generator: ${art.name} is not connected, so no images can be generated.`] : []),
+      ...(!draft && live.get(projectId)?.work ? [`Working folder (for files from other programs, added with mograph_import_file): ${live.get(projectId)!.work}`] : []),
+      ...(art
+        ? [
+            !art.ready
+              ? `Art generator: ${art.name} is not connected, so no images can be generated.`
+              : draft
+                ? `Art generator: ${art.name}. Each image it makes is a paid job: make one only where the request asks for a new picture, and never in place of a screenshot.`
+                : `Art generator: ${art.name}, ready to make images. Photos and other scene pictures that are missing: make them yourself, do not ask the user for them.`,
+          ]
+        : []),
       ...(p.imageJobs.length ? [`Images still being made (they will appear in the assets by themselves): ${p.imageJobs.map((j) => j.name).join(", ")}`] : []),
       ...(m3 ? [model3dState(m3.status(), m3.models(p.productionId), projectId)] : []),
     ].join("\n");
@@ -415,6 +593,7 @@ export function createMographSessions(deps: MographSessionDeps) {
   async function send(projectId: string, text: string): Promise<{ error: string | null; stopped: boolean }> {
     const e = entry(projectId);
     if (e.busy) throw new Error("Mograph Suite is still working on the last request.");
+    if (e.held) throw new Error(REFINE_HOLDS);
     const project = store.loadProject(projectId);
     const userItem: DisplayItem = { kind: "user", text };
     project.display = [...clearStreaming(project.display), userItem];
@@ -477,18 +656,65 @@ export function createMographSessions(deps: MographSessionDeps) {
     return { error: stop.signal.aborted ? null : failed, stopped: stop.signal.aborted };
   }
 
-  /** The project, when no request is running on it. */
+  /** The project, when no request is running on it and no refinement loop holds it. */
   function idle(projectId: string): store.MographProject {
     if (live.get(projectId)?.busy) throw new Error(BOARD_BUSY);
+    if (live.get(projectId)?.held) throw new Error(REFINE_HOLDS);
     return store.loadProject(projectId);
   }
 
+  /**
+   * A refinement loop takes the video: until the returned release runs, the video counts as busy (no request, no
+   * artist save, no storyboard change), and its status row says why. Refused while a request runs or another loop
+   * holds it. Release is safe to call more than once.
+   */
+  function hold(projectId: string): () => void {
+    const e = entry(projectId);
+    if (e.busy) throw new Error("Mograph Suite is working on this video. Try again when it has finished.");
+    if (e.held) throw new Error("Another refinement loop is working on this video.");
+    e.held = true;
+    e.progress = REFINE_PROGRESS;
+    deps.emit(projectId, { type: "busy", busy: true });
+    deps.emit(projectId, { type: "progress", text: REFINE_PROGRESS });
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      const now = live.get(projectId);
+      if (!now?.held) return;
+      now.held = false;
+      now.progress = null;
+      deps.emit(projectId, { type: "progress", text: null });
+      deps.emit(projectId, { type: "busy", busy: false });
+    };
+  }
+
+  /**
+   * A refinement loop's accepted result, saved the way the agent's writes are: a new version, so Revert goes back.
+   * Only while the loop holds the video (no request can run then).
+   */
+  function commitRefined(projectId: string, spec: MographSpec, label: string): store.MographProject {
+    const e = live.get(projectId);
+    if (e?.busy) throw new Error("Mograph Suite is working on this video. Try again when it has finished.");
+    const p = store.loadProject(projectId);
+    const needed = needsStoryboard(p);
+    store.commitSpec(p, spec, "agent", label);
+    deps.emit(projectId, { type: "spec", rev: p.rev, spec: p.spec, source: "agent", versions: store.versionMetas(p) });
+    if (needsStoryboard(p) !== needed) deps.emit(projectId, storyboardEvent(p));
+    return p;
+  }
+
   return {
-    isBusy: (projectId: string): boolean => live.get(projectId)?.busy === true,
-    anyBusy: (): boolean => [...live.values()].some((e) => e.busy),
-    /** The status row's line while 3D Suite works for this video's request (null: none). */
+    isBusy: (projectId: string): boolean => live.get(projectId)?.busy === true || live.get(projectId)?.held === true,
+    anyBusy: (): boolean => [...live.values()].some((e) => e.busy || e.held === true),
+    /** A refinement loop holds the video (it is busy for that reason, not a request). */
+    held: (projectId: string): boolean => live.get(projectId)?.held === true,
+    /** The status row's line while 3D Suite works for this video's request, or a refinement loop holds it (null: none). */
     progress: (projectId: string): string | null => live.get(projectId)?.progress ?? null,
     send,
+    hold,
+    refineSend,
+    commitRefined,
 
     /**
      * The user pressed Approve on revision `rev`. The app writes the message

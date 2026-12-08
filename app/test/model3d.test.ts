@@ -295,8 +295,8 @@ describe("which tools the 3D Assistant has", () => {
     const { session, work } = harness({ tools: () => splitMcpTools(mcp.getTools(), ["forma"], ["forma"]) });
     script = [{ text: "Hello." }];
     await session.send(P, "Model a valve.");
-    // The app's own read-only tool for the saved scripts comes with them.
-    expect(toolNames(0).sort()).toEqual(["forma__eval", "forma__export", "forma__inspect", "forma__tx", "model3d_read_script"]);
+    // The app's own tools come with them: the saved scripts read back, and Add UVs (2026-12-08).
+    expect(toolNames(0).sort()).toEqual(["forma__eval", "forma__export", "forma__inspect", "forma__tx", "model3d_add_uvs", "model3d_read_script"]);
     // Not signed in to Tripo here: the instructions say texturing needs the sign-in (Forma mode, 2026-12-06 Tripo batch).
     expect(systemOf(0)).toBe(`${surfaceIntro(["forma"], work)}\n\n${formaTripo(false)}\n\nSKILL BODY`);
     expect(systemOf(0)).toContain(`every file a tool writes goes in the 3D working folder, ${work}`);
@@ -867,7 +867,8 @@ describe("the 3D tab's own Forma process (2026-12-06)", () => {
     // Opening the tab starts them; the page hears when they are up.
     t.call("model3d:open", P);
     for (let i = 0; i < 300 && !t.events.some((e) => e.type === "servers" && e.servers[0]?.connected); i++) await sleep(10);
-    expect(t.events.filter((e) => e.type === "servers").at(-1)).toEqual({ type: "servers", servers: [{ name: "forma", connected: true, toolCount: 4 }] });
+    // Found by its tools: the stand-in has Forma's four, so the page knows it is a Forma server.
+    expect(t.events.filter((e) => e.type === "servers").at(-1)).toEqual({ type: "servers", servers: [{ name: "forma", connected: true, toolCount: 4, kind: "forma" }] });
     // A call from Chat and one from the tab land in two different processes of the same server.
     await mcp.getTools()["forma__eval"].run({ code: "chat = box(1, 1, 1)" }, "");
     script = [{ calls: [{ name: "forma__eval", args: { code: "tab = box(1, 1, 1)" } }] }, { text: "Done." }];

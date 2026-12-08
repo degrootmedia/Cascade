@@ -67,6 +67,22 @@ describe("approval cards", () => {
     expect(title()).toBeNull();
   });
 
+  it("a paid call (a Tripo Studio job) offers no 'Always', says why, and has Deny in focus, so Enter does not spend (2026-12-08)", async () => {
+    await act(async () => root.render(createElement(ApprovalCards)));
+    await fire(on.approval, { id: 1, tool: "tripo_texture_model", summary: "Tripo Studio: texture dummy.glb as dummy-textured.glb (spends your Tripo Studio credits)", detail: "UVs: Packed", paid: true });
+    const labels = (): string[] => [...host.querySelectorAll(".modal-actions button")].map((b) => b.textContent!.trim());
+    expect(labels()).toEqual(["Deny", "Allow once"]);
+    expect(host.querySelector(".approval-paid")!.textContent).toBe("This spends your credits, so Cascade asks every time.");
+    expect(document.activeElement?.textContent).toBe("Deny");
+    await click("Allow once");
+    expect(answered).toEqual([["approval", 1, "allow"]]);
+    // An unpaid one, as before: every choice, Allow once in focus.
+    await fire(on.approval, { id: 2, tool: "forma__eval", summary: "Run Forma", detail: "{}" });
+    expect(labels()).toEqual(["Deny", "Allow all forma tools this session", "Always allow forma__eval this session", "Allow once"]);
+    expect(host.querySelector(".approval-paid")).toBeNull();
+    expect(document.activeElement?.textContent).toBe("Allow once");
+  });
+
   it("a card main withdraws (its request stopped) leaves at once, shown or waiting; the others stay", async () => {
     await act(async () => root.render(createElement(ApprovalCards)));
     await fire(on.approval, approval(1, "one"));

@@ -442,6 +442,141 @@ Plan:
   list (`--video-references`); whether the model binds that wording to the video is not known. In `openart.ts` a
   reference whose upload failed leaves a gap that `citePrompt` reads as submitted.
 
+# The programs that come with Cascade are updated and tried from Publisher (2026-12-09; built, proved; committed on `feature/program-updates` and merged into master)
+
+Asked (in Publisher's thread): "Can we build a GUI update tool into publisher that updates and tests the new
+dependencies? And then they are included in the new updates?" Then: "You can build both stages now." Publisher's
+side and the whole plan are in `D:\Publisher\tasks\todo.md`. This is Cascade's side.
+
+Found:
+- Forma did not follow its version. Where it was set up, a Cascade that named a newer Forma kept running the old one
+  and said "ready": the fetch only ran from the "Set up Forma" button.
+- Forma's version was a constant in `forma-setup.ts`, which Publisher cannot change safely, and what npm gave was
+  held against nothing.
+- Cascade's tests use stand-ins for every program. They prove Cascade still works, not that a newer Higgsfield CLI
+  still answers the way Cascade reads it.
+- `fetch-tools.mjs` removed a tool's folder before putting the new one in. Windows refuses to remove a folder with a
+  running program in it, and stopped halfway: a fetch while Cascade was open left a tool with half its files.
+  Windows does allow such a folder to be moved (tried with a running program).
+- A newer Forma can be fetched over one that is running: tried for real (0.4.5 running and answering, 0.4.6 fetched
+  over it in 1.6 s without an error, the old process went on answering). Forma has no files a running process locks.
+- Forma's maker renamed it: npm marks `forma-3d@0.4.6` "Renamed to sculta-3d". 0.4.6 is the last under the old name.
+
+How it reads to the user:
+1. In Publisher, "Programs that come with Cascade" lists voice input, Higgsfield, OpenArt, Node and Forma with what
+   their makers have that is newer. "Update and Test" keeps a newer one only when it worked the way Cascade uses it
+   and all of Cascade's tests passed with it.
+2. After a release that names a newer Forma, every computer where Cascade set Forma up gets it by itself at the next
+   start. Nobody clicks "Set up Forma" again. Offline, the Forma that is there keeps working.
+3. "Use Them Here" in Publisher can put the new programs in this folder while Cascade is open.
+
+Plan:
+- [x] P1 `app/forma.lock.json` (package, version, npm's `integrity`). `forma-setup.ts` reads it, and does not set up
+      a download whose fingerprint is another.
+- [x] P2 `followForma` (`forma-setup.ts`, wired in `index.ts`): at a start, where Cascade set Forma up and what is
+      there is not the version it names, fetch it beside the start of Chat's servers; start Chat's Forma again once
+      both are done; 3D Suite's own Forma (`servers.ts`, `before`) and the button wait for the fetch only. A Forma of
+      the user's own is left alone. Never fails the start.
+- [x] P3 `npm run check:tools` (`scripts/check-tools.ts`, run with `tsx`, a new dev dependency): tries each program
+      the way Cascade uses it and prints `passed|skipped|failed<TAB>words`. `--record FILE <names>` notes how they
+      answer now, `--compare FILE` holds the newer ones against that. Nothing paid is ever ordered.
+- [x] P4 `fetch-tools.mjs`: `swapped` moves the old folder aside, removes it whole once no program in it runs, and
+      `restored` puts it back when a swap was cut off.
+- [x] P5 Tests: `forma-setup.test.ts`, `check-tools.test.ts` (new), `packaging-tools.test.ts`, `model3d.test.ts`.
+- [x] P6 An independent review, its findings fixed (see Review).
+- [x] P7 `CONTEXT.md` ("Bundled programs").
+- [x] P8 Built-app check `scripts/forma-follow-verify.mjs`: the built app on a throwaway profile with an older Forma.
+- [x] P9 Committed and merged into master (Chuck: "Yes"). Master had moved by two commits (9caaa2a, fff9ddb), so
+      the commit was put on top of them and everything was run again there (Review, "On top of master").
+
+## Review (2026-12-09; one commit, merged into master)
+
+Changed: `app/forma.lock.json` (new), `app/src/main/model3d/forma-setup.ts`, `servers.ts`, `register.ts`,
+`app/src/main/index.ts`, `app/scripts/fetch-tools.mjs`, `app/scripts/check-tools.ts` (new),
+`app/scripts/forma-follow-verify.mjs` (new), `app/package.json` and its lock (`tsx`, `check:tools`), the four test
+files of P5, `CONTEXT.md`, `tasks/lessons.md`.
+
+What `check:tools` tries, and what it never does:
+- Voice input: Windows speaks "The quick brown fox jumps over the lazy dog." into a 16 kHz file and whisper writes it
+  down. It passes with 7 of the 9 words in order; blank or other text fails. Two minutes at most.
+- Higgsfield and OpenArt: the version, the sign-in, then Cascade's own providers read the models, the workflows and
+  the options of a sample of models (12 and 4, the same sample before and after). Every fact read before must still
+  be read after; more is fine. Questions go one at a time, and a model that gave no options is asked once more.
+  Nothing is generated: the compare says so for a paid service that changed.
+- Node: its version, npm and npx, then its npm fetches Forma into an empty folder and it runs Forma.
+- Forma: fetched by Cascade's Node into `%LOCALAPPDATA%\cascade-check-tools\forma` (kept between runs), started
+  over MCP, builds a three-part table from a script, saves it as a model and a picture; the tools 3D Suite uses,
+  the parts with their materials and the size must still be there.
+- A program that cannot be tried on this computer is `skipped`, unless the one before could be tried: then `failed`.
+
+An independent review (a second reader given the code, not my view of it; `npm run review` needs `GAB_API_KEY`)
+found these. All fixed, each with a test:
+- "Could not be tried" after an update passed as skipped also when the version before could be tried.
+- Voice input was held against what the older version wrote, not against the sentence.
+- A Node update only proved `--version`. It now fetches and runs Forma.
+- Forma's line said "was fetched" when the version was already in the check's folder.
+- The follow at a start waited for Chat's servers before it fetched, so 3D Suite waited for them too; its decision
+  and order lived in `index.ts` and were only tested by reading the source. Now `followForma` in `forma-setup.ts`,
+  with unit tests (behind, not behind, the user's own entry, offline, a fetch that cannot begin, a restart that fails).
+- The test of "3D Suite's Forma starts after the fetch" passed without the wait. It now starts a Forma whose file is
+  not there until the fetch is done.
+- `swapped` could strip a folder set aside while a program in it still ran (a Node running npm reads its files
+  later). It is now removed whole or not at all, and `restored` puts it back after a swap that was cut off. The
+  first test of this passed without the protection (lesson added); it now has a file that the unprotected code removes.
+- Background price questions of OpenArt ran beside the option questions; npm's version was read from its first line;
+  whisper had no time limit; `tried()` could throw before its `try`.
+
+Evidence:
+- `npm test` in `app` (typecheck, then vitest): 369 files passed, 2 skipped; 4438 tests passed, 15 skipped (241 s).
+  `model3d-tripo.test.ts` › "Stop on a picture job…", the one that fails under load, passed in this run.
+- `npm test` in `core`: 330 passed. `npm run check:fast`: 0 errors (8 warnings, none in changed files: core is untouched).
+- Taken out and put back: without `await deps.before?.()` in `servers.ts` the order test fails ("expected [ true, {} ]
+  to deeply equal [ false, {} ]"); without `inUse` in `fetch-tools.mjs` the swap test fails (`beside.txt` gone).
+- `npm run --silent check:tools` for real on this computer, 25 s, exit 0:
+  `passed Voice input b5454 wrote down a spoken sentence word for word.` /
+  `passed Higgsfield 1.1.25 gave Cascade its 102 models, 22 workflows and the options of 12 models.` /
+  `skipped OpenArt 0.1.1 starts, but OpenArt is not signed in on this computer, so reading its models was not tried.` /
+  `passed Node 24.23.0 starts, and so do its npm and npx (11.21.3); its npm fetched Forma 0.4.5, and it ran it.` /
+  `passed Forma 0.4.5 was fetched as a team computer fetches it, started, and built and saved a model of 3 parts.`
+- Publisher's real "Update and Test" on a scratch clone of this worktree (`node test/real-programs.mjs <clone>
+  feature/program-updates whisper higgsfield node forma`, in `D:\Publisher`): done after 408 s, eight steps, one
+  commit of the two lists. Its notes: Voice input b5907 word for word; Higgsfield 1.2.3 gave 102 models, 22
+  workflows and the options of 12 models, as 1.1.25 did; Node 24.24.0 with npm 11.21.3 fetched Forma 0.4.6 and ran
+  it; Forma 0.4.6 built and saved the model as 0.4.5 did. All of Cascade's tests passed in that copy with the four
+  new programs.
+- Built app (`npx electron-vite build --outDir _verify-build`, removed after): `node scripts/forma-follow-verify.mjs
+  --app _verify-build`, 5/5. A profile with Forma 0.4.4 set up by Cascade; after a start `main.log` has
+  `forma: now 0.4.5, the version this Cascade names`; the folder holds 0.4.5 with the list's fingerprint; one Forma
+  process runs from it; a second start fetches nothing.
+- A newer Forma over one that is running, outside the app: 0.4.5 running and answering, `npm install forma-3d@0.4.6`
+  into the same folder: exit 0 in 1.6 s, the running one went on answering. Forma brings no `.node`, `.dll` or `.exe`.
+
+On top of master (the evidence above is from 93aa1f0; master then got 9caaa2a "Default Models" and fff9ddb "Edit
+video"). Rebased onto fff9ddb: git merged `index.ts` by itself; `CONTEXT.md`, `tasks/lessons.md` and this file had
+both sides' text at one place, and both are kept (the "Bundled programs" row is letter for letter the one above).
+Run again on that tree:
+- `npm test` in `app`: 372 files passed, 2 skipped; 4505 tests passed, 15 skipped (246 s). Core: 330 passed;
+  `check:fast` 0 errors.
+- `npm run --silent check:tools` for real, 34 s, exit 0: the same five lines as above.
+- Built app from that tree: `node scripts/forma-follow-verify.mjs --app _verify-build`, 5/5 (0.4.4 became 0.4.5
+  after one start; one Forma process; a second start fetched nothing). Side build removed.
+
+Not done, and why:
+- Not shown failing first in a built app: master has no follow at all, and the only build of master on this computer
+  is the one in `D:\Cascade`, which is not mine to start. The unit tests and the built-app check are the proof.
+- OpenArt's reading of models is not tried on this computer (not signed in). It has nothing newer today.
+- No paid generation, by design.
+
+Known limits (for Chuck):
+- Two Cascades open on one profile (the dev run and an installed one) share the Forma folder: the one that names
+  the newer Forma replaces it for both. Same as the rest of the profile (no single-instance lock).
+- A download whose fingerprint is not the list's leaves no Forma to start until a later start of Cascade fetches the
+  right one (a fetch that is stopped after three minutes may leave the same). That is the safe side; 3D Suite and
+  the MCP list say it is not running.
+- Forma's maker renamed it to `sculta-3d` (0.4.6 is the last `forma-3d`). `forma.lock.json` has the package name, but
+  the folder name, the server name and the skill say "forma": following the new name is its own piece of work.
+- `%LOCALAPPDATA%\cascade-check-tools` keeps the check's Forma (and a small speech model where Cascade has none).
+
 # Chat makes images through the media provider; the Higgsfield MCP line goes (2026-12-09, approved, built, proved with one real picture; committed on master)
 
 Decided by the user: images only (video from Chat stays inside a production; a later batch if wanted); no migration

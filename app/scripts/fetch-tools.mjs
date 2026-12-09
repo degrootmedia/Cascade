@@ -11,7 +11,9 @@
  *   node scripts/fetch-tools.mjs higgsfield    only the ones named
  *   node scripts/fetch-tools.mjs --check DIR   are they all in DIR (an unpacked installer's `resources`)? Fetches nothing.
  *
- * A new version: change `version` and `url` in the lock file and empty its `sha256`. The next run prints the
+ * A new version is put in by Publisher ("Programs that come with Cascade", Update and Test): it writes the lock file
+ * with the maker's own SHA-256, fetches, tries the program (`npm run check:tools`) and runs the tests before it
+ * commits. By hand: change `version` and `url` in the lock file and empty its `sha256`. The next run prints the
  * download's hash; put it in the lock file after comparing it with the vendor's checksum file.
  *
  * Windows only, as the installer is. It uses Windows' own tar.exe, which reads .zip as well as .tar.gz (the tar of
@@ -154,8 +156,70 @@ async function renamed(from, to) {
   }
 }
 
+/** The folders a tool's folder (`to`) was moved aside as, oldest first. */
+const setAside = (to) =>
+  fs
+    .readdirSync(path.dirname(to))
+    .filter((name) => name.startsWith(`${path.basename(to)}.old-`))
+    .sort()
+    .map((name) => path.join(path.dirname(to), name));
+
+/** Whether a program in `dir` is running: Windows does not let the file of a running program be opened to write to. */
+function inUse(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isFile() || !/\.(exe|dll)$/i.test(entry.name)) continue;
+    try {
+      fs.closeSync(fs.openSync(path.join(dir, entry.name), "r+"));
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Put the folder that was just filled (`fresh`) in the place of a tool's folder (`to`). The old one is moved aside
+ * first and removed after. Windows lets a folder be moved while a program in it runs (Cascade is open, and so is its
+ * Node), but not removed: removing it where it was stopped halfway, and left a tool with half its files. What is set
+ * aside (`<tool>.old-...`, in no installer and not in Git) is removed whole or not at all: while a program in it
+ * runs, which may still read the files beside it, it stays as it is until a later run.
+ */
+export async function swapped(fresh, to) {
+  const clear = () => {
+    for (const aside of setAside(to)) {
+      try {
+        if (!inUse(aside)) fs.rmSync(aside, { recursive: true, force: true });
+      } catch {
+        /* something else holds a file of it: a later run */
+      }
+    }
+  };
+  clear();
+  const old = `${to}.old-${Date.now()}`;
+  const had = fs.existsSync(to);
+  if (had) await renamed(to, old);
+  try {
+    await renamed(fresh, to);
+  } catch (fault) {
+    if (had) fs.renameSync(old, to); // as it was
+    throw fault;
+  }
+  clear();
+}
+
+/**
+ * A swap that was cut off between its two moves (the computer went off) left the tool's folder aside and nothing in
+ * its place. Put it back, so that what was there is there again, whatever comes of the fetch.
+ */
+export function restored(to) {
+  if (fs.existsSync(to) || !fs.existsSync(path.dirname(to))) return;
+  const last = setAside(to).at(-1);
+  if (last) fs.renameSync(last, to);
+}
+
 async function fetchTool(name, entry) {
   const to = path.join(appDir, "resources", name);
+  restored(to);
   if (!missingIn(to, name, entry).length) return console.log(`${name} ${entry.version}: already here`);
   console.log(`${name} ${entry.version}: downloading`);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), `cascade-${name}-`));
@@ -174,8 +238,7 @@ async function fetchTool(name, entry) {
     const still = missingIn(fresh, name, entry);
     if (still.length) throw new Error(`${name} ${entry.version} does not have ${still.join(", ")}. Has the download's layout changed?`);
     if (fs.existsSync(path.join(to, ".gitkeep"))) fs.copyFileSync(path.join(to, ".gitkeep"), path.join(fresh, ".gitkeep"));
-    fs.rmSync(to, { recursive: true, force: true });
-    await renamed(fresh, to);
+    await swapped(fresh, to);
     console.log(`${name} ${entry.version}: in ${path.relative(appDir, to)}`);
   } finally {
     fs.rmSync(work, { recursive: true, force: true });

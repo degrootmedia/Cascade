@@ -7,14 +7,21 @@
  * a process of its own as before (docs/forma-evaluation.md, "Licensing").
  *
  * The version is the one the Forma skill and the suite's scripts were written
- * and tested against; npm never serves other bytes under a published version.
+ * and tested against. It is named in `app/forma.lock.json`, with npm's
+ * fingerprint of its download: a list of its own, not the installer's
+ * `tools.lock.json`, because Forma is never in the installer. What npm gives is
+ * held against that fingerprint. A Cascade that names another version fetches
+ * it in the old one's place, where Cascade set Forma up (`followForma`).
  */
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import lock from "../../../forma.lock.json";
 
-export const FORMA_PACKAGE = "forma-3d";
-export const FORMA_VERSION = "0.4.5";
+export const FORMA_PACKAGE: string = lock.package;
+export const FORMA_VERSION: string = lock.version;
+/** npm's fingerprint of that version's download (`dist.integrity`). */
+export const FORMA_INTEGRITY: string = lock.integrity;
 /** Its name in the MCP list. */
 export const FORMA_SERVER = "forma";
 
@@ -53,6 +60,67 @@ export function formaInstalled(dir: string): boolean {
     return done.version === FORMA_VERSION && formaFetched(dir);
   } catch {
     return false;
+  }
+}
+
+/**
+ * Whether Cascade should fetch Forma again by itself: Cascade set it up here (`entry`, Forma's in the MCP list, is
+ * the one that starts it from `dir`), and what is in `dir` is not the version this Cascade names, or not whole. An
+ * entry that starts another Forma is the user's own and is left alone, as is a computer where Forma was never set up.
+ */
+export function formaBehind(dir: string, entry: { args?: string[] } | null): boolean {
+  return entry?.args?.[0] === formaEntry(dir) && !formaInstalled(dir);
+}
+
+/**
+ * After a start of Cascade: where Forma is behind (`formaBehind`), fetch the one this Cascade names (`fetch`), and
+ * then start it in the old one's place in Chat (`restart`), once Chat's servers are up (`started`), so that the two
+ * do not start it at the same moment. Nobody has to set Forma up again after an update of Cascade.
+ *
+ * Gives a promise that is done when the fetch is over, whichever way it went, or null when there is nothing to
+ * fetch. 3D Suite starts its own Forma after it (a Forma started on files that are being replaced would not be one
+ * version), and waits for nothing else: not for Chat's servers. When the fetch fails (offline), the Forma that is
+ * there keeps working, and the next start tries again. Never rejects.
+ */
+export function followForma(deps: {
+  dir: string;
+  /** Forma's entry in the MCP list, as it is now. */
+  entry: { args?: string[] } | null;
+  fetch(dir: string): Promise<unknown>;
+  started: Promise<unknown>;
+  restart(): Promise<void>;
+  log(line: string): void;
+}): Promise<void> | null {
+  if (!formaBehind(deps.dir, deps.entry)) return null;
+  const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+  const fetched = (async () => {
+    try {
+      await deps.fetch(deps.dir);
+      return true;
+    } catch (e) {
+      deps.log(`forma: ${FORMA_VERSION}, the version this Cascade names, could not be fetched: ${why(e)}`);
+      return false;
+    }
+  })();
+  void Promise.all([fetched, deps.started.catch(() => undefined)]).then(async ([there]) => {
+    if (!there) return;
+    try {
+      await deps.restart();
+      deps.log(`forma: now ${FORMA_VERSION}, the version this Cascade names`);
+    } catch (e) {
+      deps.log(`forma: ${FORMA_VERSION} was fetched, but could not be started in its place: ${why(e)}`);
+    }
+  });
+  return fetched.then(() => undefined);
+}
+
+/** The fingerprint of Forma's download in `dir`, from npm's own record of what it put there (npm checks each download against it). */
+function fetchedIntegrity(dir: string): string | null {
+  try {
+    const record = JSON.parse(fs.readFileSync(path.join(dir, "node_modules", ".package-lock.json"), "utf8")) as { packages?: Record<string, { integrity?: string }> };
+    return record.packages?.[`node_modules/${FORMA_PACKAGE}`]?.integrity ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -113,6 +181,11 @@ export async function setUpForma(deps: { dir: string; node: NodeWithNpm | null; 
     if (code !== 0 || !formaFetched(dir)) {
       const why = output.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-3).join(" ") || "npm gave no reason";
       throw new Error(`Forma could not be fetched from npm (is this computer online?). ${why}`.slice(0, 600));
+    }
+    if (fetchedIntegrity(dir) !== FORMA_INTEGRITY) {
+      // Not the download this Cascade was tested with: it is not left where it could be started.
+      fs.rmSync(path.join(dir, "node_modules", FORMA_PACKAGE), { recursive: true, force: true });
+      throw new Error(`What npm gave as Forma ${FORMA_VERSION} is not the download this Cascade was tested with, so it was not set up.`);
     }
     fs.writeFileSync(path.join(dir, DONE_FILE), JSON.stringify({ version: FORMA_VERSION }), "utf8");
   }

@@ -23,6 +23,11 @@ export interface Model3dServersDeps {
   reset(): void;
   /** Their state changed (starting, connected, failed): the page's list of servers. */
   changed(): void;
+  /**
+   * Waited for before the servers start (never rejects): Cascade fetching the Forma it names, after an update of
+   * Cascade. A Forma started meanwhile would run on files that are being replaced.
+   */
+  before?(): Promise<void>;
   log?(line: string): void;
 }
 
@@ -61,6 +66,7 @@ export function createModel3dServers(deps: Model3dServersDeps) {
         starting = true;
         deps.changed();
         try {
+          await deps.before?.();
           await manager.reload();
         } finally {
           starting = false;

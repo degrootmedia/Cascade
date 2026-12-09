@@ -10,6 +10,7 @@
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { AddressInfo } from "node:net";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -949,6 +950,28 @@ describe("the 3D tab's own Forma process (2026-12-06)", () => {
     expect(alive(third), "the process ended").toBe(false);
     await servers.ready();
     expect(await pid()).not.toBe(third);
+  }, 30_000);
+
+  it("its servers start only after what has to be done first (Cascade fetching the Forma it names)", async () => {
+    const { file, edit } = ownConfig();
+    // A Forma whose file is not there until it has been fetched: started any earlier, it could not start.
+    const late = path.join(dataDir, `forma-fetched-${roots}.mjs`);
+    edit("forma", (e) => (e.args = [late]));
+    let fetched: () => void = () => {};
+    const before = new Promise<void>((done) => (fetched = done));
+    const servers = createModel3dServers({ configPath: file, selected: () => ["forma"], reset: () => {}, changed: () => {}, before: () => before });
+    tabs.push({ dispose: () => void servers.shutdown() });
+    const started = formaCalls().length;
+    let ready = false;
+    const up = servers.ready().then(() => (ready = true));
+    await sleep(300);
+    expect([ready, servers.tools()], "nothing is ready while Forma is being fetched").toEqual([false, {}]);
+    fs.writeFileSync(late, `import ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "fixtures/forma-standin.mjs")).href)};\n`);
+    fetched();
+    await up;
+    expect(servers.servers().map((s) => [s.name, s.connected, !!s.error]), "it was started once its file was there, and not before").toEqual([["forma", true, false]]);
+    await servers.tools()["forma__inspect"].run({}, "");
+    expect(formaCalls().length).toBe(started + 1);
   }, 30_000);
 
   it("through the tab: a restart of its servers starts the scripts again; an edit of another server leaves the scene and the script alone", async () => {

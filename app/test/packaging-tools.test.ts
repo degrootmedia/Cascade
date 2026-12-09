@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -42,6 +42,56 @@ describe("the programs that ship with Cascade", () => {
     } finally {
       fs.rmSync(empty, { recursive: true, force: true });
     }
+  });
+
+  // Windows only, as the installer is: a program of Windows' own stands in for one of Cascade's that is running.
+  it.runIf(process.platform === "win32")("a newer program takes the place of one that is running, and nothing is left half removed", async () => {
+    // @ts-expect-error a plain .mjs script
+    const { swapped, restored } = (await import("../scripts/fetch-tools.mjs")) as { swapped: (fresh: string, to: string) => Promise<void>; restored: (to: string) => void };
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cascade-swap-"));
+    const tool = path.join(dir, "tool");
+    const fill = (folder: string, text: string): string => {
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder, "tool.txt"), text);
+      return folder;
+    };
+    fill(tool, "old");
+    fs.writeFileSync(path.join(tool, "beside.txt"), "a file the program may read while it runs");
+    fs.copyFileSync(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "PING.EXE"), path.join(tool, "ping.exe"));
+    const running = spawn(path.join(tool, "ping.exe"), ["-n", "30", "127.0.0.1"], { stdio: "ignore", windowsHide: true });
+    try {
+      await new Promise((started) => running.once("spawn", started));
+      await swapped(fill(path.join(dir, "tool.new"), "new"), tool);
+      // The new one is whole and in place; the one that runs was moved aside and goes on running.
+      expect(fs.readdirSync(tool)).toEqual(["tool.txt"]);
+      expect(fs.readFileSync(path.join(tool, "tool.txt"), "utf8")).toBe("new");
+      const aside = fs.readdirSync(dir).filter((name) => name.startsWith("tool.old-"));
+      expect(aside).toHaveLength(1);
+      // Every file of it is still beside it: it may yet read them (a Node that is running its npm).
+      expect(fs.readdirSync(path.join(dir, aside[0])).sort()).toEqual(["beside.txt", "ping.exe", "tool.txt"]);
+      expect(fs.readFileSync(path.join(dir, aside[0], "tool.txt"), "utf8")).toBe("old");
+      expect(running.exitCode).toBeNull();
+      // A swap that was cut off between its two moves left nothing in the tool's place: what was set aside goes back.
+      fs.renameSync(tool, path.join(dir, "kept"));
+      restored(tool);
+      expect(fs.readdirSync(tool).sort()).toEqual(["beside.txt", "ping.exe", "tool.txt"]);
+      expect(fs.readdirSync(dir).filter((name) => name.startsWith("tool.old-"))).toEqual([]);
+      restored(tool); // nothing to put back: left as it is
+      expect(fs.readFileSync(path.join(tool, "tool.txt"), "utf8")).toBe("old");
+      fs.rmSync(path.join(dir, "kept"), { recursive: true, force: true });
+    } finally {
+      running.kill();
+      await new Promise((ended) => (running.exitCode !== null || running.signalCode !== null ? ended(null) : running.once("exit", ended)));
+    }
+    // Once it has ended, the next fetch clears what was set aside.
+    for (let i = 0; i < 50; i++) {
+      await swapped(fill(path.join(dir, "tool.new"), "newer"), tool);
+      if (fs.readdirSync(dir).length === 1) break;
+      await new Promise((wait) => setTimeout(wait, 100));
+    }
+    expect(fs.readdirSync(dir)).toEqual(["tool"]);
+    expect(fs.readFileSync(path.join(tool, "tool.txt"), "utf8")).toBe("newer");
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   it("ships the skill 3D Suite's Forma mode reads from the installed copy", () => {

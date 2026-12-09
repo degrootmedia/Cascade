@@ -60,6 +60,8 @@ export interface Model3dHostDeps {
   mcpConfigPath: string;
   /** The servers ticked "3D Suite" (Settings > MCP servers). */
   selectedServers(): readonly string[];
+  /** Waited for before those servers start (never rejects): Cascade fetching the Forma it names (see servers.ts). */
+  beforeServers?(): Promise<void>;
   /** The 3D skill's body for a mode (forma: the Forma skill; tripo: the Tripo skill), or null when the file is missing. */
   skill(mode?: Model3dMode): string | null;
   /** Forma or Tripo, as saved in the settings. */
@@ -169,6 +171,7 @@ export function registerModel3d(deps: Model3dHostDeps): Model3dHost {
       session.forgetScenes();
     },
     changed: () => emit({ type: "servers", servers: servers.servers() }),
+    before: deps.beforeServers,
     log: deps.log,
   });
   /**

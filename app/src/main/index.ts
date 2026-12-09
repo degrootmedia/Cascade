@@ -56,7 +56,7 @@ import { buildStoryboardPdf, buildStyleFramePdf, detectImageKind, loadLogoImage,
 import { probeMedia, probeVideoSize, resolveFfmpeg, runFfmpeg } from "./ffmpeg.js";
 import { resolveWhisperBinary, ensureWhisperModel, isModelReady, whisperModelPath, pcm16ToWav, transcribeWav } from "./voice.js";
 import { bundledTool, exeName, withBundledNode } from "./bundled.js";
-import { FORMA_SERVER, formaEntry, nodeWithNpm, setUpForma } from "./model3d/forma-setup.js";
+import { FORMA_SERVER, followForma, formaEntry, nodeWithNpm, setUpForma } from "./model3d/forma-setup.js";
 import type { VoiceStatusIpc, WhisperModel } from "../shared/voice.js";
 import { autoUpdater } from "electron-updater";
 import { canUpdate, startUpdater, trackRequests } from "./updater.js";
@@ -124,6 +124,11 @@ let detached: DetachedCanvasController | null = null;
 let mograph: ReturnType<typeof registerMograph> | null = null;
 /** The 3D Suite (beta) surface (its own agent and working folder; Forma over MCP). */
 let model3d: ReturnType<typeof registerModel3d> | null = null;
+/**
+ * Done when Forma on this computer is the version this Cascade names (see `followForma`, started with the app).
+ * 3D Suite starts its own Forma after it, and "Set up Forma" waits for it. Never rejects.
+ */
+let formaFollowed: Promise<void> = Promise.resolve();
 /** The team's settings (see team-settings.ts); set in registerIpc. */
 let teamStore: TeamStore | null = null;
 /** Settings → Models & Providers → Accounts (made in registerIpc, after 3D Suite: it drives Tripo's connection). */
@@ -1299,6 +1304,11 @@ function resetAllAgents() {
   mograph?.resetAgents();
   model3d?.resetAgent();
 }
+
+/** Where Cascade keeps the Forma it fetched (never part of Cascade: see forma-setup.ts). */
+const formaDir = (): string => path.join(app.getPath("userData"), "forma-3d");
+/** Fetch the Forma this Cascade names into that folder, unless it is there already. Gives what starts it. */
+const fetchForma = (dir: string) => setUpForma({ dir, node: nodeWithNpm(bundledTool("node", exeName("node")), process.env.PATH) });
 
 /**
  * Rebuild every agent without cutting a reply short (the team's settings
@@ -7510,6 +7520,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     // The suite starts its own processes of these servers (model3d/servers.ts), apart from Chat's.
     mcpConfigPath: path.join(app.getPath("userData"), "mcp.json"),
     selectedServers: () => settings.getMcpModel3d(),
+    beforeServers: () => formaFollowed,
     // Forma mode: the 3d:forma skill Chat lists too. Tripo mode: the suite's own file, listed nowhere: not in Chat (Chat
     // has no Tripo tools: the Tripo connection is 3D Suite's own) and not in surface-skills (Mograph Suite
     // lists and reads every skill in that folder).
@@ -7551,11 +7562,12 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
   let formaSetup: Promise<void> | null = null;
   handle("model3d:setupForma", async (): Promise<{ ok: true } | { ok: false; error: string }> => {
     try {
+      await formaFollowed; // Cascade fetching its Forma by itself after an update: not two fetches at once
       await (formaSetup ??= (async () => {
-        const dir = path.join(app.getPath("userData"), "forma-3d");
+        const dir = formaDir();
         const there = mcp.serverEntry(FORMA_SERVER);
         if (!there || there.args?.[0] === formaEntry(dir)) {
-          const entry = await setUpForma({ dir, node: nodeWithNpm(bundledTool("node", exeName("node")), process.env.PATH) });
+          const entry = await fetchForma(dir);
           mcp.setCommandServer(FORMA_SERVER, entry.command, entry.args);
           await mcp.startServer(FORMA_SERVER);
           resetAgentsBetweenTurns(); // Chat's next agent offers the new tools
@@ -8032,10 +8044,24 @@ app.whenReady().then(async () => {
   createWindow();
   // Connect MCP servers in the background; don't block window startup. Then fetch the chats' pictures that were
   // still being made when Cascade was closed (after the servers: OpenArt's are fetched through its MCP server).
-  void mcp
-    .reload()
-    .catch(() => {})
-    .then(() => chatImages?.resume());
+  const mcpStarted = mcp.reload().catch(() => {});
+  void mcpStarted.then(() => chatImages?.resume());
+  // A new Cascade may name another Forma than the one this computer fetched (app/forma.lock.json, changed with
+  // Publisher). Where Cascade set Forma up itself, it fetches that one now, in the background, and starts it in the
+  // old one's place; a Forma of the user's own is left alone (forma-setup.ts). Nothing at start waits for it.
+  formaFollowed =
+    followForma({
+      dir: formaDir(),
+      entry: mcp.serverEntry(FORMA_SERVER),
+      fetch: fetchForma,
+      started: mcpStarted,
+      // Chat's own Forma; a server that is turned off stays off. Chat's next agent offers the new one's tools.
+      restart: async () => {
+        await mcp.startServer(FORMA_SERVER);
+        resetAgentsBetweenTurns();
+      },
+      log: mainLog,
+    }) ?? formaFollowed;
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

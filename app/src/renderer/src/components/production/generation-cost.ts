@@ -31,9 +31,12 @@ export function generationCostKey(req: GenerationCostRequest): string {
   const params = req.params
     ? Object.keys(req.params).sort().map((k) => `${k}=${JSON.stringify(req.params?.[k])}`)
     : [];
+  // An Auto-length edit is priced from its source clip: a different clip is
+  // a different quote.
+  const auto = req.autoLengthSource ? [`source=${req.autoLengthSource.productionId}:${req.autoLengthSource.path}`] : [];
   return [
     req.model.trim(), req.kind, req.resolution ?? "", req.durationSec ?? "",
-    req.aspectRatio ?? "", req.quality ?? "", ...params,
+    req.aspectRatio ?? "", req.quality ?? "", ...params, ...auto,
   ].join("|");
 }
 

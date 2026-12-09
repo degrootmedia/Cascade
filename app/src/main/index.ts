@@ -5456,6 +5456,21 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     })
   );
 
+  /** A clip's length in seconds as ffmpeg reads it, or null (no ffmpeg, no
+   *  such file, unreadable). Edit-video's Auto length asks the model for the
+   *  source clip's length and its quote prices that length: both measure
+   *  here, so they agree. */
+  async function clipLengthSec(p: Production, rel: string): Promise<number | null> {
+    try {
+      const bin = await resolveFfmpeg();
+      if (!bin) return null;
+      const { durationSec } = await probeMedia(bin, assetPath(p, rel));
+      return durationSec != null && durationSec > 0 ? durationSec : null;
+    } catch {
+      return null;
+    }
+  }
+
   // Shot sequence canvas: edit one video on one of its edit-mode video nodes.
   // The source clip is the wired sequence take (or an explicit path), and the
   // prompt's `@[name]` references resolve inside the provider exactly like the
@@ -5469,7 +5484,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       const clean: VideoGenOptions = {
         model: await modelOrDefault("editvideo", opts?.model),
         resolution: typeof opts?.resolution === "string" && opts.resolution.trim() ? opts.resolution.trim() : "",
-        // 0 = Auto: no length pick, the edit keeps the source clip's timing.
+        // 0 = Auto: no length pick; the edit asks for the source clip's own length (set below).
         durationSec: typeof opts?.durationSec === "number" && Number.isFinite(opts.durationSec) ? Math.max(0, Math.round(opts.durationSec)) : 0,
         prompt: typeof opts?.prompt === "string" ? opts.prompt.trim() : "",
         ...(opts?.params && typeof opts.params === "object" ? { params: opts.params } : {}),
@@ -5491,6 +5506,11 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       }
       if (!sourcePath) sourcePath = sequenceSelectedTake(seq);
       if (!sourcePath) throw new Error("The edit-video node needs a source video — wire a clip in or generate one first. Nothing was submitted.");
+      // Auto length: the provider asks for the source clip's own length.
+      if (clean.durationSec === 0) {
+        const sourceSec = await clipLengthSec(p, sourcePath);
+        if (sourceSec) clean.sourceDurationSec = sourceSec;
+      }
       const provider = mediaFor(clean.model);
       if (!provider.generateVideoEdit) {
         throw new Error(`${provider.displayName} can't edit videos yet — switch to a provider with a video-edit path (Higgsfield CLI).`);
@@ -5525,7 +5545,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       const clean: VideoGenOptions = {
         model: typeof opts?.model === "string" && opts.model.trim() ? opts.model.trim() : "auto",
         resolution: typeof opts?.resolution === "string" && opts.resolution.trim() ? opts.resolution.trim() : "",
-        // 0 = Auto: no length pick, the edit keeps the source clip's timing.
+        // 0 = Auto: no length pick; the edit asks for the source clip's own length (set below).
         durationSec: typeof opts?.durationSec === "number" && Number.isFinite(opts.durationSec) ? Math.max(0, Math.round(opts.durationSec)) : 0,
         prompt: typeof opts?.prompt === "string" ? opts.prompt.trim() : "",
         ...(opts?.params && typeof opts.params === "object" ? { params: opts.params } : {}),
@@ -5593,6 +5613,12 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
         if (display.media === "clip") sourcePath = display.path;
       }
       if (!sourcePath) throw new Error("The edit-video node needs a source video — pipe a clip in, pick a video reference, or generate a clip first. Nothing was submitted.");
+      // Auto length: the provider asks for the source clip's own length.
+      // Genjutsu keeps the source's timing by itself and is sent none.
+      if (!genjutsuMode && clean.durationSec === 0) {
+        const sourceSec = await clipLengthSec(p, sourcePath);
+        if (sourceSec) clean.sourceDurationSec = sourceSec;
+      }
       const provider = mediaFor(clean.model);
       if (!provider.generateVideoEdit) {
         throw new Error(`${provider.displayName} can't edit videos yet — switch to a provider with a video-edit path (Higgsfield CLI).`);
@@ -6227,7 +6253,13 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
   handle("production:generationCost", async (_e, req: GenerationCostRequest): Promise<number | null> => {
     try {
       const model = String(req?.model ?? "");
-      return (await mediaFor(model).getGenerationCost?.(req)) ?? null;
+      // An edit on Auto length is priced at its source clip's length, which
+      // main measures the way the submit does. A window's own figure is not used.
+      const from = req?.autoLengthSource;
+      const sourceProd = from && !(Number(req.durationSec) > 0) ? productions.loadProduction(String(from.productionId ?? "")) : null;
+      const sourceSec = sourceProd && from ? await clipLengthSec(sourceProd, String(from.path ?? "")) : null;
+      const { autoLengthSource: _from, sourceDurationSec: _fromWindow, ...rest } = req ?? ({} as GenerationCostRequest);
+      return (await mediaFor(model).getGenerationCost?.({ ...rest, ...(sourceSec ? { sourceDurationSec: sourceSec } : {}) })) ?? null;
     } catch {
       return null;
     }

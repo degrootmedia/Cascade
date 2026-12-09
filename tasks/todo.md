@@ -1,5 +1,125 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Video node clips plug straight into prompt reference sockets (2026-12-09, plan only: not approved, nothing built)
+
+Asked: a Video node's output should plug into the reference sockets of prompt nodes. Today the clip has to be saved
+as a reference first, and that reference plugged in. Research and plan only (Cascade was in use; no code touched).
+
+Found (read from the code, nothing run):
+- The socket already accepts the drag: `isValidConnection` (`NodeGraphModal.tsx:5923`) lets any generation node with
+  a selected take, video nodes included, onto any prompt reference socket.
+- The drop is then thrown away. On a Video or Edit Video prompt, `onConnect` calls `attachGenerationDirect`, which
+  returns at `NodeGraphModal.tsx:5655` because `isVideoGenRef` (`shared/ipc/graph.ts:455`) knows only `imagegen` and
+  `editgen:<id>`. No wire, no message.
+- On the Image prompt and an Edit Image prompt the drop takes the other route: `attachGenerationAsReference` copies
+  the clip into References and tags it. The copy is named "Image" (`generationNodeRefName` knows only edit nodes).
+- Image and Edit Image nodes already plug straight into video prompts. The wire is the stored edge plus the source's
+  canvas id in the target node's `refIds`; `resolveGenRefIds` (`main/index.ts:5673`) turns that id into the node's
+  selected take at submit. Three handlers call it: `generateVideoNode`, `generateEditVideoNode` (Genjutsu too) and
+  `generateSequenceEditVideo`. `fileDataUrl` beside it already knows mp4, webm, mov and m4v, and every provider tells
+  a video from an image by the data URL's type, so a clip resolved there travels as a video reference as it is.
+- What the providers do with a video reference (unchanged): Higgsfield generate sends it when the model takes video
+  references and otherwise drops it with a line in the log; Higgsfield edit drops an extra the model cannot take, with
+  a message; Genjutsu refuses any extra video; OpenArt MCP uploads it with the pictures; OpenArt CLI refuses any video.
+- Places that know only the two image ids: `materializeGraph` (`shared/graph/materialize.ts:284`, rebuilds the wires
+  from `refIds`), `connectionToEdge` (`shared/graph/connect.ts:288` and `:330`, the tested mirror of the connect),
+  `edgeDeletable` (`graphFlow.ts:51`), the detach fallbacks (`NodeGraphModal.tsx:6192`, `:6234`), and the sync's
+  "plain ids" filter (`:5507`), which would keep an unknown id and add it again.
+- One place must not count a video id: Genjutsu's "at least one image reference" count (`NodeGraphModal.tsx:4383`)
+  uses the same test.
+- The first video node has two spellings: `videogen` on the canvas (`videoGenNodeId`) and `videogen:vid0`, which
+  `migrateVideoNodes` writes into older stored graphs (`pipeline.ts:5101`). Both parse to `vid0`.
+- Deleting a node leaves its id in other nodes' `refIds` (`NodeGraphModal.tsx:5277-5312` clears sources, the output
+  and keyframes, not `refIds`). Edit Image nodes have this hole today. Ids are reused (lowest free one), so a new
+  node with the old id would be sent as a reference with no wire on the canvas.
+- 720p: the "Downsample reference video to 720p" tick and the "create a 720p copy & retry" offer work from saved
+  references only (`main/video-retry.ts`, `create720pReference`). A wired clip would upload at its own size, and
+  generated clips are usually 1080p. `transcodeVideoFileTo720p` (`main/video-ref.ts:40`) is separate from making the
+  reference, so it can serve a wired clip.
+- The warning "this provider can't use these references" matches saved references by id
+  (`ProductionWorkspace.tsx:3747`, `:4626`), so a wired clip would get past it and OpenArt CLI would fail at submit.
+- Sequence canvas: its loader drops every `refIds` entry that is not a shot or a reference
+  (`shared/ipc/shot-sequence.ts:514`), and `generateSequenceVideo` resolves nothing else. A wire made there would be
+  gone after a reload and never sent.
+
+How it reads to the user:
+1. Drag from a Video or Edit Video node's output to a reference socket on another Video or Edit Video prompt. The
+   open socket adds; a numbered one replaces what is there. A video-coloured wire appears, with the hint "Wired Video
+   node clip directly into the prompt — no reference saved." Nothing is added to References and no tag is put in
+   the prompt.
+2. At Generate, the clip selected on the source node at that moment is uploaded as a video reference. Choosing
+   another take on the source node changes what the next Generate sends. The activity line counts it; if the source
+   node has no clip left, the line says the wire was not sent.
+3. To disconnect: drag the wire off the socket, or select it and press Delete. Delete then also works on direct wires
+   into an Edit Video prompt, where today only dragging off does.
+4. Deleting the source node removes the wire and what it would have sent.
+5. The socket does not light up for: a node into its own prompt, any clip into a Genjutsu prompt, and (first
+   version) the sequence canvas.
+6. A provider that cannot send video references (OpenArt CLI) gives the same warning before generating as for a saved
+   video reference.
+7. The prompt text cannot name a wired clip (no tag), as with direct image wires. Saving it as a reference stays the
+   way to get a tag.
+
+To confirm before building:
+- A. Which prompts: Video and Edit Video prompts wire directly; a Genjutsu prompt refuses; the Image and Edit Image
+  prompts keep saving a reference, named "Video" / "Edit Video #2" instead of "Image" (recommended).
+- B. A node into its own prompt: refused (recommended). It would send whichever take is selected, so every new take
+  would become the reference for the next.
+- C. 720p for wired clips: Batch 2 in (recommended), or a first version that uploads them at their own size.
+- D. Sequence canvas: later (recommended), refused there until then.
+
+Batch 1: the wire
+- [ ] `shared/ipc/graph.ts`: `parseVideoClipRef(id)` (the video node behind `videogen[:id]` / `editvideo[:id]`, both
+      spellings of the first node) and `isVideoClipRef`; `isVideoGenRef` covers image ids and video ids;
+      `isTweenGenKeyframe` stays as it is (keyframes are pictures). New pure `genRefTakePath(shot, id)`: the selected
+      take's path for any direct-wire id
+- [ ] Go through the ten callers of `isVideoGenRef` one by one; the Genjutsu count (`NodeGraphModal.tsx:4383`) moves
+      to the image-only test
+- [ ] `main/index.ts` `resolveGenRefIds`: resolve through `genRefTakePath`, name the clip "Video node clip" / "Edit
+      video node clip", and hand back what could not be resolved so the handlers say it in the activity line
+- [ ] `shared/graph/materialize.ts`: wires for video ids (the node must exist; never into its own prompt)
+- [ ] `shared/graph/connect.ts` `connectionToEdge`: video sources into video and edit-video prompt sockets; the two
+      copies of the image branch become one helper
+- [ ] `graphFlow.ts` `edgeDeletable`: video sources, and `editvideoprompt` as a target
+- [ ] `NodeGraphModal.tsx`: the refusals (own prompt, Genjutsu prompt, sequence canvas) ahead of the blanket rule in
+      `isValidConnection`; the hint's wording in `attachGenerationDirect`; the two detach fallbacks; node removal
+      takes the removed node's id out of every `refIds` (video nodes and Edit Image nodes)
+- [ ] Every comparison of a video id goes through the parser, never text equality (the two spellings above)
+- [ ] `ProductionWorkspace.tsx:3747` and `:4626`: wired clips count as video references in `unusableRefsMessage`
+- [ ] `generationNodeRefName`: "Video", "Edit Video #2"; `graph-gen-ref-name.test.ts` follows
+- [ ] Tests: `graph-connect` (video to video prompt, to edit-video prompt, occupied socket, both spellings, own prompt
+      gives no edge), `graph-ref-sync` (a video wire shares the sockets with tags and keeps its place),
+      `graph-materialize` (rebuilt from `refIds`; missing node gives no edge), `graph-flow` (deletable, video colour),
+      `reference-usage` (never counted), `genjutsu-node` (a wired clip is not an image reference), new tests for
+      `genRefTakePath` and for the `refIds` clean-up on node removal
+- [ ] Typecheck and the full suite
+- [ ] Built app, from a side folder (`_verify-build`; the dev app owns `app/out`), in the manner of
+      `scripts/frame-video-verify.mjs` with its stand-in vendor: drag by position from a Video node's output to
+      another video prompt's socket; the wire shows and is still there after the canvas is reopened; Generate, and the
+      vendor received the selected clip's bytes as a video reference; another take selected, and it receives that
+      one; source node deleted, and the next Generate sends none; own prompt and Genjutsu prompt refuse
+
+Batch 2: 720p for wired clips (if C is in)
+- [ ] With the node's tick on, a wired clip over 720p is transcoded once to a 720p file kept beside the production's
+      working files (not a reference; found again by the take's path and file time) and that file is uploaded; the
+      activity line says so, as for references
+- [ ] The offer after a failure covers an oversize wired clip: retry with it at 720p for that submission
+- [ ] Tests on the inventory (`video-retry`), and the built-app check with a 1080p take
+
+Later
+- Sequence canvas: keep the ids in `normalizeShotSequences`, resolve them in `generateSequenceVideo`, and keep its
+  picture numbering right (`sequence-graph.tsx:239`)
+- The in-betweener's stitched clip as a source (not offered today either)
+
+Left as it is
+- A wired clip can still be deleted (the in-use check, `shared/generations.ts`, does not look at reference wires,
+  for pictures either); the wire then follows the node's next selected take
+- A prompt plugged into another node's generator: the submit takes `refIds` from the generator's own node
+  (`ProductionWorkspace.tsx:3756`), so direct wires on the borrowed prompt are not sent. True of picture wires today
+- Reported by the read of the providers, not checked further: Higgsfield CLI receipts do not record what was
+  uploaded (OpenArt MCP's do), so a later Fetch cannot rule out an echoed input video. True of saved video
+  references today; worth its own look
+
 # Default Models: a starting model for every generator, per provider, shared with the team (2026-12-09, approved, built, proved in the built app at 1 and 1.5 times; committed on master)
 
 Asked: rename Settings > Default LLM to **Default Models**, and let it set the default model of every generation
@@ -193,6 +313,134 @@ Found on the way, not part of this (each read from the code, none run):
 - The Edit Video node's model list is read once and not again when the provider changes (`NodeGraphModal.tsx:3867`).
 - A production on Auto shows the first model in the list while Generate sends "auto" (the provider's own choice).
   Batch 2 makes the two agree whenever a default is set.
+
+# Video node: the resolution, length and options are those of the model its dropdown shows (2026-12-09, approved, built, tested; not committed)
+
+Asked: "When using Higgsfield CLI, the MAGI-2 video model should only have 1080p resolution available, but the
+dropdown says 480p." Research first (Cascade was in use), then "I'm out. Proceed."
+
+Found:
+- Higgsfield lists one resolution for Magi 2, `1080p` (`higgsfield model get magi_2`), and Cascade reads it right.
+- The video node on shot 0600 of 4521_IMMI Rolltek has OpenArt's `byte-plus-seedance-2-5-draft` saved as its model.
+  With Higgsfield CLI as the provider that id is not in the list, so the dropdown shows the first model that is
+  (MAGI-2), and a submit sends that one. The node's resolution list, length choices, Advanced options and its
+  "this is a draft model" check were still read for the saved id: a draft model pins 480p and greys the dropdown
+  out. The 12:54 job went out as `higgsfield-cli:magi_2` with "480p".
+- Nothing was lost: main snaps a resolution to the nearest the model lists before it sends, and the quote does the
+  same. The clip is 1920x1080.
+- Every other node in the graph (image, edit image, edit video, Genjutsu, the two reference makers) already reads
+  its options for the model shown. The video generation node and the in-betweener timeline are the two that do not.
+- A second way to a wrong list, not what happened here: `modelDetail` in `higgsfield-cli.ts` keeps a failed lookup
+  for 10 minutes, and the node graph keeps "no options" for as long as the window is open. One `model get` that
+  times out leaves a model on the generic 480p/720p/1080p list until Cascade is restarted.
+
+How it reads to the user:
+1. A video node shows one model, and the resolutions, lengths and Advanced options under it are that model's.
+   Magi 2 offers 1080p only. A node saved under another provider keeps its own pick for when that provider is back.
+2. The in-betweener timeline: the same.
+3. When a model's options cannot be read for a moment, the generic list shows; the next time the node is opened
+   after a minute, the model is asked again. It no longer lasts until restart.
+
+Plan:
+- [x] R1 `NodeGraphModal.tsx`, the video generation node: the options, the schema, the option defaults and the
+      draft check follow `effModel` (what the dropdown shows and a submit sends).
+- [x] R2 `TweenTimelineModal.tsx`: the options and the schema follow `effectiveModel`.
+- [x] R3 The node graph's two option caches keep "none" for a minute, an answer for the session
+      (`NO_OPTIONS_TTL_MS`, `cachedLookup`).
+- [x] R4 `higgsfield-cli.ts` `modelDetail`: a failed lookup is kept for a minute (`DETAIL_RETRY_MS`), a good one
+      for ten as before.
+- [x] R5 Tests: `test/video-node-shown-model.test.ts` (the video node and the timeline with a saved model that is
+      not listed; a listed draft model still locks 480p; "none" asked again after a minute) and one case in
+      `test/higgsfield-cli.test.ts`. Five new.
+- [x] R6 Full suite and a side build.
+
+## Review
+- With each of the four fixes taken out (one line each), its test failed, and the first failed with the reported
+  picture: `expected [ '480p' ] to deeply equal [ '1080p' ]`. The lines were put back by hand; the diff was read
+  after to see all four in place.
+- Suite: 369 files, 4435 tests passed (15 skipped, as before); typecheck clean. `electron-vite build` to a side
+  folder passed and the folder was deleted; `app/out` was not rebuilt.
+- Not looked at in the running app: the node on shot 0600 itself. The test renders the real node graph with that
+  node's saved state (OpenArt's draft model saved, MAGI-2 first in the list).
+- The node keeps its saved pick. Under the Higgsfield CLI it shows and sends MAGI-2 at 1080p; under OpenArt it is
+  the draft model again. Nothing is rewritten in the production by opening the graph.
+- In the timeline a resolution the shown model does not have is re-picked and saved, as it already was when a
+  model's options arrived. It now happens for the shown model too, so a timeline saved at 720p on one provider can
+  come back at 1080p after it was opened on another whose first model has no 720p.
+- A node that is already open does not ask again by itself: the retry is at the next open or model change, a
+  minute or more after the failure.
+- Left as found: the board's video panel (it already moves its pick to the first listed model) and the edit-video
+  node (it already read its options for the shown model).
+
+# Higgsfield video: a prompt that opens with a tag is sent as text; an edit comes back at the length asked for (2026-12-09, approved, built, proved with free price estimates; not committed)
+
+Asked: generating video on the Higgsfield CLI with a reference video and an image wired into the nodes failed with
+"Failed to read [source] Intro with blended crossfade of cars_v01 (reference image 2)Recreate this video ...". The
+edit-video node worked, but the clip that came back was 5 seconds. Investigate first (Cascade was in use), then
+"implement the fixes", then "do fix 4 Auto length as well. I approve it".
+
+Found:
+- The Higgsfield CLI (1.1.25) reads any argument that starts with `@` as a JSON file to take the value from, on any
+  flag: "Failed to read <the rest>." when there is no such file, "Invalid JSON in <file>." when there is. A space in
+  front makes it plain text again. Probed with `generate cost`, which is free.
+- The pinned `@[source]` tag became "reference image 1" on the edit path only. Since `caca6ba` (2026-10-30) a video
+  node whose source socket is wired puts that tag first in its prompt, and `generateVideoClip` sent it as typed. So
+  the prompt started with `@`, and the CLI went looking for a file named after the rest of the prompt. Six failures
+  in `main.log` that morning, all refused before a job existed: nothing was charged.
+- The 5 s edit: `generateVideoEdit` sent `--duration` only when the model publishes a list of lengths
+  (`durParam.values.length`). Magi 2, Seedance, gemini_omni, wan3_0 and happy_wan publish an open whole number with
+  no list, so a picked length was dropped and the vendor's default came back (5 s; the source was 15.03 s, the result
+  5.2 s). Auto sent nothing, with the same result.
+- Limits are mostly unpublished and are named only in a refusal ("duration: Input should be less than or equal to
+  15"): magi_2 takes 4 to 30, seedance_2_0 up to 15. On a true edit mode (seedance_2_5 `video_edit`, happy_wan
+  `video_edit`) the price does not change with the length; on a reference mode (magi_2) it follows it
+  (5 s 12.5, 15 s 37.5, 30 s 75 credits).
+- OpenArt's two video paths also sent `@[source]` as typed. Nothing failed there; the model got stray text.
+
+How it reads to the user:
+1. A video node with a source wired in generates. Where the prompt says `@[source]`, the model reads "reference
+   image 1" (the source is uploaded first). With no source to point at, the tag is taken out.
+2. Edit video with a length picked: that length is asked for and comes back, on every model that takes a length.
+3. Edit video on Auto: Cascade measures the source clip and asks for its length in whole seconds, and the activity
+   line says so ("Auto length — asking for 15s to match the source clip (15s)"). A model with a fixed list gets its
+   nearest length. When the model refuses the length, Cascade asks once more for the limit the refusal names, and
+   says so; with no limit named it leaves the length to the model, as before. A picked length is never changed.
+4. The price on the Edit button on Auto is the price of the length that will be asked for. On Magi 2 a 15 s source
+   now costs 37.5 credits where the 5 s result cost 12.5.
+5. Genjutsu, and the edit models that take no length (kling_video_edit, flux_3_video_edit, sam_3_video, the
+   background remover), are sent none, as before.
+
+Plan:
+- [x] V1 `providers/refs.ts`: `citeSourceTag(prompt, submitted)`, called after `citePrompt` in every video submit
+      (Higgsfield generate and edit, OpenArt CLI, OpenArt). One helper, so a new path cannot forget half of it.
+- [x] V2 `higgsfield-cli.ts`: `literalCliArgs` at the two places the binary is run (`cli`, `tryRun`): an argument
+      that starts with `@` gets a space in front. Covers a tag that names nothing, and text a person types.
+- [x] V3 `generateVideoEdit`: a length is sent whenever the model declares one; a list is checked when there is one.
+- [x] V4 Auto length. Main measures the source clip (`clipLengthSec`, ffmpeg) in both edit handlers and passes
+      `sourceDurationSec`; the provider picks the length (`autoEditDuration`), and on a refusal about the length
+      before a job exists goes once more (`autoLengthFallback`, `withDurationArg`).
+- [x] V5 The quote follows the submit: the node sends `autoLengthSource` (production and clip), main measures it
+      the same way, `getGenerationCost` prices that length with the same fallback. Both cache keys carry the source.
+- [x] V6 Tests with a fake CLI (nothing sent or charged): 18 new, in four files. Taking the three Higgsfield fixes
+      out one line each made exactly six of them fail; the lines were put back by hand.
+- [x] V7 The real provider against the real CLI, `generate cost` only (a temporary test file, deleted after).
+- [x] V8 Full suite and a side build.
+
+## Review
+- Suite: 368 files, 4430 tests passed (15 skipped, as before); typecheck clean. `electron-vite build` to a side
+  folder passed and the folder was deleted; `app/out` was not rebuilt.
+- Real CLI, free estimates only, through `HiggsfieldCliProvider.getGenerationCost`: Magi 2 with no length 12.5;
+  picked 15 s 37.5; Auto with a 15.03 s source 37.5 (asked for 15); Auto with a 40 s source 75 (40 refused, then 30);
+  Auto with a 2 s source 10 (2 refused, then 4); Seedance 2.0 with a 40 s source 67.5 (40 refused, then 15). The
+  prompt that failed, through the real binary: as typed, exit 4 "Failed to read [source] ..."; through
+  `literalCliArgs`, a price.
+- Not proved: no clip was generated (it costs credits), so that a 15 s request comes back as a 15 s clip rests on
+  the vendor's own price for it and on its acceptance of the flag. The Auto price on the Edit button was not looked
+  at in the running app: the request, the measuring in main and the provider are each tested, the button itself is
+  read from code.
+- Left as found: `citePrompt` calls a video reference "reference image N", and Higgsfield sends videos in their own
+  list (`--video-references`); whether the model binds that wording to the video is not known. In `openart.ts` a
+  reference whose upload failed leaves a gap that `citePrompt` reads as submitted.
 
 # Chat makes images through the media provider; the Higgsfield MCP line goes (2026-12-09, approved, built, proved with one real picture; committed on master)
 

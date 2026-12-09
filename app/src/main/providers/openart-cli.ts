@@ -59,7 +59,7 @@ import type {
   VideoModelOptions,
 } from "../../shared/ipc.js";
 import type { GenerationRecorder, MediaProvider, ProviderEmit } from "./types.js";
-import { citePrompt, isAudioRef, resolvePromptRefs, styleRefNames } from "./refs.js";
+import { citePrompt, citeSourceTag, isAudioRef, resolvePromptRefs, styleRefNames } from "./refs.js";
 import { accountFromJson } from "../../shared/accounts.js";
 import {
   defaultCliRun,
@@ -829,7 +829,8 @@ export class OpenArtCliProvider implements MediaProvider {
 
     const { paths, cleanup } = writeCliTempRefs(refs);
     const uploaded: (string | null)[] = [...paths];
-    const fullPrompt = citePrompt(resolved, refs, uploaded, styleRefNames(p));
+    // The pinned @[source] tag stands for the start frame uploaded first.
+    const fullPrompt = citeSourceTag(citePrompt(resolved, refs, uploaded, styleRefNames(p)), uploaded);
     try {
       const projectId = await this.resolveProject(p, (m) => emit(m)).catch(() => null);
       const args = ["generate", "video", fullPrompt, "--model", modelId, "--async"];

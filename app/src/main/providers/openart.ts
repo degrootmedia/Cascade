@@ -17,7 +17,7 @@ import * as path from "node:path";
 import { createHash } from "node:crypto";
 import type { McpManager } from "../mcp.js";
 import { assetPath, writeShotVideo, type ImageGenFn, type GenerationRef } from "../pipeline.js";
-import { citePrompt, isAudioRef, resolvePromptRefs, styleRefNames } from "./refs.js";
+import { citePrompt, citeSourceTag, isAudioRef, resolvePromptRefs, styleRefNames } from "./refs.js";
 import { downloadBytes, tryDownloadBytes, DownloadError, ResultUnavailableError } from "./download.js";
 import { GenerationFailedError } from "./job-outcome.js";
 import type { MediaProvider, ProviderEmit } from "./types.js";
@@ -1836,7 +1836,8 @@ private videoRefsAssign = videoRefsAssign;
         emit(`Reference "${r.name}" couldn't be uploaded (${why}) — continuing without it.`, "error");
       }
     }
-    const fullPrompt = citePrompt(resolved, refs, submitted, styleRefNames(p));
+    // The pinned @[source] tag stands for the source frame uploaded first.
+    const fullPrompt = citeSourceTag(citePrompt(resolved, refs, submitted, styleRefNames(p)), submitted);
 
     const projectId = await this.resolveProject(p, (m) => emit(m)).catch(() => null);
 

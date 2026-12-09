@@ -360,6 +360,14 @@ export interface VideoGenOptions {
   resolution: string;
   /** Desired clip length in seconds. */
   durationSec: number;
+  /**
+   * Edit-video only: the source clip's measured length in seconds. With no
+   * length pick (`durationSec` 0 = Auto) the edit asks the model for this
+   * length, as near as the model allows, instead of leaving it to the
+   * model's own default (5s on most). Absent when the clip could not be
+   * measured: then nothing is asked for, as before.
+   */
+  sourceDurationSec?: number;
   /** Motion/animation prompt (may contain @[name] reference tags). */
   prompt: string;
   /**
@@ -420,6 +428,16 @@ export interface GenerationCostRequest {
   resolution?: string;
   /** Desired clip length in seconds (video only). */
   durationSec?: number;
+  /**
+   * Edit-video on Auto length (no `durationSec`): the clip the edit will be
+   * made from. Main measures it and prices the length the submit will ask
+   * for (see `VideoGenOptions.sourceDurationSec`), so the quote and the
+   * submit agree. `path` is relative to the production's folder.
+   */
+  autoLengthSource?: { productionId: string; path: string };
+  /** Filled in by main from `autoLengthSource`; a value sent by a window is
+   *  not used. */
+  sourceDurationSec?: number;
   /** Aspect ratio wire value (e.g. "16:9"). */
   aspectRatio?: string;
   /** Quality tier label (image models that declare one). */

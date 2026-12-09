@@ -8,7 +8,7 @@ import { describe, it, expect, vi, afterAll } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { audioArrayKey, referenceArrayKey, videoRefsAssign } from "../src/main/providers/openart.js";
-import { citePrompt, isAudioRef, resolvePromptRefs } from "../src/main/providers/refs.js";
+import { citePrompt, citeSourceTag, isAudioRef, resolvePromptRefs } from "../src/main/providers/refs.js";
 import { writeCliTempRefs } from "../src/main/providers/cli-run.js";
 import type { Production } from "../src/shared/ipc.js";
 
@@ -103,6 +103,25 @@ describe("citePrompt per-kind numbering", () => {
     expect(isAudioRef({ dataUrl: "data:video/mp4;base64,QQ==" })).toBe(false);
     expect(isAudioRef({ media: "audio" })).toBe(true);
     expect(isAudioRef({})).toBe(false);
+  });
+});
+
+describe("citeSourceTag", () => {
+  it("puts the pinned @[source] tag into words where the user put it", () => {
+    expect(citeSourceTag("@[source]\n\nRecreate this video. Keep @[Source] sharp.", ["frame.jpg", "clip.mp4"]))
+      .toBe("reference image 1\n\nRecreate this video. Keep reference image 1 sharp.");
+  });
+
+  it("takes the tag out when the source could not be sent", () => {
+    // Dropped at routing (null) or never uploaded (a hole in the list).
+    expect(citeSourceTag("@[source]\n\nRecreate this video.", [null, "clip.mp4"])).toBe("Recreate this video.");
+    expect(citeSourceTag("@[source]\n\nRecreate this video.", [])).toBe("Recreate this video.");
+  });
+
+  it("leaves a prompt without the tag exactly as it is", () => {
+    const prompt = "  Hero (reference image 2) walks.\n\n\n\nNo music.  ";
+    expect(citeSourceTag(prompt, ["frame.jpg"])).toBe(prompt);
+    expect(citeSourceTag(prompt, [null])).toBe(prompt);
   });
 });
 

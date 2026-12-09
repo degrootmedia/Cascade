@@ -309,12 +309,27 @@ export { refThumbUrl };
  *  re-exported here for the workspace's `GraphRef` imports. */
 export type { GraphRef };
 
+/** How long "this model has no options" is believed before the model is asked
+ *  again. An answer with options is kept for the session. "None" is also what
+ *  a lookup that failed for a moment looks like from here (the vendor's CLI
+ *  timing out): kept for the session, one such failure left a model on the
+ *  generic 480p/720p/1080p list until Cascade was restarted. */
+const NO_OPTIONS_TTL_MS = 60_000;
+
+/** A lookup cache and its read: `undefined` = ask (never asked, or a "none" gone stale). */
+type LookupCache<T> = Map<string, { value: T | null; at: number }>;
+function cachedLookup<T>(cache: LookupCache<T>, key: string): T | null | undefined {
+  const hit = cache.get(key);
+  if (!hit) return undefined;
+  return hit.value !== null || Date.now() - hit.at < NO_OPTIONS_TTL_MS ? hit.value : undefined;
+}
+
 /** Per-model/per-mode cache for video form options — the MCP form lookup is
  *  slow, and nodes re-render often, so fetch each combination once. */
-const videoOptionsCache = new Map<string, VideoModelOptions | null>();
+const videoOptionsCache: LookupCache<VideoModelOptions> = new Map();
 
 /** Per-model full option schema (the Advanced panel), fetched once. */
-const modelSchemaCache = new Map<string, CliModelSchema | null>();
+const modelSchemaCache: LookupCache<CliModelSchema> = new Map();
 // The team's settings place each model's options: after a change the schemas are fetched again.
 // (No preload in a test harness: then there is nothing to follow.)
 (globalThis as { cascade?: { onTeamChanged?: (cb: () => void) => unknown } }).cascade?.onTeamChanged?.(() => modelSchemaCache.clear());
@@ -515,7 +530,7 @@ interface EditVideoData extends Record<string, unknown> {
   savedPrompt?: string;
   /** This node's saved resolution pick ("" / absent = Auto: the model's default). */
   savedResolution?: string;
-  /** This node's saved clip-length pick in seconds (0 / absent = Auto: keep the source timing). */
+  /** This node's saved clip-length pick in seconds (0 / absent = Auto: the source clip's own length). */
   savedDurationSec?: number;
   /** This node's saved "Downsample reference video to 720p" tick (never
    *  offered on Genjutsu variants). */
@@ -526,6 +541,10 @@ interface EditVideoData extends Record<string, unknown> {
   /** Label of the clip wired into the source socket (null = not wired;
    *  generation then falls back to the shot's own video). */
   sourceLabel: string | null;
+  /** The clip a submit will edit, relative to the production's folder, and
+   *  that production: an Auto length is priced from this clip's length. */
+  sourcePath?: string;
+  productionId: string;
   items: { url: string; prompt: string; path: string; select?: boolean }[];
   onToggleSelect?: (rel: string, selected: boolean) => void;
   selected: number;
@@ -1273,6 +1292,13 @@ const VideoGenNodeView = memo(function VideoGenNodeView({ id, data }: NodeProps<
   const genMenu = useGenerationMenu();
   const [opts, setOpts] = useState<VideoModelOptions | null>(null);
   const [schema, setSchema] = useState<CliModelSchema | null>(null);
+  // The model the dropdown shows and a submit sends: this node's pick, or the
+  // first listed model when the pick is not on offer (saved under another
+  // provider, or hidden since). The pick itself is kept for when it is back.
+  // Everything this node reads about "the model" is read for this one: read
+  // for the pick, a node saved on OpenArt's 480p-only draft model showed
+  // MAGI-2 with a locked 480p under the Higgsfield CLI.
+  const effModel = data.models.some((m) => m.id === model) ? model : (data.models[0]?.id ?? "");
   // Per-model resolution / length choices, fetched like the video panel. The
   // node ALWAYS animates a source frame (the piped frame or the shot's own),
   // so it always probes the image-to-video form — never text-to-video.
@@ -1280,21 +1306,21 @@ const VideoGenNodeView = memo(function VideoGenNodeView({ id, data }: NodeProps<
     let live = true;
     setOpts(null);
     setSchema(null);
-    if (model) {
-      void data.onModelOptions(model, true).then((o) => { if (live) setOpts(o); }).catch(() => {});
-      void data.onModelSchema(model).then((s) => {
+    if (effModel) {
+      void data.onModelOptions(effModel, true).then((o) => { if (live) setOpts(o); }).catch(() => {});
+      void data.onModelSchema(effModel).then((s) => {
         if (!live) return;
         setSchema(s);
-        setParams((prev) => seedModelOptionValues(s, model, "video:generate", pruneModelOptionValues(s, prev)) as GenParams);
+        setParams((prev) => seedModelOptionValues(s, effModel, "video:generate", pruneModelOptionValues(s, prev)) as GenParams);
       }).catch(() => { if (live) setSchema(null); });
     }
     return () => { live = false; };
-  }, [model]);
+  }, [effModel]);
   // Keep the current selection valid when the model's options arrive.
   // A separate cheap "draft" MODEL (e.g. OpenArt's "Seedance 2.5 Draft") only
   // outputs 480p — it is not the Higgfield upgradeable Seedance 2.5, so its
   // resolution ladder collapses to 480p.
-  const draftModel = isDraftOnlyModel({ id: model, displayName: data.models.find((m) => m.id === model)?.displayName });
+  const draftModel = isDraftOnlyModel({ id: effModel, displayName: data.models.find((m) => m.id === effModel)?.displayName });
   const baseResolutions = draftModel ? [DRAFT_RESOLUTION] : (opts?.resolutions?.length ? opts.resolutions : ["480p", "720p", "1080p"]);
   // Narrow by the model's own CEL rules given the current params (e.g. Seedance
   // mode "fast" only allows 480p/720p).
@@ -1327,7 +1353,6 @@ const VideoGenNodeView = memo(function VideoGenNodeView({ id, data }: NodeProps<
     setDurationSec(list ? (list.includes(total) ? total : (list.find((d) => d >= total) ?? list[list.length - 1] ?? total)) : clampDurationSec(total, opts));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data.sequenceTotal, opts]);
-  const effModel = data.models.some((m) => m.id === model) ? model : (data.models[0]?.id ?? "");
   // A cheap draft-only model (a separate 480p catalogue entry) pins 480p.
   // No draft toggle on this node: submissions are always full generations
   // (existing draft takes can still be finalized from their history entry).
@@ -1373,7 +1398,7 @@ const VideoGenNodeView = memo(function VideoGenNodeView({ id, data }: NodeProps<
       <div className="prod-graph-gen-controls">
         <select
           className="prod-openart-select nodrag"
-          value={data.models.some((m) => m.id === model) ? model : (data.models[0]?.id ?? "")}
+          value={effModel}
           onChange={(e) => { setModel(e.target.value); data.onSaveFields(data.nodeId, { model: e.target.value }); }}
           title="Video model"
           disabled={data.models.length === 0}
@@ -1533,8 +1558,8 @@ const EditVideoNodeView = memo(function EditVideoNodeView({ id, data }: NodeProp
   }, [effModel]);
   // The model's own resolution / length ladders, probed like the video node.
   // Both selects lead with Auto: no resolution pick submits the model's
-  // default, and no length pick (0) keeps the source clip's timing — the
-  // historical edit behaviour, now an explicit choice instead of the only one.
+  // default, and no length pick (0) asks for the source clip's own length,
+  // as near as the model allows (main measures the clip at submit).
   const resolutions = resolutionsForSchema(schema, params, opts?.resolutions?.length ? opts.resolutions : ["480p", "720p", "1080p"]);
   const effResolution = resolutions.includes(resolution) ? resolution : "";
   const save = (patch: Partial<GraphVideoNode>) => data.onSave(data.nodeId, patch);
@@ -1544,11 +1569,15 @@ const EditVideoNodeView = memo(function EditVideoNodeView({ id, data }: NodeProp
     await data.onGenerate(data.nodeId, effModel, effResolution, genjutsu ? 0 : durationSec, prompt.trim(), params);
   };
   // Live per-config quote (Higgsfield CLI only) for the node's Edit button,
-  // including the resolution/length picks when they are pinned.
+  // including the resolution/length picks when they are pinned. On Auto
+  // length the quote names the source clip instead, and main prices the
+  // length the submit will ask for.
   const editVideoCostReq = isQuotableCostModel(effModel) ? {
     model: effModel, kind: "video" as const,
     ...(effResolution ? { resolution: effResolution } : {}),
-    ...(durationSec > 0 ? { durationSec } : {}),
+    ...(durationSec > 0
+      ? { durationSec }
+      : !genjutsu && data.sourcePath ? { autoLengthSource: { productionId: data.productionId, path: data.sourcePath } } : {}),
     aspectRatio: costAspect(params), ...(Object.keys(params).length ? { params: { ...params } } : {}),
   } : null;
   return (
@@ -1576,7 +1605,7 @@ const EditVideoNodeView = memo(function EditVideoNodeView({ id, data }: NodeProp
           <option value="">Auto</option>
           {resolutions.map((r) => <option key={r} value={r}>{r}</option>)}
         </select>
-        {!genjutsu && <DurationField className="prod-openart-select nodrag" opts={opts} value={durationSec} auto title="Clip length (Auto = keep the source clip's timing)" onChange={(n) => { setDurationSec(n); save({ durationSec: n }); }} />}
+        {!genjutsu && <DurationField className="prod-openart-select nodrag" opts={opts} value={durationSec} auto title="Clip length (Auto = the source clip's length, as near as the model allows)" onChange={(n) => { setDurationSec(n); save({ durationSec: n }); }} />}
       </div>
       {!genjutsu && data.showDownsampleVideoRefs && (
         <label className="prod-graph-downsample nodrag" title="Shrink oversize (over 720p) reference videos to their 720p copies before uploading (created on first use)">
@@ -3584,6 +3613,17 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
   // content-only.
   /** Every video node (generate + edit mode) — the full list the canvas draws. */
   const allVideoNodes = useMemo<GraphVideoNode[]>(() => shot.graphVideoNodes ?? [], [shot.graphVideoNodes]);
+  /** The clip an edit-video node edits when nothing is wired into its source
+   *  socket, as the submit resolves it: the sequence's own take on a sequence
+   *  canvas, else the shot's video. */
+  const ownClipPath = useMemo(() => {
+    if (shot.graphSequence) {
+      const first = allVideoNodes[0];
+      return first?.gens?.[first.genIndex ?? 0]?.path ?? first?.gens?.[0]?.path;
+    }
+    const display = resolveShotDisplay(shot);
+    return display.media === "clip" ? display.path : undefined;
+  }, [shot, allVideoNodes]);
   /** Edit-family video nodes (Edit video + both Genjutsu features). */
   const editFamilyNodes = useMemo(() => allVideoNodes.filter((n) => isVideoEditFamilyMode(n.mode)), [allVideoNodes]);
   /** Edit-mode video nodes only (palette count for the Edit video tile). */
@@ -4084,22 +4124,22 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
     },
     onModelOptions: (model: string, withImage: boolean) => {
       const key = `${model}|${withImage ? 1 : 0}`;
-      const cached = videoOptionsCache.get(key);
+      const cached = cachedLookup(videoOptionsCache, key);
       if (cached !== undefined) return Promise.resolve(cached);
       return window.cascade.videoModelOptions(model, withImage).then((o) => {
-        videoOptionsCache.set(key, o);
+        videoOptionsCache.set(key, { value: o, at: Date.now() });
         return o;
       }).catch(() => null);
     },
     /** The model's full option schema for the Advanced panel. Degrades to
      *  null when the provider has no schema or the IPC isn't present (tests). */
     onModelSchema: (model: string) => {
-      const cached = modelSchemaCache.get(model);
+      const cached = cachedLookup(modelSchemaCache, model);
       if (cached !== undefined) return Promise.resolve(cached);
       const api = (window as unknown as { cascade?: { modelOptions?: (m: string) => Promise<CliModelSchema | null> } }).cascade;
       if (!api || typeof api.modelOptions !== "function") return Promise.resolve(null);
       return api.modelOptions(model).then((s) => {
-        modelSchemaCache.set(model, s);
+        modelSchemaCache.set(model, { value: s, at: Date.now() });
         return s;
       }).catch(() => null);
     },
@@ -4375,6 +4415,13 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
       : sourceRef
         ? `Reference: ${sourceRef.name}`
         : null;
+    // The clip a submit will edit, resolved as the submit resolves it (a
+    // wired video reference, a wired video node's selected take, else the
+    // shot's or sequence's own clip): an Auto length is priced from it.
+    const wiredNode = src?.kind === "video" ? allVideoNodes.find((n) => n.id === src.nodeId) : undefined;
+    const sourcePath = (src?.kind === "ref"
+      ? (prod.references ?? []).find((r) => r.id === src.refId)?.mediaPath
+      : wiredNode?.gens?.[wiredNode.genIndex ?? 0]?.path) ?? ownClipPath;
     const pendingTarget = shot.pendingVideoGen?.target;
     return {
       id: editVideoGenNodeId(node.id),
@@ -4395,6 +4442,8 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
         savedDownsampleVideoRefs: node.downsampleVideoRefs,
         showDownsampleVideoRefs: !shot.graphSequence,
         sourceLabel,
+        ...(sourcePath ? { sourcePath } : {}),
+        productionId: prod.meta.id,
         items: (node.gens ?? []).map((g) => ({ url: graphMediaUrl(prod.meta.id, g.path), prompt: g.prompt, path: g.path, select: !!g.select })),
         selected: node.genIndex ?? 0,
         busy: editVideoBusyNodeIds.includes(node.id),
@@ -4417,7 +4466,7 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
       },
       deletable: true,
     };
-  }, [videoModels, videoEditModelIds, taggedVideoByNode, shot.graphOutputSource, shot.graphOutputVideoNodeId, shot.pendingVideoGen, shot.graphSequence, references, prod.meta.id, editVideoBusyNodeIds, stable]);
+  }, [videoModels, videoEditModelIds, taggedVideoByNode, shot.graphOutputSource, shot.graphOutputVideoNodeId, shot.pendingVideoGen, shot.graphSequence, references, prod.meta.id, prod.references, allVideoNodes, ownClipPath, editVideoBusyNodeIds, stable]);
 
   /** One edit-video node's prompt node. */
   const editVideoPromptNodeFor = useCallback((node: GraphVideoNode, promptPos: { x: number; y: number }): GraphNode => {

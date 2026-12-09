@@ -99,14 +99,16 @@ export function enforceSourceTag(text: string, connected: boolean): string {
   return rest ? `${tag}\n\n${rest}` : tag;
 }
 
-/** The submitted wording an edit prompt's `@[source]` tag becomes. Edit
+/** The submitted wording a prompt's `@[source]` tag becomes. Edit and video
  *  submissions upload the source first, so it is reference image 1; other
  *  references cite their own submitted positions from 2 on. */
 export const SOURCE_TAG_WORDING = "reference image 1";
 
 /** Replace every `@[source]` (case-insensitive, like every tag helper) with
- *  `SOURCE_TAG_WORDING`, inline where the user put it. For edit submissions
- *  only — plain generation prompts keep their tags for reference resolution. */
+ *  `SOURCE_TAG_WORDING`, inline where the user put it. Only for a submission
+ *  that uploads a source first (image edits, and every video submit through
+ *  `citeSourceTag`), and only after reference resolution, so a saved
+ *  reference that happens to be named "source" is still cited as itself. */
 export function replaceSourceTag(text: string): string {
   return text.replace(refTagPattern(SOURCE_TAG_NAME), () => SOURCE_TAG_WORDING);
 }

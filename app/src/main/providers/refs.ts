@@ -7,7 +7,7 @@
  * provider and by the IPC handlers that resolve tags before generating.
  */
 import { refArtworkDataUrl, refMediaDataUrl, refToken } from "../pipeline.js";
-import { refTagMatches } from "../../shared/prompt-grammar.js";
+import { SOURCE_TAG_NAME, hasRefTag, refTagMatches, removeRefTag, replaceSourceTag } from "../../shared/prompt-grammar.js";
 import type { Production } from "../../shared/ipc.js";
 import { buildRefNameIndex, refLookupKey } from "../../shared/ref-names.js";
 import { STYLE_ONLY_FORBIDDEN, STYLE_ONLY_TRAITS } from "../../shared/prompt-templates.js";
@@ -150,4 +150,22 @@ export function citePrompt(prompt: string, refs: { name: string; media?: "video"
     if (clauses.length) out = `${clauses.join(" ")}\n\n${out.trimStart()}`;
   }
   return out;
+}
+
+/**
+ * Turn the pinned `@[source]` tag into the words a vendor binds by position.
+ * The tag stands for a video node's wired source, which every video submit
+ * uploads first (`refs[0]`), so it reads "reference image 1" where the user
+ * put it. The tag names no saved reference, so `resolvePromptRefs` and
+ * `citePrompt` leave it as typed: call this on their result, with the same
+ * `submitted` list. A source the model could not carry has nothing to point
+ * at, so its tag is taken out instead.
+ *
+ * Every video submit needs this, generation as well as edit: left as typed,
+ * the tag reaches the model as stray text, and at the start of a prompt the
+ * Higgsfield CLI reads it as a file to load (see `literalCliArgs`).
+ */
+export function citeSourceTag(prompt: string, submitted: (string | null | undefined)[]): string {
+  if (!hasRefTag(prompt, SOURCE_TAG_NAME)) return prompt;
+  return submitted[0] != null ? replaceSourceTag(prompt) : removeRefTag(prompt, SOURCE_TAG_NAME);
 }

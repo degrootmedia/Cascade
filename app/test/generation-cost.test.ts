@@ -85,6 +85,13 @@ describe("quote helpers", () => {
     expect(generationCostKey(a)).toBe(generationCostKey(b));
     expect(generationCostKey({ ...a, quality: "high" })).not.toBe(generationCostKey(a));
   });
+
+  it("asks again when an Auto-length edit gets a different source clip", () => {
+    const edit: GenerationCostRequest = { model: "higgsfield-cli:magi_2", kind: "video", autoLengthSource: { productionId: "p1", path: "references/a.mp4" } };
+    expect(generationCostKey(edit)).not.toBe(generationCostKey({ model: edit.model, kind: "video" }));
+    expect(generationCostKey(edit)).not.toBe(generationCostKey({ ...edit, autoLengthSource: { productionId: "p1", path: "references/b.mp4" } }));
+    expect(generationCostKey(edit)).toBe(generationCostKey({ ...edit, autoLengthSource: { productionId: "p1", path: "references/a.mp4" } }));
+  });
 });
 
 describe("useGenerationCost", () => {

@@ -77,7 +77,7 @@ export function DurationField({ opts, value, onChange, className = "prod-openart
   value: number;
   onChange: (durationSec: number) => void;
   className?: string;
-  /** Offer the Auto choice (0 = keep source timing), for edit-video. */
+  /** Offer the Auto choice (0 = the source clip's own length), for edit-video. */
   auto?: boolean;
   title?: string;
 }) {

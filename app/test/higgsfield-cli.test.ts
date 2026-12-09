@@ -20,6 +20,7 @@ import {
   HIGGSFIELD_CLI_ID_PREFIX,
   costCacheKey,
   emitSchemaField,
+  literalCliArgs,
   parseCostCredits,
   resolveHiggsfieldCliBinary,
   type CliRun,
@@ -447,6 +448,35 @@ describe("HiggsfieldCliProvider.videoModelOptions", () => {
     expect(o!.durationRange).toEqual({ min: 3, max: 12 });
   });
 
+  it("asks again a minute after a lookup that failed; a good answer is kept the ten", async () => {
+    let down = true;
+    const { run, calls } = fakeRun(baseHandler({
+      "model get seedance_2_0": () => (down ? fail("request timed out") : ok(seedanceGet())),
+    }));
+    const p = provider(run);
+    const id = `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_0`;
+    const gets = () => calls.filter((a) => a[0] === "model" && a[1] === "get").length;
+    const real = Date.now.bind(Date);
+    let skew = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + skew);
+
+    expect(await p.videoModelOptions(id, true)).toBeNull();
+    // Inside the minute the failure is kept: the CLI is not run again.
+    down = false;
+    skew = 30_000;
+    expect(await p.videoModelOptions(id, true)).toBeNull();
+    expect(gets()).toBe(1);
+    // After it the model is asked again and its own list comes back. Kept
+    // for the ten minutes a good answer is, one timeout left the model on
+    // the generic resolution list for that long.
+    skew = 61_000;
+    expect(await p.videoModelOptions(id, true)).toMatchObject({ resolutions: ["480p", "720p", "1080p", "4k"] });
+    expect(gets()).toBe(2);
+    skew = 61_000 + 9 * 60_000;
+    await p.videoModelOptions(id, true);
+    expect(gets()).toBe(2);
+  });
+
   it("returns null for foreign ids and unknown models", async () => {
     const { run } = fakeRun(baseHandler());
     const p = provider(run);
@@ -585,6 +615,152 @@ describe("HiggsfieldCliProvider generateVideoEdit @[source]", () => {
     // The source clip's flag precedes every image reference, so it is reference 1.
     expect(args.indexOf("--video-references")).toBeGreaterThan(-1);
     expect(args.indexOf("--video-references")).toBeLessThan(args.indexOf("--image-references"));
+  });
+});
+
+describe("literalCliArgs", () => {
+  it("puts a space in front of an argument that starts with @, and changes nothing else", () => {
+    // The CLI reads `--prompt @x` as "load the prompt from the file x".
+    expect(literalCliArgs(["generate", "cost", "magi_2", "--prompt", "@[Nobody] walks in", "--duration", "5"]))
+      .toEqual(["generate", "cost", "magi_2", "--prompt", " @[Nobody] walks in", "--duration", "5"]);
+    const plain = ["model", "get", "magi_2", "--prompt", "mail someone@example.com", "--json"];
+    expect(literalCliArgs(plain)).toEqual(plain);
+  });
+});
+
+describe("HiggsfieldCliProvider generateVideoEdit clip length", () => {
+  const JOB = "22222222-aaaa-bbbb-cccc-dddddddddddd";
+  const SEEDANCE = `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_0`;
+  /** A video-input model with a closed list of lengths. */
+  const closedGet = () =>
+    JSON.stringify({
+      display_name: "Closed Edit",
+      job_type: "closed_edit",
+      type: "video",
+      params: [
+        { name: "duration", type: "integer", default: 8, required: false, enum: ["4", "6", "8"] },
+        { name: "video_references", type: "array", default: null, required: false },
+        { name: "prompt", type: "string", default: null, required: true },
+      ],
+    });
+
+  /** One edit through the fake CLI. `create` answers each `generate create`
+   *  in turn (the last answer repeats); every create's argv is returned. */
+  async function edit(
+    opts: { model?: string; durationSec: number; sourceDurationSec?: number },
+    create: ((args: string[]) => CliRunResult)[] = [() => ok(JSON.stringify({ job_id: JOB }))]
+  ): Promise<{ creates: string[][]; notes: string[]; error: unknown }> {
+    const creates: string[][] = [];
+    const answer = (args: string[]) => {
+      creates.push(args);
+      return create[Math.min(creates.length, create.length) - 1](args);
+    };
+    const { run } = fakeRun(
+      baseHandler({
+        "model list --video": () => ok(JSON.stringify([
+          { job_type: "seedance_2_0", name: "Seedance 2.0", description: "Video." },
+          { job_type: "closed_edit", name: "Closed Edit", description: "Video." },
+        ])),
+        "model get closed_edit": () => ok(closedGet()),
+        "generate create seedance_2_0": answer,
+        "generate create closed_edit": answer,
+        "generate cost seedance_2_0": () => ok(JSON.stringify({ credits: 1 })),
+        "generate cost closed_edit": () => ok(JSON.stringify({ credits: 1 })),
+        [`generate wait ${JOB}`]: () =>
+          ok(JSON.stringify([{ id: JOB, status: "completed", video_url: "https://example.invalid/edit.mp4" }])),
+      })
+    );
+    const folder = path.join(dataDir, `prod-edit-length-${Math.random().toString(36).slice(2)}`);
+    fs.mkdirSync(path.join(folder, "videos"), { recursive: true });
+    fs.writeFileSync(path.join(folder, "videos", "source.mp4"), Buffer.from("video-bytes"));
+    const prod = makeProduction({
+      meta: { id: "prod-1", name: "T", folder, createdAt: "", updatedAt: "", stepDone: 0, shotCount: 0 },
+    });
+    const shot: ProductionShot = { id: "s1", number: "0100", audio: "", visual: "" };
+    const notes: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      arrayBuffer: async () => Uint8Array.from([8]).buffer as ArrayBuffer,
+    }) as unknown as typeof fetch;
+    let error: unknown = null;
+    try {
+      await provider(run).generateVideoEdit(
+        prod,
+        shot,
+        { model: opts.model ?? SEEDANCE, resolution: "720p", prompt: "replace the sky", durationSec: opts.durationSec, ...(opts.sourceDurationSec ? { sourceDurationSec: opts.sourceDurationSec } : {}) },
+        (m) => { notes.push(m); },
+        "videos/source.mp4"
+      );
+    } catch (e) {
+      error = e;
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    return { creates, notes, error };
+  }
+  const lengthOf = (args: string[]): string | null => (args.includes("--duration") ? args[args.indexOf("--duration") + 1] : null);
+
+  it("sends a picked length to a model whose duration is an open integer", async () => {
+    // Regression (2026-12-09): the pick was only sent to models that list
+    // their lengths. Magi 2 and Seedance list none, so a 15s pick came back
+    // at the vendor's 5s default.
+    const { creates, error } = await edit({ durationSec: 15 });
+    expect(error).toBeNull();
+    expect(lengthOf(creates[0])).toBe("15");
+  });
+
+  it("Auto asks for the source clip's own length, and says so", async () => {
+    const { creates, notes, error } = await edit({ durationSec: 0, sourceDurationSec: 15.033 });
+    expect(error).toBeNull();
+    expect(lengthOf(creates[0])).toBe("15");
+    expect(notes.some((n) => /Auto length/.test(n) && /15s/.test(n))).toBe(true);
+  });
+
+  it("Auto sends no length when the source clip could not be measured", async () => {
+    const { creates, error } = await edit({ durationSec: 0 });
+    expect(error).toBeNull();
+    expect(lengthOf(creates[0])).toBeNull();
+  });
+
+  it("Auto takes the nearest of a closed list of lengths", async () => {
+    expect(lengthOf((await edit({ model: `${HIGGSFIELD_CLI_ID_PREFIX}closed_edit`, durationSec: 0, sourceDurationSec: 15 })).creates[0])).toBe("8");
+    // Equally near two lengths: the shorter one.
+    expect(lengthOf((await edit({ model: `${HIGGSFIELD_CLI_ID_PREFIX}closed_edit`, durationSec: 0, sourceDurationSec: 5 })).creates[0])).toBe("4");
+  });
+
+  it("a picked length outside a closed list is still refused before anything is sent", async () => {
+    const { creates, error } = await edit({ model: `${HIGGSFIELD_CLI_ID_PREFIX}closed_edit`, durationSec: 15 });
+    expect(String(error)).toMatch(/doesn't support a 15s clip \(supports 4, 6, 8s\)/);
+    expect(creates).toHaveLength(0);
+  });
+
+  it("Auto goes once more with the limit the vendor names", async () => {
+    const { creates, notes, error } = await edit({ durationSec: 0, sourceDurationSec: 40 }, [
+      () => fail("Error: duration: Input should be less than or equal to 15"),
+      () => ok(JSON.stringify({ job_id: JOB })),
+    ]);
+    expect(error).toBeNull();
+    expect(creates.map(lengthOf)).toEqual(["40", "15"]);
+    expect(notes.some((n) => /can't make a 40s clip/.test(n) && /15s/.test(n))).toBe(true);
+  });
+
+  it("Auto leaves the length to the model when the vendor refuses it and names no limit", async () => {
+    const { creates, error } = await edit({ durationSec: 0, sourceDurationSec: 40 }, [
+      () => fail("Error: duration must be -1 (smart duration) or between 2 and 30"),
+      () => ok(JSON.stringify({ job_id: JOB })),
+    ]);
+    expect(error).toBeNull();
+    expect(creates.map(lengthOf)).toEqual(["40", null]);
+  });
+
+  it("never changes a length the user picked, and never retries a refusal that is not about the length", async () => {
+    const picked = await edit({ durationSec: 40 }, [() => fail("Error: duration: Input should be less than or equal to 15")]);
+    expect(String(picked.error)).toMatch(/less than or equal to 15/);
+    expect(picked.creates).toHaveLength(1);
+    const other = await edit({ durationSec: 0, sourceDurationSec: 15 }, [() => fail("Error: not enough credits")]);
+    expect(String(other.error)).toMatch(/not enough credits/);
+    expect(other.creates).toHaveLength(1);
   });
 });
 
@@ -1219,6 +1395,62 @@ describe("HiggsfieldCliProvider.generateVideoClip", () => {
       productionId: "prod-1",
       shotId: "s1",
     });
+  });
+
+  /** One video-node submit (reference mode) through the fake CLI; returns the
+   *  `generate create` argv and every argv the binary was run with. */
+  async function nodeSubmit(name: string, prompt: string): Promise<{ args: string[]; calls: string[][] }> {
+    const seen: string[][] = [];
+    const jobId = "44444444-5555-6666-7777-888888888888";
+    const { run, calls } = fakeRun(
+      baseHandler({
+        "generate create seedance_2_0": (args) => {
+          seen.push(args.slice(2));
+          return ok(JSON.stringify({ job_id: jobId }));
+        },
+        "generate cost seedance_2_0": () => ok(JSON.stringify({ credits: 1 })),
+        [`generate wait ${jobId}`]: () =>
+          ok(JSON.stringify([{ id: jobId, status: "succeeded", video_url: "https://example.invalid/clip.mp4" }])),
+      })
+    );
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      arrayBuffer: async () => Uint8Array.from([7, 7]).buffer as ArrayBuffer,
+    }) as unknown as typeof fetch;
+    try {
+      await provider(run).generateVideoClip(
+        prodDir(name),
+        shot(),
+        { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_0`, resolution: "720p", durationSec: 5, prompt, refsOnly: true },
+        () => {},
+        "boards/shot-0100.jpg",
+        [{ name: "Intro", dataUrl: "data:video/mp4;base64,AAAA" }]
+      );
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    return { args: seen[0], calls };
+  }
+
+  it("turns the video node's pinned @[source] tag into the source frame's position", async () => {
+    // Regression (2026-12-09): a video node with a wired source pins
+    // @[source] first in its prompt. Only the edit path put it into words;
+    // here it went out as typed, and the CLI read a prompt that starts with
+    // "@" as a file to load: "Failed to read [source] …".
+    const { args, calls } = await nodeSubmit("prod-vid-source-tag", "@[source]\n\nRecreate this video with the exact camera movement.");
+    expect(args[args.indexOf("--prompt") + 1]).toBe("reference image 1\n\nRecreate this video with the exact camera movement.");
+    // The source frame is the first image sent, so "reference image 1" is it.
+    expect(args[args.indexOf("--image-references") + 1]).toMatch(/\.jpg$/);
+    expect(calls.flat().some((a) => a.startsWith("@"))).toBe(false);
+  });
+
+  it("never runs the binary with an argument that starts with @", async () => {
+    // A tag that names no reference stays as typed, so a prompt can still
+    // open with "@": the run boundary makes it plain text for the CLI.
+    const { args, calls } = await nodeSubmit("prod-vid-leading-at", "@[Nobody] walks in");
+    expect(args[args.indexOf("--prompt") + 1]).toBe(" @[Nobody] walks in");
+    expect(calls.flat().some((a) => a.startsWith("@"))).toBe(false);
   });
 
   it("submits a Seedance draft at 480p with --draft and returns the draft job id", async () => {
@@ -2225,6 +2457,15 @@ describe("parseCostCredits / costCacheKey", () => {
       costCacheKey({ model: "higgsfield-cli:seedance_2_5", kind: "video", durationSec: 10 })
     );
   });
+
+  it("keys an Auto-length edit by its source clip's length, and nothing else by it", () => {
+    const base = { model: "higgsfield-cli:magi_2", kind: "video" as const };
+    expect(costCacheKey({ ...base, sourceDurationSec: 15.03 })).not.toBe(costCacheKey({ ...base, sourceDurationSec: 8 }));
+    expect(costCacheKey({ ...base, sourceDurationSec: 15.03 })).toBe(costCacheKey({ ...base, sourceDurationSec: 14.6 }));
+    expect(costCacheKey({ ...base, sourceDurationSec: 15.03 })).not.toBe(costCacheKey(base));
+    // A picked length wins: the source clip no longer matters.
+    expect(costCacheKey({ ...base, durationSec: 10, sourceDurationSec: 15 })).toBe(costCacheKey({ ...base, durationSec: 10 }));
+  });
 });
 
 describe("HiggsfieldCliProvider.getGenerationCost", () => {
@@ -2258,6 +2499,32 @@ describe("HiggsfieldCliProvider.getGenerationCost", () => {
       resolution: "720p", durationSec: 5, aspectRatio: "16:9",
     })).toBe(32.5);
     expect(calls.filter((a) => a[0] === "generate" && a[1] === "cost").length).toBe(1);
+  });
+
+  it("prices an Auto-length edit at the length the submit will ask for", async () => {
+    const seen: string[][] = [];
+    const { run } = fakeRun(
+      baseHandler({
+        "generate cost seedance_2_0": (args) => {
+          seen.push(args);
+          const sec = Number(args[args.indexOf("--duration") + 1]);
+          // The vendor's own refusal (probed live): the limit is in its words.
+          return sec > 15 ? fail("Error: duration: Input should be less than or equal to 15") : ok(JSON.stringify({ credits: sec * 2.5 }));
+        },
+      })
+    );
+    const p = provider(run);
+    const model = `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_0`;
+    // The source clip's own length.
+    expect(await p.getGenerationCost({ model, kind: "video", sourceDurationSec: 8.2 })).toBe(20);
+    expect(seen[0][seen[0].indexOf("--duration") + 1]).toBe("8");
+    // Longer than the model makes: the limit the vendor names, as the submit does.
+    expect(await p.getGenerationCost({ model, kind: "video", sourceDurationSec: 40 })).toBe(37.5);
+    expect(seen.slice(1).map((a) => a[a.indexOf("--duration") + 1])).toEqual(["40", "15"]);
+    // No source clip measured: the model's default, as before.
+    expect(await p.getGenerationCost({ model, kind: "video" })).toBe(12.5);
+    // A picked length is priced as picked, and a refusal is not worked around.
+    expect(await p.getGenerationCost({ model, kind: "video", durationSec: 40, sourceDurationSec: 8 })).toBeNull();
   });
 
   it("quotes an image config without --duration and passes schema extras", async () => {

@@ -60,7 +60,6 @@ import {
   IMAGE_URL_RX,
   parseJsonLooseArray,
   parseJsonLooseObject,
-  replaceSourceTag,
   VIDEO_URL_RX,
 } from "../../shared/prompt-grammar.js";
 import {
@@ -89,7 +88,7 @@ import {
   type PendingWorkflowGen,
 } from "../../shared/ipc.js";
 import type { GenerationRecorder, MediaProvider, ProviderEmit, WorkflowFetchResult } from "./types.js";
-import { citePrompt, resolvePromptRefs, styleRefNames } from "./refs.js";
+import { citePrompt, citeSourceTag, resolvePromptRefs, styleRefNames } from "./refs.js";
 import { buildModelSchema, OWNED_FLAGS, type RawModelParam } from "./model-schema.js";
 import { imagePixelSize } from "./image-size.js";
 import { accountFromJson } from "../../shared/accounts.js";
@@ -150,6 +149,12 @@ const DEFAULT_IMAGE_MODEL = "gpt_image_2_5";
 const DEFAULT_VIDEO_MODEL = "seedance_2_5";
 
 const CATALOG_TTL_MS = 10 * 60_000;
+/** How long a model lookup that came back empty (the CLI failed, timed out,
+ *  or the reply had nothing usable) is kept before it is tried again. Short,
+ *  because the reason is usually a passing one and "no detail" costs the
+ *  model its own resolutions, lengths and reference slots everywhere; not
+ *  zero, so a model that really has none is not asked on every call. */
+const DETAIL_RETRY_MS = 60_000;
 /** Schema-cache TTL (10 min) + cap; last-good schemas survive past expiry. */
 const SCHEMA_TTL_MS = 10 * 60_000;
 const SCHEMA_CACHE_CAP = 64;
@@ -819,6 +824,68 @@ function emitWorkflowScalars(
   return sent;
 }
 
+/**
+ * Make every argument plain text to the Higgsfield CLI. The CLI reads an
+ * argument that starts with `@` as a JSON file to load the value from
+ * (`--prompt @notes.json`), on any flag (probed on 1.1.25 with `generate
+ * cost`: "Failed to read <the rest>." when there is no such file, "Invalid
+ * JSON in <file>." when there is). Cascade never means that. A prompt that
+ * opened with a tag failed that way, and one that opened with a real path
+ * would have sent that file's contents to the vendor. A space in front makes
+ * the value plain text again (probed), and nothing Cascade sends on purpose
+ * starts with `@`, so every run of the binary passes through here.
+ */
+export function literalCliArgs(args: string[]): string[] {
+  return args.map((a) => (a.startsWith("@") ? ` ${a}` : a));
+}
+
+/**
+ * Edit-video's Auto length: the source clip's own length, as near as the
+ * model's declared lengths allow. A closed list gives its nearest value (the
+ * shorter of two equally near); an open integer gives the whole second
+ * nearest the clip, inside any bounds the model publishes. Most models
+ * publish none: their limits are learnt when the vendor refuses a length
+ * (`autoLengthFallback`).
+ */
+function autoEditDuration(durParam: CliParam, sourceSec: number): number {
+  const want = Math.max(1, Math.round(sourceSec));
+  const listed = [...new Set(HiggsfieldCliProvider.numericOptions(durParam))].sort((a, b) => a - b);
+  if (listed.length) return listed.reduce((best, n) => (Math.abs(n - want) < Math.abs(best - want) ? n : best));
+  let n = want;
+  if (typeof durParam.min === "number" && durParam.min > 0) n = Math.max(Math.ceil(durParam.min), n);
+  if (typeof durParam.max === "number" && durParam.max > 0) n = Math.min(Math.floor(durParam.max), n);
+  return n;
+}
+
+/**
+ * What to try next when the vendor refuses an Auto length before it takes the
+ * job: the limit it names ("duration: Input should be less than or equal to
+ * 15", probed on 1.1.25), or `null` for no length at all (the model's own
+ * default, which is what Auto sent before it matched the source), or
+ * `undefined` when the refusal is not about the length. Only ever for Auto:
+ * a length the user picked is never changed for them.
+ */
+function autoLengthFallback(error: unknown, askedSec: number): number | null | undefined {
+  const msg = error instanceof Error ? error.message : String(error);
+  if (!/\bduration(?::| must| should| is| cannot| can't)/i.test(msg)) return undefined;
+  const bound = Number(/\bduration\b[^\n]*?(?:less|greater) than or equal to (\d+)/i.exec(msg)?.[1]);
+  return Number.isFinite(bound) && bound > 0 && bound !== askedSec ? bound : null;
+}
+
+/** A copy of an argv with its `--duration` set to `sec`, or taken out for `null`. */
+function withDurationArg(args: string[], sec: number | null): string[] {
+  const out = [...args];
+  const i = out.indexOf("--duration");
+  if (i === -1) {
+    if (sec !== null) out.push("--duration", String(sec));
+  } else if (sec === null) {
+    out.splice(i, 2);
+  } else {
+    out[i + 1] = String(sec);
+  }
+  return out;
+}
+
 /** The job id out of a `generate create --json` reply (no --wait): the CLI
  *  prints job IDs — a bare id, an array, or an object carrying one. */
 function extractCliJobId(stdout: string): string | null {
@@ -1083,8 +1150,13 @@ export function costCacheKey(req: GenerationCostRequest): string {
   const params = req.params
     ? Object.keys(req.params).sort().map((k) => `${k}=${JSON.stringify(req.params?.[k])}`)
     : [];
+  // An Auto-length edit is priced from its source clip's length: part of the
+  // key only then, so every other request keeps the key it always had.
+  const auto = !(Number(req.durationSec) > 0) && Number(req.sourceDurationSec) > 0
+    ? [`source=${Math.round(Number(req.sourceDurationSec))}`]
+    : [];
   return [req.model.trim(), req.kind, req.resolution ?? "", req.durationSec ?? "",
-    req.aspectRatio ?? "", req.quality ?? "", ...params].join("|");
+    req.aspectRatio ?? "", req.quality ?? "", ...params, ...auto].join("|");
 }
 
 /** The credit balance out of an `account status --json` reply. */
@@ -1178,7 +1250,7 @@ export class HiggsfieldCliProvider implements MediaProvider {
       );
     }
     const run = this.opts.run ?? defaultCliRun(binary);
-    const res = await run(args, { timeoutMs });
+    const res = await run(literalCliArgs(args), { timeoutMs });
     if (res.code !== 0) {
       const err = `${res.stderr.trim() || res.stdout.trim() || `exit code ${res.code}`}`.slice(0, 600);
       const authHint = HIGGSFIELD_WORKSPACE_REQUIRED.test(err)
@@ -1203,7 +1275,7 @@ export class HiggsfieldCliProvider implements MediaProvider {
     if (!binary) return null;
     const run = this.opts.run ?? defaultCliRun(binary);
     try {
-      return await run([...args, "--json", "--no-color"], { timeoutMs });
+      return await run(literalCliArgs([...args, "--json", "--no-color"]), { timeoutMs });
     } catch {
       return null;
     }
@@ -1339,9 +1411,16 @@ export class HiggsfieldCliProvider implements MediaProvider {
       // unreadable schema keeps the legacy probe shape.
       const acceptsPrompt = !detail || !!HiggsfieldCliProvider.param(detail, "prompt");
       const args = acceptsPrompt ? [raw, "--prompt", COST_PROBE_PROMPT] : [raw];
+      // Edit-video on Auto length: price the length the submit will ask for
+      // (the source clip's, see generateVideoEdit), by the same two steps.
+      let autoSec = 0;
       if (req.kind === "video") {
-        const acceptsDuration = !detail || !!HiggsfieldCliProvider.param(detail, "duration", "length", "seconds");
-        if (acceptsDuration) args.push("--duration", String(Math.round(req.durationSec ?? 0) || 5));
+        const durParam = detail ? HiggsfieldCliProvider.param(detail, "duration", "length", "seconds") : null;
+        const pickedSec = Math.round(req.durationSec ?? 0);
+        if (durParam && pickedSec <= 0 && Number(req.sourceDurationSec) > 0) {
+          autoSec = autoEditDuration(durParam, Number(req.sourceDurationSec));
+        }
+        if (!detail || durParam) args.push("--duration", String(autoSec || pickedSec || 5));
       }
       if (req.resolution) {
         const resValues = detail ? (HiggsfieldCliProvider.param(detail, "resolution")?.values ?? []) : [];
@@ -1366,7 +1445,14 @@ export class HiggsfieldCliProvider implements MediaProvider {
       if (detail && req.params) {
         emitExtraParams(normalizeCliModelDetail(detail, null, raw, null), req.params, args);
       }
-      const stdout = await this.costProbe(args, detail, req.kind);
+      let stdout: string;
+      try {
+        stdout = await this.costProbe(args, detail, req.kind);
+      } catch (e) {
+        const next = autoSec > 0 ? autoLengthFallback(e, autoSec) : undefined;
+        if (next === undefined) throw e;
+        stdout = await this.costProbe(withDurationArg(args, next), detail, req.kind);
+      }
       return remember(parseCostCredits(stdout));
     } catch {
       return remember(null);
@@ -1407,10 +1493,11 @@ export class HiggsfieldCliProvider implements MediaProvider {
     }
   }
 
-  /** One model's normalized detail (cached); null when unknown/unreadable. */
+  /** One model's normalized detail (cached); null when unknown/unreadable.
+   *  A detail is kept for `CATALOG_TTL_MS`, a null for `DETAIL_RETRY_MS`. */
   private async modelDetail(rawId: string): Promise<CliModelDetail | null> {
     const hit = this.detailCache.get(rawId);
-    if (hit && Date.now() - hit.at < CATALOG_TTL_MS) return hit.detail;
+    if (hit && Date.now() - hit.at < (hit.detail ? CATALOG_TTL_MS : DETAIL_RETRY_MS)) return hit.detail;
     let detail: CliModelDetail | null = null;
     try {
       detail = parseCliModelDetail(await this.json(["model", "get", rawId]));
@@ -2637,8 +2724,9 @@ export class HiggsfieldCliProvider implements MediaProvider {
       }
 
       // Cite only after routing: a reference the model couldn't carry
-      // (dropped above) must never be cited as submitted.
-      const fullPrompt = citePrompt(resolved, refs, uploaded, styleRefNames(p));
+      // (dropped above) must never be cited as submitted. The pinned
+      // @[source] tag stands for the source frame uploaded first above.
+      const fullPrompt = citeSourceTag(citePrompt(resolved, refs, uploaded, styleRefNames(p)), uploaded);
       // Prompt-less video models (depth_anything_video, background
       // removers, video upscalers) declare no `prompt` param and reject
       // the flag as unknown — key emission off the declared schema, the
@@ -2878,13 +2966,12 @@ export class HiggsfieldCliProvider implements MediaProvider {
       // Cite only after routing (same rule as generateVideoClip). The
       // pinned @[source] tag is no reference, so resolve/cite leave it
       // literal — it stands for the source clip (uploaded first above),
-      // so it becomes "reference image 1" inline at submit below.
-      const fullPrompt = citePrompt(resolved, refs, uploaded, styleRefNames(p));
+      // so it becomes "reference image 1" inline.
+      const editedPrompt = citeSourceTag(citePrompt(resolved, refs, uploaded, styleRefNames(p)), uploaded);
       // Schema gate, same rule as generateVideoClip: no declared prompt
       // param means no --prompt at all; an optional prompt (Genjutsu,
       // sam_3_video) rides only when there is text to send.
       const editPromptParam = detail ? HiggsfieldCliProvider.param(detail, "prompt") : null;
-      const editedPrompt = replaceSourceTag(fullPrompt);
       if (!detail || (editPromptParam && (editPromptParam.required === true || editedPrompt.trim().length > 0))) {
         args.splice(1, 0, "--prompt", editedPrompt);
       }
@@ -2893,17 +2980,29 @@ export class HiggsfieldCliProvider implements MediaProvider {
         emitExtraParams(normalizeCliModelDetail(detail, null, modelId, null), opts.params, args);
       }
 
-      const durationSec = Math.round(opts.durationSec) || 0;
+      // A length rides whenever the model declares a duration at all. An
+      // open integer (Magi 2, Seedance: a duration with no list of values)
+      // used to lose a pick here and come back at the vendor's 5s default.
+      //  - A pick is sent as picked; a closed list is checked first.
+      //  - No pick (0 = Auto) asks for the source clip's own length, as near
+      //    as the model allows, when the caller measured it. Models that
+      //    declare no duration (true edit models, Genjutsu, the utilities)
+      //    keep the source's timing by themselves and are sent nothing.
+      const pickedSec = Math.round(opts.durationSec) || 0;
       const durParam = detail ? HiggsfieldCliProvider.param(detail, "duration", "length", "seconds") : null;
-      if (durParam && durParam.values.length && durationSec > 0) {
-        const nums = durParam.values
-          .map((v) => Math.round(Number(String(v).replace(/[^0-9.]/g, ""))))
-          .filter((n) => Number.isFinite(n) && n > 0);
+      const sourceSec = Number(opts.sourceDurationSec) > 0 ? Number(opts.sourceDurationSec) : 0;
+      const autoLength = pickedSec <= 0 && !!durParam && !genjutsuMode && sourceSec > 0;
+      let durationSec = autoLength && durParam ? autoEditDuration(durParam, sourceSec) : pickedSec;
+      if (durParam && durationSec > 0) {
+        const nums = HiggsfieldCliProvider.numericOptions(durParam);
         if (nums.length && !nums.includes(durationSec)) {
           const sorted = [...new Set(nums)].sort((a, b) => a - b);
           throw new Error(`"${modelId}" doesn't support a ${durationSec}s clip (supports ${sorted.join(", ")}s).`);
         }
         args.push("--duration", String(durationSec));
+      }
+      if (autoLength) {
+        emit(`Shot ${shot.number}: Auto length — asking for ${durationSec}s to match the source clip (${Math.round(sourceSec * 10) / 10}s).`, "info");
       }
       const resValues = detail ? (HiggsfieldCliProvider.param(detail, "resolution")?.values ?? []) : [];
       if (opts.resolution) {
@@ -2933,16 +3032,34 @@ export class HiggsfieldCliProvider implements MediaProvider {
         sourcePath: sourceRel,
         at: new Date().toISOString(),
       });
+      const submit = (argv: string[]) => this.createAndWait(argv, true, VIDEO_WAIT_TIMEOUT_MS, (status) =>
+        emit(`Shot ${shot.number}: video edit ${status.toLowerCase()}… still rendering.`, "info"),
+        (jobId) => {
+          editSubmitted = true;
+          const rec = editRec(jobId);
+          shot.pendingVideoGen = rec;
+          opts.onPending?.(rec);
+        }
+      );
       try {
-        done = await this.createAndWait(args, true, VIDEO_WAIT_TIMEOUT_MS, (status) =>
-          emit(`Shot ${shot.number}: video edit ${status.toLowerCase()}… still rendering.`, "info"),
-          (jobId) => {
-            editSubmitted = true;
-            const rec = editRec(jobId);
-            shot.pendingVideoGen = rec;
-            opts.onPending?.(rec);
-          }
-        );
+        try {
+          done = await submit(args);
+        } catch (e) {
+          // The vendor refused the Auto length before it took the job (its
+          // limits are mostly unpublished): go once more with the limit it
+          // names, else with no length, which is what Auto sent before.
+          // Never after a job exists, and never for a length the user picked.
+          const next = autoLength && !editSubmitted ? autoLengthFallback(e, durationSec) : undefined;
+          if (next === undefined) throw e;
+          emit(
+            next === null
+              ? `Shot ${shot.number}: ${modelId} can't make a ${durationSec}s clip — leaving the length to the model.`
+              : `Shot ${shot.number}: ${modelId} can't make a ${durationSec}s clip — asking for ${next}s, the nearest it allows.`,
+            "info"
+          );
+          durationSec = next ?? 0;
+          done = await submit(withDurationArg(args, next));
+        }
       } catch (e) {
         // Same contingency as the generate path — keep the job for a fetch.
         if (e instanceof HiggsfieldCliPendingError) {

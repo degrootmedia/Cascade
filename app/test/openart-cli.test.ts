@@ -492,6 +492,35 @@ describe("OpenArtCliProvider.generateVideoClip", () => {
     });
   });
 
+  it("puts the video node's pinned @[source] tag into words", async () => {
+    // The tag stands for the start frame, the one image this CLI sends. Left
+    // as typed it reached the model as stray text.
+    const seen: string[][] = [];
+    const { run } = fakeRun(
+      baseHandler({
+        "generate video": (args) => {
+          seen.push(args.slice(2));
+          return ok(JSON.stringify({ historyId: "h-vid-src" }));
+        },
+        "creation wait": () =>
+          ok(JSON.stringify({ historyId: "h-vid-src", status: "SUCCEEDED", video_url: "https://example.invalid/clip.mp4" })),
+      })
+    );
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      arrayBuffer: async () => Uint8Array.from([7, 7]).buffer as ArrayBuffer,
+    }) as unknown as typeof fetch;
+    try {
+      await provider(run).generateVideoClip(prodDir("prod-vid-source-tag"), shot(), {
+        model: `${OPENART_CLI_ID_PREFIX}kling-3-omni`, resolution: "1080p", durationSec: 5, prompt: "@[source]\n\nThe camera pushes in.",
+      }, () => {});
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(seen[0][0]).toBe("reference image 1\n\nThe camera pushes in.");
+  });
+
   it("reports live status between wait slices instead of going silent for the whole wait", async () => {
     // First slice elapses (wait errors), `creation get` says RUNNING
     // (reported as progress), the next slice lands the job.

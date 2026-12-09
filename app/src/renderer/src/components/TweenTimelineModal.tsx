@@ -299,23 +299,34 @@ export const TweenTimelineModal = memo(function TweenTimelineModal(props: {
     return () => document.removeEventListener("keydown", onKey, true);
   }, [onClose]);
 
+  // The model actually driving generation: exactly what the dropdown displays.
+  // The list is already filtered to the global provider's end-frame models
+  // upstream; when the persisted pick isn't in it (legacy "auto", or saved
+  // under a different provider) the dropdown falls back to the first listed
+  // model — and `effectiveModel` is what submits, so display and submission
+  // can never diverge. The resolution list, the Advanced options, the block
+  // warnings and the dropdown ghosting are all read for it, never for the
+  // persisted pick; unknown options (still loading, or an empty durations
+  // list) never warn/ghost.
+  const effectiveModel = videoModels.some((m) => m.id === model) ? model : (videoModels[0]?.id ?? model);
+
   useEffect(() => {
     let live = true;
     setOpts(null);
     setSchema(null);
-    if (model) {
-      void onModelOptions(model, true).then((o) => { if (live) setOpts(o); }).catch(() => {});
-      void onModelSchema(model).then((s) => {
+    if (effectiveModel) {
+      void onModelOptions(effectiveModel, true).then((o) => { if (live) setOpts(o); }).catch(() => {});
+      void onModelSchema(effectiveModel).then((s) => {
         if (!live) return;
         setSchema(s);
         // Seed the configured per-surface defaults (a persisted block value wins).
-        const seeded = seedModelOptionValues(s, model, "video:tween", params as ModelOptionValues);
+        const seeded = seedModelOptionValues(s, effectiveModel, "video:tween", params as ModelOptionValues);
         if (seeded !== params) onParamsChange(seeded as GenParams);
       }).catch(() => {});
     }
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [model, onModelOptions, onModelSchema]);
+  }, [effectiveModel, onModelOptions, onModelSchema]);
 
   // Duration options for EVERY listed model (image-to-video form — the tween
   // always submits start+end frames). The per-model cache in NodeGraphModal
@@ -363,15 +374,6 @@ export const TweenTimelineModal = memo(function TweenTimelineModal(props: {
   const total = display.length ? display[display.length - 1].startSec + display[display.length - 1].durationSec : 0;
   const focus = display.find((b) => b.id === focusId) ?? display[0];
   const ready = display.filter((b) => b.gens?.[b.genIndex ?? 0]?.path).length;
-  // The model actually driving generation: exactly what the dropdown displays.
-  // The list is already filtered to the global provider's end-frame models
-  // upstream; when the persisted pick isn't in it (legacy "auto", or saved
-  // under a different provider) the dropdown falls back to the first listed
-  // model — and `effectiveModel` is what submits, so display and submission
-  // can never diverge. Block warnings and dropdown ghosting both key off its
-  // live duration options; unknown options (still loading, or an empty
-  // durations list) never warn/ghost.
-  const effectiveModel = videoModels.some((m) => m.id === model) ? model : (videoModels[0]?.id ?? model);
   const selectedOpts = allOpts[effectiveModel] ?? opts;
 
   const keyTime = (id: string): number => {

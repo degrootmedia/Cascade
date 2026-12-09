@@ -230,6 +230,96 @@ export function blendUnderShouldSeek(playing: boolean, currentSec: number, wantS
   return Math.abs(currentSec - wantSec) > 0.4;
 }
 
+/**
+ * The video sources of reversed clips that have no ready preview proxy.
+ * A reversed clip is stepped, not played (see createFramePinner), and
+ * a step is only quick on the proxy's short GOP, so the animatic asks
+ * for these proxies itself instead of waiting for the Proxies button.
+ * Paths are resolved the way buildTimelineOverride resolves them, so
+ * they are the keys the preview looks a proxy up by.
+ */
+export function reversedSourcesNeedingProxy(
+  timeline: ProductionTimeline,
+  media: MediaEntry[] | undefined,
+  proxyBySrc: Readonly<Record<string, string>>
+): string[] {
+  const out = new Set<string>();
+  for (const clip of timeline.clips) {
+    if (clip.sourceKind !== "video" || !clip.reversed) continue;
+    const rel = mediaPathForId(media, clip.mediaId) ?? clip.srcRel;
+    if (rel && !proxyBySrc[rel]) out.add(rel);
+  }
+  return [...out].sort();
+}
+
+/** The parts of a <video> the frame pinner uses (a fake stands in for
+ *  one in tests). */
+export interface PinnableVideo {
+  readonly seeking: boolean;
+  readonly paused: boolean;
+  readonly readyState: number;
+  readonly duration: number;
+  currentTime: number;
+}
+
+/** A wanted time this close to where the element already is needs no
+ *  seek (well under a frame at any frame rate the preview plays). */
+const PIN_EPS_SEC = 0.001;
+
+/**
+ * Frame pinning for a PAUSED preview <video>: show the frame at a
+ * wanted source time by seeking - a parked playhead, a scrub, and
+ * reversed playback (a browser cannot play backwards, so reverse is
+ * drawn one seek at a time).
+ *
+ * One seek is in flight per element. A wanted time that arrives
+ * meanwhile only replaces the one before it; when the seek lands
+ * (`seeked`) the pinner goes on to the newest. Asking for a new seek
+ * on every animation frame instead makes Chromium start the decode
+ * again each time, so while the playhead moves no seek ever finishes
+ * (`readyState` stays at HAVE_METADATA) and the picture freezes: that
+ * is how a reversed clip "did not play" (2026-12-08). How many frames
+ * a second this shows is the element's seek time: about 7 on a 1080p
+ * original with one keyframe, 60 on its short-GOP preview proxy.
+ */
+export function createFramePinner(): {
+  /** Show the frame at `sec` as soon as the element is free. */
+  pin(v: PinnableVideo, sec: number): void;
+  /** The element's `seeked` or `loadedmetadata`: go on to the newest
+   *  wanted time if it moved on meanwhile. */
+  landed(v: PinnableVideo): void;
+  /** Forward playback takes the element: forget the wanted time. */
+  release(v: PinnableVideo): void;
+} {
+  const wanted = new WeakMap<PinnableVideo, number>();
+  const seek = (v: PinnableVideo): void => {
+    const want = wanted.get(v);
+    if (want == null || v.seeking) return;
+    // No metadata yet: `loadedmetadata` comes back through landed().
+    if (!(v.readyState >= 1) || !Number.isFinite(v.duration) || v.duration <= 0) return;
+    const t = Math.min(Math.max(0, want), v.duration);
+    try {
+      if (Math.abs(v.currentTime - t) > PIN_EPS_SEC) v.currentTime = t;
+    } catch { /* an element torn down mid-seek */ }
+  };
+  return {
+    pin(v, sec) {
+      if (!Number.isFinite(sec)) return;
+      wanted.set(v, sec);
+      seek(v);
+    },
+    landed(v) {
+      // A playing element's seeks are its own (cut-in, drift): a wanted
+      // time left from when it was paused must not pull it back.
+      if (!v.paused) wanted.delete(v);
+      else seek(v);
+    },
+    release(v) {
+      wanted.delete(v);
+    },
+  };
+}
+
 /** Loop region for preview playback: In/Out points on the ruler
  *  plus the toolbar Loop toggle. Session state (not saved with the
  *  production) shared by the editor (keys, highlight, toggle) and

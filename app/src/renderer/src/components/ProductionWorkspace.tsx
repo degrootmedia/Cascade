@@ -24,7 +24,7 @@ import { filterTweenModels } from "./TweenTimelineModal.js";
 import { TriplePrompt, type PromptContentHandle } from "./TriplePrompt.js";
 import { TimelinePreview, cascadeMedia, ProdLog, type LogLine, formatRuntime, STEPS } from "./production/animatic.js";
 import { TimelineEditor } from "./production/timeline-editor.js";
-import { buildTimelineOverride, EMPTY_LOOP_REGION, timelineTotalSec, type TimelineLoopRegion, type TimelineOverride } from "./production/timeline-preview.js";
+import { buildTimelineOverride, EMPTY_LOOP_REGION, reversedSourcesNeedingProxy, timelineTotalSec, type TimelineLoopRegion, type TimelineOverride } from "./production/timeline-preview.js";
 import { ReferenceCategorySection, RefGenModal, CharacterBuilderSection, allPromptRefs, referenceNamesById, promptRefsForShot, shotStyleSelectValue, reorderRefGroup, uniqueRefName, runDescribeCardFlow, applyRefCard, applyCategoryTileSize, refTileSize } from "./production/references.js";
 import { PromptSidePanel } from "./production/prompt-panel.js";
 import { MagicCastReview } from "./production/magic-cast-review.js";
@@ -234,6 +234,7 @@ function TimelineSection({
       <TimelinePreview
         prodId={prodId}
         timelineOverride={timelineOverride}
+        fps={Math.max(1, Math.round(production.assembly?.fps ?? 24))}
         playheadSec={playheadSec}
         onPlayheadChange={setPlayheadSec}
         playing={playing}
@@ -1033,8 +1034,13 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   // production switch and after a generation pass. Preview prefers
   // proxies; render/export never read them.
   const [proxyBySrc, setProxyBySrc] = useState<Record<string, string>>({});
+  /** The production `proxyBySrc` was last read for ("" = not read yet). */
+  const [proxiesListedFor, setProxiesListedFor] = useState("");
   const refreshProxies = useCallback(async (id: string) => {
-    try { setProxyBySrc(await window.cascade.listProxies(id)); } catch { setProxyBySrc({}); }
+    try {
+      setProxyBySrc(await window.cascade.listProxies(id));
+      setProxiesListedFor(id);
+    } catch { setProxyBySrc({}); }
   }, []);
   useEffect(() => {
     if (prod?.meta.id) void refreshProxies(prod.meta.id);
@@ -1049,6 +1055,30 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     for (const sc of animaticProd.scenes) for (const sh of sc.shots) shotNumbers.set(sh.id, sh.number);
     return buildTimelineOverride(animaticProd.timeline, animaticProd.media, proxyBySrc, shotNumbers);
   }, [animaticProd, proxyBySrc]);
+
+  // A reversed clip is stepped frame by frame, not played (a browser cannot
+  // play backwards), and a step is only quick on a proxy's short GOP:
+  // measured at 7 a second on a 1080p original with one keyframe, 60 on its
+  // proxy. So the Animatic makes the proxies of reversed clips' sources
+  // itself, in the background; the original steps meanwhile. Each source is
+  // asked for once per session, so one ffmpeg cannot read is not retried.
+  const proxyAskedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const id = prod?.meta.id;
+    if (!id || !animaticProd || prod.currentStep !== 4 || proxiesListedFor !== id) return;
+    const rels = reversedSourcesNeedingProxy(animaticProd.timeline, animaticProd.media, proxyBySrc)
+      .filter((rel) => !proxyAskedRef.current.has(`${id}\n${rel}`));
+    if (!rels.length) return;
+    for (const rel of rels) proxyAskedRef.current.add(`${id}\n${rel}`);
+    void window.cascade.generateProxies(id, rels)
+      .then((res) => {
+        // Only into the production it was made for.
+        if (prodRef.current?.meta.id === id) setProxyBySrc((prev) => ({ ...prev, ...res.proxies }));
+      })
+      .catch(() => { /* no ffmpeg here: the original goes on stepping, more slowly */ });
+    // prod is read for its id and step only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prod?.meta.id, prod?.currentStep, animaticProd, proxyBySrc, proxiesListedFor]);
 
   // A saved timeline follows each frame's current primary shot/video, in the
   // animatic and before an export reads it. Not an undo step: undoing it would

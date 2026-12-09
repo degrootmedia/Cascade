@@ -2062,6 +2062,49 @@ export function effectiveTimeline(p: Production): ProductionTimeline {
   return p.timeline ?? seedTimelineFromProduction(p, (prefix) => `${prefix}-seed-${++n}`);
 }
 
+// ---- strip labels ----------------------------------------------------------------
+
+/** What the strip labels look up: a shot's number by its id and a shot
+ *  sequence's name by its id. Built once per production change, not per
+ *  strip (the editor redraws on every playhead step). */
+export interface TimelineStripNames {
+  shotNumbers: ReadonlyMap<string, string>;
+  sequenceNames: ReadonlyMap<string, string>;
+}
+
+export function timelineStripNames(p: Pick<Production, "scenes" | "shotSequences">): TimelineStripNames {
+  const shotNumbers = new Map<string, string>();
+  for (const scene of p.scenes) for (const shot of scene.shots) shotNumbers.set(shot.id, shot.number);
+  const sequenceNames = new Map<string, string>();
+  for (const seq of p.shotSequences ?? []) if (seq?.id && seq.name) sequenceNames.set(seq.id, seq.name);
+  return { shotNumbers, sequenceNames };
+}
+
+/** The clip's media file name (the last part of its path), if it has one. */
+export function clipFileName(clip: TimelineClip): string | undefined {
+  return clip.srcRel?.split("/").pop() || undefined;
+}
+
+/**
+ * What a strip is called on the timeline. A video or image strip reads in
+ * shot terms: `Shot <number>` (the form the storyboard uses) from the shot
+ * the clip itself is tied to (`shotId`, never the file name), so a
+ * renumbered shot renames its strips. A shot-sequence strip stands for
+ * several shots and carries the sequence's own name. A strip tied to
+ * neither (dropped-in media, a shot since deleted) keeps its name or file
+ * name, never an empty label. Audio strips are not shot-labelled: they
+ * keep their name or file name, as before.
+ */
+export function clipStripLabel(clip: TimelineClip, names: TimelineStripNames): string {
+  if (clip.sourceKind === "video" || clip.sourceKind === "still") {
+    const shotNumber = clip.shotId ? names.shotNumbers.get(clip.shotId)?.trim() : undefined;
+    if (shotNumber) return `Shot ${shotNumber}`;
+    const sequenceName = clip.sequenceId ? names.sequenceNames.get(clip.sequenceId)?.trim() : undefined;
+    if (sequenceName) return sequenceName;
+  }
+  return clip.name ?? clipFileName(clip) ?? (clip.sourceKind === "blank" ? "Blank" : "Clip");
+}
+
 /** Re-point shot/sequence-seeded clips at each shot's CURRENT selected
  *  output: whatever the storyboard shows for the frame, its clip shows too.
  *  Another take of the same kind keeps the clip's trims, timing, and retime.

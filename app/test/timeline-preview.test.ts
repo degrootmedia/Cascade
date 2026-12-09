@@ -9,8 +9,8 @@
 import { describe, it, expect } from "vitest";
 import type { ProductionTimeline } from "../src/shared/ipc.js";
 import {
-  blendUnderShouldSeek, buildTimelineOverride, EMPTY_LOOP_REGION,
-  loopSpan, loopWrapAt, withLoopPoint,
+  blendUnderShouldSeek, buildTimelineOverride, createFramePinner, EMPTY_LOOP_REGION,
+  loopSpan, loopWrapAt, reversedSourcesNeedingProxy, withLoopPoint,
 } from "../src/renderer/src/components/production/timeline-preview.js";
 
 const timeline: ProductionTimeline = {
@@ -174,6 +174,144 @@ describe("blend under-layer seek policy (dip-to-black regression)", () => {
     expect(blendUnderShouldSeek(true, 1.00, 1.39)).toBe(false);
     expect(blendUnderShouldSeek(true, 1.00, 1.41)).toBe(true);
     expect(blendUnderShouldSeek(true, 1.00, 0.50)).toBe(true);
+  });
+});
+
+describe("frame pinner (reversed clips froze while playing)", () => {
+  // A stand-in for a <video>: setting currentTime starts a seek, and the
+  // frame only arrives when the test lands it, as the browser's decoder
+  // does some time later.
+  function fakeVideo(over: { readyState?: number; duration?: number; paused?: boolean } = {}) {
+    let at = 0;
+    const v = {
+      seeking: false,
+      paused: over.paused ?? true,
+      readyState: over.readyState ?? 4,
+      duration: over.duration ?? 8,
+      seeks: [] as number[],
+      get currentTime() { return at; },
+      set currentTime(sec: number) { at = sec; v.seeking = true; v.seeks.push(sec); },
+      land() { v.seeking = false; },
+    };
+    return v;
+  }
+
+  it("keeps one seek in flight: a frame asked for while it decodes waits, and the newest one wins", () => {
+    const pinner = createFramePinner();
+    const v = fakeVideo();
+    pinner.pin(v, 5);
+    // The playhead moves on three times before the first frame arrives.
+    pinner.pin(v, 4.96);
+    pinner.pin(v, 4.92);
+    pinner.pin(v, 4.88);
+    // Seeking again here is what froze the picture: each new seek threw
+    // away the decode of the one before, so none ever finished.
+    expect(v.seeks).toEqual([5]);
+    v.land();
+    pinner.landed(v);
+    expect(v.seeks).toEqual([5, 4.88]);
+    v.land();
+    pinner.landed(v);
+    // Already on the frame asked for: nothing more to seek.
+    expect(v.seeks).toEqual([5, 4.88]);
+  });
+
+  it("does not seek to the frame the video is already on", () => {
+    const pinner = createFramePinner();
+    const v = fakeVideo();
+    v.currentTime = 3;
+    v.land();
+    v.seeks.length = 0;
+    pinner.pin(v, 3);
+    pinner.pin(v, 3.0004);
+    expect(v.seeks).toEqual([]);
+  });
+
+  it("holds the frame asked for before the video has loaded, and seeks once it has", () => {
+    const pinner = createFramePinner();
+    const v = fakeVideo({ readyState: 0, duration: NaN });
+    pinner.pin(v, 2.5);
+    expect(v.seeks).toEqual([]);
+    v.readyState = 1;
+    v.duration = 8;
+    pinner.landed(v); // loadedmetadata
+    expect(v.seeks).toEqual([2.5]);
+  });
+
+  it("keeps the seek inside the file", () => {
+    const pinner = createFramePinner();
+    const v = fakeVideo({ duration: 6 });
+    pinner.pin(v, 9);
+    expect(v.seeks).toEqual([6]);
+    v.land();
+    pinner.pin(v, -1);
+    expect(v.seeks).toEqual([6, 0]);
+    pinner.pin(v, NaN);
+    expect(v.seeks).toEqual([6, 0]);
+  });
+
+  it("lets go of a video that plays on its own: no seek left over from stepping", () => {
+    const pinner = createFramePinner();
+    const v = fakeVideo();
+    pinner.pin(v, 5);
+    pinner.pin(v, 4);
+    pinner.release(v);
+    v.land();
+    pinner.landed(v);
+    expect(v.seeks).toEqual([5]);
+    // Started while a parked frame was still wanted: that frame is
+    // forgotten, not chased once the video stops again.
+    pinner.pin(v, 3);
+    pinner.pin(v, 2);
+    v.paused = false;
+    v.land();
+    pinner.landed(v);
+    v.paused = true;
+    pinner.landed(v);
+    expect(v.seeks).toEqual([5, 3]);
+  });
+
+  it("keeps each video's frame apart", () => {
+    const pinner = createFramePinner();
+    const a = fakeVideo(), b = fakeVideo();
+    pinner.pin(a, 1);
+    pinner.pin(b, 2);
+    pinner.pin(a, 1.5);
+    b.land();
+    pinner.landed(b);
+    expect(a.seeks).toEqual([1]);
+    expect(b.seeks).toEqual([2]);
+    a.land();
+    pinner.landed(a);
+    expect(a.seeks).toEqual([1, 1.5]);
+  });
+});
+
+describe("preview proxies for reversed clips", () => {
+  const t: ProductionTimeline = {
+    version: 1,
+    tracks: [{ id: "v1", kind: "video", name: "V1" }, { id: "a1", kind: "audio", name: "A1" }],
+    clips: [
+      { id: "fwd", trackId: "v1", sourceKind: "video", srcRel: "clips/fwd.mp4", sourceInSec: 0, sourceOutSec: 4, timelineStartSec: 0 },
+      { id: "r1", trackId: "v1", sourceKind: "video", srcRel: "clips/two.mp4", sourceInSec: 0, sourceOutSec: 4, timelineStartSec: 4, reversed: true },
+      { id: "r2", trackId: "v1", sourceKind: "video", srcRel: "clips/one.mp4", sourceInSec: 0, sourceOutSec: 4, timelineStartSec: 8, reversed: true },
+      { id: "r3", trackId: "v1", sourceKind: "video", srcRel: "clips/two.mp4", sourceInSec: 4, sourceOutSec: 6, timelineStartSec: 12, reversed: true },
+      { id: "still", trackId: "v1", sourceKind: "still", srcRel: "stills/s.jpg", holdSec: 2, timelineStartSec: 14 },
+      { id: "au", trackId: "a1", sourceKind: "audio", srcRel: "audio/a.mp3", sourceInSec: 0, sourceOutSec: 4, timelineStartSec: 0, reversed: true },
+    ],
+  };
+
+  it("lists each reversed video clip's source once, and nothing else", () => {
+    expect(reversedSourcesNeedingProxy(t, undefined, {})).toEqual(["clips/one.mp4", "clips/two.mp4"]);
+  });
+
+  it("leaves out a source that already has its proxy", () => {
+    expect(reversedSourcesNeedingProxy(t, undefined, { "clips/two.mp4": "out/proxies/two-x.mp4" })).toEqual(["clips/one.mp4"]);
+    expect(reversedSourcesNeedingProxy(t, undefined, { "clips/two.mp4": "out/proxies/two-x.mp4", "clips/one.mp4": "out/proxies/one-x.mp4" })).toEqual([]);
+  });
+
+  it("asks for nothing when no clip is reversed", () => {
+    expect(reversedSourcesNeedingProxy({ ...t, clips: t.clips.filter((c) => !c.reversed) }, undefined, {})).toEqual([]);
   });
 });
 

@@ -4,10 +4,16 @@ import { PlayButtonIcon, StopButtonIcon } from "../icons.js";
 import { GenerationMenu, useGenerationMenu } from "../generation-menu.js";
 import { usePersistedCollapsed } from "./persisted-state.js";
 import { mediaRev } from "./media-rev.js";
-import { blendUnderShouldSeek, loopWrapAt, type TimelineLoopRegion, type TimelineOverride } from "./timeline-preview.js";
+import { blendUnderShouldSeek, createFramePinner, loopWrapAt, type TimelineLoopRegion, type TimelineOverride } from "./timeline-preview.js";
 
 /** Timeline preview: max simultaneously-mounted pooled preview <video>s. */
 export const VIDEO_POOL_MAX = 12;
+
+/** How far into a timeline frame a stepped picture samples its source, as
+ *  a part of that frame: far enough from the frame's edge that a rounding
+ *  error cannot tip it into the neighbouring frame, near enough that a
+ *  clip sped up several times still lands in the frame the render shows. */
+const STEP_FRAME_INSET = 1 / 8;
 
 export const STEPS: { n: 1 | 2 | 3 | 4 | 5; title: string; desc: string }[] = [
   { n: 1, title: "Script", desc: "PDF / DOCX / Google Doc → two-column shot breakdown" },
@@ -33,10 +39,13 @@ export interface LogLine {
  *  playhead owned by the Step 4 section. */
 
 export function TimelinePreview({
-  prodId, timelineOverride,
+  prodId, timelineOverride, fps: fpsProp = 24,
   playheadSec: playhead, onPlayheadChange: setPlayhead, playing, onPlayingChange: setPlaying, onSaveAsReference, loopRegion,
 }: {
   prodId: string;
+  /** The timeline's frame rate (the production's render rate). A parked
+   *  or stepped monitor shows whole timeline frames at this rate. */
+  fps?: number;
   /** Preview items resolved from Production.timeline (proxy-preferred) —
    *  the ONLY timeline this preview plays. Editing lives in the
    *  TimelineEditor below; this component is the monitor + transport. */
@@ -57,6 +66,7 @@ export function TimelinePreview({
   // Preview items resolved from the production timeline: one block per
   // resolved span, topmost visible video winning (the render's rule).
   const shots: SequenceTimelineItem[] = timelineOverride.items;
+  const fps = Number.isFinite(fpsProp) && fpsProp >= 1 ? fpsProp : 24;
   const sumDur = shots.reduce((n, s) => n + s.durationSec, 0) || 0.1;
   const total = sumDur;
   const [animaticMuted, setAnimaticMuted] = useState(false);
@@ -261,6 +271,29 @@ export function TimelinePreview({
   const overrideRate = overrideSourceAt
     ? (overrideSourceAt(offsetInShot + 0.05) - overrideSourceAt(offsetInShot)) / 0.05
     : 1;
+  /** The active clip's picture is STEPPED (its paused <video> seeked to
+   *  the frame under the playhead) rather than played: whenever the
+   *  transport is parked, and all through a reversed clip. */
+  const stepped = !playing || overrideRate < 0;
+  /** Where a stepped picture samples the active block: a little way into
+   *  the TIMELINE FRAME the playhead is in, like the render, which shows
+   *  whole timeline frames. Sampling at the playhead itself put a parked
+   *  monitor one frame off the render whenever the playhead sat on a
+   *  frame boundary (where the editor parks it): a reversed clip showed
+   *  the frame past its range, a forward one could slip a frame back on
+   *  a rounding error. It also means one seek per timeline frame, not one
+   *  per screen refresh. */
+  const stepInset = STEP_FRAME_INSET / fps;
+  const steppedOffset = activeItem
+    ? Math.min(
+        Math.max((Math.floor(playhead * fps + 1e-6) + STEP_FRAME_INSET) / fps - (starts[activeIdx] ?? 0), stepInset),
+        Math.max(stepInset, activeItem.durationSec)
+      )
+    : 0;
+  const steppedVideoTime = overrideSourceAt ? overrideSourceAt(steppedOffset) : steppedOffset;
+  /** Serializes those seeks, one in flight per element: a seek asked
+   *  for on every animation frame never lands (see createFramePinner). */
+  const pinner = useMemo(() => createFramePinner(), []);
 
   playheadRef.current = playhead;
 
@@ -299,18 +332,40 @@ export function TimelinePreview({
     if (!activeId) return;
     const v = videoElsRef.current.get(activeId);
     if (!v) return;
+    if (stepped) {
+      try { if (!v.paused) v.pause(); } catch {}
+      pinner.pin(v, steppedVideoTime);
+      return;
+    }
+    pinner.release(v);
     try {
-      if (v.readyState >= 1 && Number.isFinite(v.duration) && v.duration > 0)
-        v.currentTime = Math.min(activeVideoTime, v.duration);
+      if (v.readyState >= 1 && Number.isFinite(v.duration) && v.duration > 0) {
+        // A clip parked on its first frame ahead of the cut is already
+        // there (within a frame): seeking again would only hold the cut up.
+        const at = Math.min(activeVideoTime, v.duration);
+        if (Math.abs(v.currentTime - at) > 0.05) v.currentTime = at;
+      }
     } catch {}
-    try { v.playbackRate = timelineOverride ? Math.max(0.1, Math.min(4, Math.abs(overrideRate) || 1)) : 1; } catch {}
-    if (playing && !(timelineOverride && overrideRate < 0)) void v.play().catch(() => {});
-    else { try { v.pause(); } catch {} }
+    try { v.playbackRate = Math.max(0.1, Math.min(4, Math.abs(overrideRate) || 1)); } catch {}
+    void v.play().catch(() => {});
     // activeVideoTime intentionally omitted: mid-playback offsets advance
     // every frame while the video free-runs against the wall clock between
-    // cuts (it only re-pins here on cuts and play/pause toggles).
+    // cuts (it only re-pins here on cuts and play/pause toggles). `stepped`
+    // only changes with playing or with the active clip.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, activeIdx, activeId]);
+
+  // Park the next clip's pooled <video> on its first frame while it waits,
+  // hidden. A cut then starts on that frame: before, it started on whatever
+  // the element last showed (the file's first frame, which a reversed or a
+  // trimmed clip never shows) until its first seek had landed.
+  useEffect(() => {
+    const next = activeIdx >= 0 ? shots[activeIdx + 1] : undefined;
+    if (!next?.videoPath) return;
+    const v = videoElsRef.current.get(next.id);
+    const firstFrameAt = timelineOverride.sourceAt.get(next.id);
+    if (v && firstFrameAt && v.paused) pinner.pin(v, firstFrameAt(stepInset));
+  }, [activeIdx, shots, mountedVideos, timelineOverride, pinner, stepInset]);
 
   // Embedded clip audio follows the override gain curve (volume ×
   // fades × track, Item 7) as the playhead moves — preview plays the
@@ -328,9 +383,9 @@ export function TimelinePreview({
   // changes continuously — follow the override derivative as the
   // playhead advances and re-pin on drift, so preview motion actually
   // accelerates/decelerates through the curve (approximate; the render
-  // is exact). Forward playback only; reverse is frame-pinned above.
+  // is exact). Forward playback only; reverse is frame-pinned below.
   useEffect(() => {
-    if (!playing || !timelineOverride || !activeId || overrideRate < 0) return;
+    if (stepped || !activeId) return;
     const v = videoElsRef.current.get(activeId);
     if (!v) return;
     try { v.playbackRate = Math.max(0.1, Math.min(4, Math.abs(overrideRate) || 1)); } catch {}
@@ -388,45 +443,43 @@ export function TimelinePreview({
       // Preload the upcoming blend's under-layer: park it on the
       // blend's first frame (paused) so activation starts decoded.
       if (nextBlend?.videoPath) {
-        try {
-          if (bv.readyState >= 1 && Number.isFinite(bv.duration) && bv.duration > 0) {
-            const want = Math.min(Math.max(0, nextBlend.sourceAt(0)), bv.duration);
-            if (Math.abs(bv.currentTime - want) > 0.1) bv.currentTime = want;
-          }
-        } catch {}
-        try { bv.pause(); } catch {}
+        try { if (!bv.paused) bv.pause(); } catch {}
+        pinner.pin(bv, nextBlend.sourceAt(stepInset));
       }
       return;
     }
     if (!activeBlend.videoPath) return; // still under-layer: no transport
+    try { bv.volume = animaticMuted || activeBlend.muted ? 0 : Math.max(0, Math.min(1, activeBlend.gainAt(offsetInShot))); } catch {}
+    if (!playing || blendRate < 0) {
+      // Parked, or a reversed outgoing clip: stepped to the frame under
+      // the playhead, one seek at a time, like the active clip.
+      try { if (!bv.paused) bv.pause(); } catch {}
+      pinner.pin(bv, activeBlend.sourceAt(steppedOffset));
+      return;
+    }
+    pinner.release(bv);
     try {
       if (bv.readyState >= 1 && Number.isFinite(bv.duration) && bv.duration > 0) {
-        // Pin the frame when paused/scrubbing; while playing, seek
-        // only on real drift. Seeking every frame starved the
-        // decoder (readyState stuck at HAVE_METADATA) so the
-        // under-layer painted BLACK and the dissolve dipped to
+        // While it plays, seek only on real drift. Seeking every frame
+        // starved the decoder (readyState stuck at HAVE_METADATA) so
+        // the under-layer painted BLACK and the dissolve dipped to
         // black instead of crossfading.
         const want = Math.min(Math.max(0, activeBlend.sourceAt(offsetInShot)), bv.duration);
         if (blendUnderShouldSeek(playing, bv.currentTime, want)) bv.currentTime = want;
       }
     } catch {}
-    try { bv.volume = animaticMuted || activeBlend.muted ? 0 : Math.max(0, Math.min(1, activeBlend.gainAt(offsetInShot))); } catch {}
     try { bv.playbackRate = Math.max(0.1, Math.min(4, Math.abs(blendRate) || 1)); } catch {}
-    if (playing && blendRate >= 0) void bv.play().catch(() => {});
-    else { try { bv.pause(); } catch {} }
+    void bv.play().catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playhead, activeId, playing, activeBlend, nextBlend, animaticMuted, offsetInShot]);
 
-  // Paused / scrubbing: pin the active clip to the frame under the playhead.
+  // Parked, scrubbing, or a reversed clip playing: pin the active clip to
+  // the frame under the playhead.
   useEffect(() => {
-    if ((playing && !(timelineOverride && overrideRate < 0)) || !activeId) return;
+    if (!stepped || !activeId) return;
     const v = videoElsRef.current.get(activeId);
-    if (!v) return;
-    try {
-      if (v.readyState >= 1 && Number.isFinite(v.duration) && v.duration > 0)
-        v.currentTime = Math.min(Math.max(0, activeVideoTime), v.duration);
-    } catch {}
-  }, [playhead, playing, activeIdx, activeId, activeVideoTime]);
+    if (v) pinner.pin(v, steppedVideoTime);
+  }, [stepped, activeIdx, activeId, steppedVideoTime, pinner]);
 
   // ---- Interactions -----------------------------------------------------
 
@@ -518,6 +571,8 @@ export function TimelinePreview({
             muted={!!underBlend.muted}
             preload="auto"
             playsInline
+            onLoadedMetadata={(e) => pinner.landed(e.currentTarget)}
+            onSeeked={(e) => pinner.landed(e.currentTarget)}
           />
         )}
         {underBlend?.stillPath && (
@@ -546,13 +601,17 @@ export function TimelinePreview({
               preload="auto"
               playsInline
               onLoadedMetadata={() => {
-                if (!isActive) return; // it will be aligned when promoted
                 const v = videoElsRef.current.get(vidId);
-                if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
+                if (!v) return;
+                // Waiting its turn: the frame it was parked on, if any.
+                if (!isActive) { pinner.landed(v); return; }
+                if (stepped) { pinner.pin(v, steppedVideoTime); return; }
+                if (!Number.isFinite(v.duration) || v.duration <= 0) return;
                 try { v.currentTime = Math.min(activeVideoTime, v.duration); } catch {}
-                try { v.playbackRate = timelineOverride ? Math.max(0.1, Math.min(4, Math.abs(overrideRate) || 1)) : 1; } catch {}
-                if (playing && !(timelineOverride && overrideRate < 0)) void v.play().catch(() => {});
+                try { v.playbackRate = Math.max(0.1, Math.min(4, Math.abs(overrideRate) || 1)); } catch {}
+                void v.play().catch(() => {});
               }}
+              onSeeked={(e) => pinner.landed(e.currentTarget)}
             />
           );
         })}

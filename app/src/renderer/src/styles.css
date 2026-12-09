@@ -2257,9 +2257,10 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
 .prod-tl-clip-edge.tail { right: 0; }
 .prod-tl-clip-edge:hover { background: var(--accent); opacity: 0.55; }
 .prod-tl-clip-label {
-  position: absolute; left: 6px; bottom: 3px; z-index: 2; pointer-events: none;
+  position: absolute; left: 8px; bottom: 3px; z-index: 2; pointer-events: none;
   font-size: 11px; color: var(--on-overlay); background: rgba(0, 0, 0, 0.55);
-  padding: 1px 4px; border-radius: 3px; max-width: calc(100% - 12px);
+  /* 8px each side: clear of the 7px trim handles, however narrow the strip. */
+  padding: 1px 4px; border-radius: 3px; box-sizing: border-box; max-width: calc(100% - 16px);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .prod-tl-clip-link { position: absolute; right: 8px; top: 2px; z-index: 2; font-size: 10px; pointer-events: none; }

@@ -334,6 +334,79 @@ describe("TimelineEditor", () => {
     expect(gen.mock.calls[0]).toEqual([]);
   });
 
+  describe("strip labels", () => {
+    const scenes = (first: string): Production["scenes"] =>
+      [{ number: 1, title: "Scene 1", shots: [{ id: "s1", number: first }, { id: "s2", number: "0200" }] }] as unknown as Production["scenes"];
+    function shotTimeline(): ProductionTimeline {
+      const t = presetTimeline();
+      return {
+        ...t,
+        clips: [
+          { ...t.clips[0], shotId: "s1", reversed: true },
+          { ...t.clips[1], shotId: "s2" },
+          t.clips[2],
+          { id: "c4", trackId: "v1", sourceKind: "video", srcRel: "clips/loose take.mp4", sourceInSec: 0, sourceOutSec: 2, timelineStartSec: 9 },
+          // A strip a few pixels wide.
+          { id: "c5", trackId: "v1", sourceKind: "still", srcRel: "stills/tiny.jpg", holdSec: 0.1, timelineStartSec: 11, shotId: "s2" },
+        ],
+      };
+    }
+    async function renderWith(production: Production, proxyBySrc: Record<string, string> = {}) {
+      await act(async () => {
+        root.render(createElement(TimelineEditor, { prodId: "prod1", production, onTimelineChange: () => {}, proxyBySrc }));
+        await new Promise((r) => setTimeout(r, 20));
+      });
+    }
+    const labelOf = (id: string) => clipEl(id).querySelector(".prod-tl-clip-label")?.textContent ?? null;
+
+    it("video and image strips read as their shot; audio and untied strips keep their file name", async () => {
+      await renderWith({ ...makeProduction(shotTimeline()), scenes: scenes("0100") });
+      expect(labelOf("c1")).toBe("◀ Shot 0100");
+      expect(labelOf("c2")).toBe("Shot 0200");
+      expect(labelOf("c3")).toBe("vo.mp3");
+      expect(labelOf("c4")).toBe("loose take.mp4");
+      // One line: the file name is not printed on the strip as well.
+      expect(clipEl("c1").textContent).not.toContain("one.mp4");
+      expect(clipEl("c1").querySelectorAll(".prod-tl-clip-label")).toHaveLength(1);
+    });
+
+    it("the file name is in the strip's tooltip, once", async () => {
+      await renderWith({ ...makeProduction(shotTimeline()), scenes: scenes("0100") }, { "clips/one.mp4": "out/proxies/one-x.mp4" });
+      expect(labelOf("c1")).toBe("◀ Shot 0100 · proxy");
+      expect(clipEl("c1").title).toMatch(/^◀ Shot 0100 · proxy · one\.mp4 · 4\.00s · /);
+      expect(clipEl("c2").title).toMatch(/^Shot 0200 · two\.jpg · 3\.00s · /);
+      // Already the label: not said twice.
+      expect(clipEl("c4").title).toMatch(/^loose take\.mp4 · 2\.00s · /);
+      expect(clipEl("c3").title).toMatch(/^vo\.mp3 · 9\.00s · /);
+    });
+
+    it("a renumbered shot renames its strips", async () => {
+      const timeline = shotTimeline();
+      await renderWith({ ...makeProduction(timeline), scenes: scenes("0100") });
+      expect(labelOf("c1")).toBe("◀ Shot 0100");
+      await renderWith({ ...makeProduction(timeline), scenes: scenes("0150") });
+      expect(labelOf("c1")).toBe("◀ Shot 0150");
+      expect(labelOf("c2")).toBe("Shot 0200");
+      // The clip itself is untouched: only the label moved.
+      expect(timeline.clips[0]).toMatchObject({ srcRel: "clips/one.mp4", shotId: "s1", sourceInSec: 0, sourceOutSec: 4, timelineStartSec: 0 });
+    });
+
+    it("a strip too narrow for a label shows none, and still says what it is on hover", async () => {
+      await renderWith({ ...makeProduction(shotTimeline()), scenes: scenes("0100") });
+      expect(parseFloat(clipEl("c5").style.width)).toBeLessThan(32);
+      expect(labelOf("c5")).toBeNull();
+      expect(clipEl("c5").title).toMatch(/^Shot 0200 · tiny\.jpg · 0\.10s · /);
+      expect(parseFloat(clipEl("c2").style.width)).toBeGreaterThanOrEqual(32);
+    });
+
+    it("the Reverse button says what a reversed clip's sound does", async () => {
+      await renderWith(makeProduction(presetTimeline()));
+      const title = buttonByLabel("Reverse").title;
+      expect(title).toContain("The preview plays a reversed clip without its sound");
+      expect(title).toContain("the render plays the sound backwards");
+    });
+  });
+
   it("volume line, fade handles, track slider, and pitch toggle edit audio (Item 7)", async () => {
     await renderEditor(presetTimeline());
     // Volume line: drag to mid-height of the audio row (jsdom rects are

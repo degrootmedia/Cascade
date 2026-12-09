@@ -390,4 +390,152 @@ describe("TimelinePreview", () => {
     expect(playingChanges).toBe(0);
     btn.remove();
   });
+
+  describe("stepped picture: parked, scrubbed, and reversed clips", () => {
+    // jsdom's media elements never load, seek, or play, so stand in for the
+    // parts the monitor drives. Setting currentTime starts a seek that stays
+    // in flight until the test lands it, as a real decode does.
+    interface MediaState { at: number; seeking: boolean; paused: boolean; seeks: number[] }
+    const states = new WeakMap<HTMLMediaElement, MediaState>();
+    const st = (el: HTMLMediaElement): MediaState => {
+      let s = states.get(el);
+      if (!s) { s = { at: 0, seeking: false, paused: true, seeks: [] }; states.set(el, s); }
+      return s;
+    };
+    let restoreMedia: () => void;
+
+    beforeEach(() => {
+      const proto = window.HTMLMediaElement.prototype;
+      const names = ["readyState", "duration", "seeking", "paused", "currentTime"] as const;
+      const saved = names.map((n) => [n, Object.getOwnPropertyDescriptor(proto, n)] as const);
+      Object.defineProperty(proto, "readyState", { configurable: true, get: () => 4 });
+      Object.defineProperty(proto, "duration", { configurable: true, get: () => 8 });
+      Object.defineProperty(proto, "seeking", { configurable: true, get(this: HTMLMediaElement) { return st(this).seeking; } });
+      Object.defineProperty(proto, "paused", { configurable: true, get(this: HTMLMediaElement) { return st(this).paused; } });
+      Object.defineProperty(proto, "currentTime", {
+        configurable: true,
+        get(this: HTMLMediaElement) { return st(this).at; },
+        set(this: HTMLMediaElement, sec: number) { const s = st(this); s.at = sec; s.seeking = true; s.seeks.push(sec); },
+      });
+      const play = vi.spyOn(proto, "play").mockImplementation(function (this: HTMLMediaElement) { st(this).paused = false; return Promise.resolve(); });
+      const pause = vi.spyOn(proto, "pause").mockImplementation(function (this: HTMLMediaElement) { st(this).paused = true; });
+      // The transport's own clock stands still: the test moves the playhead.
+      vi.stubGlobal("requestAnimationFrame", (() => 1) as typeof window.requestAnimationFrame);
+      vi.stubGlobal("cancelAnimationFrame", (() => {}) as typeof window.cancelAnimationFrame);
+      restoreMedia = () => {
+        play.mockRestore();
+        pause.mockRestore();
+        for (const [n, d] of saved) { if (d) Object.defineProperty(proto, n, d); else Reflect.deleteProperty(proto, n); }
+      };
+    });
+    afterEach(() => restoreMedia());
+
+    const FPS = 24;
+    const frameOf = (sec: number) => Math.floor(sec * FPS + 1e-9);
+    const videoOf = (file: string) =>
+      [...host.querySelectorAll(".prod-animatic-preview video")].find((v) => (v.getAttribute("src") ?? "").includes(file)) as HTMLVideoElement;
+    const loaded = (v: HTMLVideoElement) => act(async () => { v.dispatchEvent(new Event("loadedmetadata")); });
+    /** The seek in flight lands: its frame is up. */
+    const land = (v: HTMLVideoElement) => act(async () => { st(v).seeking = false; v.dispatchEvent(new Event("seeked")); });
+
+    const video = (id: string, file: string, inSec: number, outSec: number, startSec: number, reversed = false) =>
+      ({ id, trackId: "v1", sourceKind: "video" as const, srcRel: `clips/${file}`, sourceInSec: inSec, sourceOutSec: outSec, timelineStartSec: startSec, ...(reversed ? { reversed: true } : {}) });
+    const overrideOf = (...clips: ProductionTimeline["clips"]) =>
+      buildTimelineOverride({ version: 1, tracks: [{ id: "v1", kind: "video", name: "V1" }], clips }, undefined, {}, new Map());
+
+    it("a reversed clip playing steps one frame at a time: no seek while the last one is still decoding", async () => {
+      const override = overrideOf(video("r", "rev.mp4", 1, 5, 0, true));
+      const at = (playheadSec: number) => renderPreview({ timelineOverride: override, playing: true, playheadSec });
+      await at(1);
+      const v = videoOf("rev.mp4");
+      await loaded(v);
+      // Timeline frame 24 of a clip reversed over source 1..5 s: the render
+      // has source frame 119 - 24 there.
+      expect(st(v).seeks.map(frameOf)).toEqual([95]);
+      // The playhead runs on through three more frames before that one is up.
+      // A seek for each of them is what froze the picture: every new seek
+      // threw away the decode before it, so no frame ever arrived.
+      for (const sec of [1.01, 1.03, 1.05, 1.09, 1.13]) await at(sec);
+      expect(st(v).seeks).toHaveLength(1);
+      await land(v);
+      // Then the frame under the playhead now, skipping the ones in between.
+      expect(st(v).seeks.map(frameOf)).toEqual([95, 92]);
+      await land(v);
+      expect(st(v).seeks).toHaveLength(2);
+      // Stepped, never played: a browser cannot play backwards.
+      expect(st(v).paused).toBe(true);
+    });
+
+    it("within one timeline frame the picture is asked for once", async () => {
+      const override = overrideOf(video("r", "rev.mp4", 1, 5, 0, true));
+      await renderPreview({ timelineOverride: override, playing: true, playheadSec: 1 });
+      const v = videoOf("rev.mp4");
+      await loaded(v);
+      await land(v);
+      // Three screen refreshes inside timeline frame 24.
+      for (const sec of [1.004, 1.02, 1.04]) await renderPreview({ timelineOverride: override, playing: true, playheadSec: sec });
+      expect(st(v).seeks.map(frameOf)).toEqual([95]);
+    });
+
+    it("parked on a frame, a forward clip shows that frame of its source", async () => {
+      const override = overrideOf(video("f", "one.mp4", 0, 8, 0));
+      await renderPreview({ timelineOverride: override, playheadSec: 0 });
+      const v = videoOf("one.mp4");
+      await loaded(v);
+      // k / 24 * 24 falls a hair under k for some k: the frame must not slip back.
+      for (const k of [0, 1, 7, 13, 29, 48, 107, 191]) {
+        await renderPreview({ timelineOverride: override, playheadSec: k / FPS });
+        await land(v);
+        expect(frameOf(st(v).at), `timeline frame ${k}`).toBe(k);
+      }
+      expect(st(v).paused).toBe(true);
+    });
+
+    it("parked on a frame, a reversed clip shows the frame the render has there, inside its range", async () => {
+      const override = overrideOf(video("r", "rev.mp4", 1, 5, 0, true));
+      await renderPreview({ timelineOverride: override, playheadSec: 0 });
+      const v = videoOf("rev.mp4");
+      await loaded(v);
+      // Source frames 24..119, last first. At the clip's start that is 119,
+      // not 120 (the first frame past its Out point).
+      for (const [k, frame] of [[0, 119], [1, 118], [47, 72], [95, 24]]) {
+        await renderPreview({ timelineOverride: override, playheadSec: k / FPS });
+        await land(v);
+        expect(frameOf(st(v).at), `timeline frame ${k}`).toBe(frame);
+      }
+    });
+
+    it("the clip after a cut waits on the frame it opens with, and the cut does not seek it again", async () => {
+      const override = overrideOf(video("a", "one.mp4", 0, 2, 0), video("b", "rev.mp4", 1, 5, 2, true));
+      await renderPreview({ timelineOverride: override, playheadSec: 0.5 });
+      const next = videoOf("rev.mp4");
+      await loaded(next);
+      // Reversed over 1..5 s: it opens on the last frame of its range, not
+      // on the file's first frame.
+      expect(st(next).seeks.map(frameOf)).toEqual([119]);
+      await land(next);
+      expect(next.classList.contains("live")).toBe(false);
+      await renderPreview({ timelineOverride: override, playing: true, playheadSec: 2 });
+      expect(next.classList.contains("live")).toBe(true);
+      expect(st(next).seeks).toHaveLength(1);
+    });
+
+    it("a forward clip parked for its cut starts playing from there, without a seek to hold the cut up", async () => {
+      const override = overrideOf(video("a", "one.mp4", 0, 2, 0), video("c", "two.mp4", 3, 6, 2));
+      await renderPreview({ timelineOverride: override, playheadSec: 0.5 });
+      const next = videoOf("two.mp4");
+      await loaded(next);
+      expect(st(next).seeks.map(frameOf)).toEqual([72]);
+      await land(next);
+      await renderPreview({ timelineOverride: override, playing: true, playheadSec: 2 });
+      expect(st(next).seeks).toHaveLength(1);
+      expect(st(next).paused).toBe(false);
+      // And it is left to play: stepping does not take hold of it.
+      // (The stand-in's clock does not run, so stay inside the drift the
+      // transport allows a playing clip before it re-syncs it.)
+      await renderPreview({ timelineOverride: override, playing: true, playheadSec: 2.2 });
+      await renderPreview({ timelineOverride: override, playing: true, playheadSec: 2.3 });
+      expect(st(next).seeks).toHaveLength(1);
+    });
+  });
 });

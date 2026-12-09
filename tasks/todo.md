@@ -123,7 +123,7 @@ Left as they are (told to the user):
 
 Evidence: see `tasks/progress.md`, entry of 2026-12-09.
 
-# Animatic: reversed clips and shot-number strip labels (2026-12-08, two work orders; built and proved; on master, not committed)
+# Animatic: reversed clips and shot-number strip labels (2026-12-08, two work orders; built and proved; committed on master 2026-12-09)
 
 Asked: (1) a clip set to Reverse in the Animatic Editor does not play correctly: reproduce, find the cause, fix;
 (2) video and image strips show their shot number, not the file name.
@@ -194,7 +194,9 @@ Proof
 - `npm test`: typecheck clean; 366 files, 4383 tests passed (2 files, 15 tests skipped, as before).
   New: `test/timeline-strip-label.test.ts`; pinner, proxy-list, stepped-picture and strip-label tests in
   `timeline-preview.test.ts`, `timeline-preview-component.test.ts`, `timeline-editor.test.ts`.
-- Not committed. `app/_verify-build` removed.
+- Committed and pushed to master on 2026-12-09, when the user asked. Before the commit: typecheck clean and the four
+  timeline test files 78/78; the built-app run above was not repeated (the files are unchanged since it).
+  `app/_verify-build` removed.
 
 # Team install: everything comes with Cascade, and team settings from Cloudflare (2026-12-08, approved; branch feature/team-install, worktree D:\Cascade-team-install)
 

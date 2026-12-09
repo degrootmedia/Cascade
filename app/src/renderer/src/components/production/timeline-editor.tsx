@@ -30,10 +30,13 @@ import {
   addTrack,
   clipDurationSec,
   clipEndSec,
+  clipFileName,
   clipSourceTimeAt,
   clipSpeed,
   clipSpeedAt,
+  clipStripLabel,
   clipVolume,
+  timelineStripNames,
   setClipAudio,
   setClipSpeed,
   setClipSpeedCurve,
@@ -82,6 +85,9 @@ const VIDEO_ROW_H = 56;
  *  audio rows are taller than the old single-row layout. */
 const AUDIO_ROW_H = 68;
 const RULER_H = 18;
+/** The narrowest strip that still shows a label: the label's 8px insets
+ *  (clear of the 7px trim handles), its padding, and one character. */
+const LABEL_MIN_STRIP_PX = 32;
 const HEADER_W = 172;
 /** Track-header panel width bounds + persistence key (Item 3: the
  *  panel is drag-resizable and the width survives sessions). */
@@ -844,6 +850,12 @@ export function TimelineEditor({
     }
   };
 
+  /** Shot numbers and sequence names for the strip labels. */
+  const stripNames = useMemo(
+    () => timelineStripNames({ scenes: production.scenes, shotSequences: production.shotSequences }),
+    [production.scenes, production.shotSequences]
+  );
+
   /** Shots with timeline-usable media, for the add-clip picker. */
   const addableShots = useMemo(() => {
     const out: { shotId: string; label: string; kind: "video" | "still"; rel: string; durSec: number; offsetSec: number }[] = [];
@@ -1110,7 +1122,7 @@ export function TimelineEditor({
         <button
           className="prod-tl-icon-btn"
           disabled={!hasAvSelection}
-          title="Reverse — play the selected clip(s) in reverse"
+          title="Reverse — play the selected clip(s) in reverse. The preview plays a reversed clip without its sound; the render plays the sound backwards too"
           aria-label="Reverse"
           onClick={() => {
             const first = timelineRef.current.clips.find((c) => selectedRef.current.has(c.id) && (c.sourceKind === "video" || c.sourceKind === "audio"));
@@ -1382,15 +1394,19 @@ export function TimelineEditor({
                   const left = clip.timelineStartSec * pps;
                   const widthPx = Math.max(2, clipDurationSec(clip) * pps);
                   const dimmed = (track.kind === "video" && track.hidden) || (track.kind === "audio" && track.muted);
-                  const baseLabel = clip.name ?? clip.srcRel?.split("/").pop() ?? (clip.sourceKind === "blank" ? "Blank" : "Clip");
+                  // Video and image strips read as their shot; the file name
+                  // moves to the tooltip when the label no longer says it.
+                  const baseLabel = clipStripLabel(clip, stripNames);
                   const label = `${clip.reversed ? "◀ " : ""}${baseLabel}${clip.speedCurve?.length ? ` · ramp ${clipSpeed(clip).toFixed(2)}×` : clipSpeed(clip) !== 1 ? ` · ${clipSpeed(clip)}×` : ""}${clip.pitchMode === "natural" ? " · pitch shift" : ""}${clip.srcRel && proxyBySrc[clip.srcRel] ? " · proxy" : ""}`;
+                  const fileName = clipFileName(clip);
+                  const fileNote = fileName && fileName !== baseLabel ? ` · ${fileName}` : "";
                   return (
                     <div
                       key={clip.id}
                       className={"prod-tl-clip " + clip.sourceKind + (selected.has(clip.id) ? " selected" : "") + (dimmed ? " dimmed" : "")}
                       data-clip-id={clip.id}
                       style={{ left, width: widthPx }}
-                      title={`${label} · ${clipDurationSec(clip).toFixed(2)}s · drag to move, edges trim (Alt rolls), right-drag slips`}
+                      title={`${label}${fileNote} · ${clipDurationSec(clip).toFixed(2)}s · drag to move, edges trim (Alt rolls), right-drag slips`}
                       onPointerDown={(e) => onClipPointerDown(e, clip, "body")}
                       onDoubleClick={(e) => {
                         if (clip.sourceKind !== "video" && clip.sourceKind !== "audio") return;
@@ -1489,7 +1505,8 @@ export function TimelineEditor({
                           ))}
                         </svg>
                       ) : null}
-                      <span className="prod-tl-clip-label">{label}</span>
+                      {/* A strip too narrow for one character shows no stub of a label; its tooltip names it. */}
+                      {widthPx >= LABEL_MIN_STRIP_PX && <span className="prod-tl-clip-label">{label}</span>}
                       {(clip.sourceKind === "audio" || clip.sourceKind === "video") && (
                         <>
                           {(clip.fadeInSec ?? 0) > 0 && (

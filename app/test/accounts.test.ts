@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ACCOUNT_VENDORS,
   accountFromJson,
+  accountOfMcpServer,
   accountSignIns,
   findAccountSignIn,
   findMcpEntry,
@@ -74,6 +75,17 @@ describe("reading the vendors' replies", () => {
     expect(findMcpEntry({ hf: { url: "https://mcp.higgsfield.ai/mcp", disabled: true } }, "https://mcp.higgsfield.ai/mcp")).toEqual({ name: "hf", disabled: true });
   });
 
+  // MCP Servers signs in a server on its own row only when no line of Accounts is that server.
+  it("says which entry of the MCP list an Accounts line is, and that every other is the user's own", () => {
+    const servers = { Mine: { url: "https://MCP.openart.ai/mcp" }, second: { url: "https://mcp.openart.ai/mcp" }, higgsfield: { url: "https://mcp.higgsfield.ai/mcp" }, cmd: {} as McpServerConfig };
+    expect(accountOfMcpServer(servers, "Mine")?.id).toBe("openart-mcp");
+    // Accounts takes the first entry on the vendor's host; a second one has no line, so it is not left without a way in.
+    expect(accountOfMcpServer(servers, "second")).toBeNull();
+    expect(accountOfMcpServer(servers, "higgsfield")).toBeNull();
+    expect(accountOfMcpServer(servers, "cmd")).toBeNull();
+    expect(accountOfMcpServer(servers, "not there")).toBeNull();
+  });
+
   it("puts a declined or cancelled sign-in in the person's words", () => {
     expect(signInErrorText("OpenArt", Object.assign(new Error("authorization failed: access_denied"), { code: "access_denied" }))).toBe(
       "Sign-in to OpenArt was declined in the browser."
@@ -114,12 +126,9 @@ function world(over: Partial<World> = {}): World {
     cliWorkspaces: {},
     cliRuns: [],
     cliLogin: null,
-    servers: { openart: { url: "https://mcp.openart.ai/mcp" }, higgs: { url: "https://mcp.higgsfield.ai/mcp" } },
-    statuses: [
-      { name: "openart", status: "connected", toolCount: 12 },
-      { name: "higgs", status: "connected", toolCount: 3 },
-    ],
-    tokens: { openart: true, higgs: true },
+    servers: { openart: { url: "https://mcp.openart.ai/mcp" } },
+    statuses: [{ name: "openart", status: "connected", toolCount: 12 }],
+    tokens: { openart: true },
     signedOut: {},
     mcpSignIns: [],
     mcpSignOuts: [],
@@ -239,33 +248,55 @@ describe("reading every sign-in", () => {
     expect(line(rows, "openart-cli").install).toMatch(/github\.com\/OpenArt-AI\/cli/);
     // Who is signed in to OpenArt's server: its own account tool.
     expect(line(rows, "openart-mcp").status).toEqual({ state: "signed-in", account: "art@example.com", credits: 300 });
-    expect(line(rows, "higgsfield-mcp").status).toEqual({ state: "signed-in" });
-    // Found by host: the user named Higgsfield's server "higgs".
-    expect(line(rows, "higgsfield-mcp").serverName).toBe("higgs");
     expect(line(rows, "tripo-app").status).toEqual({ state: "signed-out" });
   });
 
-  it("offers to add a vendor's MCP server that is not in the list, and to turn on one that is off", async () => {
-    const w = world({ servers: { higgs: { url: "https://mcp.higgsfield.ai/mcp", disabled: true } }, statuses: [{ name: "higgs", status: "disabled", toolCount: 0 }] });
+  it("finds a vendor's MCP server by its host, whatever the user named it", async () => {
+    const w = world({ servers: { art: { url: "https://mcp.openart.ai/mcp" } }, statuses: [{ name: "art", status: "connected", toolCount: 12 }], tokens: { art: true } });
     const accounts = createAccounts(deps(w));
     await accounts.refresh();
     const rows = w.changed.at(-1)!;
-    expect(line(rows, "openart-mcp").status).toMatchObject({ state: "unavailable", fix: "add-mcp" });
-    expect(line(rows, "higgsfield-mcp").status).toMatchObject({ state: "unavailable", fix: "enable-mcp" });
+    expect(line(rows, "openart-mcp").serverName).toBe("art");
+    expect(line(rows, "openart-mcp").status).toMatchObject({ state: "signed-in" });
   });
 
-  it("says signed out for a server signed out on purpose, and keeps a stored sign-in that cannot connect as signed in with a note", async () => {
+  // Higgsfield's hosted MCP server is not a sign-in of Cascade's (2026-12-09): nothing in Cascade generates through
+  // it. One in the MCP list is the user's own server, and no line shows or changes it.
+  it("has no line for Higgsfield's MCP server, in the list or not", async () => {
+    expect(accountSignIns().map((s) => s.id)).toEqual(["higgsfield-cli", "openart-mcp", "openart-cli", "tripo-app"]);
     const w = world({
+      servers: { openart: { url: "https://mcp.openart.ai/mcp" }, higgsfield: { url: "https://mcp.higgsfield.ai/mcp" } },
       statuses: [
-        { name: "openart", status: "signed-out", toolCount: 0 },
-        { name: "higgs", status: "error", toolCount: 0, error: "timeout: connect to higgs (20s)" },
+        { name: "openart", status: "connected", toolCount: 12 },
+        { name: "higgsfield", status: "connected", toolCount: 3 },
       ],
+      tokens: { openart: true, higgsfield: true },
     });
     const accounts = createAccounts(deps(w));
     await accounts.refresh();
-    const rows = w.changed.at(-1)!;
-    expect(line(rows, "openart-mcp").status).toEqual({ state: "signed-out" });
-    expect(line(rows, "higgsfield-mcp").status).toEqual({ state: "signed-in", note: "Not connected: timeout: connect to higgs (20s)" });
+    expect(w.changed.at(-1)!.map((r) => r.serverName)).toEqual([undefined, "openart", undefined, undefined]);
+    await expect(accounts.signIn("higgsfield-mcp")).rejects.toThrow("Unknown sign-in.");
+    await expect(accounts.signOut("higgsfield-mcp")).rejects.toThrow("Unknown sign-in.");
+    expect(w.mcpSignIns).toEqual([]);
+    expect(w.mcpSignOuts).toEqual([]);
+  });
+
+  it("offers to add a vendor's MCP server that is not in the list, and to turn on one that is off", async () => {
+    const missing = world({ servers: {}, statuses: [], tokens: {} });
+    await createAccounts(deps(missing)).refresh();
+    expect(line(missing.changed.at(-1)!, "openart-mcp").status).toMatchObject({ state: "unavailable", fix: "add-mcp" });
+    const off = world({ servers: { openart: { url: "https://mcp.openart.ai/mcp", disabled: true } }, statuses: [{ name: "openart", status: "disabled", toolCount: 0 }] });
+    await createAccounts(deps(off)).refresh();
+    expect(line(off.changed.at(-1)!, "openart-mcp").status).toMatchObject({ state: "unavailable", fix: "enable-mcp" });
+  });
+
+  it("says signed out for a server signed out on purpose, and keeps a stored sign-in that cannot connect as signed in with a note", async () => {
+    const out = world({ statuses: [{ name: "openart", status: "signed-out", toolCount: 0 }] });
+    await createAccounts(deps(out)).refresh();
+    expect(line(out.changed.at(-1)!, "openart-mcp").status).toEqual({ state: "signed-out" });
+    const down = world({ statuses: [{ name: "openart", status: "error", toolCount: 0, error: "timeout: connect to openart (20s)" }] });
+    await createAccounts(deps(down)).refresh();
+    expect(line(down.changed.at(-1)!, "openart-mcp").status).toEqual({ state: "signed-in", note: "Not connected: timeout: connect to openart (20s)" });
   });
 
   it("tells the lines again only when a count of open jobs changed", async () => {
@@ -373,14 +404,16 @@ describe("a CLI sign-in", () => {
 
 describe("an MCP sign-in", () => {
   it("signs in to the server by its name in the list, and shows the OAuth page while it waits", async () => {
-    const w = world({ statuses: [{ name: "higgs", status: "signed-out", toolCount: 0 }], signedOut: { higgs: true }, tokens: {} });
+    // (The user named OpenArt's server "art".)
+    const w = world({ servers: { art: { url: "https://mcp.openart.ai/mcp" } }, statuses: [{ name: "art", status: "signed-out", toolCount: 0 }], signedOut: { art: true }, tokens: {} });
     const accounts = createAccounts(deps(w));
-    const done = accounts.signIn("higgsfield-mcp");
+    const done = accounts.signIn("openart-mcp");
     await tick();
-    expect(w.mcpSignIns.map((s) => s.name)).toEqual(["higgs"]);
+    expect(w.mcpSignIns.map((s) => s.name)).toEqual(["art"]);
     expect(w.mcpSignIns[0].opts.promptLogin).toBe(false);
-    expect(line(w.changed.at(-1)!, "higgsfield-mcp").status).toMatchObject({ state: "signing-in", url: expect.stringMatching(/^https:/) });
-    expect(line(await done, "higgsfield-mcp").status).toEqual({ state: "signed-in" });
+    expect(line(w.changed.at(-1)!, "openart-mcp").status).toMatchObject({ state: "signing-in", url: expect.stringMatching(/^https:/) });
+    expect(line(await done, "openart-mcp").status).toEqual({ state: "signed-in", account: "art@example.com", credits: 300 });
+    expect(w.added).toEqual([]); // found by its host: not added a second time under the app's own name
   });
 
   it("adds a missing server under the name the app's provider calls, then signs in", async () => {
@@ -419,12 +452,12 @@ describe("an MCP sign-in", () => {
   });
 
   it("Sign out signs the server out by its name in the list, and the vendor's models follow", async () => {
-    const w = world();
+    const w = world({ servers: { art: { url: "https://mcp.openart.ai/mcp" } }, statuses: [{ name: "art", status: "connected", toolCount: 12 }], tokens: { art: true } });
     const accounts = createAccounts(deps(w));
-    const rows = await accounts.signOut("higgsfield-mcp");
-    expect(w.mcpSignOuts).toEqual(["higgs"]);
-    expect(line(rows, "higgsfield-mcp").status).toEqual({ state: "signed-out" });
-    expect(w.signInChanged).toEqual(["higgsfield-mcp"]);
+    const rows = await accounts.signOut("openart-mcp");
+    expect(w.mcpSignOuts).toEqual(["art"]);
+    expect(line(rows, "openart-mcp").status).toEqual({ state: "signed-out" });
+    expect(w.signInChanged).toEqual(["openart-mcp"]);
   });
 });
 

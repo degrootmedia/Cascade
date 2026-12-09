@@ -7,14 +7,15 @@
  *     writing the stand-in's approve.txt;
  *   - Tripo Studio is test/fixtures/tripo-standin.mjs (CASCADE_TRIPO_MCP_URL, which main takes only for 127.0.0.1;
  *     its "browser" is then a plain fetch of the consent page, which approves at once);
- *   - the vendors' hosted MCP servers: OpenArt's is in mcp.json but off, Higgsfield's is not there. Their buttons
- *     ("MCP Servers", "Add and sign in") are not pressed for a sign-in, which would open the real vendor's page.
- *     Their sign-in is test/mcp-accounts.test.ts (the real McpManager against the stand-in).
+ *   - the vendors' hosted MCP servers: OpenArt's is in mcp.json but off, and so is Higgsfield's (which is the user's
+ *     own server, not a sign-in of Cascade's: it gets no line). OpenArt's button ("MCP Servers") is not pressed for a
+ *     sign-in, which would open the real vendor's page. Its sign-in is test/mcp-accounts.test.ts (the real McpManager
+ *     against the stand-in).
  *
  *   1. Accounts sits under Models & Providers, between Providers and Default LLM; Settings search finds it
  *   2. at start every line says what it is, read without a sign-in page opening: Higgsfield CLI signed in (account,
- *      plan, credits, and the unfinished job on it), Higgsfield MCP not in the list, OpenArt MCP off, OpenArt CLI and
- *      Tripo signed out; "MCP Servers" opens MCP Servers
+ *      plan, credits, and the unfinished job on it) and Higgsfield has that one line only, OpenArt MCP off, OpenArt
+ *      CLI and Tripo signed out; "MCP Servers" opens MCP Servers
  *   3. OpenArt CLI: Sign in runs `openart login`, the line waits and links the page the CLI printed, the "browser"
  *      approves, the line names the account
  *   4. Higgsfield CLI: Switch account asks first (an unfinished job); declined, nothing runs; confirmed, it signs out
@@ -112,9 +113,12 @@ const openart = cli("openart", null);
 const logins = (c) => c.calls().filter((l) => /(^| )login( |$)/.test(l));
 const tripo = await startTripoStandin({});
 
-/* ---------- the profile: both CLIs set by path, OpenArt's MCP off, one unfinished Higgsfield job ---------- */
+/* ---------- the profile: both CLIs set by path, both vendors' MCP servers off, one unfinished Higgsfield job ---------- */
 fs.writeFileSync(path.join(userData, "settings.json"), JSON.stringify({ higgsfieldCliBinary: higgs.exe, openartCliBinary: openart.exe }));
-fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ mcpServers: { openart: { url: "https://mcp.openart.ai/mcp", disabled: true } } }, null, 2));
+fs.writeFileSync(
+  path.join(userData, "mcp.json"),
+  JSON.stringify({ mcpServers: { openart: { url: "https://mcp.openart.ai/mcp", disabled: true }, higgsfield: { url: "https://mcp.higgsfield.ai/mcp", disabled: true } } }, null, 2)
+);
 fs.writeFileSync(
   path.join(userData, "jobs.json"),
   JSON.stringify([{ id: "job-accounts-verify", productionId: "prod-accounts-verify", kind: "frameNode", state: "interrupted", label: "Generating an image (node graph)", startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), error: "Cascade closed before the provider accepted this job.", provider: "higgsfield-cli" }])
@@ -197,10 +201,10 @@ const waitState = (page, id, state, ms = 30_000) => within(async () => (await li
 async function openAccounts(page) {
   await openSettings(page);
   await openSection(page, "Accounts");
-  return within(async () => (await page.locator(".account-line").count()) === 5 && (await page.locator(".account-line.checking").count()) === 0, 45_000);
+  return within(async () => (await page.locator(".account-line").count()) === IDS.length && (await page.locator(".account-line.checking").count()) === 0, 45_000);
 }
 const confirmBox = (page) => page.locator('.confirm-layer [role="alertdialog"]');
-const IDS = ["higgsfield-cli", "higgsfield-mcp", "openart-mcp", "openart-cli", "tripo-app"];
+const IDS = ["higgsfield-cli", "openart-mcp", "openart-cli", "tripo-app"];
 const allLines = async (page) => Object.fromEntries(await Promise.all(IDS.map(async (id) => [id, `${await lineState(page, id).catch(() => "?")}: ${await lineText(page, id).catch(() => "?")}`])));
 
 let run;
@@ -238,6 +242,7 @@ try {
   /* ---------- 2. every line at start ---------- */
   const start = await allLines(page);
   const startButtons = Object.fromEntries(await Promise.all(IDS.map(async (id) => [id, (await buttons(page, id)).join("+")])));
+  const shown = await page.locator(".account-line").evaluateAll((els) => els.map((el) => (el.getAttribute("data-testid") ?? "").replace("account-line-", "")));
   await shot(page, "01-accounts-dark", page.locator(".settings-modal"));
   await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
   await sleep(300);
@@ -250,15 +255,15 @@ try {
   await within(async () => (await page.locator(".account-line.checking").count()) === 0, 30_000);
   check(
     "2",
-    "at start every line says what it is, read without any sign-in: Higgsfield CLI signed in (account, plan, credits, its unfinished job), Higgsfield MCP not in the MCP list (Add and sign in), OpenArt MCP off (MCP Servers, which opens that section), OpenArt CLI and Tripo signed out (Sign in)",
+    "at start every line says what it is, read without any sign-in: Higgsfield CLI signed in (account, plan, credits, its unfinished job) and no line for the Higgsfield server in the MCP list, OpenArt MCP off (MCP Servers, which opens that section), OpenArt CLI and Tripo signed out (Sign in)",
     read &&
+      shown.join(",") === IDS.join(",") &&
       start["higgsfield-cli"].startsWith("signed-in: ") && start["higgsfield-cli"].includes("Signed in as maker@studio.test · pro · 1,234 credits") && start["higgsfield-cli"].includes("1 job on this account is not finished yet.") &&
-      start["higgsfield-mcp"].startsWith("unavailable") && startButtons["higgsfield-mcp"] === "Add and sign in" &&
       start["openart-mcp"].startsWith("unavailable") && startButtons["openart-mcp"] === "MCP Servers" &&
       start["openart-cli"].startsWith("signed-out") && startButtons["openart-cli"] === "Sign in" &&
       start["tripo-app"].startsWith("signed-out") && startButtons["tripo-app"] === "Sign in" &&
       startButtons["higgsfield-cli"] === "Switch account+Sign out" && noLoginAtStart && mcpOpened,
-    `${JSON.stringify(start)}; buttons ${JSON.stringify(startButtons)}; no login at start ${noLoginAtStart}; MCP Servers opened ${mcpOpened}`
+    `lines ${shown.join(", ")}; ${JSON.stringify(start)}; buttons ${JSON.stringify(startButtons)}; no login at start ${noLoginAtStart}; MCP Servers opened ${mcpOpened}`
   );
 
   /* ---------- 3. OpenArt CLI: sign in ---------- */

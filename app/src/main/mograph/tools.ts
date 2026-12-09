@@ -17,7 +17,7 @@
  * planned from have been read in the project's conversation (BOARD_SKILLS).
  */
 import type { AgentTool, ToolRunResult } from "@core";
-import type { ImageGenAspectRatio } from "../../shared/ipc.js";
+import { IMAGES_AT_ONCE, IMAGE_SHAPES, readImageRequests, type ImageRequest, type MadeImage } from "../image-maker.js";
 import { formatReport, type RenderReport } from "../../shared/mograph/check.js";
 import { keepFiling } from "../../shared/mograph/elements.js";
 import { LIBRARY, LOTTIE_PREFIX } from "../../shared/mograph/library.js";
@@ -82,25 +82,11 @@ export const fixPassesUsed = (g: GenerationState): number => Math.max(0, g.write
 /** How many invalid specs in a row are tolerated before the tools stop the loop. */
 export const MAX_REJECTED = 6;
 
-/** Images cost the user credits and are made without asking: this many at once, and for one request. */
-export const IMAGES_AT_ONCE = 4;
+/** Images cost the user credits and are made without asking: `IMAGES_AT_ONCE` at once, and this many for one request. */
 export const MAX_IMAGES = 8;
-export const IMAGE_SHAPES = ["16:9", "4:3", "1:1", "3:4", "9:16"] as const satisfies readonly ImageGenAspectRatio[];
+export { IMAGES_AT_ONCE, IMAGE_SHAPES } from "../image-maker.js";
 
-export interface ImageRequest {
-  /** What to show, with the style it should have. */
-  prompt: string;
-  /** File name for the asset, without an extension. */
-  name: string;
-  shape: ImageGenAspectRatio;
-  resolution: string;
-  transparent: boolean;
-  /** Assets the generator should look at. */
-  references: string[];
-}
-
-/** What became of one request: a new asset, an image that arrives later, or the reason there is none. `credits` is its price, when that is known. */
-export type MadeImage = { rel: string; credits?: number } | { later: true; credits?: number } | { error: string };
+export type { ImageRequest, MadeImage } from "../image-maker.js";
 
 export interface MographToolHost {
   getSpec(): MographSpec;
@@ -554,21 +540,7 @@ export function makeMographTools(host: MographToolHost, gen: () => GenerationSta
         const refused = gated("Nothing was made:");
         if (refused) return refused;
         const g = gen();
-        const asked = asObject(args.images);
-        const requests = (Array.isArray(asked) ? asked : []).map((raw, i): ImageRequest => {
-          const r = (raw ?? {}) as Record<string, unknown>;
-          const name = String(r.name ?? "").replace(/\.(png|jpe?g|webp)$/i, "").replace(/[^A-Za-z0-9 _()-]+/g, " ").trim();
-          const prompt = String(r.prompt ?? "").trim();
-          const style = String(r.style ?? "").trim();
-          return {
-            prompt: prompt && style ? `Style: ${style}\n\n${prompt}` : prompt,
-            name: name.slice(0, 60) || `image ${i + 1}`,
-            shape: IMAGE_SHAPES.find((s) => s === r.shape) ?? "16:9",
-            resolution: r.resolution === "2k" ? "2k" : "1k",
-            transparent: r.transparent === true,
-            references: Array.isArray(r.references) ? r.references.map(String) : [],
-          };
-        });
+        const requests = readImageRequests(asObject(args.images));
         if (!requests.length || requests.some((r) => !r.prompt)) return "Nothing was made: give at least one image, each with a prompt.";
         if (requests.length > IMAGES_AT_ONCE) return `Nothing was made: ask for at most ${IMAGES_AT_ONCE} images at once.`;
         if (g.imagesOrdered + requests.length > MAX_IMAGES) return `Nothing was made: ${g.imagesOrdered} of the ${MAX_IMAGES} images for this request are used. Work with the assets you have, or ask the user whether to make more.`;

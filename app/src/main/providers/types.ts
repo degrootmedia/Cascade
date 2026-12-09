@@ -148,8 +148,8 @@ export interface MediaProvider {
   imageModelOptions(modelId: string): Promise<ImageModelOptions | null>;
 
   /** The full normalized option schema for a model. Optional — providers
-   *  without a schema surface (OpenArt, MCP Higgsfield) omit it and
-   *  callers fall back to the ladder methods. */
+   *  without a schema surface omit it and callers fall back to the
+   *  ladder methods. */
   modelOptions?(modelId: string): Promise<CliModelSchema | null>;
 
   /** Live per-config credit quote for one generation (no job submitted).

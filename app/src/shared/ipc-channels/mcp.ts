@@ -4,6 +4,8 @@ export const mcpChannels = {
   "mcp:setConfig": { method: "setMcpConfig", kind: "invoke" },
   "mcp:status": { method: "getMcpStatus", kind: "invoke" },
   "mcp:reload": { method: "reloadMcp", kind: "invoke" },
+  "mcp:signIn": { method: "signInMcpServer", kind: "invoke" },
+  "mcp:cancelSignIn": { method: "cancelMcpSignIn", kind: "send" },
   "mcp:onDemand": { method: "getMcpOnDemand", kind: "invoke" },
   "mcp:setOnDemand": { method: "setMcpOnDemand", kind: "invoke" },
   "mcp:mograph": { method: "getMcpMograph", kind: "invoke" },

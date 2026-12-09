@@ -17,7 +17,13 @@ const BUNDLED = path.resolve(__dirname, "../skills");
 const FILM_FILE = path.join(BUNDLED, "production", "film", "SKILL.md");
 /** The film skill's header as it shipped until 2026-12-05. */
 const OLD_HEADER = "---\nnamespace: production\nkind: sequential\ntriggers: make a short film, create a film, produce an animation, storyboard a script, animate a script, use cascade productions, production assistant\n---\n";
-const oldFilm = () => fs.readFileSync(FILM_FILE, "utf8").replace(/\r\n/g, "\n").replace(/^---\n[\s\S]*?\n---\n/, OLD_HEADER);
+/** The sentence the film skill gained on 2026-12-09 (Chat's own picture tool is not for the film). */
+const ADDED_1209 =
+  " One `cascade_*` tool is **not** for the film:\n  `cascade_generate_images` saves loose pictures in the chat's folder and\n  registers nothing in the production, so never use it for a frame, a style\n  frame, a character sheet or a reference.";
+/** The film skill as it shipped from 2026-12-05 until 2026-12-09: today's text without that sentence. */
+const filmOf1205 = () => fs.readFileSync(FILM_FILE, "utf8").replace(/\r\n/g, "\n").replace(ADDED_1209, "");
+/** And as it shipped until 2026-12-05: the same text under the old header. */
+const oldFilm = () => filmOf1205().replace(/^---\n[\s\S]*?\n---\n/, OLD_HEADER);
 
 let dir: string;
 beforeEach(() => {
@@ -101,12 +107,17 @@ describe("the bundled skills, as the router sees them", () => {
 describe("an installed film skill", () => {
   const mine = () => path.join(dir, "production", "film", "SKILL.md");
 
-  it("is brought up to date when nobody edited it, with either line ending", () => {
-    for (const eol of ["\n", "\r\n"]) {
-      seedSkills(dir, BUNDLED);
-      fs.writeFileSync(mine(), oldFilm().replace(/\n/g, eol));
-      seedSkills(dir, BUNDLED);
-      expect(fs.readFileSync(mine(), "utf8")).toBe(fs.readFileSync(FILM_FILE, "utf8"));
+  it("is brought up to date when nobody edited it, from every earlier version and with either line ending", () => {
+    const latest = fs.readFileSync(FILM_FILE, "utf8");
+    expect(latest).toContain("cascade_generate_images");
+    for (const earlier of [oldFilm(), filmOf1205()]) {
+      expect(earlier.replace(/\r\n/g, "\n")).not.toBe(latest.replace(/\r\n/g, "\n"));
+      for (const eol of ["\n", "\r\n"]) {
+        seedSkills(dir, BUNDLED);
+        fs.writeFileSync(mine(), earlier.replace(/\n/g, eol));
+        seedSkills(dir, BUNDLED);
+        expect(fs.readFileSync(mine(), "utf8")).toBe(latest);
+      }
     }
   });
 

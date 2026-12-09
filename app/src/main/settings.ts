@@ -301,10 +301,10 @@ function load(): SettingsFile {
   delete legacy.encryptedApiKey;
   delete legacy.model;
   if (!getProvider(s.provider)) s.provider = "gab";
-  // Higgsfield MCP transport removed — the CLI is the successor. Drop the
-  // server name from the on-demand list and migrate a stored `higgsfield`
-  // global pick to `higgsfield-cli` so existing profiles keep generating.
-  if (s.mcpOnDemand.includes("higgsfield")) s.mcpOnDemand = s.mcpOnDemand.filter((n) => n !== "higgsfield");
+  // Higgsfield MCP transport removed — the CLI is the successor. Migrate a
+  // stored `higgsfield` global pick to `higgsfield-cli` so existing profiles
+  // keep generating. (An MCP server the user named "higgsfield" is their own
+  // server: its "On demand" tick is theirs and is left alone.)
   if ((s.mediaProvider as string) === "higgsfield") s.mediaProvider = "higgsfield-cli";
   if (s.mediaProvider !== "higgsfield-cli" && s.mediaProvider !== "openart-cli" && s.mediaProvider !== "openart") s.mediaProvider = "openart";
   // Prune orphaned `higgsfield:*` per-model keys (MCP-namespaced ids no

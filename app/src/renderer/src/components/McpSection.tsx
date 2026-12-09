@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { confirmDestructive } from "./ConfirmDialog.js";
 import type { McpStatusIpc, MediaProviderId } from "../../../shared/ipc.js";
+import { accountOfMcpServer } from "../../../shared/accounts.js";
 import {
   argsToLines,
   cleanMcpServer,
@@ -128,10 +129,11 @@ export function discoveryNeedsRetry(status: McpStatusIpc | undefined): boolean {
   return !!d && d.modelCount === 0 && (d.state === "error" || d.state === "empty");
 }
 
-function statusLabel(server: McpServerConfig, status: McpStatusIpc | undefined): string {
+/** `inAccounts`: the server is a vendor's that Settings → Accounts signs in to; any other signs in on its own row. */
+function statusLabel(server: McpServerConfig, status: McpStatusIpc | undefined, inAccounts: boolean): string {
   if (status?.status === "connected") return connectedLabel(status);
   if (status?.status === "error") return status.error ?? "Connection failed";
-  if (status?.status === "signed-out") return "Signed out · sign in from Models & Providers → Accounts";
+  if (status?.status === "signed-out") return inAccounts ? "Signed out · sign in from Models & Providers → Accounts" : "Signed out";
   if (status?.status === "disabled" || server.disabled) return "Disabled";
   return "Not connected";
 }
@@ -144,6 +146,8 @@ export function McpSection() {
   const [forMograph, setForMograph] = useState<string[]>([]);
   const [for3d, setFor3d] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  /** The server whose browser sign-in is being waited for, started from its row. */
+  const [signingIn, setSigningIn] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [rawText, setRawText] = useState("");
@@ -276,6 +280,24 @@ export function McpSection() {
     }
   }
 
+  /** Sign in, through the browser, to the user's own server that was signed out on this computer. */
+  async function signIn(name: string) {
+    setBusy(true);
+    setSigningIn(name);
+    setError(null);
+    try {
+      setStatuses(await window.cascade.signInMcpServer(name));
+    } catch (e) {
+      // A Cancel is the person's own doing: the row says "Signed out" again, and that is all there is to say.
+      const message = cleanIpcError(e);
+      if (!/sign-in cancelled/.test(message)) setError(message);
+      setStatuses(await window.cascade.getMcpStatus());
+    } finally {
+      setSigningIn(null);
+      setBusy(false);
+    }
+  }
+
   async function toggleOnDemand(name: string, clicked: boolean) {
     const next = clicked ? [...new Set([...onDemand, name])] : onDemand.filter((n) => n !== name);
     setOnDemand(next);
@@ -372,6 +394,10 @@ export function McpSection() {
             transportKind === "http"
               ? server.url
               : [server.command, ...(server.args ?? [])].filter(Boolean).join(" ");
+          const inAccounts = accountOfMcpServer(file.mcpServers, name) !== null;
+          const label = signingIn === name ? "Waiting for the browser…" : statusLabel(server, status, inAccounts);
+          // A server signed out on this computer that Accounts has no line for would otherwise stay signed out.
+          const canSignIn = state === "signed-out" && transportKind === "http" && !inAccounts;
           return (
             <div key={name} className={`mcp-server ${state}${discoveryNeedsRetry(status) ? " no-models" : ""}`}>
               <div className="mcp-server-head">
@@ -380,10 +406,21 @@ export function McpSection() {
                   {name}
                 </span>
                 <span className="mcp-badge">{transportKind === "http" ? "URL" : "Command"}</span>
-                <span className="mcp-server-status" title={statusLabel(server, status)}>
-                  {statusLabel(server, status)}
+                <span className="mcp-server-status" title={label}>
+                  {label}
                 </span>
                 <div className="mcp-server-actions">
+                  {signingIn === name ? (
+                    <button className="link" onClick={() => window.cascade.cancelMcpSignIn(name)}>
+                      Cancel
+                    </button>
+                  ) : (
+                    canSignIn && (
+                      <button className="link" onClick={() => void signIn(name)} disabled={busy || draft !== null}>
+                        Sign in
+                      </button>
+                    )
+                  )}
                   <button className="link" onClick={() => startEdit(name, server)} disabled={busy || draft !== null}>
                     Edit
                   </button>

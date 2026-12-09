@@ -1,5 +1,201 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Chat makes images through the media provider; the Higgsfield MCP line goes (2026-12-09, approved, built, proved with one real picture; committed on master)
+
+Decided by the user: images only (video from Chat stays inside a production; a later batch if wanted); no migration
+of anyone's MCP list; the `higgsfield` entry in their own MCP list is turned off for them.
+
+Asked: "Why is chat still using higgsfield mcp instead of cli?" Then: go with the recommendation (give Chat a general
+generate tool on the provider path the production tools use, then drop the MCP line from Accounts).
+
+Found:
+- Cascade's own generation has been CLI-only since `57195a6` (2026-09-16, `providers/higgsfield.ts` deleted). What is
+  left of the MCP: the user's own `higgsfield` entry in `mcp.json` (Chat gets every connected server's tools,
+  `index.ts:1108`) and the Accounts line "Chat tools · MCP" (`shared/accounts.ts:62-69`, added 2026-12-08).
+- Saved chats on this computer: 16 calls to the Higgsfield MCP in five chats (30 Sept to 22 Oct), all lookups
+  (`models_explore` 12, workflow and preset instructions 3, `balance` 1). It never generated. One chat generated through
+  the raw OpenArt MCP (10 images, 6 videos), so ad-hoc generation from Chat is real use.
+- `settings.ts:307` takes `higgsfield` off the On demand list at every start. On demand would not keep Chat off the
+  server anyway: core attaches an on-demand server as soon as the user's message contains its name
+  (`core/src/agent.ts:201`), which is exactly when the user asks for Higgsfield.
+- Images: `imageGenFn` works with a near-empty production (Mograph does this, `mograph/image-maker.ts:62`). It returns
+  bytes; the caller saves the file, keeps the vendor's receipt, fetches a late image and bills it. All of that is
+  `createImageMaker`, tied to the Mograph store by five calls. Mograph's images do not go through the job queue.
+- Expenses are per production: a generation with no production id is dropped (`ledger.ts:431`).
+- Video: `generateVideoClip` in all three providers needs a production, a shot and a source frame; none makes video
+  from text alone; the clip is written under the production's `boards/<n>/video/`. A video tool with no production is
+  provider work in three files, not wiring.
+- A server signed out from Accounts can be signed in again only from Accounts (`mcp.ts:549`, `McpSection.tsx:134`).
+  Without its line, a Higgsfield server someone already signed out of would be stuck.
+- A fresh install has an empty MCP list: a Higgsfield server is there only where a person added it.
+
+How it reads to the user:
+1. In any chat that has a folder: "make me a picture of ...". An approval card says what is ordered ("Make 2 images
+   with Higgsfield", the prompts, any files of theirs that are sent). The pictures show in the chat and are saved in
+   the folder's `cascade-images/`. The media provider selected in Cascade makes them (Higgsfield CLI, OpenArt CLI or
+   OpenArt), with the user's own image model unless they name one.
+2. A picture that is not ready in time is not lost and not paid for twice: the receipt is kept, the picture is fetched
+   later and saved to the same folder, and the chat says so when it lands.
+3. Expenses: when the chat's folder is inside a production, the pictures are in that production's Expenses. Elsewhere
+   the chat tells what each cost in credits, and no Expenses page lists them (Expenses are per production).
+4. Video: the tool says it makes still pictures only, and that clips are made in the Production Assistant.
+5. Accounts: Higgsfield has one line, "Media generation · CLI".
+6. MCP Servers: a signed-out server that Accounts does not list has a Sign in button; an "On demand" tick on a server
+   named `higgsfield` stays.
+
+Plan:
+- [x] C1 `main/image-maker.ts`: Mograph's maker over an `ImageDrawer` (the production the pictures belong to, the
+      receipts, saving a picture, a reference's file). `mograph/image-maker.ts` keeps its signature and passes the
+      Mograph store. Mograph's image tests stay as they are and stay green: that is the proof the move changed nothing.
+- [x] C2 `main/chat-images.ts`: the chat's drawer (the folder's `cascade-images/`, a name never overwrites a file,
+      receipts in `userData/chat-images.json`, the production found by folder) and the tool `cascade_generate_images`
+      (up to 4 per call; shape, 1k or 2k, transparent, references from the folder, a model only when the user names
+      one). The result lists each path and its credits, and what is still on its way.
+- [x] C3 `index.ts`: the tool goes to every Chat agent with a folder, outside the film-pipeline gate. Late pictures are
+      collected at start and at the next order in that folder; a notice in the chat on screen, when it is in that
+      folder, when one lands (any other chat of the folder is not told: see Review).
+- [x] C4 What the agent is told: the tool's description (stills only; video is the Production Assistant's; not for a
+      film's frames, references or style frames, which have their own tools) and one line in the film skill.
+- [x] C5 Accounts: remove `higgsfield-mcp` from the registry. The tests that used that line to prove the MCP adapter
+      move to OpenArt's MCP line; `scripts/accounts-verify.mjs` expects 4 lines.
+- [x] C6 MCP Servers: Sign in on a signed-out server that Accounts does not list (`mcp:signIn`), so none is stuck.
+- [x] C7 `settings.ts:307` removed, with a test that fails before and passes after.
+- [x] C8 Tests with a fake generator (nothing sent or charged): saved under its name and never over a file; receipt on
+      disk before the wait; a late picture fetched once and billed once; billed to the production the folder is in
+      and to none elsewhere; a reference outside the folder refused; not connected says where to sign in. Full suites
+      in `app/` and `core/`, `check:fast`.
+- [x] C9 Built app (side build): a chat with the stand-in model and a fake Higgsfield CLI orders a picture; the
+      approval card, the result in the chat, Accounts and MCP Servers, in screenshots.
+- [x] C10 Fresh-eyes review (provider path and the shared maker are touched). `GAB_API_KEY` is not set, so the
+      reviewer CLI could not run; an independent read-only review of the diff was done in its place (see Review).
+- [x] C11 Live, with the user's OK ("Go ahead with the image test"): one real picture from Chat through the Higgsfield
+      CLI. 8/8 checks, 28 seconds, 2 credits (`scripts/chat-images-live.mjs`, see Review).
+- [x] C12 `CONTEXT.md` (the Chat image tool; the stale "Higgsfield MCP" mentions), `tasks/progress.md`.
+
+Not doing unless asked: video from Chat outside a production; an Expenses page for Chat; changing anyone's MCP list
+by a migration.
+
+## Review (2026-12-09)
+
+Built:
+- `main/image-maker.ts` (the maker Chat and Mograph share), `main/chat-images.ts` (the tool and the chat's drawer),
+  wired in `main/index.ts`. The tool's pictures show in the chat without opening the call (`shownPictures`,
+  `shared/chat-events.ts`, `Transcript.tsx`); any other tool's pictures stay inside the call in Chat, as before.
+- Accounts: no line for Higgsfield's hosted MCP server. MCP Servers: a signed-out server with no Accounts line has
+  Sign in / Cancel on its row (`mcp:signIn`, `mcp:cancelSignIn`). `settings.ts` no longer unticks On demand for a
+  server named `higgsfield`.
+- The user's own `higgsfield` entry in `%APPDATA%\cascade-app\mcp.json` is set to `disabled: true` (back on under
+  Settings → MCP Servers → Edit → Enable this server).
+
+Found on the way:
+- The full suite caught that installed copies of the film skill would never get the new sentence: the digest of the
+  version it replaces was added to `PREVIOUS_BUNDLED_SKILLS` (`main/skills.ts`).
+- The built app caught that the pictures were saved and not shown: Chat's transcript hid every tool's pictures until
+  the call was opened. Fixed for this tool only.
+- Independent review (the reviewer CLI needs `GAB_API_KEY`): no behaviour change for Mograph from the move. Four gaps
+  in Chat's path, each fixed with a test that failed first: a read error of the receipts file was taken for "no
+  receipts" (the next write would have dropped every other folder's); a folder that went away during an order made a
+  paid picture read as "nothing was made" and be counted twice later; the card promised a shape and size the OpenArt
+  CLI does not take; `null` arguments threw. One older gap in the maker, also fixed: "already in Expenses" was not
+  written on the receipt when a finished picture could neither be saved nor fetched at once.
+
+Live (C11, asked for by the user):
+- `node scripts/chat-images-live.mjs --app _verify-build`: the side build on a profile of its own, with only the media
+  settings copied from the real one, the real Higgsfield CLI and the user's own sign-in. A stand-in model orders exactly
+  one picture ("a red paper kite flying high over an empty sandy beach…", 16:9, 1k, the user's own image model).
+- 8/8: the card asked first ("Make 1 image with Higgsfield CLI"); the answer came after 28 seconds ("Saved
+  cascade-images/kite.png (2 credits)."); `kite.png` is a real PNG of 1574 KB; it shows in the chat; no receipt is
+  left; one order, one file; no errors in the window. Credits 3050 before, 3048 after.
+- `tasks/screenshots/2026-12-09T13-49-54-222Z-chat-images-live/`: the approval card, the picture in the chat, the
+  picture itself, `report.json`.
+
+Left as they are (told to the user):
+- The card has "Always allow … this session", like the other `cascade_*` tools, and an autonomous chat is not asked.
+  `paid: true` on the tool would ask every time.
+- A late picture is announced only in the chat on screen when it is in that folder; otherwise only the file and
+  main.log say so.
+- Two Cascade windows on one profile can fetch the same receipt twice (the app has no single-instance lock; Mograph
+  has the same shape). Quitting while a browser sign-in waits opens the browser again at the next start (same
+  mechanism as Accounts).
+- The Higgsfield CLI leaves out a shape the chosen model does not list, without saying so.
+- The Sign in button is proven by the component test and the manager's sign-in tests; the built app cannot be put in
+  the signed-out state without a real browser sign-in, so it is not in the screenshots.
+
+Evidence: see `tasks/progress.md`, entry of 2026-12-09.
+
+# Animatic: reversed clips and shot-number strip labels (2026-12-08, two work orders; built and proved; on master, not committed)
+
+Asked: (1) a clip set to Reverse in the Animatic Editor does not play correctly: reproduce, find the cause, fix;
+(2) video and image strips show their shot number, not the file name.
+
+Found (built app, `scripts/animatic-verify.mjs`, a 1080p H.264 clip with its frame number burned in; what the monitor
+shows is read from the browser's own record of the frames it presents):
+- Paused scrubbing over a reversed clip is right at every stop. PLAYING one freezes. A 4 s trimmed reversed clip
+  entered through a cut: 0 new frames. A full 8 s one: 13 frames, all in its last half second. Played from its
+  middle: the parked frame for the whole run. Entered through a dissolve: frame 0 of the file (outside the trimmed
+  range) for the whole clip. As a dissolve's outgoing layer: 3 frames a second.
+- Cause: browsers cannot play backwards, so reverse is drawn by seeking a paused `<video>`. The "pin" effect in
+  `animatic.tsx` asks for a new seek on every animation frame without waiting for the last one. Chromium starts the
+  decode again for each, so while the playhead moves no seek ever finishes (`readyState` stays at 1) and nothing new
+  is shown. The time mapping (`clipSourceTimeAt`) is right.
+- Measured here, one step backwards: 146 ms on the 1080p original (one keyframe for the clip), 16 ms on a 720p
+  short-GOP copy, which is what the Proxies button already makes.
+- Also: the next clip's pooled `<video>` is not parked on its first frame, so a cut into a reversed (or trimmed) clip
+  starts on a frame from elsewhere; a reversed outgoing layer of a dissolve is only corrected when 0.4 s off.
+- Labels: strips show `clip.name ?? file name`. Shot-seeded clips carry `shotId` (sequence clips `sequenceId` +
+  `memberShotIds`) and no name, so they show the file name. The convention elsewhere is `Shot ${shot.number}`.
+
+Plan:
+- [x] A1 `timeline-preview.ts`: a frame pinner. One seek in flight per `<video>`; the newest wanted time wins; when a
+      seek lands, go on to the newest; let go when forward playback takes the element. Unit tests.
+- [x] A2 `animatic.tsx`: the active clip (paused, scrubbing, reversed playback) and a reversed dissolve layer go
+      through the pinner; no seek per animation frame anywhere.
+- [x] A3 Park the upcoming clip's pooled `<video>` on its first frame while hidden, so a cut starts on it.
+- [x] A4 Frame boundaries: the reversed mapping must land on the frame the render shows (check against the render).
+- [x] A5 A reversed clip's source gets its preview proxy without being asked (the existing proxies job), so stepping
+      is at full frame rate; the original steps meanwhile.
+- [x] A6 Reverse button's tooltip says what audio does (silent in the preview, reversed in the render).
+- [x] B1 `shared/ipc/timeline.ts`: `clipStripLabel` (shot number from the clip's own shot tie; sequence name for a
+      sequence clip; file name when there is none). `timeline-editor.tsx` uses it for video and image strips, keeps
+      the file name in the tooltip. Audio strips unchanged. Unit + component tests.
+- [x] V  `scripts/animatic-verify.mjs` green (R1-R9, L1-L8), full suite, typecheck.
+
+## Review
+
+Reversed clips
+- Failure: a reversed clip froze while PLAYING (scrubbing was right). Cause: a seek on every animation frame, so no
+  seek ever finished. The time mapping and the saved data were right and are unchanged; no project is migrated.
+- Fix: `createFramePinner` (one seek in flight per `<video>`, newest frame wins) drives every stepped picture: the
+  parked or scrubbed monitor, a reversed clip while playing, a reversed outgoing layer of a dissolve. The next clip
+  waits parked on the frame it opens with. Reversed clips' sources get their 720p preview proxy on their own when
+  the Animatic opens (the job the Proxies button runs); until it is ready the original steps, slowly but correctly.
+- Found on the way (A4): a parked monitor sampled the source at the playhead's exact time, so on a frame boundary
+  (where the editor parks it) a reversed clip showed the frame one past its range and the render's frame minus
+  one; a forward clip could slip a frame back on a rounding error. Stepped pictures now sample the timeline FRAME
+  the playhead is in (an eighth of a frame in), as the render does. `TimelinePreview` takes the production's `fps`.
+- Audio: a reversed clip (and a reversed audio-track clip) is silent in the preview, as before, and reversed in
+  the render. The Reverse button's tooltip now says so.
+
+Strip labels
+- `clipStripLabel`: a video or image strip tied to a shot reads `Shot <number>` (from `clip.shotId`, never the file
+  name); a shot-sequence strip reads the sequence's name; a strip tied to neither (or to a shot since deleted)
+  keeps its name or file name. The reverse mark, speed, pitch and proxy notes stay around it. Audio strips are
+  unchanged. The file name is in the strip's tooltip (once). A strip under 32 px shows no label, only the tooltip;
+  the label sits 8 px in from both edges, clear of the trim handles. No clip data is touched.
+
+Proof
+- `node scripts/animatic-verify.mjs --app _verify-build` (built app, twice: proxies blocked, then reopened with
+  proxies): 50 passed, 0 failed. Before the fix the same reverse checks: 7 passed, 14 failed (a 4 s reversed clip
+  showed 0 new frames). After, on the proxy: 24 frames a second, 0 frames off, never a forward step, longest hold
+  33 ms; on the 1080p original 6 to 15 frames a second, right direction and range. The render: all 498 frames of
+  the 6 reversed clips match the timeline; 34 parked frames (reversed and forward) match the render exactly.
+  Kept: `tasks/screenshots/2026-12-09T01-39-27-063Z-animatic` (before), `…T01-41-53-715Z-animatic` (step timing),
+  `…T02-17-10-906Z-animatic` (after).
+- `npm test`: typecheck clean; 366 files, 4383 tests passed (2 files, 15 tests skipped, as before).
+  New: `test/timeline-strip-label.test.ts`; pinner, proxy-list, stepped-picture and strip-label tests in
+  `timeline-preview.test.ts`, `timeline-preview-component.test.ts`, `timeline-editor.test.ts`.
+- Not committed. `app/_verify-build` removed.
+
 # Team install: everything comes with Cascade, and team settings from Cloudflare (2026-12-08, approved; branch feature/team-install, worktree D:\Cascade-team-install)
 
 Asked: a team member installs only Cascade. The CLIs, the MCP servers and whatever else it needs come with it. The

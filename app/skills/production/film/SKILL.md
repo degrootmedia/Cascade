@@ -24,7 +24,10 @@ expect to find it.
   production folder: those assets are not registered and won't feed later steps.
   (`openart_upload_reference` is only the desktop file-picker for the user's own
   media, not a generation path.) If a `cascade_*` tool fails, report it; do not
-  route around it.
+  route around it. One `cascade_*` tool is **not** for the film:
+  `cascade_generate_images` saves loose pictures in the chat's folder and
+  registers nothing in the production, so never use it for a frame, a style
+  frame, a character sheet or a reference.
 - **References attach only when a shot cites them.** A character sheet or
   reference image is uploaded to a frame's generation only if that shot's prompt
   contains an `@[Name]` tag. Creating a sheet is not enough — you must cite it

@@ -610,6 +610,14 @@ export interface CascadeApi {
   setMcpConfig(text: string): Promise<McpStatusIpc[]>;
   getMcpStatus(): Promise<McpStatusIpc[]>;
   reloadMcp(): Promise<McpStatusIpc[]>;
+  /**
+   * Sign in, through the browser, to a URL server that was signed out on this computer and is the user's own (a
+   * vendor's server Cascade signs in to is signed in from Settings → Accounts, and is refused here). Resolves with
+   * every server's status once signed in; rejects with the reason when the sign-in did not finish.
+   */
+  signInMcpServer(name: string): Promise<McpStatusIpc[]>;
+  /** End a sign-in started with `signInMcpServer` (it rejects with "sign-in cancelled"). */
+  cancelMcpSignIn(name: string): void;
   /** Server names whose tools attach only on user request (leaner default payload). */
   getMcpOnDemand(): Promise<string[]>;
   setMcpOnDemand(names: string[]): Promise<void>;

@@ -1,7 +1,11 @@
 /**
  * Accounts (Settings → Models & Providers → Accounts): every outside account the app signs in to for generation, and
  * how. One vendor can have several sign-ins, each stored apart (so each can be on a different account): Higgsfield's
- * CLI and its MCP server, OpenArt's MCP server and its CLI, Tripo's own connection for 3D Suite.
+ * CLI, OpenArt's MCP server and its CLI, Tripo's own connection for 3D Suite.
+ *
+ * Only sign-ins Cascade itself generates through are here. Higgsfield's hosted MCP server is not one of them (its
+ * media transport was removed; Chat makes its pictures through the selected provider, `main/chat-images.ts`): a person
+ * who wants its raw tools in Chat adds it under MCP Servers like any other server, and signs in there.
  *
  * A vendor is added here. A sign-in is one of three kinds, and each kind has one adapter in `main/accounts.ts`:
  *   - `cli`: a local binary that signs in through the browser (`<bin> <login…>`) and out (`<bin> <logout…>`);
@@ -18,7 +22,7 @@ export interface AccountSignInSpec {
   /** Stable id, also the IPC argument: `<vendor>-<kind>`. */
   id: string;
   kind: AccountKind;
-  /** What the sign-in is for, as its line reads: "Media generation", "Chat tools", "3D Suite". */
+  /** What the sign-in is for, as its line reads: "Media generation", "Media generation and Chat", "3D Suite". */
   purpose: string;
   /** How it connects, after the purpose: "CLI", "MCP". */
   via: string;
@@ -58,14 +62,6 @@ export const ACCOUNT_VENDORS: readonly AccountVendor[] = [
         via: "CLI",
         mediaProvider: "higgsfield-cli",
         cli: { name: "higgsfield", login: ["auth", "login"], logout: ["auth", "logout"], install: "npm i -g @higgsfield/cli" },
-      },
-      {
-        id: "higgsfield-mcp",
-        kind: "mcp",
-        purpose: "Chat tools",
-        via: "MCP",
-        mcp: { url: "https://mcp.higgsfield.ai/mcp", name: "higgsfield" },
-        promptLogin: true,
       },
     ],
   },
@@ -214,6 +210,14 @@ export function findMcpEntry(
     if (s && host && urlHost(s.url) === host) return { name, disabled: !!s.disabled };
   }
   return null;
+}
+
+/**
+ * The Accounts sign-in this entry of the MCP list belongs to, or null: the server is the user's own, and MCP Servers
+ * signs it in itself.
+ */
+export function accountOfMcpServer(servers: Record<string, { url?: string; disabled?: boolean } | undefined>, name: string): AccountSignInSpec | null {
+  return accountSignIns().find((s) => s.mcp && findMcpEntry(servers, s.mcp.url)?.name === name) ?? null;
 }
 
 /** The first `http(s)` link in a line a CLI printed (its sign-in page), or null. */

@@ -409,6 +409,70 @@ describe("settings MCP section", () => {
     await act(async () => { root.unmount(); });
     document.body.removeChild(container);
   });
+
+  // Accounts lists only the vendors Cascade generates through (2026-12-09). A server signed out on this computer that
+  // has no line there (Higgsfield's hosted server, any server of the user's own) signs in on its own row.
+  it("a signed-out server that Accounts has no line for signs in on its own row; a vendor's points to Accounts", async () => {
+    const saved = JSON.stringify({
+      mcpServers: { openart: { url: "https://mcp.openart.ai/mcp" }, higgsfield: { url: "https://mcp.higgsfield.ai/mcp" }, notes: { url: "https://notes.example.test/mcp" } },
+    });
+    const signedOut = [
+      { name: "openart", status: "signed-out", toolCount: 0 },
+      { name: "higgsfield", status: "signed-out", toolCount: 0 },
+      { name: "notes", status: "connected", toolCount: 2 },
+    ];
+    const calls: Array<[string, string]> = [];
+    let statuses = signedOut;
+    let end: { resolve(v: unknown): void; reject(e: Error): void } | null = null;
+    const { container, root } = await mount("#settings/mcp", saved, {
+      getMcpStatus: async () => statuses,
+      signInMcpServer: (name: string) => {
+        calls.push(["signIn", name]);
+        return new Promise((resolve, reject) => (end = { resolve, reject }));
+      },
+      cancelMcpSignIn: (name: string) => {
+        calls.push(["cancel", name]);
+        end!.reject(new Error("Error invoking remote method 'mcp:signIn': Error: sign-in cancelled"));
+      },
+    });
+    const row = (name: string) => [...container.querySelectorAll(".mcp-server")].find((r) => r.querySelector(".mcp-server-name")?.textContent === name) as HTMLElement;
+    const actions = (name: string) => [...row(name).querySelectorAll(".mcp-server-actions button")].map((b) => b.textContent);
+    const press = (name: string, text: string) => [...row(name).querySelectorAll("button")].find((b) => b.textContent === text) as HTMLButtonElement;
+    const said = (name: string) => row(name).querySelector(".mcp-server-status")?.textContent;
+
+    expect(said("openart")).toBe("Signed out · sign in from Models & Providers → Accounts");
+    expect(actions("openart")).toEqual(["Edit", "Remove"]);
+    expect(said("higgsfield")).toBe("Signed out");
+    expect(actions("higgsfield")).toEqual(["Sign in", "Edit", "Remove"]);
+    expect(actions("notes"), "a connected server has nothing to sign in to").toEqual(["Edit", "Remove"]);
+
+    // Cancelled: the row is signed out again, and no error is shown for the person's own Cancel.
+    await act(async () => { press("higgsfield", "Sign in").click(); });
+    expect(said("higgsfield")).toBe("Waiting for the browser…");
+    expect(actions("higgsfield")).toEqual(["Cancel", "Edit", "Remove"]);
+    expect(press("higgsfield", "Remove").disabled, "nothing else changes the list while a sign-in waits").toBe(true);
+    await act(async () => { press("higgsfield", "Cancel").click(); });
+    expect(calls).toEqual([["signIn", "higgsfield"], ["cancel", "higgsfield"]]);
+    expect(said("higgsfield")).toBe("Signed out");
+    expect(container.querySelector(".error-text")).toBeNull();
+
+    // Any other way it did not finish is said.
+    await act(async () => { press("higgsfield", "Sign in").click(); });
+    await act(async () => { end!.reject(new Error("Error invoking remote method 'mcp:signIn': Error: sign-in timed out after 10 minutes")); });
+    expect(container.querySelector(".error-text")?.textContent).toBe("Error: sign-in timed out after 10 minutes");
+    expect(actions("higgsfield")).toEqual(["Sign in", "Edit", "Remove"]);
+
+    // Signed in: the row is what main says it is now.
+    await act(async () => { press("higgsfield", "Sign in").click(); });
+    expect(container.querySelector(".error-text"), "a new try clears the last one's error").toBeNull();
+    statuses = [signedOut[0], { name: "higgsfield", status: "connected", toolCount: 9 }, signedOut[2]];
+    await act(async () => { end!.resolve(statuses); });
+    expect(said("higgsfield")).toBe("9 tools");
+    expect(actions("higgsfield")).toEqual(["Edit", "Remove"]);
+
+    await act(async () => { root.unmount(); });
+    document.body.removeChild(container);
+  });
 });
 
 /* ---------- Models & Providers → Accounts (2026-12-08) ---------- */
@@ -417,9 +481,9 @@ describe("settings Accounts section", () => {
   const base = { kind: "cli" as const, vendorId: "higgsfield", vendorLabel: "Higgsfield", website: "https://higgsfield.ai", via: "CLI", openJobs: 0, promptLogin: false };
   const ROWS = [
     { ...base, id: "higgsfield-cli", purpose: "Media generation", status: { state: "signed-in", account: "hf@example.com", plan: "ultimate", credits: 1271.14 } },
-    { ...base, id: "higgsfield-mcp", kind: "mcp" as const, via: "MCP", purpose: "Chat tools", promptLogin: true, serverName: "higgsfield", status: { state: "signed-out" } },
-    { ...base, id: "openart-mcp", kind: "mcp" as const, via: "MCP", vendorId: "openart", vendorLabel: "OpenArt", website: "https://openart.ai", purpose: "Media generation and Chat", promptLogin: true, openJobs: 2, status: { state: "signed-in", credits: 300 } },
+    { ...base, id: "openart-mcp", kind: "mcp" as const, via: "MCP", vendorId: "openart", vendorLabel: "OpenArt", website: "https://openart.ai", purpose: "Media generation and Chat", promptLogin: true, openJobs: 2, serverName: "openart", status: { state: "signed-in", credits: 300 } },
     { ...base, id: "openart-cli", vendorId: "openart", vendorLabel: "OpenArt", website: "https://openart.ai", purpose: "Media generation", install: "https://github.com/OpenArt-AI/cli", status: { state: "unavailable", reason: "The openart CLI is not installed.", fix: "install-cli" } },
+    { ...base, id: "tripo-app", kind: "app" as const, via: "Tripo Studio", vendorId: "tripo", vendorLabel: "Tripo", website: "https://studio.tripo3d.ai", purpose: "3D Suite", promptLogin: true, status: { state: "signed-out" } },
   ];
 
   it("finds the section by what people call signing in and out", () => {
@@ -448,7 +512,8 @@ describe("settings Accounts section", () => {
     expect(activeTabId(container)).toBe("accounts");
     const lineOf = (id: string) => container.querySelector(`[data-testid="account-line-${id}"]`) as HTMLElement;
     const button = (id: string, text: string) => [...lineOf(id).querySelectorAll("button")].find((b) => b.textContent === text) as HTMLButtonElement;
-    expect(container.querySelectorAll(".account-card")).toHaveLength(2);
+    expect(container.querySelectorAll(".account-card")).toHaveLength(3);
+    expect(container.querySelectorAll(".account-line")).toHaveLength(4);
     expect(lineOf("higgsfield-cli").textContent).toContain("Signed in as hf@example.com · ultimate · 1,271 credits");
     expect(lineOf("openart-cli").textContent).toContain("The openart CLI is not installed.");
     expect(lineOf("openart-mcp").textContent).toContain("2 jobs on this account are not finished yet.");
@@ -457,8 +522,8 @@ describe("settings Accounts section", () => {
     let pickersTold = 0;
     const onProviderChanged = () => void pickersTold++;
     window.addEventListener("cascade:media-provider-changed", onProviderChanged);
-    await act(async () => { button("higgsfield-mcp", "Sign in").click(); });
-    expect(calls).toEqual([["higgsfield-mcp", { switchAccount: false }]]);
+    await act(async () => { button("tripo-app", "Sign in").click(); });
+    expect(calls).toEqual([["tripo-app", { switchAccount: false }]]);
     expect(pickersTold).toBe(1);
     window.removeEventListener("cascade:media-provider-changed", onProviderChanged);
     await act(async () => { button("higgsfield-cli", "Switch account").click(); });

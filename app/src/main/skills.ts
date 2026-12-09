@@ -697,9 +697,13 @@ export function seedSkills(userSkillsDir: string, bundledDir: string): void {
 }
 
 /** SHA-256 (of the LF-normalized text) of bundled skill files as earlier versions shipped them, by path under the
- *  skills folder. production/film: until 2026-12-05 it routed "produce an animation" to the film pipeline. */
+ *  skills folder. production/film: until 2026-12-05 it routed "produce an animation" to the film pipeline; until
+ *  2026-12-09 it did not say that Chat's own picture tool (`cascade_generate_images`) is not for the film. */
 const PREVIOUS_BUNDLED_SKILLS: Record<string, Set<string>> = {
-  "production/film/SKILL.md": new Set(["daad4c51d86d22a655f0242c5d2bf46d01e13714cb2bbf3cc12daa68f12a08fc"]),
+  "production/film/SKILL.md": new Set([
+    "daad4c51d86d22a655f0242c5d2bf46d01e13714cb2bbf3cc12daa68f12a08fc",
+    "8ef6e8eda4a20b8c3a20502a6dab9a6901d62eac780b20bb5ab861991629fb4e",
+  ]),
 };
 
 const readmeDigest = (text: string) => createHash("sha256").update(text.replace(/\r\n/g, "\n")).digest("hex");

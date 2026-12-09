@@ -81,3 +81,23 @@ describe("Transcript stable keys", () => {
     expect(headerTitles().length).toBe(1);
   });
 });
+
+// Found in the built app (2026-12-09): a chat's own pictures were saved, and hidden until the tool call was opened.
+describe("Transcript: the pictures tools made", () => {
+  const A = "data:image/png;base64,AAAA";
+  const made = (name: string, images: string[]): DisplayItem => ({ kind: "tool", name, args: "{}", result: "ok", images });
+  const shown = () => Array.from(container.querySelectorAll(".tool-images img")).map((i) => i.getAttribute("src"));
+
+  it("Chat shows its own picture tool's pictures without the call being opened, twice when two are the same image", () => {
+    renderItems([made("cascade_generate_images", [A, A])]);
+    expect(shown()).toEqual([A, A]);
+    expect(container.querySelectorAll(".tool-group-body").length).toBe(0);
+  });
+
+  it("what the agent only looked at stays inside its call, unless the transcript shows every tool's pictures (the suites)", () => {
+    renderItems([made("view_image", [A])]);
+    expect(shown()).toEqual([]);
+    act(() => { root!.render(createElement(Transcript, { items: [made("view_image", [A])], pictures: true })); });
+    expect(shown()).toEqual([A]);
+  });
+});

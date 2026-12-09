@@ -43,7 +43,7 @@ import { boardFrameHistory } from "../shared/board-frames.js";
 import { createProviders, listAllModelLadders, applyKindOverrides, applyModelSurfaces, resolveProviderId, mediaForModel, getMediaCredits, PROVIDER_IDS, PROVIDER_META } from "./providers/registry.js";
 import { getHiggsfieldCliStatus, resolveHiggsfieldCliBinary, setHiggsfieldCliWorkspace, getOpenArtCliStatus, resolveOpenArtCliBinary, applyOptionExposure, startCliSignIn, defaultCliRun } from "./providers/api.js";
 import { createAccounts, accountJobProvider, type Accounts } from "./accounts.js";
-import type { AccountSignInSpec } from "../shared/accounts.js";
+import { accountOfMcpServer, type AccountSignInSpec } from "../shared/accounts.js";
 import { resolvePromptRefs } from "./providers/refs.js";
 import { styleTaggedRefIds } from "../shared/magic-refs.js";
 import { applyRefSwapsToIds, applyRefSwapsToPrompt, mergeRefSwaps, proactive720pSwaps, probeVideoInputs, resolveRefSwaps, retry720pOffer, unionVideoInputs, videoRefForEditSource, videoRefsForIds, videoRefsForPromptTags, type ResolvedRefSwap, type VideoInputRef } from "./video-retry.js";
@@ -78,6 +78,8 @@ import { loadSessionTasks, makeSessionTodoTools } from "./session-tasks.js";
 import { loadSessionGoal, makeSessionGoalTools, patchSessionGoal } from "./session-goals.js";
 import { makeOpenArtUploadTool } from "./openart-upload.js";
 import { PIPELINE_OFF, gateProductionTools, makeProductionAgentTools, type ProductionOp } from "./production-tools.js";
+import { createChatImages, type ChatImages } from "./chat-images.js";
+import type { ArtHost } from "./image-maker.js";
 import { ipcContract, TWEEN_KEY_IMGGEN, isVideoGenRef, parseEditNodeKeyframe, sanitizeGenParams, sortByModelOrder, 
 styleFrameOverride, normalizeCanvasBusy, nextPageZoomLevel, normalizeCameraGridData, recordSequenceVideoGen, sequenceSelectedTake, CAMERA_GRID_CATEGORY_ID, CAMERA_GRID_CATEGORY_NAME, 
 CAMERA_GRID_COLS, CAMERA_GRID_ROWS, type DisplayItem, type GraphSource, type ChatAttachment } from "../shared/ipc.js";
@@ -112,6 +114,8 @@ let mcp: McpManager;
  * workspace-bound agent in `ensureAgent`. See `production-tools.ts`.
  */
 let agentProductionTools: Record<string, AgentTool> = {};
+/** Pictures a chat makes with the selected art generator (`cascade_generate_images`), built in registerIpc. */
+let chatImages: ChatImages | null = null;
 /** The single detached canvas window (Spec 03) — created in `whenReady`. */
 let detached: DetachedCanvasController | null = null;
 /** The Mograph Suite surface (its own agent, store and recorder). */
@@ -873,17 +877,25 @@ function activeProductionFolder(): string | null {
   return activeProduction()?.folder ?? null;
 }
 
+/** The production a folder is, or is inside (the nearest one), or null. */
+function productionOfFolder(folder: string): { id: string; name: string; folder: string } | null {
+  const inside = productions.listProductions().filter((p) => {
+    if (!p.folder) return false;
+    const rel = path.relative(path.resolve(p.folder), path.resolve(folder));
+    // (A folder inside whose name begins with two dots, "..drafts", is inside.)
+    return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  });
+  const nearest = inside.sort((a, b) => path.resolve(b.folder).length - path.resolve(a.folder).length)[0];
+  return nearest ? { id: nearest.id, name: nearest.name, folder: nearest.folder } : null;
+}
+
 /** Whether a chat's production tools may make changes: it follows a production, its folder is (inside) a
  *  production's, or the film skill was loaded for one of its requests. */
 function filmPipelineOn(e: LiveChat): boolean {
   if (e.session.followProduction || e.session.filmPipeline) return true;
   const ws = workspaceFor(e);
   if (!ws) return false;
-  return productions.listProductions().some((p) => {
-    if (!p.folder) return false;
-    const rel = path.relative(path.resolve(p.folder), path.resolve(ws));
-    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-  });
+  return productionOfFolder(ws) !== null;
 }
 
 /** Rebuild the agents of chats whose folder mirrors the active production.
@@ -1119,6 +1131,9 @@ function ensureAgent(entry: LiveChat, sending?: string): Agent {
     // Production Assistant tools (built in registerIpc): let the chat agent create and drive a Cascade production
     // so assets land in its folder. Those that make changes run only while the film pipeline is on for this chat.
     for (const [name, tool] of Object.entries(gateProductionTools(agentProductionTools, () => filmPipelineOn(entry)))) extraTools[name] = tool;
+    // Pictures with the selected art generator, saved in the chat's folder: no production needed, so not behind the
+    // film pipeline's gate.
+    for (const [name, tool] of Object.entries(chatImages?.tools ?? {})) extraTools[name] = tool;
     // Session todo list (step 02): same tool names as core's workspace-backed
     // defaults, so these session-scoped versions shadow them for app chats.
     // Reads the entry's session id live; emits todos:changed after persisting.
@@ -2606,6 +2621,31 @@ function registerIpc() {
     const statuses = await mcp.reload();
     resetAllAgents();
     return statuses;
+  });
+
+  // Sign in to a URL server that was signed out on this computer and has no line in Settings → Accounts (the user's
+  // own server; a vendor's is signed in from Accounts, which also switches accounts and reads who is signed in).
+  // `mcp.signIn` tells the suites and Accounts itself (`onReloaded`); Chat's agents are reset here.
+  const mcpSignIns = new Map<string, { abort: AbortController; done: Promise<McpStatusIpc[]> }>();
+  handle("mcp:signIn", async (_e, name: unknown) => {
+    if (typeof name !== "string" || !name) throw new Error("No server was named.");
+    if (accountOfMcpServer(mcp.serverEntries(), name)) throw new Error(`Sign in to "${name}" from Models & Providers → Accounts.`);
+    // Pressed again while one waits (Settings was closed and opened meanwhile): the same sign-in, not a second one.
+    const waiting = mcpSignIns.get(name);
+    if (waiting) return waiting.done;
+    const abort = new AbortController();
+    const done = mcp
+      .signIn(name, { signal: abort.signal })
+      .then(() => {
+        resetAllAgents();
+        return mcpStatusesIpc();
+      })
+      .finally(() => mcpSignIns.delete(name));
+    mcpSignIns.set(name, { abort, done });
+    return done;
+  });
+  on("mcp:cancelSignIn", (_e, name: unknown) => {
+    if (typeof name === "string") mcpSignIns.get(name)?.abort.abort();
   });
 
   handle("mcp:onDemand", () => settings.getMcpOnDemand());
@@ -7270,6 +7310,42 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     const p = productions.loadProduction(productionId);
     return p ? taggableRefs(p) : [];
   };
+  // The art generator selected in Cascade, as Mograph Suite's and Chat's pictures are made with it (image-maker.ts).
+  const art: ArtHost = {
+    active: media,
+    byId: (id) => providers[resolveProviderId(id)],
+    models: async () => (await ipcListeners.get("production:openArtModels")!(null)) as OpenArtModelChoice[],
+    lastUsed: () => {
+      const chosen = settings.getMediaDefaults();
+      return (["image", "reference", "character", "edit"] as const).flatMap((ctx) => chosen[ctx]?.model ?? []);
+    },
+    bill: (meta) => ledger.recordGeneration(meta, settings.getHiggsfieldCreditUsd()),
+  };
+  chatImages = createChatImages({
+    art,
+    receiptsFile: path.join(app.getPath("userData"), "chat-images.json"),
+    productionOf: productionOfFolder,
+    preview: (abs) => {
+      try {
+        const img = nativeImage.createFromPath(abs);
+        if (img.isEmpty()) return null; // a format it cannot read (WebP): the chat names the file, without a picture
+        return (img.getSize().width > 512 ? img.resize({ width: 512 }) : img).toDataURL();
+      } catch {
+        return null;
+      }
+    },
+    // A picture that arrived after its request ended: said in the chat on screen, when it is that folder's. (Only
+    // that chat: a notice sent to a chat the window has not loaded would stand in for its transcript.)
+    arrived: (folder, rel) => {
+      mainLog(`[chat images] a picture that was still being made arrived: ${rel} in ${folder}`);
+      const shown = cur();
+      const ws = workspaceFor(shown);
+      if (shown && ws && path.resolve(ws) === path.resolve(folder)) {
+        sendAgentEvent(shown.session.id, { type: "notice", tone: "info", text: `A picture that was still being made has arrived: ${rel}` });
+      }
+    },
+    log: (line) => mainLog(line),
+  });
   mograph = registerMograph({
     handle,
     on,
@@ -7343,16 +7419,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       const dataUrl = await capturePrimaryDisplay();
       return Buffer.from(dataUrl.slice(dataUrl.indexOf(",") + 1), "base64");
     },
-    art: {
-      active: media,
-      byId: (id) => providers[resolveProviderId(id)],
-      models: async () => (await ipcListeners.get("production:openArtModels")!(null)) as OpenArtModelChoice[],
-      lastUsed: () => {
-        const chosen = settings.getMediaDefaults();
-        return (["image", "reference", "character", "edit"] as const).flatMap((ctx) => chosen[ctx]?.model ?? []);
-      },
-      bill: (meta) => ledger.recordGeneration(meta, settings.getHiggsfieldCreditUsd()),
-    },
+    art,
     getTtsKey:() => settings.getApiKey("elevenlabs"),
     setTtsKey: (key) => (key ? settings.setApiKey(key, "elevenlabs") : settings.clearApiKey("elevenlabs")),
     log: (line) => mainLog(line),
@@ -7927,8 +7994,12 @@ app.whenReady().then(async () => {
     await Promise.race([teamLook, new Promise((r) => setTimeout(r, 2500))]);
   }
   createWindow();
-  // Connect MCP servers in the background; don't block window startup.
-  void mcp.reload().catch(() => {});
+  // Connect MCP servers in the background; don't block window startup. Then fetch the chats' pictures that were
+  // still being made when Cascade was closed (after the servers: OpenArt's are fetched through its MCP server).
+  void mcp
+    .reload()
+    .catch(() => {})
+    .then(() => chatImages?.resume());
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

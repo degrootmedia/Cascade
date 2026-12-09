@@ -76,6 +76,18 @@ export function applyEvent(prev: DisplayItem[], e: AgentEventIpc): DisplayItem[]
   }
 }
 
+/** Chat's own picture tool (`main/chat-images.ts`). */
+export const CHAT_IMAGES_TOOL = "cascade_generate_images";
+
+/**
+ * The pictures of tool calls that a transcript shows without a call being opened. `all`: every tool's (the suites,
+ * whose tools return what was made). Otherwise only those of a tool whose pictures are what the person asked for;
+ * what the agent merely looked at (a screenshot, a file it viewed) stays inside its call.
+ */
+export function shownPictures(items: ReadonlyArray<{ name: string; images?: string[] }>, all: boolean): string[] {
+  return items.filter((i) => all || i.name === CHAT_IMAGES_TOOL).flatMap((i) => i.images ?? []);
+}
+
 /** No message should keep a blinking cursor once the turn is over. */
 export function clearStreaming(items: DisplayItem[]): DisplayItem[] {
   return items.map((it) => (it.kind === "assistant" && it.streaming ? { kind: "assistant", text: it.text } : it));

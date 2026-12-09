@@ -3,6 +3,7 @@ import { marked } from "marked";
 import DOMPurify from "dompurify";
 import type { DisplayItem } from "../types.js";
 import { callDetail, replyLine, tallyOf } from "../../../shared/usage.js";
+import { shownPictures } from "../../../shared/chat-events.js";
 import { AgentHoverCard } from "./AgentIdCard.js";
 import { TagChipsText } from "./production/ref-tag-menu.js";
 import type { PromptReference } from "./production/references.js";
@@ -34,7 +35,8 @@ function renderMarkdown(text: string): string {
 }
 
 /**
- * `pictures`: show the pictures tools made without having to open the tool calls. `references`: the production's
+ * `pictures`: show the pictures every tool made without having to open the tool calls (the suites); without it only
+ * those of Chat's own picture tool are shown unopened (`shownPictures`). `references`: the production's
  * references, when the person's messages can tag them (the suites): their `@[Name]` tags show as chips.
  */
 export function Transcript({ items, pureChat = false, pictures = false, references }: { items: DisplayItem[]; pureChat?: boolean; pictures?: boolean; references?: PromptReference[] }) {
@@ -307,6 +309,7 @@ function ToolGroup({ items, pictures }: { items: ToolItem[]; pictures: boolean }
   const failed = items.filter((i) => i.isError).length;
   const title =
     items.length === 1 ? items[0].name : `${items.length} tool calls`;
+  const shown = shownPictures(items, pictures);
   // default is collapsed; user expands manually. No auto-open.
   return (
     <div className={`tool-group${pending ? " pending" : ""}${open ? " open" : ""}`}>
@@ -326,11 +329,11 @@ function ToolGroup({ items, pictures }: { items: ToolItem[]; pictures: boolean }
           )}
         </span>
       </button>
-      {!open && pictures && items.some((i) => i.images?.length) && (
+      {!open && shown.length > 0 && (
         <div className="tool-images">
-          {items.flatMap((i) => i.images ?? []).map((src) => (
-            // (A picture whose file was deleted since is left out.)
-            <img key={src} src={src} alt="Generated picture" onError={(e) => (e.currentTarget.hidden = true)} />
+          {shown.map((src, i) => (
+            // (A picture whose file was deleted since is left out. Two pictures can be the same image: keyed by place.)
+            <img key={`${i}-${src}`} src={src} alt="Generated picture" onError={(e) => (e.currentTarget.hidden = true)} />
           ))}
         </div>
       )}

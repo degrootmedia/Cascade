@@ -10,7 +10,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-const LOOK_EVERY_MS = 4 * 60 * 60 * 1000;
+/** How often Cascade looks for a newer version, and for the team's settings beside it. */
+export const LOOK_EVERY_MS = 4 * 60 * 60 * 1000;
 
 /** The part of electron-updater's `autoUpdater` this uses. */
 export interface UpdateFeed {

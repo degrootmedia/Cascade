@@ -30,8 +30,8 @@ probe-*.mjs
 .DS_Store
 Thumbs.db
 
-# Bundled whisper.cpp binaries (fetched via app/scripts/fetch-whisper.mjs)
-app/resources/whisper/*
+# The programs that ship with Cascade (fetched by app/scripts/fetch-tools.mjs, pinned in app/tools.lock.json)
+app/resources/*/*
 !app/resources/whisper/.gitkeep
 
 tasks/screenshots/

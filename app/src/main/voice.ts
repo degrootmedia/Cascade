@@ -12,6 +12,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { WhisperModel } from "../shared/voice.js";
+import { bundledTool } from "./bundled.js";
 
 export { coerceWhisperModel } from "../shared/voice.js";
 
@@ -60,36 +61,20 @@ function findOnPath(name: string): string | null {
 
 /**
  * Locate the whisper.cpp CLI. Resolution order: explicit override (Settings),
- * `CASCADE_WHISPER_BIN`, the packaged resource dir (`process.resourcesPath`),
- * the repo's `resources/whisper` (dev), then PATH. Returns null when none is
- * available — the UI then hides voice input.
+ * `CASCADE_WHISPER_BIN`, the copy that came with Cascade (`bundled.ts`: the
+ * installed copy's `resources/whisper`, or the repo's), then PATH. Returns null
+ * when none is available — the UI then hides voice input.
  */
 export function resolveWhisperBinary(override?: string | null): string | null {
   const exe = whisperExeName();
-  const candidates: string[] = [];
-  if (override) candidates.push(override);
-  if (process.env.CASCADE_WHISPER_BIN) candidates.push(process.env.CASCADE_WHISPER_BIN);
-  if (typeof process.resourcesPath === "string" && process.resourcesPath) {
-    candidates.push(path.join(process.resourcesPath, "whisper", exe));
-  }
-  // Dev: run from the repo `app/` dir (npm run dev) or the repo root.
-  candidates.push(path.join(process.cwd(), "resources", "whisper", exe));
-  candidates.push(path.join(process.cwd(), "app", "resources", "whisper", exe));
-  // Built main lives at `<app>/out/main`, so `../../resources/whisper` is the
-  // repo resources dir. `__dirname` is absent under the ESM test runner.
-  try {
-    candidates.push(path.join(__dirname, "..", "..", "resources", "whisper", exe));
-  } catch {
-    /* no __dirname (ESM) */
-  }
-  for (const c of candidates) {
+  for (const c of [override, process.env.CASCADE_WHISPER_BIN]) {
     try {
       if (c && fs.existsSync(c)) return c;
     } catch {
       /* keep looking */
     }
   }
-  return findOnPath(exe);
+  return bundledTool("whisper", exe) ?? findOnPath(exe);
 }
 
 // ------------------------------------------------------------- model download

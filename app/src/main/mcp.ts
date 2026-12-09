@@ -435,6 +435,15 @@ export class McpManager {
    */
   private async reconnectServer(name: string): Promise<void> {
     if (!this.statuses.some((s) => s.name === name)) return;
+    await this.startServer(name);
+  }
+
+  /**
+   * Connect one server from its entry in the MCP list as it is now (just added, or changed), leaving the others
+   * alone. Never opens a browser. For the manager that runs every server (Chat's); one limited to some servers
+   * follows the list through its own `reload`.
+   */
+  async startServer(name: string): Promise<void> {
     const server = this.serverEntry(name);
     await this.dropServer(name);
     if (!server || server.disabled) {
@@ -458,6 +467,17 @@ export class McpManager {
     parsed.mcpServers ??= {};
     if (parsed.mcpServers[name]) throw new Error(`The MCP list already has a server named "${name}".`);
     parsed.mcpServers[name] = { url };
+    this.writeConfigText(JSON.stringify(parsed));
+  }
+
+  /**
+   * Put a command server in the MCP list (Cascade's own setup of Forma), in place of an entry of that name, without
+   * connecting anything: `startServer` follows. Throws when the list cannot be read.
+   */
+  setCommandServer(name: string, command: string, args: string[]): void {
+    const parsed = JSON.parse(this.readConfigText()) as McpConfigFile;
+    parsed.mcpServers ??= {};
+    parsed.mcpServers[name] = { command, args };
     this.writeConfigText(JSON.stringify(parsed));
   }
 

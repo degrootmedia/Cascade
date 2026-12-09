@@ -1,4 +1,4 @@
-The whisper.cpp CLI binary and its libraries are installed here by
-`node scripts/fetch-whisper.mjs` (Windows-only at launch). The binaries are
-gitignored; this file keeps the directory so packaging and resolution always
-find it. The ggml speech model downloads at runtime on first use.
+The whisper.cpp CLI, its libraries and the Visual C++ runtime they need are put here by
+`npm run fetch:tools` (scripts/fetch-tools.mjs, pinned in tools.lock.json), as the other
+programs that ship with Cascade are put in the folders beside this one. None of them is in
+Git; this file keeps the directory. The ggml speech model downloads at runtime on first use.

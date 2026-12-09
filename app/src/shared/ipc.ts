@@ -27,6 +27,8 @@ import type { MographSpec } from "./mograph/spec.js";
 import type { MographAsset, MographEventIpc, MographExport, MographMeta, MographProjectView, MographSaveResult, MographVersion, MographVersionMeta, ProductionMediaItem, TtsStatus, TtsVoice, VoiceoverOutcome } from "./mograph/types.js";
 import type { MographStoryboard, StoryboardApproval } from "./mograph/storyboard.js";
 import { updateChannels } from "./ipc-channels/updates.js";
+import { teamChannels } from "./ipc-channels/team.js";
+import type { TeamView } from "./team-settings.js";
 import type { VoiceStatusIpc, VoiceProgressIpc, WhisperModel } from "./voice.js";
 import type { PromptSnippet } from "./prompt-snippets.js";
 import type { HistoryCommitMeta, ProductionHistoryState } from "./production-history.js";
@@ -659,6 +661,11 @@ export interface CascadeApi {
   restartToUpdate(): Promise<boolean>;
   /** Fired with its version when a newer Cascade has been downloaded. */
   onUpdateReady(cb: (version: string) => void): () => void;
+
+  /** What the team has set for everyone (see shared/team-settings.ts). */
+  getTeam(): Promise<TeamView>;
+  /** Fired when the team's settings changed: settings, model lists and pickers are stale. */
+  onTeamChanged(cb: () => void): () => void;
 
   listAgents(): Promise<AgentMeta[]>;
   getAgent(id: string): Promise<AgentDetail | null>;
@@ -1452,6 +1459,11 @@ export interface CascadeApi {
   saveModel3dAsReference(productionId: string, stem: string, name?: string, categoryId?: string): Promise<{ name: string }>;
   /** Forma or Tripo (one switch for every production); the agent of the next message follows it. */
   setModel3dMode(productionId: string, mode: Model3dMode): Promise<Model3dView>;
+  /**
+   * Set Forma up for 3D Suite: Cascade fetches it (once), adds it to the MCP list and ticks "3D Suite" next to it.
+   * Resolves with the reason when it could not; the suite's servers then say the rest (a `servers` event).
+   */
+  setupForma(): Promise<{ ok: true } | { ok: false; error: string }>;
   /** Open the browser on Tripo's sign-in page; resolves when signed in (or with the reason it did not). */
   signInTripo(): Promise<Model3dTripo>;
   cancelTripoSignIn(): void;
@@ -1588,6 +1600,7 @@ export const ipcContract = {
   ...accountChannels,
   ...refineChannels,
   ...updateChannels,
+  ...teamChannels,
 } as const satisfies Record<string, IpcChannelSpec>;
 
 /** The subscription methods on CascadeApi, which preload wires by hand. */
@@ -1617,6 +1630,7 @@ type SubscriptionMethod =
   | "onAccountsChanged"
   | "onRefineEvent"
   | "onUpdateReady"
+  | "onTeamChanged"
   | "onModelsChanged"
   | "onUndoRequest"
   | "onRedoRequest";

@@ -34,6 +34,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { bundledTool, exeName } from "../bundled.js";
 import { assetPath, writeShotVideo, type ImageGenFn } from "../pipeline.js";
 import { downloadBytes, tryDownloadBytes, DownloadError } from "./download.js";
 import { GenerationFailedError } from "./job-outcome.js";
@@ -158,12 +159,16 @@ export class OpenArtCliPendingError extends Error {
   }
 }
 
-/** Resolve the `openart` binary: an explicit custom path first, then PATH.
- *  The official installers drop a real binary — no shim mapping needed. An
- *  explicit custom path that is not an existing file resolves to null (an
- *  honest "not found") instead of silently using a different PATH binary
- *  the user did not pick — same contract as the Higgsfield resolver. */
-export async function resolveOpenArtCliBinary(customPath?: string | null): Promise<string | null> {
+/** Resolve the `openart` binary: an explicit custom path first, then the copy
+ *  that came with Cascade (`bundled`), then PATH. The official installers
+ *  drop a real binary — no shim mapping needed. An explicit custom path that
+ *  is not an existing file resolves to null (an honest "not found") instead
+ *  of silently using a different binary the user did not pick — same
+ *  contract as the Higgsfield resolver. */
+export async function resolveOpenArtCliBinary(
+  customPath?: string | null,
+  bundled: string | null = bundledTool("openart", exeName("openart"))
+): Promise<string | null> {
   const custom = typeof customPath === "string" ? customPath.trim() : "";
   if (custom) {
     try {
@@ -171,7 +176,7 @@ export async function resolveOpenArtCliBinary(customPath?: string | null): Promi
     } catch { /* not a file — fall through to null */ }
     return null;
   }
-  return resolveCliOnPath(["openart"]);
+  return bundled ?? resolveCliOnPath(["openart"]);
 }
 
 export class OpenArtCliProvider implements MediaProvider {

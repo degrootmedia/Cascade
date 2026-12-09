@@ -222,22 +222,58 @@ describe("the setup strip: Forma", () => {
     expect(pill()!.title).toBe("forma · 4 tools");
   });
 
-  it("not set up: says how, Set up… opens Settings, and the empty chat says it too", async () => {
+  it("not set up: one button has Cascade set it up (nothing to do in Settings), and the empty chat says so too", async () => {
     view = { ...viewOf("forma", { state: "signed-out" }), servers: [] };
     let opened = 0;
+    let done: (out: { ok: true } | { ok: false; error: string }) => void = () => {};
+    (window.cascade as unknown as Record<string, unknown>).setupForma = () => {
+      calls.push(["setupForma"]);
+      return new Promise((resolve) => (done = resolve));
+    };
+    const how = "Click “Set up Forma”: Cascade fetches it and adds it for you (once, about a megabyte, over the internet).";
+    const missing = (): string => container.querySelector('[data-testid="model3d-missing"]')!.textContent!;
     await render({ onOpenSettings: () => void opened++ });
-    expect(pill()!.textContent).toBe("Forma: not set upSet up…");
-    expect(pill()!.title).toBe("In Settings > MCP servers, add Forma (a local command server) and tick “3D Suite” next to it.");
-    expect(container.querySelector('[data-testid="model3d-missing"]')!.textContent).toBe("Forma is not set up yet. In Settings > MCP servers, add Forma (a local command server) and tick “3D Suite” next to it.");
-    await act(async () => (pill()!.querySelector("button") as HTMLButtonElement).click());
-    expect(opened).toBe(1);
+    expect(pill()!.textContent).toBe("Forma: not set upSet up Forma");
+    expect(pill()!.title).toBe(how);
+    expect(missing()).toBe(`Forma is not set up yet. ${how}`);
+
+    // While Cascade fetches it there is nothing to click.
+    await act(async () => (container.querySelector('[data-testid="model3d-forma-setup"]') as HTMLButtonElement).click());
+    expect(calls).toEqual([["setupForma"]]);
+    expect(opened).toBe(0);
+    expect(pill()!.textContent).toBe("Forma: setting up…");
+    expect(pill()!.querySelector("button")).toBeNull();
+    expect(missing()).toBe("Cascade is setting Forma up…");
+
+    // It did not work: the reason, and the button again.
+    await act(async () => done({ ok: false, error: "Forma could not be fetched from npm (is this computer online?). ENOTFOUND" }));
+    expect(pill()!.textContent).toBe("Forma: not set upSet up Forma");
+    expect(pill()!.title).toBe("Forma could not be fetched from npm (is this computer online?). ENOTFOUND");
+    expect(missing()).toBe("Forma could not be set up. Forma could not be fetched from npm (is this computer online?). ENOTFOUND");
+
+    // It worked: the suite's servers say the rest.
+    await act(async () => (container.querySelector('[data-testid="model3d-forma-setup"]') as HTMLButtonElement).click());
+    await act(async () => done({ ok: true }));
+    await act(async () => listener!({ type: "servers", servers: [{ name: "forma", connected: true, toolCount: 4, kind: "forma" }] }));
+    expect(pill()!.textContent).toBe("Forma: ready");
+    expect(container.querySelector('[data-testid="model3d-missing"]')).toBeNull();
   });
 
-  it("an error says why; while starting it says so; in Tripo mode it is not shown", async () => {
+  it("an error says why and can be set up again; while starting it says so; in Tripo mode it is not shown", async () => {
     view = { ...viewOf("forma", { state: "signed-out" }), servers: [{ name: "forma", connected: false, toolCount: 0, error: "spawn forma ENOENT" }] };
+    (window.cascade as unknown as Record<string, unknown>).setupForma = async () => {
+      calls.push(["setupForma"]);
+      return { ok: true };
+    };
     await render();
-    expect(pill()!.textContent).toBe("Forma: errorOpen Settings");
+    // Cascade's own Forma can be set up again (a fetch cut short, a Cascade that moved); a server of the user's own is in Settings.
+    expect(pill()!.textContent).toBe("Forma: errorSet up againOpen Settings");
     expect(pill()!.title).toBe("spawn forma ENOENT");
+    await act(async () => (container.querySelector('[data-testid="model3d-forma-setup"]') as HTMLButtonElement).click());
+    expect(calls).toEqual([["setupForma"]]);
+    // Another 3D server failed and Forma is not there at all: the button sets Forma up.
+    await act(async () => listener!({ type: "servers", servers: [{ name: "blender", connected: false, toolCount: 0, error: "no Blender" }] }));
+    expect(pill()!.textContent).toBe("Forma: errorSet up FormaOpen Settings");
     await act(async () => listener!({ type: "servers", servers: [{ name: "forma", connected: false, toolCount: 0 }] }));
     expect(pill()!.textContent).toBe("Forma: starting…");
     await act(async () => halves()[1].click());

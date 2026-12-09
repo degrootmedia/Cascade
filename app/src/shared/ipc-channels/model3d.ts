@@ -9,6 +9,8 @@ export const model3dChannels = {
   "model3d:rename": { method: "renameModel3d", kind: "invoke" },
   "model3d:delete": { method: "deleteModel3d", kind: "invoke" },
   "model3d:saveAsReference": { method: "saveModel3dAsReference", kind: "invoke" },
+  /** The "Set up Forma" button: Cascade fetches Forma, adds it to the MCP list and ticks it for 3D Suite. */
+  "model3d:setupForma": { method: "setupForma", kind: "invoke" },
   /** Forma or Tripo (the toggle in the tab's header). */
   "model3d:setMode": { method: "setModel3dMode", kind: "invoke" },
   /** The "Sign in to Tripo" button: opens the browser on Tripo's sign-in page. */

@@ -27,6 +27,7 @@ import type {
 import { isImageModel, isVideoModel } from "../../../shared/ipc.js";
 import { EyeIcon, EyeOffIcon, ImportIcon, XIcon } from "./icons.js";
 import { LlmModelsPane } from "./LlmModelsPane.js";
+import { useTeam } from "./useTeam.js";
 import { paramDefaultKey, primeModelParamDefaults, rememberModelParamDefault } from "./production/model-param-defaults.js";
 
 /** Dedicated flags the options form renders with its own control; the dev
@@ -217,7 +218,28 @@ function DefaultControl({ field: f, value, onChange }: {
   );
 }
 
+/** What the team locks cannot be changed on this computer, so the editor is
+ *  not shown: every switch in it would be one that does not take. */
 export function ModelCustomizer({ onClose }: { onClose: () => void }) {
+  const team = useTeam();
+  if (!team) return null; // a moment, while main is asked
+  if (!team.locked) return <ModelCustomizerEditor onClose={onClose} />;
+  return (
+    <div className="prod-model-customizer" role="dialog" aria-label="Model customization">
+      <div className="mc-head">
+        <span className="mc-title">Model customization</span>
+        <span className="mc-sub">Set by your team</span>
+        <button className="prod-btn" onClick={onClose} title="Close"><XIcon size={12} /> Close</button>
+      </div>
+      <p className="mc-team-note">
+        Your team chooses which models Cascade offers and how their options are laid out, so they are the same for
+        everyone. They update by themselves; there is nothing to set here.
+      </p>
+    </div>
+  );
+}
+
+function ModelCustomizerEditor({ onClose }: { onClose: () => void }) {
   const [providers, setProviders] = useState<MediaProviderInfo[]>([]);
   const [providerId, setProviderId] = useState<MediaProviderId>("higgsfield-cli");
   /** Feature #9: the "LLM models" tab replaces the media list when active. */

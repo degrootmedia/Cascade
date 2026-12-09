@@ -25,6 +25,8 @@ export interface RefineHostDeps {
   /** The backends, asked when a loop needs one (a suite registers after this module). */
   backends(): Partial<Record<RefineBackendKind, RefineBackend>>;
   complete: CompleteOnce;
+  /** Why the judge may not run on a model, in words, or null (the team's list of models). */
+  refusesModel?(model: string): string | null;
   rates(model: string): ListRates | null;
   /** Whether a model is known to see pictures (a judge must). */
   sees(model: string): boolean;
@@ -48,6 +50,7 @@ export function registerRefine(deps: RefineHostDeps): RefineController {
     store,
     backends,
     complete: deps.complete,
+    ...(deps.refusesModel ? { refusesModel: deps.refusesModel } : {}),
     rates: deps.rates,
     productionDir: deps.productionDir,
     ask: async (card, signal) => {

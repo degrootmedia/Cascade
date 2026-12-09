@@ -315,6 +315,9 @@ const videoOptionsCache = new Map<string, VideoModelOptions | null>();
 
 /** Per-model full option schema (the Advanced panel), fetched once. */
 const modelSchemaCache = new Map<string, CliModelSchema | null>();
+// The team's settings place each model's options: after a change the schemas are fetched again.
+// (No preload in a test harness: then there is nothing to follow.)
+(globalThis as { cascade?: { onTeamChanged?: (cb: () => void) => unknown } }).cascade?.onTeamChanged?.(() => modelSchemaCache.clear());
 
 /* ------------------------------------------------------------------ */
 /* Node data shapes                                                    */

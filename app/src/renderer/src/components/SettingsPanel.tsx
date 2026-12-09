@@ -54,6 +54,9 @@ export function SettingsPanel({
     }
   }, []);
 
+  // The team's settings changed under the open panel: show what is now in force.
+  useEffect(() => (typeof window.cascade.onTeamChanged === "function" ? window.cascade.onTeamChanged(() => void refresh()) : undefined), [refresh]);
+
   const setDirty = useCallback((id: string, isDirty: boolean) => {
     setDirtyState((prev) => {
       if (prev.has(id) === isDirty) return prev;

@@ -189,6 +189,11 @@ function buildApi(): CascadeApi {
     ipcRenderer.on("update:ready", listener);
     return () => ipcRenderer.removeListener("update:ready", listener);
   };
+  api.onTeamChanged = (cb: () => void) => {
+    const listener = () => cb();
+    ipcRenderer.on("team:changed", listener);
+    return () => ipcRenderer.removeListener("team:changed", listener);
+  };
   // The contract↔CascadeApi drift guard in shared/ipc.ts guarantees every
   // method this object carries is a real CascadeApi member, so the cast is
   // safe by construction.

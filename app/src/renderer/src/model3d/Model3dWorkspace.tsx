@@ -76,21 +76,36 @@ const MODES = [
   { id: "tripo" as const, label: "Tripo", title: "Tripo Studio does it all: models from words or pictures, textures, rigs, animation, remeshing (Tripo Studio credits)" },
 ];
 
-/** How to set Forma up, where the strip and the empty chat say it. */
-const FORMA_HOW = "In Settings > MCP servers, add Forma (a local command server) and tick “3D Suite” next to it.";
+/** How Forma gets set up, where the strip and the empty chat say it. */
+const FORMA_HOW = "Click “Set up Forma”: Cascade fetches it and adds it for you (once, about a megabyte, over the internet).";
 /** What signing in to Tripo means, where the strip and the empty chat say it. */
 const TRIPO_HOW = "Sign in with your Tripo Studio account (jobs spend its credits); there is nothing to install.";
 
 type Tone = "ok" | "warn" | "dim";
 
-/** Forma's state in the setup strip: its words, its colour, the detail on hover, and whether it needs Settings. */
-export function formaStatus(servers: Model3dServer[]): { words: string; tone: Tone; title: string; settings: string | null } {
+/** The "Set up Forma" button: under way, or why it did not work. */
+export interface FormaSetupState {
+  busy: boolean;
+  error: string | null;
+}
+
+/**
+ * Forma's state in the setup strip: its words, its colour, the detail on hover, and the buttons beside it: `setup`
+ * has Cascade set Forma up, `settings` opens Settings. A server that is there but failed gets both: Cascade can set
+ * its own Forma up again (a fetch that was cut short, a Cascade moved to another folder), and a server of the
+ * user's own is theirs to look at.
+ */
+export function formaStatus(servers: Model3dServer[], setup: FormaSetupState = { busy: false, error: null }): { words: string; tone: Tone; title: string; settings: string | null; setup: string | null } {
+  if (setup.busy) return { words: "Forma: setting up…", tone: "dim", title: "Cascade is fetching Forma. This takes a moment, once.", settings: null, setup: null };
   const on = servers.filter((s) => s.connected);
-  if (servers.length === 0) return { words: "Forma: not set up", tone: "warn", title: FORMA_HOW, settings: "Set up…" };
-  if (on.length) return { words: "Forma: ready", tone: "ok", title: on.map((s) => `${s.name} · ${s.toolCount} tools`).join(", "), settings: null };
+  if (servers.length === 0) return { words: "Forma: not set up", tone: "warn", title: setup.error ?? FORMA_HOW, settings: null, setup: "Set up Forma" };
+  if (on.length) return { words: "Forma: ready", tone: "ok", title: on.map((s) => `${s.name} · ${s.toolCount} tools`).join(", "), settings: null, setup: null };
   const failed = servers.find((s) => s.error);
-  if (failed) return { words: "Forma: error", tone: "warn", title: failed.error!, settings: "Open Settings" };
-  return { words: "Forma: starting…", tone: "dim", title: "The 3D tools start in the background.", settings: null };
+  if (failed) {
+    const again = servers.some((s) => s.name === "forma") ? "Set up again" : "Set up Forma";
+    return { words: "Forma: error", tone: "warn", title: setup.error ?? failed.error!, settings: "Open Settings", setup: again };
+  }
+  return { words: "Forma: starting…", tone: "dim", title: "The 3D tools start in the background.", settings: null, setup: null };
 }
 
 /** Tripo's state in the setup strip. In Tripo mode a missing sign-in is a warning; in Forma mode Tripo is optional. */
@@ -673,6 +688,7 @@ export function Model3dWorkspace({
   const [busy, setBusy] = useState(false);
   const [models, setModels] = useState<Model3dModel[]>([]);
   const [servers, setServers] = useState<Model3dServer[]>([]);
+  const [formaSetup, setFormaSetup] = useState<FormaSetupState>({ busy: false, error: null });
   const [mediaBase, setMediaBase] = useState("");
   const [work, setWork] = useState("");
   const [loaded, setLoaded] = useState(false);
@@ -862,6 +878,18 @@ export function Model3dWorkspace({
       setError(e instanceof Error ? e.message : String(e));
     }
   };
+  /** "Set up Forma": when it is done, the suite's servers say so themselves (a `servers` event). */
+  const setUpForma = async (): Promise<void> => {
+    setFormaSetup({ busy: true, error: null });
+    let error: string | null = null;
+    try {
+      const out = await window.cascade.setupForma();
+      if (!out.ok) error = out.error;
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    }
+    setFormaSetup({ busy: false, error });
+  };
   const signIn = async (): Promise<void> => {
     setTripo({ state: "signing-in" });
     setTripo(await window.cascade.signInTripo());
@@ -894,10 +922,11 @@ export function Model3dWorkspace({
     const q = query.trim().toLowerCase();
     return q ? models.filter((m) => m.stem.toLowerCase().includes(q)) : models;
   }, [models, query]);
-  const forma = formaStatus(servers);
+  const forma = formaStatus(servers, formaSetup);
   const tripoNow = tripoStatus(tripo, mode);
+  const formaMissing = formaSetup.busy ? "Cascade is setting Forma up…" : formaSetup.error ? `Forma could not be set up. ${formaSetup.error}` : `Forma is not set up yet. ${FORMA_HOW}`;
   /** What is missing before the chosen mode can model, for the empty chat; null when it can. */
-  const missing = !loaded ? null : mode === "forma" ? (formaReady ? null : servers.length === 0 ? `Forma is not set up yet. ${FORMA_HOW}` : null) : tripoReady ? null : `Sign in to Tripo first (in the strip above). ${TRIPO_HOW}`;
+  const missing = !loaded ? null : mode === "forma" ? (formaReady ? null : servers.length === 0 ? formaMissing : null) : tripoReady ? null : `Sign in to Tripo first (in the strip above). ${TRIPO_HOW}`;
 
   return (
     <div
@@ -933,6 +962,11 @@ export function Model3dWorkspace({
         {loaded && mode === "forma" && (
           <span className={`m3-state ${forma.tone}`} data-testid="model3d-forma" title={forma.title}>
             {forma.words}
+            {forma.setup && (
+              <button className="m3-link" data-testid="model3d-forma-setup" onClick={() => void setUpForma()} title={forma.title}>
+                {forma.setup}
+              </button>
+            )}
             {forma.settings && (
               <button className="m3-link" onClick={onOpenSettings} title={forma.title}>
                 {forma.settings}

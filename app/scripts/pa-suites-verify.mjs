@@ -686,7 +686,7 @@ try {
     tripo: document.querySelector('[data-testid="model3d-tripo"]')?.textContent ?? null,
     panels: !!document.querySelector('[data-testid="model3d-tripo-setup"]'),
   }));
-  check("6d", "one setup strip says Forma is not set up and Tripo is signed out, each with what to do; no setup panels in the gallery", strip.forma === "Forma: not set upSet up…" && strip.tripo === "Tripo: signed outSign in" && !strip.panels, JSON.stringify(strip));
+  check("6d", "one setup strip says Forma is not set up and Tripo is signed out, each with what to do; no setup panels in the gallery", strip.forma === "Forma: not set upSet up Forma" && strip.tripo === "Tripo: signed outSign in" && !strip.panels, JSON.stringify(strip));
   const gridBefore = await page.locator('[data-testid="model3d-grid"]').boundingBox();
   await card.click();
   await page.locator('[data-testid="model3d-detail"]').waitFor({ timeout: 5_000 }).catch(() => {});

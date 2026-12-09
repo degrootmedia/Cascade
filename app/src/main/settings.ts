@@ -14,6 +14,7 @@ import { normalizeModelSurfaces, resolveAspectRatio, type ModelParamDefaultValue
 import { coerceWhisperModel, isWhisperModel, type WhisperModel } from "../shared/voice.js";
 import { resolvePromptSnippets, sanitizePromptSnippets, type PromptSnippet } from "../shared/prompt-snippets.js";
 import { sanitizeHiddenLlmModels } from "../shared/llm-visibility.js";
+import { cleanIdList, cleanKindOverrides, cleanParamDefault, cleanSurfaceMap, locksMedia, TEAM_MAX_MODELS, type TeamLocked, type TeamSettings, type TeamView } from "../shared/team-settings.js";
 
 interface SettingsFile {
   /** Selected LLM API provider id (see shared/providers.ts). */
@@ -194,6 +195,18 @@ interface SettingsFile {
   submissionDryRun: boolean;
   /** Last main-window bounds + maximized flag, restored on launch. */
   windowState: WindowState | null;
+  /**
+   * The team defaults already written here (see setTeam): `provider` and
+   * `models.<provider id>` → the value that was applied. A default is written
+   * again only when the team changes it, so the user's own later choice stays.
+   */
+  teamDefaultsApplied?: Record<string, string>;
+  /**
+   * The chat model ids each provider last listed, recorded from models:list
+   * before the team's list narrows it. Publisher makes the team's list of
+   * allowed models from this and `hiddenLlmModels`.
+   */
+  knownLlmModels?: Record<string, string[]>;
 }
 
 /** A dropdown context's remembered last choice (see shared/ipc.ts). */
@@ -346,6 +359,78 @@ function currentProvider(): string {
   return getProvider(p) ? p : "gab";
 }
 
+/* ---------- The team's settings (shared/team-settings.ts) ---------- */
+
+let team: TeamSettings | null = null;
+/** This computer makes the team's settings: nothing of the team's applies here. */
+let makesTeamSettings = false;
+
+/** What the team locks, where it applies. Undefined = the user's own value is the one in force. */
+function locked<K extends keyof TeamLocked>(key: K): TeamLocked[K] | undefined {
+  return makesTeamSettings ? undefined : team?.locked[key];
+}
+
+/**
+ * Put the team's settings in force (null = there are none). What they lock is
+ * read from them from now on and is never written into the user's file. Each
+ * default is written once, and again only after the team changes it.
+ */
+export function setTeam(next: TeamSettings | null, makesHere: boolean): void {
+  team = next;
+  makesTeamSettings = makesHere;
+  if (!team || makesHere) return;
+  const s = load();
+  const applied = { ...(s.teamDefaultsApplied ?? {}) };
+  const { provider, models = {} } = team.defaults;
+  let changed = false;
+  if (provider && getProvider(provider) && applied.provider !== provider) {
+    s.provider = provider;
+    applied.provider = provider;
+    changed = true;
+  }
+  for (const [id, model] of Object.entries(models)) {
+    if (!getProvider(id) || applied[`models.${id}`] === model) continue;
+    s.models = { ...s.models, [id]: model };
+    applied[`models.${id}`] = model;
+    changed = true;
+  }
+  if (!changed) return;
+  s.teamDefaultsApplied = applied;
+  save();
+}
+
+export function getTeamView(): TeamView {
+  return {
+    published: team?.published ?? null,
+    locked: !makesTeamSettings && locksMedia(team),
+    lockedLlm: Object.keys(locked("llmModels") ?? {}),
+    makesHere: makesTeamSettings,
+  };
+}
+
+/** The chat models the team lets a provider use; null when it may use any. */
+export function getAllowedLlmModels(provider?: string): string[] | null {
+  return locked("llmModels")?.[provider ?? currentProvider()] ?? null;
+}
+
+/** `model` when the team allows it; otherwise the team's default for the provider, or the first model it allows. */
+export function allowedModel(model: string, provider?: string): string {
+  const id = provider ?? currentProvider();
+  const allowed = getAllowedLlmModels(id);
+  if (!allowed || allowed.includes(model)) return model;
+  const preferred = team?.defaults.models?.[id];
+  return preferred && allowed.includes(preferred) ? preferred : allowed[0];
+}
+
+/** Record the chat models a provider listed (called from models:list with the whole list). */
+export function setKnownLlmModels(provider: string, ids: string[]): void {
+  const s = load();
+  const known = cleanIdList(ids, TEAM_MAX_MODELS).sort();
+  if (JSON.stringify(s.knownLlmModels?.[provider]) === JSON.stringify(known)) return;
+  s.knownLlmModels = { ...s.knownLlmModels, [provider]: known };
+  save();
+}
+
 /** Base URL of the selected provider (e.g. "https://gab.ai/v1"). */
 export function getBaseUrl(): string {
   return getProvider(currentProvider())?.baseUrl ?? "";
@@ -406,9 +491,9 @@ export function getApiKeyHint(provider?: string): string | null {
 export function getModel(provider?: string): string {
   const s = load();
   const id = provider ?? currentProvider();
-  const model = s.models[id];
-  if (model) return model;
-  return s.recommendedModels?.[id] || (getProvider(id)?.defaultModel ?? "");
+  const model = s.models[id] || s.recommendedModels?.[id] || (getProvider(id)?.defaultModel ?? "");
+  // Every chat, agent and background job asks here, so this is where the team's list is kept.
+  return allowedModel(model, id);
 }
 
 /** Record the provider's recommended chat model (called from models:list). */
@@ -421,7 +506,10 @@ export function setRecommendedModel(model: string, provider?: string): void {
 }
 
 export function setModel(model: string, provider?: string): void {
-  load().models[provider ?? currentProvider()] = model;
+  const id = provider ?? currentProvider();
+  // "" forgets the choice (the provider's default is then in force); any other must be one the team allows.
+  if (model && allowedModel(model, id) !== model) return;
+  load().models[id] = model;
   save();
 }
 
@@ -431,7 +519,9 @@ export function setModel(model: string, provider?: string): void {
  */
 export function getHelperModel(provider?: string): string {
   const id = provider ?? currentProvider();
-  return load().helpers?.[id] || getModel(id);
+  const helper = load().helpers?.[id];
+  // One recorded before the team narrowed its list is not used: the chat model stands in.
+  return helper && allowedModel(helper, id) === helper ? helper : getModel(id);
 }
 
 /** Record the provider's background model (called from models:list). */
@@ -789,20 +879,12 @@ export function setExternalEditor(p: string | null): void {
 
 /** Media model ids hidden from the generation dropdowns (see hiddenMediaModels). */
 export function getHiddenMediaModels(): string[] {
-  return load().hiddenMediaModels ?? [];
+  return locked("hiddenMediaModels") ?? load().hiddenMediaModels ?? [];
 }
 
 export function setHiddenMediaModels(ids: string[]): void {
-  const seen = new Set<string>();
-  const clean: string[] = [];
-  for (const raw of Array.isArray(ids) ? ids : []) {
-    if (typeof raw !== "string") continue;
-    const id = raw.trim();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    clean.push(id);
-  }
-  load().hiddenMediaModels = clean.slice(0, 500);
+  if (locked("hiddenMediaModels")) return;
+  load().hiddenMediaModels = cleanIdList(ids);
   save();
 }
 
@@ -818,19 +900,12 @@ export function setHiddenLlmModels(ids: string[]): void {
 
 /** Manual model kind assignments (see modelKindOverrides). */
 export function getModelKindOverrides(): Record<string, "image" | "video"> {
-  return load().modelKindOverrides ?? {};
+  return locked("modelKindOverrides") ?? load().modelKindOverrides ?? {};
 }
 
 export function setModelKindOverrides(overrides: Record<string, unknown>): void {
-  const clean: Record<string, "image" | "video"> = {};
-  for (const [rawId, rawKind] of Object.entries(overrides ?? {})) {
-    const id = String(rawId ?? "").trim();
-    if (!id) continue;
-    if (rawKind !== "image" && rawKind !== "video") continue;
-    if (Object.keys(clean).length >= 500) break;
-    clean[id] = rawKind;
-  }
-  load().modelKindOverrides = clean;
+  if (locked("modelKindOverrides")) return;
+  load().modelKindOverrides = cleanKindOverrides(overrides);
   save();
 }
 
@@ -866,30 +941,23 @@ export function setMediaDefault(ctx: string, patch: MediaDefaultChoice): void {
 
 /** The user's saved media model arrangement (see mediaModelOrder). */
 export function getMediaModelOrder(): string[] {
-  return load().mediaModelOrder ?? [];
+  return locked("mediaModelOrder") ?? load().mediaModelOrder ?? [];
 }
 export function setMediaModelOrder(ids: string[]): void {
-  const seen = new Set<string>();
-  const clean: string[] = [];
-  for (const raw of Array.isArray(ids) ? ids : []) {
-    if (typeof raw !== "string") continue;
-    const id = raw.trim();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    clean.push(id);
-  }
-  load().mediaModelOrder = clean.slice(0, 500);
+  if (locked("mediaModelOrder")) return;
+  load().mediaModelOrder = cleanIdList(ids);
   save();
 }
 
 /** Per-parameter placement from the dev Model Customizer (see
  *  modelOptionExposure). Key: `<namespaced model id>::<flag>`. */
 export function getModelOptionExposure(): Record<string, "core" | "advanced" | "hidden"> {
-  return load().modelOptionExposure ?? {};
+  return locked("modelOptionExposure") ?? load().modelOptionExposure ?? {};
 }
 
 /** Set (or clear, with null) one parameter's placement. */
 export function setModelOptionExposure(key: string, placement: "core" | "advanced" | "hidden" | null): void {
+  if (locked("modelOptionExposure")) return;
   const k = typeof key === "string" ? key.trim() : "";
   if (!k || k.length > 512 || k.includes("\0")) return;
   const map = { ...(load().modelOptionExposure ?? {}) };
@@ -902,6 +970,7 @@ export function setModelOptionExposure(key: string, placement: "core" | "advance
 
 /** Clear every parameter placement (dev customizer "Reset"). */
 export function resetModelOptionExposure(): void {
+  if (locked("modelOptionExposure")) return;
   load().modelOptionExposure = {};
   save();
 }
@@ -910,7 +979,7 @@ export function resetModelOptionExposure(): void {
  *  migrated to the collapsed pool keys on read, so an old stored map keeps
  *  working without a destructive rewrite. */
 export function getModelSurfaces(): Record<string, ModelSurface[]> {
-  const raw = load().modelSurfaces ?? {};
+  const raw = locked("modelSurfaces") ?? load().modelSurfaces ?? {};
   const out: Record<string, ModelSurface[]> = {};
   for (const [id, list] of Object.entries(raw)) {
     const surfaces = normalizeModelSurfaces(list);
@@ -921,51 +990,30 @@ export function getModelSurfaces(): Record<string, ModelSurface[]> {
 
 /** Replace the whole surface map (dev customizer writes it wholesale). */
 export function setModelSurfaces(map: Record<string, unknown>): void {
-  const clean: Record<string, ModelSurface[]> = {};
-  if (map && typeof map === "object") {
-    for (const [id, list] of Object.entries(map)) {
-      if (typeof id !== "string" || !id || id.length > 512 || id.includes("\0")) continue;
-      const surfaces = normalizeModelSurfaces(list);
-      if (surfaces.length) clean[id] = surfaces;
-    }
-  }
-  load().modelSurfaces = clean;
+  if (locked("modelSurfaces")) return;
+  load().modelSurfaces = cleanSurfaceMap(map);
   save();
 }
 
 /** Clear every surface assignment (dev customizer "Reset"). */
 export function resetModelSurfaces(): void {
+  if (locked("modelSurfaces")) return;
   load().modelSurfaces = {};
   save();
 }
 
-/** Coerce a raw default to one of the scalar shapes the options form edits.
- *  Empty/blank values (and unrecognized shapes) clear the default. */
-function sanitizeParamDefault(value: unknown): ModelParamDefaultValue | null {
-  if (typeof value === "string") {
-    const t = value.trim();
-    return t ? t : null;
-  }
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value === "boolean") return value;
-  if (Array.isArray(value)) {
-    const items = value.map((v) => String(v)).filter((s) => s.length > 0).slice(0, 200);
-    return items.length ? items : null;
-  }
-  return null;
-}
-
 /** Per-surface parameter defaults (see modelParamDefaults). */
 export function getModelParamDefaults(): Record<string, ModelParamDefaultValue> {
-  return load().modelParamDefaults ?? {};
+  return locked("modelParamDefaults") ?? load().modelParamDefaults ?? {};
 }
 
 /** Set (or clear, with null/blank) one `<model>::<surface>::<flag>` default. */
 export function setModelParamDefault(key: string, value: ModelParamDefaultValue | null): void {
+  if (locked("modelParamDefaults")) return;
   const k = typeof key === "string" ? key.trim() : "";
   if (!k || k.length > 512 || k.includes("\0")) return;
   const map = { ...(load().modelParamDefaults ?? {}) };
-  const clean = value === null ? null : sanitizeParamDefault(value);
+  const clean = value === null ? null : cleanParamDefault(value);
   if (clean === null) delete map[k];
   else if (k in map || Object.keys(map).length < 5000) map[k] = clean;
   load().modelParamDefaults = map;
@@ -974,6 +1022,7 @@ export function setModelParamDefault(key: string, value: ModelParamDefaultValue 
 
 /** Clear every parameter default (dev customizer "Reset"). */
 export function resetModelParamDefaults(): void {
+  if (locked("modelParamDefaults")) return;
   load().modelParamDefaults = {};
   save();
 }

@@ -49,6 +49,8 @@ export interface ControllerDeps {
   backends: Partial<Record<RefineBackendKind, RefineBackend>>;
   /** One model call with a fresh context (the judge's). */
   complete: CompleteOnce;
+  /** Why the judge may not run on a model, in words, or null. Asked before a loop starts, so none fails after a paid pass. */
+  refusesModel?(model: string): string | null;
   rates(model: string): ListRates | null;
   /** The production's folder; the loop's files go in `<it>/refine/<loop id>/`. */
   productionDir(productionId: string): string | null;
@@ -690,6 +692,8 @@ export function createRefineController(deps: ControllerDeps) {
       const builder = backend.builderModel(req.productionId);
       const judgeModel = req.judgeModel?.trim() || builder;
       if (!judgeModel) throw new Error("No model is set up for this production.");
+      const refused = deps.refusesModel?.(judgeModel);
+      if (refused) throw new Error(refused);
       const at = now().toISOString();
       const loop: RefineLoop = {
         id: deps.store.newId(),

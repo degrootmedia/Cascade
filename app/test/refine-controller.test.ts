@@ -548,6 +548,30 @@ describe("refinement controller", () => {
     expect(loop.usage.passes).toBe(0);
   });
 
+  it("a judge model the host refuses (not one the team allows) never starts a loop: nothing is built, judged or saved", async () => {
+    const store = memStore();
+    let calls = 0;
+    const ctl = createRefineController({
+      store,
+      backends: { forma: fakeBackend({}).backend },
+      complete: async () => (calls++, { text: "{}", usage: { prompt_tokens: 1, completion_tokens: 1 } }),
+      refusesModel: (model) => (model === "big-model" ? "big-model is not one of the models your team has chosen." : null),
+      rates: () => null,
+      productionDir: () => dir,
+      ask: async () => false,
+      track: () => ({ end: () => undefined }),
+      emit: () => undefined,
+    });
+    const asked = { productionId: "p1", backend: "forma" as const, subject: { id: "k", label: "k" }, brief: "b" };
+    await expect(ctl.start({ ...asked, judgeModel: "big-model" })).rejects.toThrow("big-model is not one of the models your team has chosen.");
+    expect(calls).toBe(0);
+    expect(ctl.list("p1")).toEqual([]);
+    // A model it does not refuse starts as ever.
+    const loop = await ctl.start({ ...asked, judgeModel: "small-model" });
+    expect(loop.judge.model).toBe("small-model");
+    await ctl.stop(loop.id);
+  });
+
   it("refuses a second loop on the same subject while one is open", async () => {
     const t = setup({ revise: (_n, _s, r) => new Promise<void>((resolve) => r.signal.addEventListener("abort", () => resolve())) });
     const first = await start(t.ctl);

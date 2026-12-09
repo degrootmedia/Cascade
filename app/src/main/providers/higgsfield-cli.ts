@@ -44,6 +44,7 @@ import { closestResolution } from "../../shared/resolution.js";
 import { resolutionsAllowedByRules } from "../../shared/cel-lite.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { bundledTool, exeName } from "../bundled.js";
 import {
   defaultCliRun,
   resolveCliOnPath,
@@ -245,11 +246,17 @@ function resolveRealBinary(p: string): string | null {
 }
 
 /** Resolve the `higgsfield` binary: an explicit custom path first, then the
- *  `higgsfield` / `higgs` / `hf` names on PATH (npm `.cmd` shims resolve to
- *  their vendor binary). Null when nothing spawnable resolves. */
-export async function resolveHiggsfieldCliBinary(customPath?: string | null): Promise<string | null> {
+ *  copy that came with Cascade (`bundled`: the version this code was probed
+ *  against, whatever else is installed), then the `higgsfield` / `higgs` /
+ *  `hf` names on PATH (npm `.cmd` shims resolve to their vendor binary). Null
+ *  when nothing spawnable resolves. */
+export async function resolveHiggsfieldCliBinary(
+  customPath?: string | null,
+  bundled: string | null = bundledTool("higgsfield", exeName("hf"))
+): Promise<string | null> {
   const custom = typeof customPath === "string" ? customPath.trim() : "";
   if (custom) return resolveRealBinary(custom);
+  if (bundled) return bundled;
   for (const name of ["higgsfield", "higgs", "hf"]) {
     try {
       const found = await resolveCliOnPath([name]);

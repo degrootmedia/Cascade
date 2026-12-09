@@ -1,5 +1,110 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Team install: everything comes with Cascade, and team settings from Cloudflare (2026-12-08, approved; branch feature/team-install, worktree D:\Cascade-team-install)
+
+Asked: a team member installs only Cascade. The CLIs, the MCP servers and whatever else it needs come with it. The
+default model and the model exposure settings are set for the whole team and kept up to date from the Cloudflare
+storage Publisher already releases to. Each person's Higgsfield, OpenArt and Tripo sign-ins stay their own, and the
+shared Anthropic key is handed over separately (never in the installer or the storage).
+
+Found (2026-12-08, on master before this branch):
+- Shipped today: ffmpeg (`ffmpeg-static`) and whisper.cpp (`resources/whisper`, fetched unpinned). Not shipped: the
+  Higgsfield CLI (`npm i -g`, needs Node), the OpenArt CLI (a PowerShell install script), Node (Forma, `npx` servers,
+  `.js` skill scripts), Forma itself, and the Visual C++ runtime every whisper file imports.
+- `skills/3d/forma.md` is read from `<resources>/skills/3d` in an installed copy (`index.ts`, `skill:`), but
+  `electron-builder.json` ships only spec, oracle, code and production: Forma mode has no skill in an installed copy.
+- The installer runs `winget install Gyan.FFmpeg` although ffmpeg is in the package (`build/installer.nsh`).
+- The packaged `Cascade.exe` cannot stand in for Node (`RunAsNode` fuse off, `build/afterPack.js`), on purpose.
+- Settings are one file read once (`main/settings.ts`); nothing is fetched from the storage but the update notice,
+  whose address is only in `resources/app-update.yml` (written by Publisher at build time).
+- LLM exposure is a hide-list applied only in the pickers (`hiddenLlmModels`); the list of models is asked from the
+  provider each time, so a model the provider adds shows for everyone until someone hides it.
+
+Decided with the user: Forma is set up by Cascade on first use (a click: it is GPL, so the user fetches it from npm
+and it stays a separate program); Blender stays the one optional install; the default model is a default people can
+change, the exposure settings are locked; LLM exposure for the team is an allow-list that main enforces.
+
+Plan:
+- [x] T1 `app/tools.lock.json` (version, address, SHA-256 per tool) and `scripts/fetch-tools.mjs`: whisper (pinned),
+      the Higgsfield CLI, the OpenArt CLI, Node with npm, and the Visual C++ runtime beside whisper. `--check <dir>`
+      proves an unpacked installer holds them. Replaces `fetch-whisper.mjs`.
+- [x] T2 `electron-builder.json`: the three new folders and `skills/3d`; `installer.nsh` loses the winget step. A
+      test ties the lock file, the builder file and the fetch script together.
+- [x] T3 `main/bundled.ts`: where a program that came with Cascade is. The CLI finders use it after an explicit path
+      and before PATH; whisper's finder uses the same list.
+- [x] T4 Cascade's Node is on PATH (after the computer's own) for what Cascade starts.
+- [x] T5 Team settings, shared (`shared/team-settings.ts`): the file's shape, the keys it may carry, validation.
+- [x] T6 Team settings, main (`main/team-settings.ts`): read from the storage at start and with the update check,
+      last good copy kept, a bad file ignored. `settings.ts`: locked values overlay what is read and are never
+      saved; a default is applied once each time the team changes it.
+- [x] T7 LLM allow-list: `settings.ts` records the models a provider listed; main never runs a chat on a model the
+      team does not allow; the pickers show only allowed ones.
+- [x] T8 UI: "Set by your team" on what is locked (Models, Model Exposure, Model Customizer), live when the file
+      changes. First run opens on the key when the team chose the provider.
+- [x] T9 Forma set up from 3D Suite: one click installs the pinned `forma-3d` with Cascade's Node, adds it to the
+      MCP list, ticks it for 3D Suite. The page and `NO_TOOLS` say so.
+- [x] T10 Publisher (D:\Publisher): the build fetches and checks the tools; a Team settings card reads this
+      computer's Cascade settings, shows what would change, and publishes `team.json`.
+- [x] T11 Proof: full suites, a real installer built and unpacked, the built app against a local stand-in storage.
+
+Not doing: Blender setup, a shared-key proxy, managed command (stdio) servers pushed from the storage.
+
+## Review (2026-12-08; nothing committed: worktree `D:\Cascade-team-install`, branch `feature/team-install`)
+
+Built as planned, with these differences:
+- T6/T8: the computer that makes the team's settings is marked by a file Publisher writes (`userData/team-maker.json`),
+  not by a setting or a switch in Cascade. There nothing of the team's applies.
+- T7: the allow-list is per provider and names only the provider the admin's Cascade is on. A provider the team does
+  not name is unrestricted.
+- T8: `TeamView.locked` is the six Model Customizer keys; `lockedLlm` lists the providers with an allow-list. With the
+  media keys locked the Model Customizer shows "Set by your team" in place of the whole editor, so a team member
+  cannot edit the expense price rules or the Higgsfield credit value there either (they are not team settings yet).
+- T9: Forma is whole only once `forma-3d/cascade-forma.json` is written (after npm ends), so a fetch that was cut short
+  is done again. The strip's button is also offered on an error ("Set up again"): it fetches again if needed and names
+  the entry with the Node of this install.
+- T10: Publisher refuses to release a branch that has no `fetch:tools`, and refuses to publish team settings from a
+  computer that has never published them once a `team.json` is online (its Cascade follows the team's settings, so its
+  own are unseen). Moving that role to another computer is by hand for now (Publisher's README).
+
+Fresh-eyes review: `npm run review` needs `GAB_API_KEY`, which is not set here, so an independent reviewer agent read
+the spec and the code without my notes. It found 11 defects and 6 suspicions. Fixed: the background model went round
+the allow-list (titles and compaction ran on the provider's cheapest model); agents were rebuilt only once the whole
+app was idle (now: idle chats at once, an answering chat at the end of its turn); the allow-list was cut at 500 while
+2000 were recorded (one limit now, `TEAM_MAX_MODELS`); a provider named without a usable list was dropped, which
+lifted the rule (now the file is refused); Publisher could publish a following computer's empty settings over the
+team's; a half-fetched Forma was trusted and an error had no retry; the generation forms' default values and the node
+graph's option schemas were stale after a change; `setModel("")` was ignored under a list; the Settings sections
+fetched twice and showed the unlocked state for a moment; the judge's model was checked only at its first call (now
+when the loop starts as well). From the suspicions: an installed copy no longer looks for its programs in the folder
+it was started in, and Publisher refuses a file larger than Cascade reads. Left as they are, on purpose: a person can
+lift the lock on their own computer (it is a team convention, not a security boundary); `published` has no upper
+bound (an admin clock set in the future holds later files back until that date); Forma's own dependencies are
+whatever npm resolves for 0.4.5; the Visual C++ files beside whisper are copied from the build computer.
+
+Proof:
+- App: `npm test` (typecheck, then vitest) 365 files, 4354 passed, 15 skipped. `model3d-tripo.test.ts` › "Stop on a
+  picture job says Tripo cannot cancel it" failed in two of the four full runs, both times while another heavy job ran
+  beside it; it passes alone (43/43) and in the full runs with nothing else running. That file and the Tripo source are
+  the same as on master.
+- Core: `npm test` 31 files, 330 passed; `npm run check:fast` 0 errors.
+- Publisher: `npm test` 36 passed (stand-ins; nothing went online).
+- Built app, `node scripts/team-verify.mjs` (new): 21/21. A first start has the team's provider and opens Settings on
+  Providers; Default LLM lists only the allowed models; a chat ran on the team's default and its title on the cheapest
+  allowed model (the stand-in API saw `claude-opus-5-5, claude-sonnet-5-5`, never the cheaper model outside the list);
+  nothing locked reaches `settings.json`; a wider list keeps the user's choice; a changed default is taken; a newer bad
+  file and an unreachable storage leave the last good copy in force; the marked computer gets everything back; one
+  click set Forma up for real (npm, 5 s, 4 tools). Screenshots: `tasks/screenshots/2026-12-08T23-43-50-760Z-team/`.
+- Installer, built the way Publisher builds it (`--win nsis`, `-c.publish.url=…`): `Cascade Setup 0.6.5.exe`, 174 MB.
+  `fetch-tools.mjs --check release/win-unpacked/resources`: "All 4 tools are in…". Run from there: Node v24.23.0 with
+  npm 11.21.3, `hf` 1.1.25, `openart` 0.1.1, `whisper-cli`. `resources/app-update.yml` has the `url:` line.
+- Installed build, `team-verify.mjs --packaged release/win-unpacked` against an https stand-in at that address: 9/9.
+  It asked `…/cascade/team.json` beside its own `latest.yml`, applied it, and found whisper in its own `resources`.
+  Screenshots: `tasks/screenshots/2026-12-08T23-43-30-767Z-team-installed/`.
+
+Not proven: a Windows computer with nothing installed. This one has Node, ffmpeg, the Visual C++ runtime and the
+Higgsfield CLI, so "nothing else to install" rests on the packed files and on Cascade's own copies being found first.
+Publisher itself has not built this branch (it builds committed work only, and nothing is committed).
+
 # Accounts: sign in and out of Higgsfield, OpenArt and Tripo from Settings (2026-12-08, approved; building on master)
 
 Asked: in Settings → Models & Providers, add Higgsfield, OpenArt and Tripo (and any provider added later), so users

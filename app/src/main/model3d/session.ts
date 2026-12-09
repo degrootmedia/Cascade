@@ -245,7 +245,7 @@ export const NO_TRIPO = "Tripo makes the models in this mode: sign in to Tripo f
 
 /** What the user is told, without a model call, when no 3D tools are switched on. */
 export const NO_TOOLS =
-  '3D Suite has no 3D tools yet. Open Settings > MCP servers, add Forma (command: node, argument: the path to forma-3d\'s bin/forma-mcp.mjs; or npx -y -p forma-3d forma-3d-mcp) and tick "3D Suite" next to it.';
+  '3D Suite has no 3D tools yet. Click "Set up Forma" at the top of 3D Suite: Cascade fetches Forma and adds it for you. (A 3D server of your own goes in Settings > MCP servers, with "3D Suite" ticked next to it.)';
 
 const ROLE = `You are the 3D Suite assistant inside Cascade, a desktop app for film, storyboard and motion-graphics production. You build 3D models (props, set pieces, product mock-ups) with the 3D modeling tools the user gave you, so they can serve as storyboard references, start frames and 3D assets.`;
 

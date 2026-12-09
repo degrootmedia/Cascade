@@ -38,6 +38,10 @@
       "to": "skills/production"
     },
     {
+      "from": "skills/3d",
+      "to": "skills/3d"
+    },
+    {
       "from": "surface-skills",
       "to": "surface-skills"
     },
@@ -52,6 +56,18 @@
     {
       "from": "resources/whisper",
       "to": "whisper"
+    },
+    {
+      "from": "resources/higgsfield",
+      "to": "higgsfield"
+    },
+    {
+      "from": "resources/openart",
+      "to": "openart"
+    },
+    {
+      "from": "resources/node",
+      "to": "node"
     }
   ],
   "nsis": {

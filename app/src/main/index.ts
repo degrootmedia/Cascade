@@ -3,7 +3,7 @@
  * All privileged work (API key, file tools, shell) stays in this process.
  */
 import { GENERATION_CHANNELS, generationBlocked } from "../shared/graph/frames.js";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, session, shell, Menu, nativeImage, protocol, screen } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, net, session, shell, Menu, nativeImage, protocol, screen } from "electron";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -55,9 +55,12 @@ import { generateProxies, listReadyProxies, timelineVideoSources } from "./proxi
 import { buildStoryboardPdf, buildStyleFramePdf, detectImageKind, loadLogoImage, loadPanelImage, sanitizeVersion, storyboardPdfFileName, styleFramePanelsFor, styleFramePdfFileName } from "./storyboard-pdf.js";
 import { probeMedia, probeVideoSize, resolveFfmpeg, runFfmpeg } from "./ffmpeg.js";
 import { resolveWhisperBinary, ensureWhisperModel, isModelReady, whisperModelPath, pcm16ToWav, transcribeWav } from "./voice.js";
+import { bundledTool, exeName, withBundledNode } from "./bundled.js";
+import { FORMA_SERVER, formaEntry, nodeWithNpm, setUpForma } from "./model3d/forma-setup.js";
 import type { VoiceStatusIpc, WhisperModel } from "../shared/voice.js";
 import { autoUpdater } from "electron-updater";
 import { canUpdate, startUpdater, trackRequests } from "./updater.js";
+import { fetchTeamText, startTeamSettings, teamAddress, type TeamStore } from "./team-settings.js";
 import { makeVisionTools, type VisionHost } from "./vision-tools.js";
 import { makeVerificationResolver, type VerificationConsentStore } from "./verify-consent.js";
 import { capturePrimaryDisplay } from "./screen-capture.js";
@@ -115,6 +118,8 @@ let detached: DetachedCanvasController | null = null;
 let mograph: ReturnType<typeof registerMograph> | null = null;
 /** The 3D Suite (beta) surface (its own agent and working folder; Forma over MCP). */
 let model3d: ReturnType<typeof registerModel3d> | null = null;
+/** The team's settings (see team-settings.ts); set in registerIpc. */
+let teamStore: TeamStore | null = null;
 /** Settings → Models & Providers → Accounts (made in registerIpc, after 3D Suite: it drives Tripo's connection). */
 let accounts: Accounts | null = null;
 /** The refinement loops' backends, given by the suites as they register (3D Suite: Forma, Blender; Mograph Suite). */
@@ -183,6 +188,9 @@ function reportCrash(kind: string, err: unknown): void {
 // inert in normal use: an isolated profile dir, and a local-only CDP port that
 // Playwright attaches to.
 if (process.env.CASCADE_USER_DATA) app.setPath("userData", process.env.CASCADE_USER_DATA);
+// Cascade's own Node answers `node`, `npm` and `npx` for whatever Cascade starts (MCP servers, skill scripts, the
+// agent's commands) on a computer without one; a Node the person installed stays first (bundled.ts).
+process.env.PATH = withBundledNode(process.env.PATH);
 if (process.env.CASCADE_DEBUG_PORT) {
   app.commandLine.appendSwitch("remote-debugging-port", process.env.CASCADE_DEBUG_PORT);
   app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
@@ -789,8 +797,9 @@ interface LiveChat {
   turnAgent?: Agent | null;
 }
 const chats = new Map<string, LiveChat>();
-/** Follower chats whose agent rebuild was deferred because a turn was running
- *  when the active production changed (see `rebindFollowChats`). */
+/** Chats whose agent rebuild was deferred because a turn was running: a
+ *  follower chat when the active production changed (see `rebindFollowChats`),
+ *  any chat when the team's settings did (see `resetAgentsBetweenTurns`). */
 const deferredProductionRebind = new Set<string>();
 /** Per-model vision capability, recorded from each `models:list` response so
  *  agent construction (synchronous) can decide whether to attach the on-demand
@@ -1151,7 +1160,8 @@ function ensureAgent(entry: LiveChat, sending?: string): Agent {
     // the active model can actually see images (its flag was recorded from the
     // last models:list). `capture_screen` is additionally gated by the Settings
     // toggle. The core loop only feeds modelImages back when visionEnabled.
-    const effModel = agentModel || settings.getModel();
+    // An agent's own model too is one the team allows, or the team's default.
+    const effModel = agentModel ? settings.allowedModel(agentModel) : settings.getModel();
     const visionOn = modelVisionCache.get(effModel) === true;
     if (visionOn) {
       const visionTools = makeVisionTools(makeVisionHost(), { capture: settings.getScreenCaptureEnabled() });
@@ -1269,6 +1279,25 @@ function resetAllAgents() {
     e.agent = null;
   }
   // The Mograph and 3D agents use the same provider, model and key.
+  mograph?.resetAgents();
+  model3d?.resetAgent();
+}
+
+/**
+ * Rebuild every agent without cutting a reply short (the team's settings
+ * changed, or a tool set arrived by itself): an idle chat's at once, an
+ * answering chat's when its turn ends. Mograph's and 3D Suite's wait for their
+ * own requests the same way.
+ */
+function resetAgentsBetweenTurns() {
+  for (const e of chats.values()) {
+    if (e.running) {
+      deferredProductionRebind.add(e.session.id);
+      continue;
+    }
+    e.agent?.stop();
+    e.agent = null;
+  }
   mograph?.resetAgents();
   model3d?.resetAgent();
 }
@@ -2042,17 +2071,42 @@ function registerIpc() {
   // and persist settings.
   const voiceModelDir = (): string => path.join(app.getPath("userData"), "whisper");
   let voiceDownloading = false;
+  /** Work under way that a restart, or dropping the agents, would cut short. */
+  const working = () =>
+    jobLedger.snapshot().jobs.some((j) => isActiveJobState(j.state)) ||
+    [...chats.values()].some((c) => c.running) ||
+    !!mograph?.assistantBusy() ||
+    !!model3d?.assistantBusy() ||
+    requests.any();
   const updater = startUpdater(canUpdate(app.isPackaged, process.resourcesPath) ? autoUpdater : null, {
-    isBusy: () =>
-      jobLedger.snapshot().jobs.some((j) => isActiveJobState(j.state)) ||
-      [...chats.values()].some((c) => c.running) ||
-      !!mograph?.assistantBusy() ||
-      !!model3d?.assistantBusy() ||
-      requests.any(),
+    isBusy: working,
     onReady: (version) => safeSend("update:ready", version),
   });
   handle("update:getReady", () => updater.ready());
   handle("update:restart", () => updater.restart());
+
+  // The team's settings sit beside the updates. An agent keeps the model it was
+  // built with, so a change rebuilds them: at once where nothing is answering,
+  // at the end of its turn where a reply is under way.
+  teamStore = startTeamSettings({
+    dir: app.getPath("userData"),
+    // A run that is not an installed build has no address; a test gives it one.
+    address: app.isPackaged ? teamAddress(process.resourcesPath) : process.env.CASCADE_TEAM_SETTINGS_URL || null,
+    fetchText: (url) => fetchTeamText(url, (u, init) => net.fetch(u, init)),
+    onChange: (team, makesHere) => {
+      settings.setTeam(team, makesHere);
+      mainLog(`team settings ${team ? `published ${team.published}` : "none"}${makesHere ? " (made on this computer: not applied here)" : ""}`);
+      resetAgentsBetweenTurns();
+      broadcastModelsChanged();
+      for (const w of BrowserWindow.getAllWindows()) {
+        try {
+          if (!w.isDestroyed()) w.webContents.send("team:changed");
+        } catch { /* a destroyed window must not break the broadcast */ }
+      }
+    },
+  });
+  settings.setTeam(teamStore.current(), teamStore.makesHere());
+  handle("team:get", () => settings.getTeamView());
 
   const voiceStatus = (): VoiceStatusIpc => {
     const binary = resolveWhisperBinary(settings.getWhisperCliBinary());
@@ -2258,6 +2312,16 @@ function registerIpc() {
     });
   });
 
+  /** What a provider listed, as the pickers get it: recorded whole (the team's
+   *  list of allowed models is made from it), then narrowed to the models the
+   *  team allows. The background model is the cheapest of these. */
+  const offered = <T extends { id: string }>(models: T[], providerId: string): T[] => {
+    settings.setKnownLlmModels(providerId, models.map((m) => m.id));
+    const allowed = settings.getAllowedLlmModels(providerId);
+    return allowed ? models.filter((m) => allowed.includes(m.id)) : models;
+  };
+  const NONE_OFFERED = "None of the models your team has chosen is offered for this API key.";
+
   handle("models:list", async (): Promise<import("../shared/ipc.js").ModelListResult> => {
     const apiKey = settings.getApiKey();
     if (!apiKey) return { ok: false, error: "No API key saved for this provider." };
@@ -2266,9 +2330,12 @@ function registerIpc() {
       // The Models API through the SDK; prices come from the one rates table.
       try {
         const listed = await listAnthropicModels(apiKey, provider.baseUrl);
-        const models = normalizeModelList(rawModelsFromAnthropic(listed));
-        if (models.length === 0) return { ok: false, error: "Anthropic listed no models for this API key." };
-        for (const m of models) modelVisionCache.set(m.id, m.vision);
+        const all = normalizeModelList(rawModelsFromAnthropic(listed));
+        if (all.length === 0) return { ok: false, error: "Anthropic listed no models for this API key." };
+        for (const m of all) modelVisionCache.set(m.id, m.vision);
+        const models = offered(all, provider.id);
+        if (models.length === 0) return { ok: false, error: NONE_OFFERED };
+        // The background model (compaction, chat titles) is the cheapest the team allows.
         const ranked = [...models].sort((a, b) => a.baseCost - b.baseCost || a.id.localeCompare(b.id));
         settings.setHelperModel(ranked[0].id, provider.id);
         // The newest active Sonnet becomes the default until the user picks.
@@ -2276,7 +2343,9 @@ function registerIpc() {
         if (recommended) settings.setRecommendedModel(recommended, provider.id);
         // `selected` is read after the recommendation is recorded: recording
         // it can change which model is in effect, and the caller shows that.
-        return { ok: true, models, ...(recommended ? { recommended } : {}), selected: settings.getModel(provider.id) };
+        // A recommendation the team does not allow is not shown as one.
+        const shown = recommended && models.some((m) => m.id === recommended) ? { recommended } : {};
+        return { ok: true, models, ...shown, selected: settings.getModel(provider.id) };
       } catch (e) {
         if (e instanceof LlmError) console.warn(`[models] anthropic model list failed (${e.kind}): ${e.detail}`);
         return { ok: false, error: friendlyApiError(e) };
@@ -2298,15 +2367,15 @@ function registerIpc() {
       }
       const rawModels = extractModelList(json);
       const providerId = settings.getProviderId();
-      const models = normalizeModelList(rawModels, providerId);
+      const all = normalizeModelList(rawModels, providerId);
       // Record each model's vision flag so agent construction can decide
       // whether the on-demand vision tools apply (see modelVisionCache).
-      for (const m of models) modelVisionCache.set(m.id, m.vision);
+      for (const m of all) modelVisionCache.set(m.id, m.vision);
       for (const m of rawModels) {
         const rates = tokenRates(m, providerId);
         if (rates) modelRatesCache.set(m.id, rates);
       }
-      if (models.length === 0) {
+      if (all.length === 0) {
         // An unrecognized /models shape silently hiding models is worse than
         // showing the raw reply so the schema can be fixed.
         return { ok: false, error: `No usable models in response: ${JSON.stringify(json).slice(0, 200)}` };
@@ -2316,6 +2385,9 @@ function registerIpc() {
       // (baseCost unknown across the list), the first listed model serves.
       // Recorded for the provider that was listed: by now the user may have
       // switched, and another provider must never get this one's model.
+      // Taken from the models the team allows, like every other call.
+      const models = offered(all, provider?.id ?? providerId);
+      if (models.length === 0) return { ok: false, error: NONE_OFFERED };
       const ranked = [...models].sort((a, b) => a.baseCost - b.baseCost || a.id.localeCompare(b.id));
       settings.setHelperModel(ranked[0].id, provider?.id);
       return { ok: true, models };
@@ -7369,6 +7441,33 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     openRefineSetup: (setup) => safeSend("refine:event", { type: "open-setup", setup }),
   });
 
+  // 3D Suite's "Set up Forma": fetched by this computer into Cascade's folder (never shipped: see forma-setup.ts),
+  // named in the MCP list, ticked for 3D Suite, and on demand in Chat as any large tool set is. An entry named
+  // "forma" that is not this one is the user's own: it is kept and only ticked. Asked again after an error, Cascade's
+  // own is fetched again if the fetch was cut short, and named again with the Node of this install (which may have moved).
+  let formaSetup: Promise<void> | null = null;
+  handle("model3d:setupForma", async (): Promise<{ ok: true } | { ok: false; error: string }> => {
+    try {
+      await (formaSetup ??= (async () => {
+        const dir = path.join(app.getPath("userData"), "forma-3d");
+        const there = mcp.serverEntry(FORMA_SERVER);
+        if (!there || there.args?.[0] === formaEntry(dir)) {
+          const entry = await setUpForma({ dir, node: nodeWithNpm(bundledTool("node", exeName("node")), process.env.PATH) });
+          mcp.setCommandServer(FORMA_SERVER, entry.command, entry.args);
+          await mcp.startServer(FORMA_SERVER);
+          resetAgentsBetweenTurns(); // Chat's next agent offers the new tools
+        }
+        settings.setMcpOnDemand([...new Set([...settings.getMcpOnDemand(), FORMA_SERVER])]);
+        settings.setMcpModel3d([...new Set([...settings.getMcpModel3d(), FORMA_SERVER])]);
+        model3d?.serversChanged();
+      })().finally(() => (formaSetup = null)));
+      return { ok: true };
+    } catch (e) {
+      mainLog(`forma setup failed: ${logArg(e)}`);
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+
   // ---- Settings → Models & Providers → Accounts (shared/accounts.ts lists the sign-ins) ----
   // A CLI vendor needs its binary resolver and its account reader here (and its workspace command, if its accounts
   // can require one); an MCP vendor needs nothing but its entry.
@@ -7435,6 +7534,10 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
   // ---- Refinement loops: bounded evaluate-and-correct loops over 3D Suite's models and Mograph Suite's videos ----
   // The judge is one call with a fresh context on the production's provider (a client per call, so a Stop aborts only
   // its own). Cards are the shared approval cards; a loop's run is a row in Generations.
+  // The judge's model is named by the request, not by settings.getModel(): it is held to the team's list here,
+  // when a loop starts and again at each call (the list may change while a loop is open).
+  const notTeamModel = (model: string): string | null =>
+    settings.allowedModel(model) === model ? null : `${model} is not one of the models your team has chosen.`;
   const refineController = registerRefine({
     handle,
     send: safeSend,
@@ -7442,8 +7545,11 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     complete: (model, messages, maxTokens, signal) => {
       const apiKey = settings.getApiKey();
       if (!apiKey) throw new Error(apiKeyRequired());
+      const refused = notTeamModel(model);
+      if (refused) throw new Error(refused);
       return new ChatClient(apiKey, settings.getBaseUrl()).completeOnce(model, messages, maxTokens, signal);
     },
+    refusesModel: notTeamModel,
     // The provider's listed prices, else Anthropic's published table (the one core prices its calls from).
     rates: (model) => {
       const listed = modelRatesCache.get(model);
@@ -7813,6 +7919,13 @@ app.whenReady().then(async () => {
   const stageSession = session.fromPartition(STAGE_PARTITION);
   installCsp(stageSession);
   registerMediaProtocol(stageSession);
+  // A first start (no key yet, no copy of the team's settings): wait a moment
+  // for them, so the window opens on the team's provider and model. Any other
+  // start looks in the background.
+  const teamLook = teamStore?.refresh().catch(() => false);
+  if (teamStore && !teamStore.current() && !settings.hasApiKey()) {
+    await Promise.race([teamLook, new Promise((r) => setTimeout(r, 2500))]);
+  }
   createWindow();
   // Connect MCP servers in the background; don't block window startup.
   void mcp.reload().catch(() => {});

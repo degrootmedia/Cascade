@@ -10,6 +10,7 @@ import { ApprovalCards, VerificationCards } from "./components/PromptCards.js";
 import { ConfirmHost } from "./components/ConfirmDialog.js";
 import { NamePromptHost } from "./components/NamePromptDialog.js";
 import { SettingsPanel } from "./components/SettingsPanel.js";
+import { primeModelParamDefaults } from "./components/production/model-param-defaults.js";
 import { OPEN_SETTINGS_EVENT } from "./components/settings/open-settings.js";
 import { ModelCustomizer } from "./components/ModelCustomizer.js";
 import { useHiddenLlmModels } from "./components/useHiddenLlmModels.js";
@@ -417,6 +418,19 @@ export function App() {
   useEffect(() => {
     if (settings && !settings.hasApiKey) setShowSettings(true);
   }, [settings]);
+
+  // The team's settings changed (a new default, another list of models): show what is now in force.
+  // The models' default values are the team's too: the cache the generation forms seed from is read again.
+  useEffect(
+    () =>
+      typeof window.cascade.onTeamChanged === "function"
+        ? window.cascade.onTeamChanged(() => {
+            void refreshMeta();
+            void primeModelParamDefaults();
+          })
+        : undefined,
+    [refreshMeta]
+  );
 
   // File → Settings… from the native menu opens the settings panel.
   useEffect(() => window.cascade.onOpenSettings(() => setShowSettings(true)), []);
@@ -967,6 +981,8 @@ export function App() {
       {showSettings && settings && (
         <SettingsPanel
           settings={settings}
+          // With no key yet, the panel opens where the key goes.
+          initialSection={settings.hasApiKey ? undefined : "providers"}
           onClose={() => {
             setShowSettings(false);
             void refreshMeta();

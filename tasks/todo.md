@@ -1,5 +1,199 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Default Models: a starting model for every generator, per provider, shared with the team (2026-12-09, approved, built, proved in the built app at 1 and 1.5 times; committed on master)
+
+Asked: rename Settings > Default LLM to **Default Models**, and let it set the default model of every generation
+surface and node, for each model provider ("when I add a video generation node, it always defaults to Seedance
+2.5"). It is also a team setting that gets distributed. Research and plan only for now (Cascade was in use).
+
+Found (read from the code, nothing run):
+- There is no default to set today. Each picker has its own chain: the pick saved on the node, shot or production,
+  then a "last used" memory (`settings.mediaDefaults`, read through `getMediaDefault(ctx)` in
+  `renderer/src/components/production/media-defaults.ts`), then the first model in the list.
+- That memory is one entry per context (`image`, `video`, `edit`, `reference`, `character`, `tween`, `upscale`), not
+  per provider. Model ids carry their provider (`higgsfield-cli:seedance_2_5`, `openart-cli:...`, bare for OpenArt
+  MCP), so after a provider switch the remembered model is not in the list and the picker drops to the first model.
+- Nothing writes the `video` context, and the Edit Video node and Image Suite read none. A new Video node therefore
+  always starts on the first video model in the list (`NodeGraphModal.tsx:1270`): the only way to move it today is to
+  reorder the models in the Model Customizer.
+- `upscale` is remembered only until Cascade closes: main accepts six contexts and leaves it out
+  (`MEDIA_DEFAULT_CTXS`, `main/settings.ts:924`).
+- Main chooses on its own when a request names no model ("auto": the agent's production tools, a production still on
+  Auto, Chat's and Mograph's pictures). Higgsfield CLI then takes `gpt_image_2_5` / `seedance_2_5`
+  (`higgsfield-cli.ts:148`), OpenArt the first model listed. Only Chat's pictures look at what the user last used.
+- Team settings: `team.json` carries `defaults` (written into the user's settings once, and again only when the team
+  changes them; each person may choose otherwise) and `locked`. `defaults` holds the LLM provider and its model only.
+  `cleanDefaults` reads the names it knows and ignores the rest, so a new name under `defaults` leaves older Cascades
+  working. Publisher (`D:\Publisher\src\team.js`, not under git) makes the file from the admin's `settings.json`.
+
+How it reads to the user:
+1. Settings > Models & Providers > **Default Models** (same place and link as Default LLM; searching "default llm"
+   still finds it). First the chat and pipeline model, as today.
+2. Below it, **Image and video**: one block per provider (OpenArt, Higgsfield CLI, OpenArt CLI), the one in use first
+   and marked. Each block has one dropdown per row, listing the models that picker offers, with "No default" first:
+   - Images: Storyboard and Image node (the Camera Grid node follows it) · Edit image (Edit node, the storyboard's
+     Edit, References > Edit, Image Suite > Edit) · Upscale (node, Image Suite) · References (the reference generator,
+     Image Suite > Generate) · Character sheets
+   - Video: Video (Video node, the storyboard's video dialog) · Edit video (Edit Video node) · In-betweener
+3. With a default set, a new node or a picker opened for the first time starts on it, on that provider. A pick already
+   saved on a node, shot or production is never changed. A production still on Auto takes the default when it is
+   opened (as it takes the last used model today). With "No default" everything is as today.
+4. A default the provider no longer lists (or that is hidden) is passed over, and its row says so.
+5. A provider that is not connected shows the defaults saved for it and says they cannot be changed until it is.
+6. A request that names no model (the agent's tools, Chat's and Mograph's pictures) uses the default too.
+7. Team: the admin sets the rows in their own Cascade and clicks Publish Team Settings. Everyone's Cascade takes them
+   once; each person can choose another; a later change by the team replaces it again. Same rule as the chat model.
+
+To confirm before building:
+- A. Team: a default each person can change (recommended, as the chat model), or locked for everyone?
+- B. The eight rows above. Camera Grid follows the Image row and Genjutsu keeps its two fixed models (recommended);
+  either can get a row of its own.
+- C. Batch 2 (requests without a model follow the defaults): in (recommended) or left for later.
+
+Decided 2026-12-09: A, a default each person can change. B, the eight rows as listed. C, Batch 2 is in. Told to
+proceed while the Higgsfield video work is still uncommitted, so these edits sit beside it in `main/index.ts`,
+`NodeGraphModal.tsx` and `shared/ipc/media.ts`; nothing is committed here.
+
+Batch 1: the setting and the pickers
+- [x] `shared/default-models.ts` (new, no Electron): the rows (`image`, `edit`, `upscale`, `reference`, `character`,
+      `video`, `editvideo`, `tween`) with their labels, `cleanDefaultMediaModels` (known providers and rows, trimmed
+      ids, nothing else), and `defaultModelPool(row, choices, { endFrame, videoEdit, upscale })` (planned as
+      `slotPool`): the models a row offers, from the same rules the pickers use (`isImageModel`, `modelOnSurface`,
+      the three capability lists)
+- [x] `main/settings.ts`: `defaultMediaModels` (`provider id -> row -> model id`), a getter and
+      `setDefaultMediaModel(provider, row, model | null)`; `upscale` added to `MEDIA_DEFAULT_CTXS`
+- [x] `main/index.ts`: the body of `production:openArtModels` and of the three capability handlers take a provider
+      (the active one by default). New: `settings:getDefaultMediaModels` -> `{ active, models, effective, team }`
+      (`effective`: the active provider's defaults that it lists right now; when its list cannot be read, all of
+      them), `settings:setDefaultMediaModel`, `media:defaultModelChoices` -> per provider: connected or not, and the
+      models of each row. A change calls `broadcastModelsChanged()` so a detached canvas window follows. (The bodies
+      moved to a new `main/default-models.ts`, `createModelLists(host)`, so they can be tested with stand-in
+      providers: nothing in `index.ts` could be.)
+- [x] `media-defaults.ts`: primes the defaults with the memory; `getMediaDefault(ctx)` gives the default's model when
+      there is one, else the last used; primes again on `cascade:media-provider-changed` and `media:modelsChanged`.
+      Every picker that reads it today follows with no change of its own
+- [x] The pickers that read nothing or do not check the list: the Edit Video node (edit mode only; Genjutsu keeps its
+      own model), Image Suite (`resolveSuiteModel` takes a preferred model), the reference generator and the
+      character builder (`rememberedModel` checks the list). The storyboard's Edit needed no change: it reads
+      `getMediaDefault("edit")` and already checks its list (`effEditModel`)
+- [x] Settings: `registry.tsx` title, description and search words (id stays `models`); `ModelsSection.tsx` keeps the
+      chat model and gains the Image and video blocks (`DefaultMediaModelsField.tsx`); lines for "your team's
+      default", for the computer that makes the team's settings, and for a provider that is not connected
+- [x] the name in `scripts/anthropic-verify.mjs`, `team-verify.mjs`, `accounts-verify.mjs` (they also counted every
+      dropdown's options in the section: now the first dropdown's, the chat model's)
+- [x] tests (`test/default-models.test.ts`, `test/default-models-nodes.test.ts`): the cleaner and the row pools (one
+      model of each kind, hidden, surface-assigned); the store; the resolver (default over last used, not listed ->
+      last used -> first, another provider's default not used, a provider switch); the Video and Edit Video nodes'
+      seed with and without a default; the section (rows per provider, a choice reaches main, not connected, team
+      line); the registry's title and search
+
+Batch 2: requests that name no model (decision C)
+- [x] the helpers (in `main/default-models.ts`; planned as one `autoModel` in `index.ts`): `modelOrDefault(row, model)`
+      and `defaultModelFor(row)`: "auto" or none becomes the default for the provider in force when that provider
+      lists it, else stays "auto" (today's behaviour); `imageDefaultFor(production)` for image requests, where the
+      production's own image model still comes first. Used by every handler that fills in "auto" (video, sequence
+      video, edit video outside Genjutsu, in-betweener, edit, upscale, the storyboard's Edit, references, character
+      sheets, Camera Grid, style frames, Image Suite, a production on Auto), and first in the image maker's
+      `lastUsed`. `production-tools.ts` needed no change: the agent's tools call these same handlers
+- [x] test: stand-in providers in `createModelLists` (a named model is kept; none or "auto" gets the default; a
+      default that is not listed, is hidden, was moved off the surface, belongs to another provider or cannot be
+      checked is not sent; only what the row needs is asked of the vendor), and a check of `index.ts` that each
+      handler asks for its row's default
+
+Batch 3: the team
+- [x] `shared/team-settings.ts`: `defaults.mediaModels`, read with the same cleaner; of the wrong kind it refuses the
+      whole file like the other names
+- [x] `settings.setTeam`: each `mediaModels.<provider>.<row>` written once and again when the team changes it
+      (`teamDefaultsApplied`); one the team took away is cleared here while it is still the team's value; nothing
+      applies on the computer that makes the team's settings
+- [x] Publisher (`D:\Publisher`; it has no git, so the files as they were are in the session's scratch folder, see
+      the Review): `src/team.js` adds `defaults.mediaModels` from `defaultMediaModels` (left out when empty, so a
+      team file without it reads as unchanged), refuses with words when a default names a model hidden in the Model
+      Customizer, and names the change on its own ("the image and video models it starts on"); the card in
+      `ui/ui.js`; `test/team.test.js` and `test/window.test.js`; README
+- [x] tests (in `test/default-models.test.ts`, beside the rest): read, refused, written once, changed, taken away,
+      the maker's computer, an older file without the name
+
+Batch 4: proof and notes
+- [x] gates: the full `npm test` in `app` (typecheck, then every test) and in `core`; `npm test` in Publisher. (There
+      is no `check:fast` script; the plan named one by mistake.)
+- [x] built app, side build (`_verify-build`), `--scale 1` and `--scale 1.5`: new `scripts/default-models-verify.mjs`
+      with a stand-in vendor: set Video in Settings, add a Video node, read its picker; a saved node keeps its pick;
+      switch provider; restart. The team's part (a team default shows in the row, the user's later choice stays, a
+      changed team default is taken, one taken away is cleared) is in the same script, not in `team-verify.mjs`:
+      it needs the stand-in vendor, which lives here
+- [x] `CONTEXT.md`: the Team settings row, the media defaults section, a new Default Models entry, the Settings
+      section's name
+
+Order as built: beside the Higgsfield video work, which is still uncommitted (told to proceed). The two are mixed
+in `main/index.ts` and `NodeGraphModal.tsx` (one line there: the Edit Video node's seed). `shared/ipc/media.ts` was
+not touched by this after all. The commit takes this work's changes only, staged change by change in those two
+files and in this one; the Higgsfield video work stays uncommitted in the folder for its own commit. That exact
+set of files (the last commit plus this work, without the other) was typechecked and tested in a separate
+checkout before it was pushed.
+
+## Review (2026-12-09)
+
+What it does now:
+- Settings > Models & Providers > **Default Models** (was Default LLM; "default llm" still finds it in search). The
+  chat model is under "Chat and pipeline". Below it, "Image and video": the provider in use first, marked, with one
+  dropdown per row (eight rows); the other providers closed below it. A row with no model for it says so. A
+  provider that is not connected says so and shows what is saved for it.
+- A picker starts on: the pick saved on the node, shot or production; else the default, when the provider in use
+  lists it for that row; else the model last used; else the first in the list. Resolution, length and aspect are
+  still the ones last used.
+- A request that names no model (the agent's tools, a node with nothing picked, a production on Auto, Chat's and
+  Mograph's pictures) takes the row's default. With no default, or one the provider does not list, it is as before.
+- Team: `team.json` carries `defaults.mediaModels`. Each one is written into a person's settings once, marked
+  "team" while it is still the team's value, and replaced only when the team changes it. Not a lock. Publisher
+  writes it from the admin's settings, shows it on the Team settings card, names it as a change of its own, and
+  refuses to publish a default that the Model Customizer hides.
+
+Proof:
+- `app`: `npm test` (typecheck, then 4,479 tests passed, 15 skipped as before). `core`: 330 passed. Publisher:
+  69 passed, its real-window test included (the card shows "Video with Higgsfield CLI: …").
+- New tests: `test/default-models.test.ts` (38) and `test/default-models-nodes.test.ts` (6).
+- Built app, side build, `node scripts/default-models-verify.mjs --app _verify-build`: 21 of 21 at `--scale 1`
+  and 21 of 21 at `--scale 1.5` (`tasks/screenshots/2026-12-09T22-46-35-750Z-default-models-1` and
+  `…22-47-39-250Z-default-models-1.5`). In it: the rows and what each offers; a choice saved per provider; the rows
+  fit the window; a Video node dragged from the shelf starts on Seedance 2.5 although another model was used last
+  and another is first in the list; a node with a saved model keeps it; the vendor's stand-in is asked for
+  `seedance_2_5` when the request names no model and for the named model when it names one; with OpenArt CLI in
+  use a new Video node starts on OpenArt CLI's own default, and back on Higgsfield CLI on Seedance again; all of it
+  holds after a restart; the team's defaults are taken, marked, kept out of the way of the user's later choice,
+  replaced when the team changes them and cleared when the team takes one away.
+- The three older checks whose words changed, on the same side build: `team-verify.mjs --no-forma` 20 of 20,
+  `accounts-verify.mjs` 9 of 9, `anthropic-verify.mjs` 35 of 35. The last one first gave 32 of 35, for two reasons
+  that are not this change: (1) a side build has no `skills` folder beside it, and an app that is not installed
+  looks for its skills there, so the three skill checks found none (copy `app/skills` into `_verify-build` before
+  running it there); (2) one check still looked for "Mograph Assistant" in the refusal that has said "Mograph
+  Suite" since 2026-12-07. That one word is corrected in the script.
+
+Not proved, and why:
+- Only the Video row was driven through a node in the built app. The other seven rows are proved by unit tests
+  (row pools, the resolver, the Edit Video node, Image Suite) and by the check that each handler asks for its row.
+- No real vendor was asked: both CLIs were node.exe standing in. Real model lists were not read.
+- OpenArt (MCP) was only seen as "not connected". Its rows use the same code as the two CLIs.
+- Publisher was tested against its stand-ins, not published to the real storage. Nothing was published.
+- A detached canvas window is not told of a provider switch (it was not before either: `media:setProvider` does not
+  broadcast). A change of a default is broadcast.
+
+Left for the user:
+- Set the real defaults in Settings (Video > Seedance 2.5 for Higgsfield CLI), then Publish Team Settings in
+  Publisher for the team to get them. The team needs a Cascade version with this change to use them; an older
+  Cascade reads the file as before and ignores the new name.
+- Publisher has no git. The files as they were before this change are in
+  `C:\Users\degro\AppData\Local\Temp\claude\d06f356fdbf90d56\86b568dc-92e9-4325-bcf7-22d0d9984a39\scratchpad\publisher-before`
+  (a temp folder: copy them out if they should be kept).
+- `app/_verify-build` (ignored by git) is the side build the checks ran on; it can be deleted.
+
+Found on the way, not part of this (each read from the code, none run):
+- OpenArt CLI on "auto" may prefix the model id twice (`openart-cli.ts`, `resolveModel` and its caller).
+- The storyboard's video dialog saves its pick to `graphVideoModel`, which `migrateVideoNodes` strips on every load.
+- The Edit Video node's model list is read once and not again when the provider changes (`NodeGraphModal.tsx:3867`).
+- A production on Auto shows the first model in the list while Generate sends "auto" (the provider's own choice).
+  Batch 2 makes the two agree whenever a default is set.
+
 # Chat makes images through the media provider; the Higgsfield MCP line goes (2026-12-09, approved, built, proved with one real picture; committed on master)
 
 Decided by the user: images only (video from Chat stays inside a production; a later batch if wanted); no migration

@@ -12,14 +12,14 @@ import { DEFAULT_ASPECT_RATIO, UPSCALE_UNAVAILABLE_HINT, isImageModel, resolveAs
 import { SUITE_CUSTOM_STYLE_VALUE, stripSuiteStyle, suiteStyleSelectValue, withSuiteStyle } from "./suite-style.js";
 import { ImageGenForm } from "../../components/production/ImageGenForm.js";
 import type { PromptReference } from "../../components/production/references.js";
-import { rememberMediaDefault } from "../../components/production/media-defaults.js";
+import { getMediaDefault, rememberMediaDefault } from "../../components/production/media-defaults.js";
 import { cascadeMedia } from "../../components/production/animatic.js";
 import { refThumbUrl } from "../../components/production/thumb-url.js";
 import { SnippetsButton } from "../../components/snippets/SnippetsShelf.js";
 import { MediaLightbox } from "../../components/common/MediaLightbox.js";
 import { GenerationCostSuffix } from "../../components/production/generation-cost-label.js";
 import { costAspect, isQuotableCostModel } from "../../components/production/generation-cost.js";
-import { resolveSuiteModel, resolveSuiteSurfacePool } from "./suite-models.js";
+import { resolveSuiteModel, resolveSuiteSurfacePool, suiteModeRow } from "./suite-models.js";
 import type { SuiteDraft, SuiteEntry, SuiteMode } from "./suite-types.js";
 import { chosenSource, suiteSources } from "./suite-sources.js";
 import { SuiteSourcePicker } from "./SuiteSourcePicker.js";
@@ -102,8 +102,8 @@ export function SuitePromptPanel({
     () => resolveSuiteSurfacePool(models, draft.mode, upscaleModelIds),
     [models, draft.mode, upscaleModelIds]
   );
-  const activeCtx = draft.mode === "edit" ? "edit" : draft.mode === "upscale" ? "upscale" : "reference";
-  const effectiveModel = resolveSuiteModel(draft.model, surfacePool);
+  const activeCtx = suiteModeRow(draft.mode);
+  const effectiveModel = resolveSuiteModel(draft.model, surfacePool, getMediaDefault(activeCtx)?.model);
   const aspect = (resolveAspectRatio(draft.aspectRatio) as SuiteDraft["aspectRatio"]) ?? DEFAULT_ASPECT_RATIO;
   const needsSource = draft.mode !== "generate";
   const canSubmit =

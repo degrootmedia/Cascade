@@ -57,7 +57,8 @@ export interface ArtHost {
   byId(id: MediaProviderId): MediaProvider;
   /** The active generator's models, as Cascade's own menus list them (the user's order, hidden ones left out). */
   models(): Promise<OpenArtModelChoice[]>;
-  /** The models the user last chose for images, the most relevant first. */
+  /** The models the user chose for images, the most relevant first: the
+   *  defaults set in Settings → Default Models, then the ones last used. */
   lastUsed(): string[];
   /** Write an image collected later into the expenses ledger (one made directly is recorded by its provider). */
   bill(meta: LedgerGenMeta): void;

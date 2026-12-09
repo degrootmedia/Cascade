@@ -12,7 +12,7 @@
  *     sign-in, which would open the real vendor's page. Its sign-in is test/mcp-accounts.test.ts (the real McpManager
  *     against the stand-in).
  *
- *   1. Accounts sits under Models & Providers, between Providers and Default LLM; Settings search finds it
+ *   1. Accounts sits under Models & Providers, between Providers and Default Models; Settings search finds it
  *   2. at start every line says what it is, read without a sign-in page opening: Higgsfield CLI signed in (account,
  *      plan, credits, and the unfinished job on it) and Higgsfield has that one line only, OpenArt MCP off, OpenArt
  *      CLI and Tripo signed out; "MCP Servers" opens MCP Servers
@@ -234,8 +234,8 @@ try {
   await openSection(page, "Accounts");
   check(
     "1",
-    "Accounts sits under Models & Providers, between Providers and Default LLM, and Settings search puts it first for \"sign out\", \"switch account\" and \"tripo\"",
-    !!models && /Models/.test(models.heading) && models.items[at - 1] === "Providers" && models.items[at + 1] === "Default LLM" && Object.values(found).every((t) => t === "Accounts"),
+    "Accounts sits under Models & Providers, between Providers and Default Models, and Settings search puts it first for \"sign out\", \"switch account\" and \"tripo\"",
+    !!models && /Models/.test(models.heading) && models.items[at - 1] === "Providers" && models.items[at + 1] === "Default Models" && Object.values(found).every((t) => t === "Accounts"),
     `${models?.heading}: ${models?.items.join(" | ")}; search ${JSON.stringify(found)}`
   );
 

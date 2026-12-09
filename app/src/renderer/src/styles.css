@@ -3600,6 +3600,16 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
 .hint { color: var(--text-dim); font-size: 0.82rem; margin: 6px 0 0; }
 /* "Set by your team": a thing the team's settings decide (see shared/team-settings.ts). */
 .hint.team-set { color: var(--text); border-left: 2px solid var(--accent); padding-left: 8px; }
+/* Settings → Default Models: one block per media provider, a dropdown per row (shared/default-models.ts). */
+.default-models-provider { margin-top: 12px; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.default-models-name { font-weight: 600; }
+.default-models-name .hint { font-weight: 400; margin: 0 0 0 6px; }
+summary.default-models-name { cursor: pointer; }
+.default-models-grid { display: grid; grid-template-columns: minmax(170px, 2fr) minmax(0, 3fr); gap: 8px 14px; align-items: start; margin-top: 8px; }
+.default-models-kind { grid-column: 1 / -1; margin-top: 6px; color: var(--text-dim); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.default-models-label { padding-top: 7px; min-width: 0; }
+.default-models-label .hint { margin-top: 2px; font-size: 0.76rem; }
+.default-models-team { margin-left: 6px; padding: 1px 6px; border: 1px solid var(--accent); border-radius: 999px; font-size: 0.7rem; color: var(--text); }
 .error-text { color: var(--danger); font-size: 0.85rem; }
 /* Step-level error line: message + a dismiss button so a stale error can be
    cleared without waiting for the next action. */

@@ -1236,10 +1236,11 @@ export function RefGenModal({ prodId, models, editModels, categories, references
   const activeModels = mode === "edit" ? editImageModels : generateModels;
   const activeCtx = mode === "edit" ? "edit" : "reference";
   const seedFor = (m: "generate" | "edit"): { model: string; resolution: string; aspectRatio: ImageGenAspectRatio } => {
-    const remembered = getMediaDefault(m === "edit" ? "edit" : "reference");
+    const ctx = m === "edit" ? "edit" : "reference";
+    const remembered = getMediaDefault(ctx);
     const ids = (m === "edit" ? editImageModels : generateModels).map((x) => x.id);
     return {
-      model: remembered?.model && ids.includes(remembered.model) ? remembered.model : (ids[0] ?? ""),
+      model: rememberedModel(ctx, ids, ids[0] ?? ""),
       resolution: remembered?.resolution ?? "1k",
       aspectRatio: (resolveAspectRatio(remembered?.aspectRatio) as ImageGenAspectRatio) || (DEFAULT_ASPECT_RATIO as ImageGenAspectRatio),
     };

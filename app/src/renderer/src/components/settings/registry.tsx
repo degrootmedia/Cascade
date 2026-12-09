@@ -85,10 +85,10 @@ export function buildSettingsRegistry(): SettingsCategory[] {
         },
         {
           id: "models",
-          title: "Default LLM",
+          title: "Default Models",
           category: "models",
-          description: "Default chat and pipeline model.",
-          keywords: ["model", "models", "default", "llm", "default llm", "language model", "chat", "pipeline", "cost", "cheapest"],
+          description: "The chat model, and the image and video model each generator starts on.",
+          keywords: ["model", "models", "default", "default models", "llm", "default llm", "language model", "chat", "pipeline", "cost", "cheapest", "image", "video", "starting model", "seedance", "storyboard", "node", "edit", "upscale", "reference", "character", "in-betweener", "tween", "team"],
           owns: ["model"],
           render: () => <ModelsSection />,
         },

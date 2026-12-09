@@ -13,6 +13,7 @@
  * names below.
  */
 import { normalizeModelSurfaces, type ModelParamDefaultValue, type ModelSurface } from "./ipc.js";
+import { cleanDefaultMediaModels, type DefaultMediaModels } from "./default-models.js";
 
 /** The only shape this version reads. A file of another format is left alone. */
 export const TEAM_FORMAT = 1;
@@ -36,6 +37,9 @@ export interface TeamDefaults {
   provider?: string;
   /** The chat model to start on, per provider id. */
   models?: Record<string, string>;
+  /** The image and video model each generator starts on, per media provider
+   *  (Settings → Default Models; see shared/default-models.ts). */
+  mediaModels?: DefaultMediaModels;
 }
 
 export interface TeamLocked {
@@ -178,6 +182,10 @@ function cleanDefaults(raw: Rec): TeamDefaults | null {
       if (okKey(id) && typeof model === "string" && okKey(model.trim())) models[id] = model.trim();
     }
     out.models = models;
+  }
+  if ("mediaModels" in raw) {
+    if (!isRecord(raw.mediaModels)) return null;
+    out.mediaModels = cleanDefaultMediaModels(raw.mediaModels);
   }
   return out;
 }

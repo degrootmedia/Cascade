@@ -8,7 +8,7 @@
  *
  * Checks:
  *   1. a first start (no key) has the team's provider already and opens Settings where the key goes;
- *   2. Default LLM lists only the models the team allows, on the team's default, and says whose choice it is;
+ *   2. Default Models lists only the chat models the team allows, on the team's default, and says whose choice it is;
  *   3. Model Exposure says "Set by your team" and offers no customizer; what the team hides is in force;
  *   4. main holds the line: a model the team does not allow is not taken, a locked setting cannot be changed, and
  *      nothing of the team's is written into the user's own settings file;
@@ -234,10 +234,10 @@ async function closeSettings(page) {
   await page.locator(".settings-modal").waitFor({ state: "detached", timeout: 5000 });
 }
 const modelOptions = (page) => page.locator("#settings-panel-models select").first().locator("option").evaluateAll((os) => os.map((o) => o.value).sort());
-/** The Default LLM list once it has `n` models. */
+/** The chat model list in Default Models (its first dropdown) once it has `n` models. */
 async function modelsListed(page, n) {
-  await openSection(page, "Default LLM");
-  await page.waitForFunction((want) => document.querySelectorAll("#settings-panel-models select option").length === want, n, { timeout: 20_000 }).catch(() => {});
+  await openSection(page, "Default Models");
+  await page.waitForFunction((want) => (document.querySelector("#settings-panel-models select")?.options.length ?? 0) === want, n, { timeout: 20_000 }).catch(() => {});
   return { options: await modelOptions(page), value: await page.locator("#settings-panel-models select").first().inputValue() };
 }
 const ownSettings = () => JSON.parse(fs.readFileSync(path.join(userData, "settings.json"), "utf8"));
@@ -283,12 +283,12 @@ try {
     await panel.getByRole("button", { name: "Save", exact: true }).click();
     await panel.locator(".test-result.ok").waitFor({ timeout: 30_000 });
 
-    /* ---------- 2. Default LLM ---------- */
+    /* ---------- 2. Default Models: the chat model ---------- */
     const listed = await modelsListed(page, 2);
     const hint = (await page.locator("#settings-panel-models .team-set").textContent().catch(() => "")) ?? "";
     check(
       "2",
-      "Default LLM lists only the models the team allows, on the team's default, and says whose choice it is",
+      "Default Models lists only the chat models the team allows, on the team's default, and says whose choice it is",
       same(listed.options, ["claude-opus-5-5", "claude-sonnet-5-5"]) && listed.value === "claude-opus-5-5" && /Set by your team/.test(hint),
       `${listed.options.join(", ")}; chosen ${listed.value}; "${hint}"`
     );

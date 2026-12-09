@@ -30,8 +30,15 @@ export function resolveSuiteSurfacePool(
   return images.filter((m) => modelOnSurface(m, mode === "edit" ? "image:edit" : "image:generate"));
 }
 
+/** The Default Models row (and "last used" context) a suite mode follows. */
+export function suiteModeRow(mode: SuiteMode): "edit" | "upscale" | "reference" {
+  return mode === "edit" ? "edit" : mode === "upscale" ? "upscale" : "reference";
+}
+
 /** The model the suite submits: the draft pick when it's still in the pool,
- *  else the pool's first model (or "" when the pool is empty). */
-export function resolveSuiteModel(draftModel: string, pool: OpenArtModelChoice[]): string {
-  return pool.some((m) => m.id === draftModel) ? draftModel : (pool[0]?.id ?? "");
+ *  else `preferred` (the mode's default or last used model) when the pool
+ *  offers it, else the pool's first model (or "" when the pool is empty). */
+export function resolveSuiteModel(draftModel: string, pool: OpenArtModelChoice[], preferred = ""): string {
+  if (pool.some((m) => m.id === draftModel)) return draftModel;
+  return pool.some((m) => m.id === preferred) ? preferred : (pool[0]?.id ?? "");
 }

@@ -1497,7 +1497,10 @@ const EditVideoNodeView = memo(function EditVideoNodeView({ id, data }: NodeProp
   useEffect(() => {
     updateNodeInternals(id);
   }, [id, data.items.length, data.selected, updateNodeInternals]);
-  const [model, setModel] = useState(() => data.savedModel ?? data.models[0]?.id ?? "");
+  // A node with no pick of its own starts on the model set in Settings →
+  // Default Models (effModel below lands on a listed one). Genjutsu keeps its
+  // own two models.
+  const [model, setModel] = useState(() => data.savedModel ?? (isGenjutsuMode(data.mode) ? undefined : getMediaDefault("editvideo")?.model) ?? data.models[0]?.id ?? "");
   const [resolution, setResolution] = useState(data.savedResolution ?? "");
   const [durationSec, setDurationSec] = useState(data.savedDurationSec ?? 0);
   const [params, setParams] = useState<GenParams>(data.savedParams ?? {});

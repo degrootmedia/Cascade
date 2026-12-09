@@ -15,6 +15,8 @@ import { coerceWhisperModel, isWhisperModel, type WhisperModel } from "../shared
 import { resolvePromptSnippets, sanitizePromptSnippets, type PromptSnippet } from "../shared/prompt-snippets.js";
 import { sanitizeHiddenLlmModels } from "../shared/llm-visibility.js";
 import { cleanIdList, cleanKindOverrides, cleanParamDefault, cleanSurfaceMap, locksMedia, TEAM_MAX_MODELS, type TeamLocked, type TeamSettings, type TeamView } from "../shared/team-settings.js";
+import { cleanDefaultMediaModels, cleanDefaultModelId, DEFAULT_MODEL_PROVIDERS, DEFAULT_MODEL_ROWS, isDefaultModelProvider, isDefaultModelRow, type DefaultMediaModels, type DefaultModelRow } from "../shared/default-models.js";
+import type { MediaProviderId } from "../shared/ipc.js";
 
 interface SettingsFile {
   /** Selected LLM API provider id (see shared/providers.ts). */
@@ -133,6 +135,13 @@ interface SettingsFile {
    */
   mediaDefaults: Record<string, MediaDefaultChoice>;
   /**
+   * Settings → Default Models: the model each generator starts on, per media
+   * provider (provider id → row → model id; see shared/default-models.ts).
+   * A row that is absent has no default: the picker starts on the last model
+   * used. Publisher copies this into the team's file.
+   */
+  defaultMediaModels?: DefaultMediaModels;
+  /**
    * The user's preferred media model arrangement (Settings → Models &
    * expenses drag-to-reorder). Sorted into every generation dropdown
    * main-side; models missing from the list keep discovery order after it.
@@ -196,9 +205,10 @@ interface SettingsFile {
   /** Last main-window bounds + maximized flag, restored on launch. */
   windowState: WindowState | null;
   /**
-   * The team defaults already written here (see setTeam): `provider` and
-   * `models.<provider id>` → the value that was applied. A default is written
-   * again only when the team changes it, so the user's own later choice stays.
+   * The team defaults already written here (see setTeam): `provider`,
+   * `models.<provider id>` and `mediaModels.<media provider id>.<row>` → the
+   * value that was applied. A default is written again only when the team
+   * changes it, so the user's own later choice stays.
    */
   teamDefaultsApplied?: Record<string, string>;
   /**
@@ -392,6 +402,35 @@ export function setTeam(next: TeamSettings | null, makesHere: boolean): void {
     if (!getProvider(id) || applied[`models.${id}`] === model) continue;
     s.models = { ...s.models, [id]: model };
     applied[`models.${id}`] = model;
+    changed = true;
+  }
+  // The image and video models each generator starts on. One the team took
+  // away is cleared here too, while it is still the value the team set.
+  const teamMedia = team.defaults.mediaModels ?? {};
+  const mine = cleanDefaultMediaModels(s.defaultMediaModels);
+  let mediaChanged = false;
+  for (const provider of DEFAULT_MODEL_PROVIDERS) {
+    for (const { id: row } of DEFAULT_MODEL_ROWS) {
+      const key = `mediaModels.${provider}.${row}`;
+      const want = teamMedia[provider]?.[row];
+      if (want) {
+        if (applied[key] === want) continue;
+        mine[provider] = { ...mine[provider], [row]: want };
+        applied[key] = want;
+      } else if (key in applied) {
+        if (mine[provider]?.[row] === applied[key]) {
+          const { [row]: _gone, ...rest } = mine[provider] ?? {};
+          mine[provider] = rest;
+        }
+        delete applied[key];
+      } else {
+        continue;
+      }
+      mediaChanged = true;
+    }
+  }
+  if (mediaChanged) {
+    s.defaultMediaModels = cleanDefaultMediaModels(mine);
     changed = true;
   }
   if (!changed) return;
@@ -921,9 +960,9 @@ export function getMediaDefaults(): Record<string, MediaDefaultChoice> {
   return out;
 }
 
-const MEDIA_DEFAULT_CTXS = new Set(["image", "video", "edit", "reference", "character", "tween"]);
+const MEDIA_DEFAULT_CTXS = new Set(["image", "video", "edit", "reference", "character", "tween", "upscale"]);
 
-/** Merge a patch into one dropdown context's remembered choice. Only the six
+/** Merge a patch into one dropdown context's remembered choice. Only the
  *  known contexts are accepted; unknown fields are dropped so a hand-edited
  *  settings.json can't smuggle junk into the renderer. */
 export function setMediaDefault(ctx: string, patch: MediaDefaultChoice): void {
@@ -937,6 +976,40 @@ export function setMediaDefault(ctx: string, patch: MediaDefaultChoice): void {
   if (typeof patch.aspectRatio === "string") next.aspectRatio = patch.aspectRatio;
   s.mediaDefaults = { ...(s.mediaDefaults ?? {}), [ctx]: next };
   save();
+}
+
+/** Settings → Default Models: every default saved (media provider → row → model id). */
+export function getDefaultMediaModels(): DefaultMediaModels {
+  return cleanDefaultMediaModels(load().defaultMediaModels);
+}
+
+/** Set one row's default for a media provider. Null (or no usable id) takes it away. */
+export function setDefaultMediaModel(provider: string, row: string, model: string | null): void {
+  if (!isDefaultModelProvider(provider) || !isDefaultModelRow(row)) return;
+  const s = load();
+  const all = cleanDefaultMediaModels(s.defaultMediaModels);
+  const { [row]: _old, ...rest } = all[provider] ?? {};
+  const id = cleanDefaultModelId(model);
+  all[provider] = id ? { ...rest, [row]: id } : rest;
+  s.defaultMediaModels = cleanDefaultMediaModels(all);
+  save();
+}
+
+/** The defaults that are still the value the team set (media provider → rows).
+ *  Empty where the team's settings do not apply. */
+export function getTeamDefaultMediaRows(): Partial<Record<MediaProviderId, DefaultModelRow[]>> {
+  const out: Partial<Record<MediaProviderId, DefaultModelRow[]>> = {};
+  const teamMedia = makesTeamSettings ? undefined : team?.defaults.mediaModels;
+  if (!teamMedia) return out;
+  const mine = getDefaultMediaModels();
+  for (const provider of DEFAULT_MODEL_PROVIDERS) {
+    const rows = DEFAULT_MODEL_ROWS.map((r) => r.id).filter((row) => {
+      const theirs = teamMedia[provider]?.[row];
+      return !!theirs && theirs === mine[provider]?.[row];
+    });
+    if (rows.length) out[provider] = rows;
+  }
+  return out;
 }
 
 /** The user's saved media model arrangement (see mediaModelOrder). */

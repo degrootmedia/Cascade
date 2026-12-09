@@ -40,7 +40,7 @@ import { externalEditorLabel } from "../shared/editor-label.js";
 import { MEDIA_MENU_LABELS } from "../shared/menu-labels.js";
 import { createRefWatcher, type RefChange } from "./ref-watch.js";
 import { boardFrameHistory } from "../shared/board-frames.js";
-import { createProviders, listAllModelLadders, applyKindOverrides, applyModelSurfaces, resolveProviderId, mediaForModel, getMediaCredits, PROVIDER_IDS, PROVIDER_META } from "./providers/registry.js";
+import { createProviders, listAllModelLadders, applyKindOverrides, resolveProviderId, mediaForModel, getMediaCredits, PROVIDER_IDS, PROVIDER_META } from "./providers/registry.js";
 import { getHiggsfieldCliStatus, resolveHiggsfieldCliBinary, setHiggsfieldCliWorkspace, getOpenArtCliStatus, resolveOpenArtCliBinary, applyOptionExposure, startCliSignIn, defaultCliRun } from "./providers/api.js";
 import { createAccounts, accountJobProvider, type Accounts } from "./accounts.js";
 import { accountOfMcpServer, type AccountSignInSpec } from "../shared/accounts.js";
@@ -84,6 +84,8 @@ import { ipcContract, TWEEN_KEY_IMGGEN, isVideoGenRef, parseEditNodeKeyframe, sa
 styleFrameOverride, normalizeCanvasBusy, nextPageZoomLevel, normalizeCameraGridData, recordSequenceVideoGen, sequenceSelectedTake, CAMERA_GRID_CATEGORY_ID, CAMERA_GRID_CATEGORY_NAME, 
 CAMERA_GRID_COLS, CAMERA_GRID_ROWS, type DisplayItem, type GraphSource, type ChatAttachment } from "../shared/ipc.js";
 import { validateIpcArgs } from "../shared/ipc-schemas.js";
+import type { DefaultMediaModelsView, DefaultModelChoices } from "../shared/default-models.js";
+import { createModelLists, namesModel } from "./default-models.js";
 import { isTrustedSender } from "./ipc/handle.js";
 import { DetachedCanvasController } from "./detached-window.js";
 import { pathToFileURL } from "node:url";
@@ -1477,6 +1479,18 @@ function registerIpc() {
   // first model. "auto"/empty defers to the global.
   const mediaFor = (model?: string): MediaProvider =>
     mediaForModel(providers, resolveProviderId(settings.getMediaProvider()), model);
+  // What each provider's pickers offer, and the model a request that names
+  // none is sent with (Settings → Default Models; see ./default-models.ts).
+  const modelLists = createModelLists({
+    providers,
+    activeId: () => resolveProviderId(settings.getMediaProvider()),
+    hidden: settings.getHiddenMediaModels,
+    kinds: settings.getModelKindOverrides,
+    surfaces: settings.getModelSurfaces,
+    order: settings.getMediaModelOrder,
+    defaults: settings.getDefaultMediaModels,
+  });
+  const { defaultModelFor, modelOrDefault, imageDefaultFor } = modelLists;
   // No-music instruction (Settings → Media & Storage, ON by default):
   // appended to the SUBMITTED prompt of every video generation below —
   // classic and node view, every backend (all submits resolve through
@@ -1978,6 +1992,29 @@ function registerIpc() {
   handle("settings:setMediaDefault", (_e, ctx: string, patch: Record<string, unknown>) => {
     settings.setMediaDefault(ctx, patch ?? {});
   });
+
+  // Settings → Default Models: the model each generator starts on, per media
+  // provider (shared/default-models.ts). A picker reads `effective`.
+  handle("settings:getDefaultMediaModels", async (): Promise<DefaultMediaModelsView> => {
+    const active = resolveProviderId(settings.getMediaProvider());
+    return {
+      active,
+      models: settings.getDefaultMediaModels(),
+      effective: await modelLists.effectiveDefaults(active),
+      team: settings.getTeamDefaultMediaRows(),
+    };
+  });
+
+  // A change reaches every window through the model-list broadcast: the
+  // pickers read their starting model again (a detached canvas too).
+  handle("settings:setDefaultMediaModel", (_e, provider: string, row: string, model: string | null) => {
+    settings.setDefaultMediaModel(String(provider), String(row), typeof model === "string" ? model : null);
+    broadcastModelsChanged();
+  });
+
+  // What each provider's rows offer, for the dropdowns in Settings. A provider
+  // that is not connected (or whose list cannot be read) has empty rows.
+  handle("media:defaultModelChoices", (): Promise<DefaultModelChoices[]> => modelLists.rowChoices());
 
   handle("settings:getMediaModelOrder", () => settings.getMediaModelOrder());
 
@@ -3080,8 +3117,9 @@ function registerIpc() {
       if (!style.prompt.trim() && !style.name.trim()) throw new Error("Write the style prompt first.");
       const refMedia = mediaFor(undefined);
       // Per-style overrides ride straight through; "auto"/blank means the
-      // production default (the provider treats undefined and "auto" alike).
-      const modelOverride = styleFrameOverride(model);
+      // production default (the provider treats undefined and "auto" alike),
+      // and for a production still on Auto, the default set in Settings.
+      const modelOverride = styleFrameOverride(model) ?? (await imageDefaultFor(p));
       const resolutionOverride = styleFrameOverride(resolution);
       const gen = refMedia.imageGenFn(p, modelOverride, resolutionOverride, (m) => emit(m, "info"), "16:9");
       if (!gen) throw new Error(`${refMedia.displayName} isn't connected, so style frames can't be generated in-app.`);
@@ -3774,9 +3812,10 @@ function registerIpc() {
     // Route by the production's stored pick, not the global vendor: an
     // explicit `higgsfield-cli:…` (or legacy `higgsfield:…`) pick rides
     // Higgsfield even when the global is OpenArt (mirrors the video-node
-    // path via mediaFor). "auto"/empty defers to the global.
+    // path via mediaFor). "auto"/empty defers to the global, and takes the
+    // model Settings → Default Models sets for the storyboard, if any.
     const routed = mediaFor(p.openArt?.model);
-    const gen = routed.imageGenFn(p, undefined, undefined, (m) => emit(m, "info"));
+    const gen = routed.imageGenFn(p, await imageDefaultFor(p), undefined, (m) => emit(m, "info"));
     if (!gen) {
       emit(`${routed.displayName} isn't connected (no image-generation tool found), so frames can't be generated in-app.`, "error");
       exportBoardPrompts(p, emit, settings.getPromptTemplates().lookClause);
@@ -4498,16 +4537,7 @@ function registerIpc() {
   // follows it.
   handle("production:openArtModels", async () => {
     try {
-      const hidden = new Set(settings.getHiddenMediaModels());
-      const choices = applyKindOverrides(await media().listModelChoices(), settings.getModelKindOverrides());
-      // Prefetch the video models' resolution/length options in the background
-      // so the video modal and node graph populate instantly on first open.
-      media().prewarm?.(choices);
-      const visible = hidden.size ? choices.filter((c) => !hidden.has(c.id)) : choices;
-      // Tag each model with the surfaces it's allowed on so every picker can
-      // filter by its own surface key.
-      const surfaced = applyModelSurfaces(visible, settings.getModelSurfaces());
-      return sortByModelOrder(surfaced, settings.getMediaModelOrder(), (c) => c.id);
+      return await modelLists.pickerModels(media(), true);
     } catch {
       return [];
     }
@@ -4595,7 +4625,8 @@ function registerIpc() {
     if (!text && kind !== "upscale") {
       throw new Error('Describe what to generate or edit first (e.g. "a red gondola interior, moody light").');
     }
-    const modelId = typeof req?.model === "string" && req.model.trim() && req.model !== "auto" ? req.model.trim() : undefined;
+    // A request that names no model takes the mode's default (Settings → Default Models), if there is one.
+    const modelId = namesModel(req?.model) ? req.model.trim() : await defaultModelFor(kind === "edit" ? "edit" : kind === "upscale" ? "upscale" : "reference");
     const resolution = typeof req?.resolution === "string" && req.resolution.trim() ? req.resolution.trim() : undefined;
     // Any ratio an image can be asked for; the provider sends it only when the model lists it.
     const aspectRatio: ReferenceImageGenOptions["aspectRatio"] = imageAspectRatio(req?.aspectRatio) ?? "16:9";
@@ -5137,7 +5168,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       const frameRel = frame.media === "still" ? frame.path : frame.stillPath;
       if (!frameRel) throw new Error("Generate or import a frame for this shot first — the frame is the video's source.");
       const clean: VideoGenOptions = {
-        model: typeof opts?.model === "string" && opts.model.trim() ? opts.model.trim() : "auto",
+        model: await modelOrDefault("video", opts?.model),
         resolution: typeof opts?.resolution === "string" && opts.resolution.trim() ? opts.resolution.trim() : "1080p",
         durationSec: Number(opts?.durationSec) > 0 ? Number(opts.durationSec) : 5,
         prompt: typeof opts?.prompt === "string" ? opts.prompt.trim() : "",
@@ -5202,7 +5233,9 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       if (!shot) throw new Error("Shot not found.");
       const prompt = typeof opts?.prompt === "string" ? opts.prompt.trim() : "";
       if (!prompt) throw new Error("The prompt is empty — write something in the prompt node first.");
-      const frameModel = typeof opts?.model === "string" && opts.model.trim() ? opts.model.trim() : undefined;
+      // A request that names no model uses the production's own image model;
+      // where that names none either, the default set in Settings.
+      const frameModel = typeof opts?.model === "string" && opts.model.trim() ? opts.model.trim() : await imageDefaultFor(p);
       const frameResolution = typeof opts?.resolution === "string" && opts.resolution.trim() ? opts.resolution.trim() : undefined;
       const frameMedia = mediaFor(frameModel);
       const gen = frameMedia.imageGenFn(p, frameModel, frameResolution, (m) => emit(m, "info"));
@@ -5218,7 +5251,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       const { jpegRel } = writeBoardFrame(p, shot, png, "png");
       // Node-view generation: record on the node only — Frame Output
       // never changes until the user wires this node explicitly.
-      completeImageGeneration(shot, jpegRel, prompt, typeof opts?.model === "string" && opts.model.trim() ? opts.model.trim() : "auto", "node");
+      completeImageGeneration(shot, jpegRel, prompt, frameModel ?? "auto", "node");
       emit(`Shot ${shot.number}: node frame ready.`, "done");
     }, { needsApiKey: false })
   );
@@ -5232,7 +5265,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       const shot = p.scenes.flatMap((s) => s.shots).find((s) => s.id === shotId);
       if (!shot) throw new Error("Shot not found.");
       const nodeId = typeof opts?.nodeId === "string" && opts.nodeId ? opts.nodeId : "vid0";
-      const modelChoice = typeof opts?.model === "string" && opts.model.trim() ? opts.model.trim() : "auto";
+      const modelChoice = await modelOrDefault("video", opts?.model);
       // The video node has no draft toggle: a stale persisted `draft` param
       // (from before its removal) is stripped so it can never submit a
       // draft — or ride the schema extras as `--draft` — again.
@@ -5362,7 +5395,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       if (!seq) throw new Error("Shot sequence not found.");
       const nodeId = typeof opts?.nodeId === "string" && opts.nodeId ? opts.nodeId : "vid0";
       const clean: VideoGenOptions = {
-        model: typeof opts?.model === "string" && opts.model.trim() ? opts.model.trim() : "auto",
+        model: await modelOrDefault("video", opts?.model),
         resolution: typeof opts?.resolution === "string" && opts.resolution.trim() ? opts.resolution.trim() : "1080p",
         durationSec: Number(opts?.durationSec) > 0 ? Number(opts.durationSec) : 5,
         prompt: typeof opts?.prompt === "string" ? opts.prompt.trim() : "",
@@ -5434,7 +5467,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       const nodeId = typeof opts?.nodeId === "string" && opts.nodeId ? opts.nodeId : "ev0";
       const node = (seq.graph?.graphVideoNodes ?? []).find((n) => n.id === nodeId);
       const clean: VideoGenOptions = {
-        model: typeof opts?.model === "string" && opts.model.trim() ? opts.model.trim() : "auto",
+        model: await modelOrDefault("editvideo", opts?.model),
         resolution: typeof opts?.resolution === "string" && opts.resolution.trim() ? opts.resolution.trim() : "",
         // 0 = Auto: no length pick, the edit keeps the source clip's timing.
         durationSec: typeof opts?.durationSec === "number" && Number.isFinite(opts.durationSec) ? Math.max(0, Math.round(opts.durationSec)) : 0,
@@ -5509,6 +5542,9 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
         clean.durationSec = 0;
       } else if (!clean.prompt) {
         throw new Error("Describe the edit first (e.g. \"replace the sky with a sunset\").");
+      } else if (clean.model === "auto") {
+        // An Edit Video request that names no model: the default set in Settings, if there is one.
+        clean.model = (await defaultModelFor("editvideo")) ?? "auto";
       }
       // 720p substitution for this submission only (see classic flow):
       // prompt tags, the source reference, and its file path all follow.
@@ -5806,7 +5842,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
         throw new Error(`Block ${block.id}: missing ${missing} — pick references with artwork or generate a frame first. Nothing was submitted.`);
       }
       const clean: VideoGenOptions = {
-        model: typeof opts?.model === "string" && opts.model.trim() ? opts.model.trim() : "auto",
+        model: await modelOrDefault("tween", opts?.model),
         resolution: typeof opts?.resolution === "string" && opts.resolution.trim() ? opts.resolution.trim() : "1080p",
         durationSec: tweenClampGap(Number(opts?.durationSec) > 0 ? Number(opts.durationSec) : block.durationSec),
         prompt,
@@ -5913,7 +5949,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       if (!node) throw new Error("Edit-image node not found — drag one onto the canvas first.");
       const text = typeof opts?.prompt === "string" ? opts.prompt.trim() : "";
       if (!text) throw new Error('Describe the edit first (e.g. "make it night, add rain").');
-      const modelId = typeof opts?.model === "string" && opts.model.trim() && opts.model !== "auto" ? opts.model.trim() : undefined;
+      const modelId = namesModel(opts?.model) ? opts.model.trim() : await defaultModelFor("edit");
       const resolution = typeof opts?.resolution === "string" && opts.resolution.trim() ? opts.resolution.trim() : undefined;
       // Source: the node's own pipe (parent edit / image node / reference),
       // then the shot's current frame. The submission is the shared
@@ -5944,7 +5980,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       if (!shot) throw new Error("Shot not found.");
       const node = shot.graphUpscale;
       if (!node) throw new Error("Upscale node not found — drag one onto the canvas first.");
-      const modelId = typeof opts?.model === "string" && opts.model.trim() && opts.model !== "auto" ? opts.model.trim() : undefined;
+      const modelId = namesModel(opts?.model) ? opts.model.trim() : await defaultModelFor("upscale");
       const resolution = typeof opts?.resolution === "string" && opts.resolution.trim() ? opts.resolution.trim() : undefined;
       // No prompt: upscalers reject `--prompt` and the node has no prompt UI.
       const { buf: png, providerId } = await submitGraphImage({
@@ -6296,56 +6332,16 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
   // slot. The live probe is unioned with the models the user explicitly
   // assigned to the in-betweener surface (that assignment IS their capability
   // declaration). Hidden models and models classified as image are excluded.
-  handle("production:videoEndFrameModels", async (): Promise<string[]> => {
-    let proven: string[] = [];
-    try {
-      proven = await media().videoEndFrameModels();
-    } catch {
-      proven = [];
-    }
-    const hidden = new Set(settings.getHiddenMediaModels());
-    const kinds = settings.getModelKindOverrides();
-    const declared = Object.entries(settings.getModelSurfaces())
-      .filter(([, list]) => list.includes("video:tween"))
-      .map(([id]) => id);
-    const out = [...new Set([...proven, ...declared])];
-    return out.filter((id) => !hidden.has(id) && kinds[id] !== "image");
-  });
+  handle("production:videoEndFrameModels", (): Promise<string[]> => modelLists.endFrameModelIds(media()));
 
   // Step 3 edit-video node: which video models accept a video input. Empty
   // for providers with no video-edit path (the node then offers nothing).
-  handle("production:videoEditModels", async (): Promise<string[]> => {
-    try {
-      const proven = await media().videoEditModels?.();
-      if (!proven) return [];
-      const hidden = new Set(settings.getHiddenMediaModels());
-      const kinds = settings.getModelKindOverrides();
-      return proven.filter((id) => !hidden.has(id) && kinds[id] !== "image");
-    } catch {
-      return [];
-    }
-  });
+  handle("production:videoEditModels", (): Promise<string[]> => modelLists.videoEditModelIds(media()));
 
   // Upscale node + Image Suite Upscale mode: which image models upscale an
-  // existing image. The live probe is unioned with the models the user
-  // explicitly assigned to the `image:upscale` surface (that assignment IS
-  // their capability declaration). Hidden and video-classified models are
-  // excluded.
-  handle("production:imageUpscaleModels", async (): Promise<string[]> => {
-    let proven: string[] = [];
-    try {
-      proven = (await media().imageUpscaleModels?.()) ?? [];
-    } catch {
-      proven = [];
-    }
-    const hidden = new Set(settings.getHiddenMediaModels());
-    const kinds = settings.getModelKindOverrides();
-    const declared = Object.entries(settings.getModelSurfaces())
-      .filter(([, list]) => list.includes("image:upscale"))
-      .map(([id]) => id);
-    const out = [...new Set([...proven, ...declared])];
-    return out.filter((id) => !hidden.has(id) && kinds[id] !== "video");
-  });
+  // existing image (the provider's probe and the models the user assigned to
+  // the `image:upscale` surface; see ./default-models.ts).
+  handle("production:imageUpscaleModels", (): Promise<string[]> => modelLists.upscaleModelIds(media()));
 
   // Step 3 per-frame edit (classic storyboard view): appends a new edit-image
   // node to the shot's graph, chained from whatever currently feeds the output
@@ -6358,7 +6354,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       if (!shot) throw new Error("Shot not found.");
       const text = typeof prompt === "string" ? prompt.trim() : "";
       if (!text) throw new Error('Describe the edit first (e.g. "make it night, add rain").');
-      const modelId = typeof model === "string" && model.trim() && model !== "auto" ? model.trim() : undefined;
+      const modelId = namesModel(model) ? model.trim() : await defaultModelFor("edit");
       const resolutionOverride = typeof resolution === "string" && resolution.trim() ? resolution.trim() : undefined;
       // Schema-driven model options from the classic dialog (variant, seed,
       // …). Sanitized to scalars — the provider ignores unknown keys for the
@@ -6646,7 +6642,8 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     runProductionJob(id, "generating a reference image", async (p, emit) => {
       const text = typeof opts?.prompt === "string" ? opts.prompt.trim() : "";
       if (!text) throw new Error('Describe what to generate or edit first (e.g. "a red gondola interior, moody light").');
-      const modelId = typeof opts?.model === "string" && opts.model.trim() && opts.model !== "auto" ? opts.model.trim() : undefined;
+      // A request that names no model: the default for References, or for Edit image when a reference is edited.
+      const modelId = namesModel(opts?.model) ? opts.model.trim() : await defaultModelFor(typeof opts?.sourceRefId === "string" && opts.sourceRefId ? "edit" : "reference");
       const resolution = typeof opts?.resolution === "string" && opts.resolution.trim() ? opts.resolution.trim() : undefined;
       const aspectRatio: ReferenceImageGenOptions["aspectRatio"] = imageAspectRatio(opts?.aspectRatio) ?? "16:9";
       const refMedia = mediaFor(modelId);
@@ -6747,7 +6744,8 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
         styleText,
       ).trim();
       if (!text) throw new Error("The camera-grid prompt is empty — set it in Settings → Advanced → Prompts.");
-      const modelId = typeof opts?.model === "string" && opts.model.trim() && opts.model !== "auto" ? opts.model.trim() : undefined;
+      // The Camera Grid follows the Image node: the production's own image model, else the default set in Settings.
+      const modelId = namesModel(opts?.model) ? opts.model.trim() : await imageDefaultFor(p);
       const resolution = typeof opts?.resolution === "string" && opts.resolution.trim() ? opts.resolution.trim() : undefined;
       // Wired references, in socket order (deduped by name).
       const socketRefs: { name: string; dataUrl: string }[] = [];
@@ -6891,7 +6889,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       if (!name) throw new Error('Give the character a name first (e.g. "Captain Mara").');
       if (!description) throw new Error('Describe the character first (e.g. "a scarred space smuggler in a worn leather jacket").');
       const view: CharacterSheetView = opts?.view === "front-back" ? "front-back" : "front";
-      const modelId = typeof opts?.model === "string" && opts.model.trim() && opts.model !== "auto" ? opts.model.trim() : undefined;
+      const modelId = namesModel(opts?.model) ? opts.model.trim() : await defaultModelFor("character");
       const resolution = typeof opts?.resolution === "string" && opts.resolution.trim() ? opts.resolution.trim() : undefined;
       // Character sheets are always 16:9, whatever the view layout.
       const sheetMedia = mediaFor(modelId);
@@ -7316,8 +7314,14 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     byId: (id) => providers[resolveProviderId(id)],
     models: async () => (await ipcListeners.get("production:openArtModels")!(null)) as OpenArtModelChoice[],
     lastUsed: () => {
+      // What Settings → Default Models sets for the provider in use comes
+      // first; then the models last chosen in the image pickers.
+      const set = settings.getDefaultMediaModels()[resolveProviderId(settings.getMediaProvider())] ?? {};
       const chosen = settings.getMediaDefaults();
-      return (["image", "reference", "character", "edit"] as const).flatMap((ctx) => chosen[ctx]?.model ?? []);
+      return [
+        ...(["image", "reference"] as const).flatMap((row) => set[row] ?? []),
+        ...(["image", "reference", "character", "edit"] as const).flatMap((ctx) => chosen[ctx]?.model ?? []),
+      ];
     },
     bill: (meta) => ledger.recordGeneration(meta, settings.getHiggsfieldCreditUsd()),
   };

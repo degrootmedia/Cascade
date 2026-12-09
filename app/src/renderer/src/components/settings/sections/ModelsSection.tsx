@@ -5,8 +5,10 @@ import { useHiddenLlmModels } from "../../useHiddenLlmModels.js";
 import { useTeam } from "../../useTeam.js";
 import { useSettings } from "../context.js";
 import { SettingField } from "../SettingField.js";
+import { DefaultMediaModelsField } from "./DefaultMediaModelsField.js";
 
-/** Default chat/pipeline model for the active provider. */
+/** Default Models: the chat/pipeline model of the active LLM provider, then
+ *  the image and video model each generator starts on (per media provider). */
 export function ModelsSection() {
   const { view, onOpenModelCustomizer, setError } = useSettings();
   const team = useTeam();
@@ -87,8 +89,9 @@ export function ModelsSection() {
   }, [sortedModels, model, recommended]);
 
   return (
+    <>
     <SettingField
-      label="Model"
+      label="Chat and pipeline"
       help="Models are listed cheapest first. Hover a cost badge in the header picker for details."
     >
       <div className="row">
@@ -117,5 +120,7 @@ export function ModelsSection() {
         </p>
       )}
     </SettingField>
+    <DefaultMediaModelsField />
+    </>
   );
 }

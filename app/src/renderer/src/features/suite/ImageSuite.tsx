@@ -34,7 +34,8 @@ import { nextNumberedRefName } from "../../../../shared/ref-names.js";
 import { SuiteCanvas } from "./SuiteCanvas.js";
 import { SuitePromptPanel } from "./SuitePromptPanel.js";
 import { resolveSuiteCompare, seedSourceFrame } from "./suite-compare.js";
-import { resolveSuiteModel, resolveSuiteSurfacePool } from "./suite-models.js";
+import { resolveSuiteModel, resolveSuiteSurfacePool, suiteModeRow } from "./suite-models.js";
+import { getMediaDefault } from "../../components/production/media-defaults.js";
 import { applySuiteSeed, openImageSuite } from "./suite-handoff.js";
 import { reconcileSuiteDraftStyle, stripSuiteStyle, suiteDraftForMode } from "./suite-style.js";
 import { genQueue, genKeys, useGenStatus } from "../../components/production/gen-queue.js";
@@ -255,7 +256,7 @@ export function ImageSuite({
   );
 
   // Live quote captured at submit time.
-  const effectiveModel = resolveSuiteModel(draft.model, surfacePool);
+  const effectiveModel = resolveSuiteModel(draft.model, surfacePool, getMediaDefault(suiteModeRow(draft.mode))?.model);
   const costReq = isQuotableCostModel(effectiveModel)
     ? {
         model: effectiveModel,
@@ -283,12 +284,14 @@ export function ImageSuite({
 
   // Keep the draft's model a real pick from the active provider's current pool.
   // When the draft is empty or holds a stale cross-vendor pick (a session or
-  // handoff from before a provider switch), the form displays the pool's first
-  // model — reconcile the draft to it so submit sends that same model instead
-  // of an empty value that falls through to the production's Step-3 model.
+  // handoff from before a provider switch), the form displays the mode's
+  // default model (Settings → Default Models, else the last one used, else the
+  // pool's first) — reconcile the draft to it so submit sends that same model
+  // instead of an empty value that falls through to the production's
+  // storyboard model.
   useEffect(() => {
     if (!surfacePool.length) return;
-    const resolved = resolveSuiteModel(draft.model, surfacePool);
+    const resolved = resolveSuiteModel(draft.model, surfacePool, getMediaDefault(suiteModeRow(draft.mode))?.model);
     if (resolved && resolved !== draft.model) {
       if (draft.model) setNotice(`Model changed to ${resolved} for this provider.`);
       patchDraft({ model: resolved });
@@ -314,7 +317,7 @@ export function ImageSuite({
     // Submit the model the dropdown shows, never a stale/empty draft: an
     // empty value would let the provider fall back to the production's
     // Step-3 model (a different surface, possibly a foreign vendor id).
-    const model = resolveSuiteModel(d.model, resolveSuiteSurfacePool(models, d.mode, upscaleModelIds));
+    const model = resolveSuiteModel(d.model, resolveSuiteSurfacePool(models, d.mode, upscaleModelIds), getMediaDefault(suiteModeRow(d.mode))?.model);
     // No parent is sent: main files an Edit or Upscale under the suite image it was made from, and a Generate at
     // the top of History, whatever is selected (suiteSourceParentId).
     const req: SuiteGenerateRequest = {

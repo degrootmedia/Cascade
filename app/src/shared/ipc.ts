@@ -29,6 +29,7 @@ import type { MographStoryboard, StoryboardApproval } from "./mograph/storyboard
 import { updateChannels } from "./ipc-channels/updates.js";
 import { teamChannels } from "./ipc-channels/team.js";
 import type { TeamView } from "./team-settings.js";
+import type { DefaultMediaModelsView, DefaultModelChoices, DefaultModelRow } from "./default-models.js";
 import type { VoiceStatusIpc, VoiceProgressIpc, WhisperModel } from "./voice.js";
 import type { PromptSnippet } from "./prompt-snippets.js";
 import type { HistoryCommitMeta, ProductionHistoryState } from "./production-history.js";
@@ -480,6 +481,13 @@ export interface CascadeApi {
   /** Per-dropdown remembered last choices (context → model/settings). */
   getMediaDefaults(): Promise<Partial<Record<MediaDefaultCtx, MediaDefaultChoice>>>;
   setMediaDefault(ctx: MediaDefaultCtx, patch: MediaDefaultChoice): Promise<void>;
+  /** Settings → Default Models: the model each generator starts on, per media
+   *  provider. `effective` is what the pickers of the provider in use start on. */
+  getDefaultMediaModels(): Promise<DefaultMediaModelsView>;
+  /** Set one row's default for a media provider; null takes it away. */
+  setDefaultMediaModel(provider: MediaProviderId, row: DefaultModelRow, model: string | null): Promise<void>;
+  /** The models each provider's rows offer, for the Default Models dropdowns. */
+  defaultModelChoices(): Promise<DefaultModelChoices[]>;
   /** The user's saved media model arrangement (dropdowns follow it). */
   getMediaModelOrder(): Promise<string[]>;
   setMediaModelOrder(ids: string[]): Promise<void>;

@@ -281,9 +281,10 @@ try {
   check("b", "the Test connection button passes too", true);
 
   // Item 3: the default model is the current Sonnet, taken from the API's list.
-  await openSection(page, "Default LLM");
+  await openSection(page, "Default Models");
+  // The first dropdown is the chat model; the image and video rows come after it.
   const modelSelect = page.locator("#settings-panel-models select").first();
-  await page.waitForFunction(() => document.querySelectorAll("#settings-panel-models select option").length >= 6, null, { timeout: 15_000 });
+  await page.waitForFunction(() => (document.querySelector("#settings-panel-models select")?.options.length ?? 0) >= 6, null, { timeout: 15_000 });
   const modelValue = await modelSelect.inputValue();
   const modelOptions = await modelSelect.locator("option").allTextContents();
   check("3", "the model defaults to the current Claude Sonnet and others can be picked", modelValue === "claude-sonnet-5-5" && modelOptions.length === 6, `${modelValue}; ${modelOptions.join(" | ")}`);
@@ -395,7 +396,7 @@ try {
   check(
     "routing",
     "a short motion graphic loads no skill, and the production tools refuse to make a production before anyone is asked",
-    motion.length === 2 && !JSON.stringify(motion.map((r) => r.body.messages)).includes(SKILL_MARK) && refusal.includes("film pipeline is not on for this chat") && refusal.includes("Mograph Assistant") && (await page.getByText(/^Skill: /).count()) === 0,
+    motion.length === 2 && !JSON.stringify(motion.map((r) => r.body.messages)).includes(SKILL_MARK) && refusal.includes("film pipeline is not on for this chat") && refusal.includes("Mograph Suite") && (await page.getByText(/^Skill: /).count()) === 0,
     `${motion.length} requests; tool result: ${refusal.slice(0, 120)}`
   );
   check("routing", "read_skill asks the model why it reads a skill", JSON.stringify(readSkill?.input_schema?.required ?? []) === '["name","reason"]', JSON.stringify(readSkill?.input_schema?.required));
@@ -444,8 +445,8 @@ try {
   check("a", "the restored key is the one that was saved (Test Connection passes)", (await providersPanel(page).locator(".test-result.ok").count()) === 1, restoredText);
   check("3", "the model in use is the one shown: the test request went to the newer Sonnet", restoredText.includes(`${NEWER_SONNET} answered a test request`) && messageRequests().at(-1)?.body?.model === NEWER_SONNET, `last request model: ${messageRequests().at(-1)?.body?.model}`);
   await shot(page, "09-after-restart-still-masked");
-  await openSection(page, "Default LLM");
-  await page.waitForFunction(() => document.querySelectorAll("#settings-panel-models select option").length >= 7, null, { timeout: 15_000 });
+  await openSection(page, "Default Models");
+  await page.waitForFunction(() => (document.querySelector("#settings-panel-models select")?.options.length ?? 0) >= 7, null, { timeout: 15_000 });
   check("3", "Settings shows the same model", (await page.locator("#settings-panel-models select").first().inputValue()) === NEWER_SONNET);
   await shot(page, "10-newer-sonnet-is-the-default");
   await quit(run);

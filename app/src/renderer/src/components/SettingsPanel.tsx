@@ -54,6 +54,13 @@ export function SettingsPanel({
     }
   }, []);
 
+  // The running Cascade's own version, for the bar that holds Done.
+  const [version, setVersion] = useState<string | null>(null);
+  useEffect(() => {
+    if (typeof window.cascade.getAppVersion !== "function") return;
+    void window.cascade.getAppVersion().then(setVersion).catch(() => {});
+  }, []);
+
   // The team's settings changed under the open panel: show what is now in force.
   useEffect(() => (typeof window.cascade.onTeamChanged === "function" ? window.cascade.onTeamChanged(() => void refresh()) : undefined), [refresh]);
 
@@ -196,9 +203,12 @@ export function SettingsPanel({
                     <button onClick={() => setConfirmClose(false)}>Cancel</button>
                   </>
                 ) : (
-                  <button className="primary" onClick={requestClose} disabled={!ready}>
-                    {ready ? "Done" : "Add your API key to continue"}
-                  </button>
+                  <>
+                    {version && <span className="settings-version">Cascade {version}</span>}
+                    <button className="primary" onClick={requestClose} disabled={!ready}>
+                      {ready ? "Done" : "Add your API key to continue"}
+                    </button>
+                  </>
                 )}
               </footer>
             </div>

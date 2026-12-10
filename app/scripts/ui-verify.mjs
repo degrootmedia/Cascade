@@ -79,6 +79,17 @@ try {
     const first = path.join(outDir, "first-run-modal.png");
     await page.screenshot({ path: first });
     shots.push(first);
+    // Settings names the Cascade that is running, at the left of the bar that holds Done.
+    // A side build whose package.json names no version runs under Electron's own: only the wording is checked there.
+    const built = JSON.parse(fs.readFileSync(path.join(launchDir, "package.json"), "utf8")).version;
+    const bar = page.locator(".settings-pane .modal-actions");
+    const named = await bar.locator(".settings-version").textContent({ timeout: 3000 }).catch(() => null);
+    if (built ? named !== `Cascade ${built}` : !/^Cascade \S+$/.test(named ?? "")) {
+      problems.push(`settings version: shows ${JSON.stringify(named)}, the build is ${built ?? "not named in package.json"}`);
+    } else {
+      const [at, whole, button] = [await bar.locator(".settings-version").boundingBox(), await bar.boundingBox(), await bar.locator("button").first().boundingBox()];
+      if (at.x - whole.x > 30 || at.x + at.width > button.x) problems.push(`settings version: not at the left of the bar that holds Done (${Math.round(at.x - whole.x)} px in)`);
+    }
     // --settings "Workspace,Data & Folders": open those Settings sections (by
     // rail title, expanding collapsed categories) and capture each one.
     for (const title of settingsSections) {

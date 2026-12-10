@@ -671,6 +671,8 @@ export interface CascadeApi {
   /** Fired while the Whisper model downloads on first use. */
   onVoiceProgress(cb: (e: VoiceProgressIpc) => void): () => void;
 
+  /** The version of the Cascade that is running, as Settings shows it beside Done. */
+  getAppVersion(): Promise<string>;
   /** The newer version of Cascade that is downloaded and waiting for a restart, if any. */
   getReadyUpdate(): Promise<string | null>;
   /** Restart into it; resolves `false` while a chat or a generation is running. */

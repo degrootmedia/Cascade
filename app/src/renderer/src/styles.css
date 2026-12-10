@@ -3762,6 +3762,8 @@ summary.default-models-name { cursor: pointer; }
 .settings-section[hidden] { display: none; }
 .settings-error { margin: 0 22px 8px; }
 .settings-pane .modal-actions { padding: 12px 22px 18px; margin-top: 0; border-top: 1px solid var(--border); }
+/* "Cascade 0.6.5": the running version, at the left of the bar that holds Done. */
+.settings-version { margin-right: auto; align-self: center; color: var(--text-dim); font-size: 0.82rem; font-variant-numeric: tabular-nums; }
 .settings-hit { background: color-mix(in srgb, var(--accent) 32%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
 .settings-diag { list-style: none; padding: 0; margin: 6px 0 0; font-size: 0.85rem; color: var(--text-dim); }
 .settings-diag li { padding: 2px 0; }

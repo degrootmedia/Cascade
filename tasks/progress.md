@@ -333,3 +333,10 @@ Append a few lines at the end of every session: completed, blocked, next.
 - Not changed (for Chuck): two Cascades on one profile share the Forma folder; following Forma's new name (`sculta-3d`) is its own piece of work; one paid picture before a release with a new Higgsfield or OpenArt stays by hand.
 - Committed and merged (Chuck: "Yes"). Master had moved by 9caaa2a and fff9ddb, so the commit was rebased onto fff9ddb (both sides' text kept in `CONTEXT.md`, `tasks/lessons.md`, `tasks/todo.md`; git merged `index.ts`) and run again there: app 4505 passed, 15 skipped (372 files); core 330; `check:tools` for real, the same five lines; built app `forma-follow-verify.mjs` 5/5.
 - Next, in Publisher: Update and Test, Use Them Here for `D:\Cascade`, Test and Release. Not pushed to GitHub (not asked).
+
+## 2026-12-09 - Settings shows Cascade's version beside Done (master, not committed)
+- Asked: the version in the lower right corner; then, in its place: in Settings, on the bar that holds Done, at the left, as "Cascade x.xx".
+- Completed: `Cascade 0.6.5` at the left of the Settings footer. The number is `app.getVersion()` over a new channel (`app:getVersion`), so it is the running build's. The "Unsaved changes" prompt takes its place while it is asked. Plan and Review in tasks/todo.md.
+- Evidence: typecheck exit 0; app `npm test` 4508 passed, 15 skipped (372 files); `npm run ui:verify` failed on the old build ("settings version: shows null, the build is 0.6.5") and passes on the new one; `node scripts/anthropic-verify.mjs` 35/35. Screenshots: `tasks/screenshots/2026-12-10T02-15-55-781Z/first-run-modal.png`, `tasks/screenshots/2026-12-10T02-16-20-373Z-anthropic/03-valid-key-saved-masked-connected.png`.
+- Blocked: nothing.
+- Next: commit when asked. A running dev app needs a restart to show it (the handler is in main).

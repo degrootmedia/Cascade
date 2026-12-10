@@ -1,5 +1,36 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Settings shows Cascade's version beside Done (2026-12-09; built, proved in the built app; not committed)
+
+Asked: first "show the current version number of cascade in the lower right hand corner". That corner is taken in
+several views (the zoom bar's slider in Script, Design and Storyboard; the Mograph assistant's status line), so a plan
+with a floating label was put forward. Then: "just put it in the settings window, on the same bar as the done button,
+justified left, formatted Cascade x.xx". The second is what is built; nothing of the corner label is.
+
+- [x] V1 `app:getVersion` -> `getAppVersion()`: main answers `app.getVersion()`, the number of the build that is
+  running and the one the updater compares against. One line in the contract, one in `CascadeApi`, one handler.
+- [x] V2 Settings footer: `Cascade 0.6.5` at the left of the bar that holds Done. While the "Unsaved changes" prompt
+  is asked it has that place, and the version is back when the prompt goes.
+- [x] V3 Tests: the footer shows the version left of Done; nothing when the call is missing or fails.
+- [x] V4 Built app: `ui-verify` checks that Settings names the launched build's version; screenshot.
+
+## Review (2026-12-09)
+
+- Changed: `shared/ipc-channels/updates.ts`, `shared/ipc.ts`, `main/index.ts` (the channel and its handler);
+  `components/SettingsPanel.tsx` and `.settings-version` in `styles.css` (the label); `test/settings-panel.test.ts`
+  (3 tests); `scripts/ui-verify.mjs` (one check on the first-run Settings: the wording, the launched build's number,
+  and that it is at the left of the bar with the button to its right).
+- The number is not part of `SettingsView`: every key of that type must be owned by a Settings section
+  (`settings-panel.test.ts`), and the version is nobody's setting.
+- Evidence: `npm run typecheck` exit 0. `npx vitest run test/settings-panel.test.ts test/updater.test.ts`: 34 passed.
+  `npm test`: 4508 passed, 15 skipped (372 files; 4505 before, plus the 3 new). `npm run ui:verify` on the build as it
+  was: `PROBLEMS (1): settings version: shows null, the build is 0.6.5`, exit 1; after `npm run build`: "No
+  renderer/main errors logged.", exit 0 (`tasks/screenshots/2026-12-10T02-15-55-781Z/first-run-modal.png`).
+  `node scripts/anthropic-verify.mjs`: 35/35, and its picture of Settings with a saved key shows `Cascade 0.6.5` left
+  of Done (`tasks/screenshots/2026-12-10T02-16-20-373Z-anthropic/03-valid-key-saved-masked-connected.png`).
+- Not done: no run on a build that names another version (the check compares with the launched folder's
+  `package.json`, which was 0.6.5 both times); the installed app was not tried. Reviewer skipped (a label).
+
 # Video node clips plug straight into prompt reference sockets (2026-12-09, plan only: not approved, nothing built)
 
 Asked: a Video node's output should plug into the reference sockets of prompt nodes. Today the clip has to be saved

@@ -579,3 +579,47 @@ describe("settings Accounts section", () => {
     document.body.removeChild(container);
   });
 });
+
+describe("the version beside Done (2026-12-09)", () => {
+  const bar = (container: HTMLElement) => container.querySelector(".settings-pane .modal-actions") as HTMLElement;
+  const version = (container: HTMLElement) => bar(container).querySelector(".settings-version");
+  const close = async (container: HTMLElement, root: { unmount(): void }) => {
+    await act(async () => { root.unmount(); });
+    document.body.removeChild(container);
+  };
+
+  it("names the running Cascade at the left of the bar that holds Done", async () => {
+    const { container, root } = await mount("#settings/appearance", "", { getAppVersion: async () => "1.2.3" });
+    expect(version(container)?.textContent).toBe("Cascade 1.2.3");
+    // First in the bar, the button after it: the stylesheet pushes the button to the right.
+    expect([...bar(container).children].map((c) => c.tagName)).toEqual(["SPAN", "BUTTON"]);
+    await close(container, root);
+  });
+
+  it("shows nothing where the version cannot be read", async () => {
+    const failing = { getAppVersion: async () => { throw new Error("No handler registered"); } };
+    for (const overrides of [{}, failing]) {
+      const { container, root } = await mount("#settings/appearance", "", overrides);
+      expect(version(container)).toBeNull();
+      expect([...bar(container).children].map((c) => c.tagName)).toEqual(["BUTTON"]);
+      await close(container, root);
+    }
+  });
+
+  it("gives its place to the unsaved-changes prompt, and is back when the prompt goes", async () => {
+    const { container, root } = await mount("#settings/cli-tools", "", { getAppVersion: async () => "1.2.3" });
+    const field = container.querySelector('#settings-panel-cli-tools input[type="text"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(gWin.HTMLInputElement.prototype, "value")!.set!.call(field, "C:/bin/hf.exe");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    // Closing with a change unsaved asks first.
+    await act(async () => { (container.querySelector(".modal-backdrop") as HTMLElement).click(); });
+    expect(bar(container).textContent).toContain("Unsaved changes in this section.");
+    expect(version(container)).toBeNull();
+    const cancel = [...bar(container).querySelectorAll("button")].find((b) => b.textContent === "Cancel") as HTMLButtonElement;
+    await act(async () => { cancel.click(); });
+    expect(version(container)?.textContent).toBe("Cascade 1.2.3");
+    await close(container, root);
+  });
+});

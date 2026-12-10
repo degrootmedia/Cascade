@@ -2144,6 +2144,7 @@ function registerIpc() {
     isBusy: working,
     onReady: (version) => safeSend("update:ready", version),
   });
+  handle("app:getVersion", () => app.getVersion());
   handle("update:getReady", () => updater.ready());
   handle("update:restart", () => updater.restart());
 

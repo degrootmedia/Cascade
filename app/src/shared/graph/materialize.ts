@@ -18,7 +18,7 @@
  * time), so there is no wire to migrate.
  */
 import type { Graph, GraphEdge, GraphNode, GraphVideoNode, ProductionShot } from "../ipc.js";
-import { TWEEN_KEY_IMGGEN, isVideoGenRef, isVideoEditFamilyMode, parseEditNodeKeyframe, videoGenNodeId, videoPromptNodeId, editVideoGenNodeId, editVideoPromptNodeId } from "../ipc.js";
+import { TWEEN_KEY_IMGGEN, isVideoGenRef, isVideoEditFamilyMode, parseEditNodeKeyframe, parseVideoClipRef, videoGenNodeId, videoPromptNodeId, editVideoGenNodeId, editVideoPromptNodeId } from "../ipc.js";
 import { hasBrandParagraph, refTagNames } from "../prompt-grammar.js";
 import { compactPromptRefEdges, editVideoEdgeId, videoEdgeId, videoNodeCanvasId, tweenKeyToNode } from "./connect.js";
 import { REF_SOCKET_RE } from "./ports.js";
@@ -281,20 +281,27 @@ export function materializeGraph(shot: ProductionShot, refs: GraphRefView[]): Gr
   // Direct generation → video/edit-video-prompt reference wires (no saved
   // reference): rebuilt from the node's gen-ref sentinels in `refIds`,
   // continuing the socket indices past the tag edges so the two never collide.
-  for (const n of [...drawVideoNodes, ...drawEditVidNodes]) {
+  // A sentinel whose node is gone, or a video node's own clip, draws no wire
+  // (the socket indices stay compact: only drawn wires take one).
+  const clipNodes = [...drawVideoNodes, ...drawEditVidNodes];
+  for (const n of clipNodes) {
     const target = isVideoEditFamilyMode(n.mode) ? editVideoPromptNodeId(n.id) : videoPromptNodeId(n.id);
-    const base = refTagNames(n.prompt ?? "").length;
-    (n.refIds ?? []).filter((id) => isVideoGenRef(id)).forEach((genId, g) => {
-      const idx = base + g;
-      if (genId === TWEEN_KEY_IMGGEN) {
-        edge(`e-imagegen-${target}-${idx}`, "imagegen", "out", target, `in-ref-${idx}`);
-      } else {
-        const editId = parseEditNodeKeyframe(genId);
-        if (editId && editNodes.some((e) => e.id === editId)) {
-          edge(`e-editgen:${editId}-${target}-${idx}`, `editgen:${editId}`, "out", target, `in-ref-${idx}`);
-        }
+    let idx = refTagNames(n.prompt ?? "").length;
+    const wire = (source: string): void => {
+      edge(`e-${source}-${target}-${idx}`, source, "out", target, `in-ref-${idx}`);
+      idx++;
+    };
+    for (const genId of (n.refIds ?? []).filter((id) => isVideoGenRef(id))) {
+      if (genId === TWEEN_KEY_IMGGEN) { wire("imagegen"); continue; }
+      const clipId = parseVideoClipRef(genId);
+      if (clipId !== null) {
+        const from = clipNodes.find((v) => v.id === clipId);
+        if (from && from.id !== n.id) wire(videoNodeCanvasId(from));
+        continue;
       }
-    });
+      const editId = parseEditNodeKeyframe(genId);
+      if (editId && editNodes.some((e) => e.id === editId)) wire(`editgen:${editId}`);
+    }
   }
 
   // Sequence timeline: one member-frame socket per segment on the first video

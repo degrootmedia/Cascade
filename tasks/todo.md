@@ -1,5 +1,159 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# A generation that outlives its wait can always be fetched; Refresh stops moving pictures between nodes (2026-12-10, plan only: not approved, nothing built)
+
+Asked: long generations on Higgsfield or OpenArt are finicky. More generations were queued rather than waited for,
+and the first ones, finished on the website, can no longer be fetched in the node. Wanted: a more robust generation
+history, so a finished generation can always be fetched; "Fetch videos" renamed and applied to images too; a look at
+"Refresh Storyboard Images", which put another node's result into the main image generation node, and at how the
+frame's primary output is stored. Research and a plan only; no code until approved.
+
+Found (code read; this computer's productions, `jobs.json` and `main.log` read; Higgsfield's job list read with its
+CLI. No generation was made and nothing was changed):
+
+1. Why a finished generation cannot be fetched
+- A shot has one receipt for a picture job and one for a video job (`pendingImageGen`, `pendingVideoGen`,
+  `shared/ipc/production.ts:269`). A job leaves its receipt there when its wait runs out (150 s for a picture, 20
+  minutes for a video: `providers/higgsfield-cli.ts:184`, `openart-cli.ts:100`) or when the wait breaks.
+- The next job on that shot takes the place when it is sent (`higgsfield-cli.ts:2416`), and any job on that shot that
+  finishes empties it (`:2437`, `supersededPending`; on disk through `pendingImageSink`, `main/index.ts:3597`). The
+  same lines are in all three providers, for pictures and videos (`openart.ts:1516`, `:1938`; `openart-cli.ts:613`,
+  `:846`). It is written down as intended: "Cleared when a fresh generation supersedes it".
+- Picture jobs on one shot run one at a time (`jobTargetKey`, `shared/ipc/jobs.ts:233`). So "generate, then generate
+  again without waiting" goes: the second waits in the queue until the first one's 150 s are over, is then sent, and
+  takes the first one's receipt. The first can no longer be fetched from anywhere in Cascade.
+- Nothing else keeps the provider's job id: the queue keeps it only on rows that are unfinished or failed, until
+  Dismiss (`main/jobs.ts:213`); a take (`GraphGenItem`) has none; the submission log is Dev Mode only and has none.
+- On this computer the lost jobs themselves could not be found, which is the problem: no production holds a receipt
+  and `jobs.json` is empty. Higgsfield lists 27 finished video jobs since 2026-12-09 15:00 UTC; 4521_IMMI Rolltek
+  recorded 26 takes in that time. The odd one may be the lost one or a take deleted since; with no job id on a take
+  it cannot be told. Two picture jobs of this morning ("A cyberpunk cityscape...", 13:29 UTC finished, 13:34 UTC
+  still running at 13:54) are in no file of this computer's Cascade: another computer, or the website.
+
+2. Fetch today
+- "⤓ Fetch" shows on the one node the shot's one receipt names (`NodeGraphModal.tsx:1115`). "Fetch videos" covers
+  videos only, plus clips on disk that were never recorded (`main/index.ts:4101`). Pictures have no "fetch all";
+  style frames and Image Suite entries each have their own.
+- Queue "Retry" on a failed row that the provider had already accepted sends it again, which is paid again: only
+  rows marked interrupted are refused (`main/index.ts:6192`), and a wait that ran out is marked failed.
+- `higgsfield generate list --image|--video --size N --json` gives id, status, created_at, job_type, the prompt and
+  the result URL (tried, read-only). Whether OpenArt can list jobs is not known: Cascade only uses its `creation
+  get/wait`, its CLI is not on this computer's PATH, and this session is not signed in to OpenArt.
+
+3. Refresh Storyboard Images (`refreshBoardLinks`, `main/pipeline.ts:3817`)
+- It reads an empty `shot.artwork` as "this frame is missing". That field is empty by design whenever a node or a
+  clip feeds the output (`shared/selected-output.ts:1`, `setShotSelectedOutput`): in IMMI on 18 of the 19 shots that
+  have stills. For such a shot it takes the newest still of all the shot's still nodes (image node, every edit
+  node, old history) and records it as a new, selected take on the image node, model "refresh" (`:3882`-`:3908`).
+  That is the reported behaviour. It also changes the image node's selected take, which is what a video node or an
+  in-betweener wired to the image node will use next.
+- Seen here: 4369_Co-Mo Connect Santa 2026 has such a take on 10 shots, and on 9 it is the picture of one of that
+  shot's edit nodes (8 from one pass, 2026-10-31 19:24 UTC). 4398_Cedar 50th Anniversary: 12 shots, 6 of them an
+  edit node's picture.
+- A take whose file is gone is pointed at the newest file in the shot's folder, whichever node made it, `originals/`
+  included (`fix`, `:3841`). The take's own path is overwritten. IMMI shot 1300: seven takes on the image node and
+  two edit nodes all show edit3's picture of 2026-11-10. 12 takes on 4 shots in IMMI, 28 in the productions here;
+  the take's own file is still on disk for 2 of the 28.
+- The same function runs when a production is registered from a folder (`main/productions.ts:1369`), where taking
+  in the frames found on disk is right, because no takes are recorded yet.
+- Every generated file has a tag of its own in its name (`shot-<number>-<time><random>.jpg`, `pipeline.ts:2232`), so
+  a moved or renumbered file can be found again exactly. Nothing uses this.
+- How the primary output is stored is sound and stays: the frame shows what the output wire points at, and that
+  node's selected take (`resolveShotDisplay`). `artwork` is a copy kept for a reference wired to the output and for
+  old productions. The fault is that Refresh reads the copy as the truth.
+
+## Decisions (mine; change any when approving)
+
+- D1 Receipts move out of the shot into a generation log per production, kept by main in its own file
+  (`<userData>/generations/<productionId>.json`): one row per job a provider accepted, written the moment the
+  provider returns the id, never replaced by another job. A row holds what a receipt holds today (job id, model,
+  prompt, the settings that were billed, the hashes of what was uploaded), where the result belongs (shot, and the
+  node, block, sequence or style), and its state: rendering, landed (with the file), failed (the provider's word),
+  stopped by the user. Landed rows stay: that is the history. Not chosen: a list of receipts on the shot. It is the
+  smaller change, but a job's save copies its own in-memory copy of the shot over the disk (`applyJobShotChanges`),
+  so two jobs on one shot would still drop each other's rows, and receipts in the document ride undo and
+  whole-document saves.
+- D2 A take records the job it came from (`GraphGenItem.jobId`). Then Cascade can tell which of the provider's jobs
+  have landed, and can download a take again when its file is gone.
+- D3 Cascade collects late results by itself: main asks the provider about every row still rendering (often at
+  first, then every minute, then every five), and lands the result on the node that asked. Fetch stays as "check
+  now". The wait of a job stays as it is; when it runs out the queue says "Rendering at Higgsfield", not "Failed",
+  and the next job on that frame may start.
+- D4 A late result joins its node's takes. It becomes the selected take only if nothing newer was asked of that node
+  since; otherwise the selection stays and the node shows that a take arrived. (A take that selects itself while
+  you work changes what the nodes wired after it use.)
+- D5 The button becomes "Fetch generations (N)": every row still rendering in this production (frames, edits,
+  upscales, camera grids, videos, in-betweens, sequences, style frames), then the files on disk that were never
+  recorded. A node with rows shows "⤓ Fetch (N)" and lists them (prompt, model, when, state) with Check now and
+  Stop tracking.
+- D6 Refresh Storyboard Images never makes a take, never points a take at another picture, never changes a
+  selection or the output wire. A take whose file is gone: found by its tag elsewhere in the production's board
+  folders, it is linked again; else downloaded again from the provider when the take has a job id; else marked
+  "file missing" on its tile, path unchanged. Frames on disk that belong to no take are counted in the report, not
+  attached. Registering a production from a folder keeps today's adoption, for shots with no stills recorded.
+- D7 "Find lost generations" (Higgsfield first; OpenArt after its listing is tried): the provider's recent finished
+  jobs that the log does not know, with picture, prompt and time; pick one and add it to a node of the open shot.
+  This is the way back to jobs lost before this change, to a job whose send got no answer, and to website jobs.
+  Adding one records its cost in Expenses, since it was never counted.
+- D8 Earlier damage is repaired only when asked (a list first, in Repair Frame Links): "refresh" takes on an image
+  node that are another node's picture are removed; takes pointing at another take's picture are linked to their own
+  file where it is still on disk, else marked "file missing".
+- Not proposed: sending a job and returning at once with no wait at all. It would leave one way for results to land,
+  but batches, the agent's tools, draft finalize and sequences all wait for the result today.
+
+## Plan
+
+Step 1: Refresh stops moving pictures between nodes (small, on its own)
+- [ ] R1 `refreshBoardLinks` split in two: `adoptBoardFrames` (today's behaviour, for registering from a folder, only
+  for shots with no recorded stills) and the new Refresh of D6. `artwork` is no longer read as a signal.
+- [ ] R2 Relink by tag across the production's board folders; "file missing" on the media registry entry and on the
+  take's tile (storyboard history and node); the report line says what was linked, downloaded, left missing.
+- [ ] R3 Tests: a shot fed by a video node with an edit take newer than the image take: Refresh changes nothing; a
+  file moved to a renumbered folder is linked again by its tag; a file that is gone is marked, its path kept; two
+  clicks equal one; registering from a folder still adopts. Each new test is run once with its protection out.
+
+Step 2: the generation log, and Fetch for everything
+- [ ] G1 The log store (main only): read once and kept in memory, written whole on every change through a temp file;
+  only "no such file" means empty, any other read error refuses new jobs for that production before anything is paid.
+- [ ] G2 All three providers write a row at submit and change only their own row afterwards: picture, edit, upscale,
+  camera grid, video, edit video, draft finalize, in-between, sequence, style frame. The in-memory
+  `shot.pending...` writes and the "supersede" clears go, with the runner's copy of them.
+- [ ] G3 The three recheck handlers and "discard" work on a row id, not on a shot. Existing receipts become rows once
+  (schema version raised); the undo history's special case for receipts goes.
+- [ ] G4 Takes get `jobId` at every place a take is recorded (direct and fetched).
+- [ ] G5 Renderer: rows arrive as a snapshot plus a change event (as the queue's jobs do); storyboard badges, node
+  "⤓ Fetch (N)" with its list, sequence and in-between blocks read rows instead of the shot's field.
+- [ ] G6 "Fetch generations (N)" replaces "Fetch videos" (D5); Image Suite entries still rendering are counted in.
+- [ ] G7 Queue: Retry on a row the provider accepted and has not called dead offers Fetch instead; "Stop tracking"
+  keeps the row in the log as stopped.
+- [ ] G8 Tests with the stand-in CLIs and the stand-in OpenArt server: A is sent and outlives its wait, B is sent on
+  the same node and lands, A finishes later and is fetched to the same node; the same over a restart; two nodes of
+  one shot; a job that fails before it is sent leaves the other rows; the provider says failed; a download that
+  fails keeps the row; a log that cannot be read. Built app with the fake vendor (`scripts/frame-video-verify.mjs`
+  as the model), at `--scale 1` and `--scale 1.5`.
+
+Step 3: Cascade collects late results itself
+- [ ] C1 The collector in main (D3): one check at a time per provider, its own abort signal per call, stops for a
+  row after 7 days (the row stays, Fetch still works). Lands through the same code as Fetch; bills once, the
+  "billed" mark written on the row before anything that can fail.
+- [ ] C2 The selection rule of D4, and the "a take arrived" mark on the node and the storyboard card.
+- [ ] C3 Queue wording: a wait that ran out ends as "Rendering at <provider>" and the row is listed under it.
+- [ ] C4 Tests: a late result lands with no click, also after a restart and with the node graph closed; two late
+  results on one node keep their order; the app closing mid-download loses nothing and bills once.
+
+Step 4: Find lost generations
+- [ ] L1 Higgsfield: `generate list` read and matched against the log by id; the dialog of D7; adding to a node goes
+  through the landing code with a row made for it. Try OpenArt's CLI and MCP for a listing first; if there is none,
+  the dialog says so for OpenArt.
+- [ ] L2 Tests against a fixture of the live list; one real run that adds a finished job of 2026-12-09 to a node
+  (no generation, nothing paid).
+
+Step 5 (only if wanted): repair earlier damage (D8)
+- [ ] X1 The scan and its list in Repair Frame Links; apply on confirmation; nothing is deleted from disk.
+
+Needs your word before it is run: one live check of Steps 2 and 3 on Higgsfield with the cheapest picture model and
+a shortened wait (two pictures), since a slow job cannot be ordered up.
+
 # Settings shows Cascade's version beside Done (2026-12-09; built, proved in the built app; not committed)
 
 Asked: first "show the current version number of cascade in the lower right hand corner". That corner is taken in
@@ -31,46 +185,63 @@ justified left, formatted Cascade x.xx". The second is what is built; nothing of
 - Not done: no run on a build that names another version (the check compares with the launched folder's
   `package.json`, which was 0.6.5 both times); the installed app was not tried. Reviewer skipped (a label).
 
-# Video node clips plug straight into prompt reference sockets (2026-12-09, plan only: not approved, nothing built)
+# Video node clips plug straight into prompt reference sockets (2026-12-09; decisions confirmed and built 2026-12-10; proved in the built app at 1 and 1.5 times; not committed)
 
 Asked: a Video node's output should plug into the reference sockets of prompt nodes. Today the clip has to be saved
 as a reference first, and that reference plugged in. Research and plan only (Cascade was in use; no code touched).
 
-Found (read from the code, nothing run):
-- The socket already accepts the drag: `isValidConnection` (`NodeGraphModal.tsx:5923`) lets any generation node with
+Decided by the user (2026-12-10):
+- A. Video and Edit Video prompts take a clip straight from a Video or Edit Video node. Image and Edit Image prompts
+  do not accept video at all: no wire, and no saved reference in its place. A Genjutsu prompt refuses.
+- B. A node into its own prompt is refused.
+- C. 720p is a tick on the node: there when needed, off unless ticked, never automatic (many models and providers
+  take 1080p now).
+- D. Sequence canvas later; the connection is refused there until then.
+
+Found (read from the code, nothing run; line numbers as of 2026-12-10):
+- The socket already accepts the drag: `isValidConnection` (`NodeGraphModal.tsx:5947`) lets any generation node with
   a selected take, video nodes included, onto any prompt reference socket.
 - The drop is then thrown away. On a Video or Edit Video prompt, `onConnect` calls `attachGenerationDirect`, which
-  returns at `NodeGraphModal.tsx:5655` because `isVideoGenRef` (`shared/ipc/graph.ts:455`) knows only `imagegen` and
+  returns at `NodeGraphModal.tsx:5679` because `isVideoGenRef` (`shared/ipc/graph.ts:455`) knows only `imagegen` and
   `editgen:<id>`. No wire, no message.
 - On the Image prompt and an Edit Image prompt the drop takes the other route: `attachGenerationAsReference` copies
   the clip into References and tags it. The copy is named "Image" (`generationNodeRefName` knows only edit nodes).
 - Image and Edit Image nodes already plug straight into video prompts. The wire is the stored edge plus the source's
-  canvas id in the target node's `refIds`; `resolveGenRefIds` (`main/index.ts:5673`) turns that id into the node's
+  canvas id in the target node's `refIds`; `resolveGenRefIds` (`main/index.ts:5720`) turns that id into the node's
   selected take at submit. Three handlers call it: `generateVideoNode`, `generateEditVideoNode` (Genjutsu too) and
   `generateSequenceEditVideo`. `fileDataUrl` beside it already knows mp4, webm, mov and m4v, and every provider tells
   a video from an image by the data URL's type, so a clip resolved there travels as a video reference as it is.
 - What the providers do with a video reference (unchanged): Higgsfield generate sends it when the model takes video
   references and otherwise drops it with a line in the log; Higgsfield edit drops an extra the model cannot take, with
   a message; Genjutsu refuses any extra video; OpenArt MCP uploads it with the pictures; OpenArt CLI refuses any video.
-- Places that know only the two image ids: `materializeGraph` (`shared/graph/materialize.ts:284`, rebuilds the wires
-  from `refIds`), `connectionToEdge` (`shared/graph/connect.ts:288` and `:330`, the tested mirror of the connect),
-  `edgeDeletable` (`graphFlow.ts:51`), the detach fallbacks (`NodeGraphModal.tsx:6192`, `:6234`), and the sync's
-  "plain ids" filter (`:5507`), which would keep an unknown id and add it again.
-- One place must not count a video id: Genjutsu's "at least one image reference" count (`NodeGraphModal.tsx:4383`)
+- Places that know only the two image ids: `materializeGraph` (`shared/graph/materialize.ts:287`, rebuilds the wires
+  from `refIds`), `connectionToEdge` (`shared/graph/connect.ts:291` and `:333`, the tested mirror of the connect),
+  `edgeDeletable` (`graphFlow.ts:51`), the detach fallbacks (`NodeGraphModal.tsx:6216`, `:6258`), and the sync's
+  "plain ids" filter (`:5531`), which would keep an unknown id and add it again.
+- One place must not count a video id: Genjutsu's "at least one image reference" count (`NodeGraphModal.tsx:4407`)
   uses the same test.
 - The first video node has two spellings: `videogen` on the canvas (`videoGenNodeId`) and `videogen:vid0`, which
   `migrateVideoNodes` writes into older stored graphs (`pipeline.ts:5101`). Both parse to `vid0`.
-- Deleting a node leaves its id in other nodes' `refIds` (`NodeGraphModal.tsx:5277-5312` clears sources, the output
+- Deleting a node leaves its id in other nodes' `refIds` (`NodeGraphModal.tsx:5301-5336` clears sources, the output
   and keyframes, not `refIds`). Edit Image nodes have this hole today. Ids are reused (lowest free one), so a new
   node with the old id would be sent as a reference with no wire on the canvas.
-- 720p: the "Downsample reference video to 720p" tick and the "create a 720p copy & retry" offer work from saved
-  references only (`main/video-retry.ts`, `create720pReference`). A wired clip would upload at its own size, and
-  generated clips are usually 1080p. `transcodeVideoFileTo720p` (`main/video-ref.ts:40`) is separate from making the
-  reference, so it can serve a wired clip.
+- 720p: the tick asked for in C is already on the node. "Downsample reference video to 720p" sits on the Video node
+  and the Edit Video node (`NodeGraphModal.tsx:1415`, `:1610`), is kept per node (`downsampleVideoRefs`), is off
+  unless ticked (`:1289`, `:1532`), and is not shown on Genjutsu nodes or the sequence canvas (`:4443`, `:4509`).
+  With it off nothing is shrunk. With it on, each saved video reference over 720p is swapped for a second reference
+  "<name>_720p" for that submission (`buildProactive720pSwaps`, `main/index.ts:3676`). After a failed generation the
+  log offers "create a 720p copy and retry" for an oversize saved reference (`emit720pRetryOffer`, `:3638`): a
+  button, nothing happens by itself.
+- Both work from saved references only (`main/video-retry.ts`, `create720pReference`). A wired clip would upload at
+  its own size whatever the tick says. `transcodeVideoFileTo720p` (`main/video-ref.ts:40`) is separate from making
+  the reference, so it can serve a wired clip.
+- A saved video reference on an Image or Edit Image prompt today: the socket takes any reference (`:6055`); at
+  Generate the video is never sent to a picture model, only the reference's still picture when it has one
+  (`resolvePromptRefs`, `providers/refs.ts:45`; every picture call leaves `includeVideo` off).
 - The warning "this provider can't use these references" matches saved references by id
   (`ProductionWorkspace.tsx:3747`, `:4626`), so a wired clip would get past it and OpenArt CLI would fail at submit.
 - Sequence canvas: its loader drops every `refIds` entry that is not a shot or a reference
-  (`shared/ipc/shot-sequence.ts:514`), and `generateSequenceVideo` resolves nothing else. A wire made there would be
+  (`shared/ipc/shot-sequence.ts:523`), and `generateSequenceVideo` resolves nothing else. A wire made there would be
   gone after a reload and never sent.
 
 How it reads to the user:
@@ -78,69 +249,95 @@ How it reads to the user:
    open socket adds; a numbered one replaces what is there. A video-coloured wire appears, with the hint "Wired Video
    node clip directly into the prompt — no reference saved." Nothing is added to References and no tag is put in
    the prompt.
-2. At Generate, the clip selected on the source node at that moment is uploaded as a video reference. Choosing
-   another take on the source node changes what the next Generate sends. The activity line counts it; if the source
-   node has no clip left, the line says the wire was not sent.
-3. To disconnect: drag the wire off the socket, or select it and press Delete. Delete then also works on direct wires
+2. At Generate, the clip selected on the source node at that moment is uploaded as a video reference, at its own
+   size. Choosing another take on the source node changes what the next Generate sends. The activity line counts it;
+   if the source node has no clip left, the line says the wire was not sent.
+3. 720p only when asked: with "Downsample reference video to 720p" ticked on the node that generates, a wired clip
+   over 720p goes up as a 720p copy made for the upload. The take and References stay as they are. Off unless
+   ticked, as today.
+4. If a generation fails with a wired clip over 720p and the tick off, the log names the clip, its height and the
+   tick. Nothing is retried by itself.
+5. To disconnect: drag the wire off the socket, or select it and press Delete. Delete then also works on direct wires
    into an Edit Video prompt, where today only dragging off does.
-4. Deleting the source node removes the wire and what it would have sent.
-5. The socket does not light up for: a node into its own prompt, any clip into a Genjutsu prompt, and (first
-   version) the sequence canvas.
-6. A provider that cannot send video references (OpenArt CLI) gives the same warning before generating as for a saved
+6. Deleting the source node removes the wire and what it would have sent.
+7. The socket does not light up for: a clip onto the Image prompt or an Edit Image prompt (and no reference is saved
+   in its place any more), a node into its own prompt, any clip into a Genjutsu prompt, and the sequence canvas.
+8. A provider that cannot send video references (OpenArt CLI) gives the same warning before generating as for a saved
    video reference.
-7. The prompt text cannot name a wired clip (no tag), as with direct image wires. Saving it as a reference stays the
+9. The prompt text cannot name a wired clip (no tag), as with direct image wires. Saving it as a reference stays the
    way to get a tag.
 
-To confirm before building:
-- A. Which prompts: Video and Edit Video prompts wire directly; a Genjutsu prompt refuses; the Image and Edit Image
-  prompts keep saving a reference, named "Video" / "Edit Video #2" instead of "Image" (recommended).
-- B. A node into its own prompt: refused (recommended). It would send whichever take is selected, so every new take
-  would become the reference for the next.
-- C. 720p for wired clips: Batch 2 in (recommended), or a first version that uploads them at their own size.
-- D. Sequence canvas: later (recommended), refused there until then.
+Asked back (does not hold up the build):
+- "Not at all" is planned for what was asked about: the clips of Video and Edit Video nodes. A saved video reference
+  can be plugged into an Image or Edit Image prompt today, and its still picture is what gets sent. Refusing those
+  as well is its own change: it needs a rule for a tag typed into the prompt text (a tag makes a wire) and for the
+  wires already in productions. Not in this plan unless asked for.
 
 Batch 1: the wire
-- [ ] `shared/ipc/graph.ts`: `parseVideoClipRef(id)` (the video node behind `videogen[:id]` / `editvideo[:id]`, both
+- [x] `shared/ipc/graph.ts`: `parseVideoClipRef(id)` (the video node behind `videogen[:id]` / `editvideo[:id]`, both
       spellings of the first node) and `isVideoClipRef`; `isVideoGenRef` covers image ids and video ids;
       `isTweenGenKeyframe` stays as it is (keyframes are pictures). New pure `genRefTakePath(shot, id)`: the selected
-      take's path for any direct-wire id
-- [ ] Go through the ten callers of `isVideoGenRef` one by one; the Genjutsu count (`NodeGraphModal.tsx:4383`) moves
+      take's path for any direct-wire id. Also `sameGenRef`, `genRefLabel`, `wiredClips`, `dropGenRefsOfRemovedNodes`
+- [x] Go through the ten callers of `isVideoGenRef` one by one; the Genjutsu count (`NodeGraphModal.tsx:4407`) moves
       to the image-only test
-- [ ] `main/index.ts` `resolveGenRefIds`: resolve through `genRefTakePath`, name the clip "Video node clip" / "Edit
-      video node clip", and hand back what could not be resolved so the handlers say it in the activity line
-- [ ] `shared/graph/materialize.ts`: wires for video ids (the node must exist; never into its own prompt)
-- [ ] `shared/graph/connect.ts` `connectionToEdge`: video sources into video and edit-video prompt sockets; the two
-      copies of the image branch become one helper
-- [ ] `graphFlow.ts` `edgeDeletable`: video sources, and `editvideoprompt` as a target
-- [ ] `NodeGraphModal.tsx`: the refusals (own prompt, Genjutsu prompt, sequence canvas) ahead of the blanket rule in
-      `isValidConnection`; the hint's wording in `attachGenerationDirect`; the two detach fallbacks; node removal
-      takes the removed node's id out of every `refIds` (video nodes and Edit Image nodes)
-- [ ] Every comparison of a video id goes through the parser, never text equality (the two spellings above)
-- [ ] `ProductionWorkspace.tsx:3747` and `:4626`: wired clips count as video references in `unusableRefsMessage`
-- [ ] `generationNodeRefName`: "Video", "Edit Video #2"; `graph-gen-ref-name.test.ts` follows
-- [ ] Tests: `graph-connect` (video to video prompt, to edit-video prompt, occupied socket, both spellings, own prompt
-      gives no edge), `graph-ref-sync` (a video wire shares the sockets with tags and keeps its place),
-      `graph-materialize` (rebuilt from `refIds`; missing node gives no edge), `graph-flow` (deletable, video colour),
-      `reference-usage` (never counted), `genjutsu-node` (a wired clip is not an image reference), new tests for
-      `genRefTakePath` and for the `refIds` clean-up on node removal
-- [ ] Typecheck and the full suite
-- [ ] Built app, from a side folder (`_verify-build`; the dev app owns `app/out`), in the manner of
-      `scripts/frame-video-verify.mjs` with its stand-in vendor: drag by position from a Video node's output to
-      another video prompt's socket; the wire shows and is still there after the canvas is reopened; Generate, and the
-      vendor received the selected clip's bytes as a video reference; another take selected, and it receives that
-      one; source node deleted, and the next Generate sends none; own prompt and Genjutsu prompt refuse
+- [x] `main/index.ts` `resolveGenRefIds`: resolve through `genRefTakePath`, name the clip as its node is titled
+      ("Video node #2 clip", "Edit video node #1 clip"), and hand back what could not be resolved so the handlers say
+      it in the activity line
+- [x] `shared/graph/materialize.ts`: wires for video ids (the node must exist; never into its own prompt)
+- [x] `shared/graph/connect.ts` `connectionToEdge`: video sources into video and edit-video prompt sockets; the two
+      copies of the image branch become one helper (`genRefWire`)
+- [x] `graphFlow.ts` `edgeDeletable`: video sources, and `editvideoprompt` as a target
+- [x] `NodeGraphModal.tsx` `isValidConnection` (`:5947`): the blanket rule splits in two. A picture node (Image, Edit
+      Image) goes onto any prompt's reference socket, as today. A clip node (Video, Edit Video) goes only onto a
+      Video or Edit Video prompt's socket, and not onto its own prompt, a Genjutsu prompt, or anything on the
+      sequence canvas. `onConnect` (`:5718`) then never saves a clip as a reference; `generationNodeRefName` stays
+      as it is (pictures only). The rule is one pure function, `genOutputRefRoute` (`shared/graph/connect.ts`), read
+      by both
+- [x] `NodeGraphModal.tsx`, the rest: the hint's wording in `attachGenerationDirect` (`:5684`); the two detach
+      fallbacks (`:6216`, `:6258`); node removal (`:5301`, `:5323`) takes the removed node's id out of every `refIds`
+      (video nodes and Edit Image nodes). The output socket's tooltip on the Video and Edit Video nodes names the
+      new use
+- [x] Every comparison of a video id goes through the parser, never text equality (the two spellings above)
+- [x] `ProductionWorkspace.tsx:3747` and `:4626`: wired clips count as video references in `unusableRefsMessage`
+- [x] Tests: `graph-connect` (video to video prompt, to edit-video prompt, occupied socket, both spellings; own
+      prompt, the Image prompt and an Edit Image prompt give no edge), `graph-ref-sync` (a video wire shares the
+      sockets with tags and keeps its place), `graph-materialize` (rebuilt from `refIds`; missing node gives no
+      edge), `graph-flow` (deletable, video colour), `reference-usage` (never counted), `genjutsu-node` (a wired clip
+      is not an image reference), new tests for `genRefTakePath`, for the connection rule (taken out of
+      `isValidConnection` as a pure function) and for the `refIds` clean-up on node removal (`wired-clips.test.ts`,
+      and in the canvas itself in `graph-shelf.test.ts`)
+- [x] Typecheck and the full suite (see the Review for the one timeout in another feature's test)
+- [x] Built app, from a side folder (`_verify-build`; the dev app owns `app/out`), in the manner of
+      `scripts/frame-video-verify.mjs` with its stand-in vendor, at `--scale 1` and `--scale 1.5`: drag by position
+      from a Video node's output to another video prompt's socket; the wire shows and is still there after the canvas
+      is reopened; Generate, and the vendor received the selected clip's bytes as a video reference; another take
+      selected, and it receives that one; source node deleted, and the next Generate sends none; own prompt, Genjutsu
+      prompt, the Image prompt and an Edit Image prompt do not connect, and References gains nothing
 
-Batch 2: 720p for wired clips (if C is in)
-- [ ] With the node's tick on, a wired clip over 720p is transcoded once to a 720p file kept beside the production's
-      working files (not a reference; found again by the take's path and file time) and that file is uploaded; the
-      activity line says so, as for references
-- [ ] The offer after a failure covers an oversize wired clip: retry with it at 720p for that submission
-- [ ] Tests on the inventory (`video-retry`), and the built-app check with a 1080p take
+Batch 2: the 720p tick covers wired clips (C; off unless ticked, nothing automatic)
+- [x] With the generating node's tick on, each wired clip is measured; one over 720p is transcoded to a 720p working
+      file and that file is uploaded. Tick off, or a clip at 720p or under: the take goes up as it is. Both submits
+      (`generateVideoNode`, `main/index.ts:5312`; `generateEditVideoNode`, `:5585`). The activity line counts wired
+      clips with the references it already reports
+- [x] The working file is not a reference and not in the production: it goes in the system temp folder (as the video
+      stills do, `main/video-still.ts:61`), named from the take's path, size and modified time, written under a
+      temporary name and renamed when whole, used again while it exists. Fetch, the media registry and References
+      never see it (`transcodeVideoFileTo720p`, `main/video-ref.ts:40`). New `main/wired-clips.ts`
+- [x] Tick on and no encoder, or the transcode fails: nothing is submitted, with the message references get today
+      (built; the failing transcode is tested in `wired-clips.test.ts`, the missing encoder is not tried)
+- [x] Tick off, the generation fails, a wired clip is over 720p: one log line naming the clip, its height and the
+      tick. No button (the button makes a 720p reference; a wired clip has no reference to copy)
+- [x] The tick's tooltip says it covers wired clips as well
+- [x] Tests: which wired clips get shrunk (tick off: none; 720p: none; 1080p: yes; unreadable: none); the working
+      file's name changes when the take's file does. Built app with a 1080p take: tick off, the vendor received the
+      1080p bytes; tick on, it received a 720p file; the take's own file and References unchanged
 
 Later
 - Sequence canvas: keep the ids in `normalizeShotSequences`, resolve them in `generateSequenceVideo`, and keep its
   picture numbering right (`sequence-graph.tsx:239`)
 - The in-betweener's stitched clip as a source (not offered today either)
+- The Edit Video node's own source clip, when it is another node's take: the tick does not shrink it today
+  (`main/video-retry.ts:179`, "excluded (v1)"). The working file of Batch 2 would serve it
 
 Left as it is
 - A wired clip can still be deleted (the in-use check, `shared/generations.ts`, does not look at reference wires,
@@ -150,6 +347,64 @@ Left as it is
 - Reported by the read of the providers, not checked further: Higgsfield CLI receipts do not record what was
   uploaded (OpenArt MCP's do), so a later Fetch cannot rule out an echoed input video. True of saved video
   references today; worth its own look
+- The 720p working files stay in the temp folder (`cascade-wired-clips`) until the system clears it, as the video
+  stills do
+
+## Review (2026-12-10)
+
+Built
+- Both batches, in place on `master`, after the word to build. Nothing committed.
+- Source: `shared/ipc/graph.ts`, `shared/graph/connect.ts`, `shared/graph/materialize.ts`, `main/index.ts`,
+  `main/wired-clips.ts` (new), `NodeGraphModal.tsx`, `ProductionWorkspace.tsx`, `graphFlow.ts`.
+- Tests: `wired-clips.test.ts` (new, 19), and new cases in `graph-connect`, `graph-ref-sync`, `graph-materialize`,
+  `graph-flow`, `reference-usage`, `genjutsu-node`, `graph-shelf`.
+- `scripts/wired-clip-verify.mjs` (new): the built-app check, with a stand-in Higgsfield CLI that keeps a copy of
+  every file it is handed.
+
+Differs from the plan
+- A wired clip is named as its node is titled, with the number ("Video node #2 clip"), in the hint, the log and to
+  the provider. The plan said "Video node clip".
+- `resolveGenRefIds` now also says so in the activity line when a wired picture node has no take. That was silent.
+- A wire whose node is gone no longer leaves an empty socket number when the canvas is rebuilt from `refIds`.
+- The output socket's tooltip on the Video and Edit Video nodes names the new use.
+
+Proved
+- Each protection once with it taken out, then put back: 19 one-line removals (the widened wire test, the
+  connection rule's four refusals, the own-prompt guards in `connectionToEdge` and the materializer, the same-wire
+  comparison, the selected take, one clip per node, the 720p threshold, the temp-name-then-rename, the working
+  file's name, the pending rule, the Genjutsu count, the deletable wire, and the clean-up on node removal: in the
+  helper, and both halves in the canvas), each failed the test written for it. `git status` afterwards shows only the files above.
+- Built app, side build, `--scale 1` and `--scale 1.5`, 47 checks each, no renderer errors
+  (`tasks/screenshots/2026-12-10T21-36-13-984Z-wired-clip-1`, `...T21-37-16-062Z-wired-clip-1.5`):
+  - the drag by position makes the wire; drawn, saved, no reference saved; still there after a reload
+  - Generate sends the selected take's own bytes as a video reference; another take selected, that one is sent
+  - tick off: the 1080p take goes up at 1080p, nothing is made. Tick on: the vendor gets a 720p file, the take and
+    References are untouched, the project folder holds no 720p copy, the working file is used again next time
+  - tick off and the vendor refuses: the log names the clip, its size and the tick; nothing is shrunk or saved
+  - do not connect, with the pointer on the socket: own prompt (Video, Edit Video), the Image prompt, an Edit Image
+    prompt, a Genjutsu prompt. Nothing wired, saved or added to References
+  - Edit Video as source and as target; two clips go in wire order; Edit video sends its source clip, then the wire
+  - a wire into an Edit Video prompt goes with the Delete key; a wire dragged off its socket goes and the prompt
+    text stays; both wire again
+  - the source node deleted: its wires leave both nodes, the other wire stays, the next Generate sends only that one
+- Typecheck clean. The 8 test files this touches: 214 pass.
+
+Not proved, or not clean
+- The full suite never ran clean in one go. Run 1 failed on a test of mine (below). Runs 2 to 5 each failed only on
+  5 second timeouts in tests this change does not touch (`default-models`, `packaging-tools`, `team-settings`,
+  `anthropic-provider`: all re-import the settings module or copy programs), a different set each time; 4543 to
+  4546 of 4562 passed. Each of those files passes alone (109 tests). Run 5 was the slowest (243 s against 160 s):
+  Cascade's dev app was started while it ran. Not fixed here: they are other features' tests.
+- Found by run 1 and fixed: I had made the save after a node removal conditional, so deleting the Video node of a
+  shot from before video nodes (clip in the older fields) no longer removed it. The list is written again whenever
+  a video node is deleted. `graph-shelf` covers it and has a new test for the wire clean-up.
+- The warning for a provider that sends no video references (OpenArt CLI) with a wired clip: the two calls are
+  wired in `ProductionWorkspace.tsx` and the message is tested with the wired names, but it was not tried in the
+  app.
+- Tick on with no encoder on the machine: the message is in the code, not tried.
+- The sequence canvas refusal and an older stored graph (`videogen:vid0`) are covered by tests only.
+- Real vendors were not called (no credits spent): what a real model does with a 1080p video reference is unknown.
+- Cascade's dev app was started near the end of this work, after the last source edit. It runs this code.
 
 # Default Models: a starting model for every generator, per provider, shared with the team (2026-12-09, approved, built, proved in the built app at 1 and 1.5 times; committed on master)
 

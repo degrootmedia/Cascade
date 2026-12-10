@@ -15,6 +15,7 @@ import {
   connectionToEdge,
   connectTweenKey,
   ensurePromptPipe,
+  genOutputRefRoute,
   graphEdgesForDetach,
   nodeKindForId,
   reconcilePromptRefEdges,
@@ -283,6 +284,133 @@ describe("connectionToEdge: generation→video-prompt direct wires (no saved ref
     const g = baseGraph();
     expect(connectionToEdge(conn("imagegen", "composer", "in-ref-open"), g)).toBeNull();
     expect(connectionToEdge(conn("editgen:edit0", "editprompt:edit0", "in-ref-open"), g)).toBeNull();
+  });
+});
+
+describe("connectionToEdge: a video node's clip → another video prompt's reference socket", () => {
+  /** Two Video nodes, two Edit Video nodes, one Edit Image node. */
+  function clipGraph(): Graph {
+    const g = materializeGraph(
+      shot({
+        graphVideoNodes: [
+          { id: "vid0", prompt: "Drift" },
+          { id: "vid1", prompt: "Follow" },
+          { id: "ev0", mode: "edit", prompt: "Grade it" },
+          { id: "ev1", mode: "edit", prompt: "Cut it" },
+        ],
+        graphEditNodes: [{ id: "edit0", prompt: "Fix" }],
+      }),
+      REFS
+    );
+    expect(normalizeGraph(g).issues).toEqual([]);
+    return g;
+  }
+
+  it("Video node → another video prompt: the open socket appends, an occupied one is replaced", () => {
+    const g1 = connect(clipGraph(), conn("videogen", "videoprompt:vid1", "in-ref-open"));
+    expect(keysOf(g1)).toContain("e-videogen-videoprompt:vid1-0");
+    const g2 = connect(g1, conn("imagegen", "videoprompt:vid1", "in-ref-open"));
+    expect(keysOf(g2)).toContain("e-imagegen-videoprompt:vid1-1");
+    const g3 = connect(g2, conn("editvideo", "videoprompt:vid1", "in-ref-0"));
+    expect(keysOf(g3)).toContain("e-editvideo-videoprompt:vid1-0");
+    expect(keysOf(g3)).not.toContain("e-videogen-videoprompt:vid1-0");
+    expect(keysOf(g3)).toContain("e-imagegen-videoprompt:vid1-1");
+  });
+
+  it("Video and Edit Video nodes → an edit-video prompt", () => {
+    const g1 = connect(clipGraph(), conn("videogen:vid1", "editvideoprompt", "in-ref-open"));
+    expect(keysOf(g1)).toContain("e-videogen:vid1-editvideoprompt-0");
+    const g2 = connect(g1, conn("editvideo:ev1", "editvideoprompt", "in-ref-open"));
+    expect(keysOf(g2)).toContain("e-editvideo:ev1-editvideoprompt-1");
+  });
+
+  it("never into its own prompt, in either spelling of the first node", () => {
+    const g = clipGraph();
+    expect(connectionToEdge(conn("videogen", "videoprompt", "in-ref-open"), g)).toBeNull();
+    expect(connectionToEdge(conn("videogen:vid0", "videoprompt", "in-ref-open"), g)).toBeNull();
+    expect(connectionToEdge(conn("videogen:vid1", "videoprompt:vid1", "in-ref-0"), g)).toBeNull();
+    expect(connectionToEdge(conn("editvideo", "editvideoprompt", "in-ref-open"), g)).toBeNull();
+    expect(connectionToEdge(conn("editvideo:ev1", "editvideoprompt:ev1", "in-ref-open"), g)).toBeNull();
+  });
+
+  it("never into the Image prompt or an Edit Image prompt", () => {
+    const g = clipGraph();
+    expect(connectionToEdge(conn("videogen", "composer", "in-ref-open"), g)).toBeNull();
+    expect(connectionToEdge(conn("videogen:vid1", "editprompt:edit0", "in-ref-open"), g)).toBeNull();
+    expect(connectionToEdge(conn("editvideo", "composer", "in-ref-0"), g)).toBeNull();
+    expect(connectionToEdge(conn("editvideo:ev1", "editprompt:edit0", "in-ref-open"), g)).toBeNull();
+  });
+
+  it("the clip's other wires are unchanged: the output, and an edit-video node's source", () => {
+    const g = clipGraph();
+    expect(connectionToEdge(conn("videogen:vid1", "output", "in-out"), g)?.edge.id).toBe("e-vid-out:vid1");
+    expect(connectionToEdge(conn("videogen", "editvideo:ev1", "in-video"), g)?.edge.id).toBe("e-vid-ev:ev1");
+  });
+});
+
+describe("genOutputRefRoute: a generation node's output on a prompt's reference socket", () => {
+  const videoNodes = [
+    { id: "vid0" },
+    { id: "vid1" },
+    { id: "ev0", mode: "edit" as const },
+    { id: "gm0", mode: "genjutsu-motion" as const },
+    { id: "gs0", mode: "genjutsu-swap" as const },
+  ];
+  const route = (source: string, target: string, over: { hasTake?: boolean; sequenceCanvas?: boolean } = {}) =>
+    genOutputRefRoute({ source, target, hasTake: true, videoNodes, sequenceCanvas: false, ...over });
+
+  it("a picture node goes onto every prompt: direct into video prompts, as a saved reference elsewhere", () => {
+    expect(route("imagegen", "videoprompt")).toBe("direct");
+    expect(route("editgen:edit1", "editvideoprompt:ev0")).toBe("direct");
+    expect(route("imagegen", "composer")).toBe("reference");
+    expect(route("editgen", "editprompt")).toBe("reference");
+    expect(route("editgen:edit0", "editprompt:edit1")).toBe("reference");
+  });
+
+  it("a clip node goes onto another video or edit-video prompt, directly", () => {
+    expect(route("videogen", "videoprompt:vid1")).toBe("direct");
+    expect(route("videogen:vid1", "videoprompt")).toBe("direct");
+    expect(route("videogen", "editvideoprompt")).toBe("direct");
+    expect(route("editvideo", "videoprompt")).toBe("direct");
+    // A Genjutsu node's clip is a clip like any other.
+    expect(route("editvideo:gm0", "videoprompt:vid1")).toBe("direct");
+  });
+
+  it("the Image prompt and Edit Image prompts take no video at all", () => {
+    expect(route("videogen", "composer")).toBeNull();
+    expect(route("videogen:vid1", "editprompt")).toBeNull();
+    expect(route("editvideo", "editprompt:edit1")).toBeNull();
+    expect(route("editvideo:gm0", "composer")).toBeNull();
+  });
+
+  it("a node never feeds its own prompt, in either spelling of the first node", () => {
+    expect(route("videogen", "videoprompt")).toBeNull();
+    expect(route("videogen:vid0", "videoprompt")).toBeNull();
+    expect(route("videogen", "videoprompt:vid0")).toBeNull();
+    expect(route("videogen:vid1", "videoprompt:vid1")).toBeNull();
+    expect(route("editvideo", "editvideoprompt")).toBeNull();
+    expect(route("editvideo:ev0", "editvideoprompt")).toBeNull();
+  });
+
+  it("a Genjutsu prompt refuses every clip, and still takes pictures", () => {
+    expect(route("videogen", "editvideoprompt:gm0")).toBeNull();
+    expect(route("editvideo", "editvideoprompt:gs0")).toBeNull();
+    expect(route("imagegen", "editvideoprompt:gm0")).toBe("direct");
+  });
+
+  it("the sequence canvas refuses clips, and keeps what it did for pictures", () => {
+    expect(route("videogen:vid1", "videoprompt", { sequenceCanvas: true })).toBeNull();
+    expect(route("videogen", "editvideoprompt", { sequenceCanvas: true })).toBeNull();
+    expect(route("imagegen", "videoprompt", { sequenceCanvas: true })).toBe("direct");
+  });
+
+  it("nothing to send, or not a generation node, or not a prompt: refused", () => {
+    expect(route("videogen", "videoprompt:vid1", { hasTake: false })).toBeNull();
+    expect(route("imagegen", "composer", { hasTake: false })).toBeNull();
+    expect(route("ref:r1", "videoprompt")).toBeNull();
+    expect(route("tween", "videoprompt")).toBeNull();
+    expect(route("videogen", "output")).toBeNull();
+    expect(route("videogen", "editvideo")).toBeNull();
   });
 });
 

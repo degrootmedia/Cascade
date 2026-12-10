@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { clipboardText } from "../clipboard.js";
-import { TWEEN_KEY_IMGGEN, TWEEN_KEY_EDITGEN, TWEEN_KEY_EDITGEN_PREFIX, isImageModel, isVideoModel, modelOnSurface, styleFrameOverride, providerSupportsUpscale, unusableRefsMessage, providerSupportsVideoEdit, providerSupportsGenjutsu, isVideoEditFamilyMode, providerSupportsDraftUpgrade, createShotSequence, sequenceOverlapReason, sequenceOutputMedia, sequenceSelectedTake, effectiveTimeline, reconcileTimelineShotMedia, type ProductionTimeline, type MediaProviderId, type Production, type ProductionMeta, type ProductionShot, type ShotColorTag, type OpenArtModelChoice, type SuggestedReference, type ReferenceCategory, type CustomRef, type VideoGenOptions, type RefSwap, type Retry720pAction, type VideoModelOptions, type CliModelSchema, type GenerationCostRequest, type GraphLayout, type GraphLayoutPatch, type GraphEditNode, type GraphVideoNode, type ReferenceImageGenOptions, type CharacterSheetGenOptions, type DetachedCanvasContext, type DetachedMographShow, type CanvasBusySnapshot, type CameraGridGenOptions, type CameraGridCutoutRequest, type CameraGridImportResult, type GraphSource, type ShotSequence, type HistoryCommitMeta, type ProductionHistoryState } from "../../../shared/ipc.js";
+import { TWEEN_KEY_IMGGEN, TWEEN_KEY_EDITGEN, TWEEN_KEY_EDITGEN_PREFIX, isImageModel, isVideoModel, modelOnSurface, styleFrameOverride, providerSupportsUpscale, unusableRefsMessage, wiredClips, providerSupportsVideoEdit,providerSupportsGenjutsu, isVideoEditFamilyMode, providerSupportsDraftUpgrade, createShotSequence, sequenceOverlapReason, sequenceOutputMedia, sequenceSelectedTake, effectiveTimeline, reconcileTimelineShotMedia, type ProductionTimeline, type MediaProviderId, type Production, type ProductionMeta, type ProductionShot, type ShotColorTag, type OpenArtModelChoice, type SuggestedReference, type ReferenceCategory, type CustomRef, type VideoGenOptions, type RefSwap, type Retry720pAction, type VideoModelOptions, type CliModelSchema, type GenerationCostRequest, type GraphLayout, type GraphLayoutPatch, type GraphEditNode, type GraphVideoNode, type ReferenceImageGenOptions, type CharacterSheetGenOptions, type DetachedCanvasContext, type DetachedMographShow, type CanvasBusySnapshot, type CameraGridGenOptions, type CameraGridCutoutRequest, type CameraGridImportResult, type GraphSource, type ShotSequence, type HistoryCommitMeta, type ProductionHistoryState } from "../../../shared/ipc.js";
 import { addRefTag, composePromptBoxes, parsePromptBoxes, refTagNames } from "../../../shared/prompt-grammar.js";
 import { productionBrandOf } from "../../../shared/look.js";
 import { applySavedRevision, isForCurrentProduction, isFresh, isStaleRevisionError, revOf, sameSnapshotExceptRev } from "../../../shared/snapshot-freshness.js";
@@ -3744,7 +3744,12 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
           ? cur?.graphImageGens?.[cur?.graphImageGenIndex ?? 0]?.path
           : refSource?.imagePath;
       const videoParams = params ?? node?.params;
-      const badRefs = unusableRefsMessage(mediaProviderId, [...prod.characters, ...prod.products, ...(prod.references ?? [])].filter((r) => (node?.refIds ?? []).includes(r.id)));
+      // A clip wired straight from a video node travels as a video reference
+      // too, so a provider that sends none refuses it here, not at submit.
+      const badRefs = unusableRefsMessage(mediaProviderId, [
+        ...[...prod.characters, ...prod.products, ...(prod.references ?? [])].filter((r) => (node?.refIds ?? []).includes(r.id)),
+        ...(cur ? wiredClips(cur, node?.refIds).map((c) => ({ name: c.name, media: "video" as const })) : []),
+      ]);
       if (badRefs) { setErr(badRefs); return; }
       // Render the wired prompt at submit time: whichever prompt node is
       // plugged into this generator's prompt input (paired by default).
@@ -4622,8 +4627,15 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   const refWarning = (() => {
     if (!prod) return null;
     const all = [...prod.characters, ...prod.products, ...(prod.references ?? [])];
-    const used = new Set(prod.scenes.flatMap((sc) => sc.shots).flatMap((s) => (s.graphVideoNodes ?? []).flatMap((n) => n.refIds ?? [])));
-    return unusableRefsMessage(mediaProviderId, all.filter((r) => used.has(r.id)));
+    const shots = prod.scenes.flatMap((sc) => sc.shots);
+    const used = new Set(shots.flatMap((s) => (s.graphVideoNodes ?? []).flatMap((n) => n.refIds ?? [])));
+    // Clips wired straight from a video node are video references too (one
+    // line per name, whichever frames they are on).
+    const wiredNames = new Set(shots.flatMap((s) => (s.graphVideoNodes ?? []).flatMap((n) => wiredClips(s, n.refIds).map((c) => c.name))));
+    return unusableRefsMessage(mediaProviderId, [
+      ...all.filter((r) => used.has(r.id)),
+      ...[...wiredNames].map((name) => ({ name, media: "video" as const })),
+    ]);
   })();
   const upscaleUnavailable = !providerSupportsUpscale(mediaProviderId);
 

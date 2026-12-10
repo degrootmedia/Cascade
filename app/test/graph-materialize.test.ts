@@ -268,6 +268,58 @@ describe("video / edit / tween / edit-video wires", () => {
     const e0 = g.edges.find((e) => e.id === "e-imagegen-videoprompt-0")!;
     expect(e0.to).toEqual({ node: "videoprompt", port: "in-ref-0" });
   });
+
+  /** The wires into one prompt node's reference sockets, in socket order. */
+  const refWires = (g: Graph, target: string): [string, string][] =>
+    g.edges
+      .filter((e) => e.to.node === target && /^in-ref-\d+$/.test(e.to.port))
+      .sort((a, b) => a.to.port.localeCompare(b.to.port))
+      .map((e) => [e.from.node, e.to.port]);
+
+  it("a video node's clip wire rebuilds from refIds, after the tag wires, in either spelling of the first node", () => {
+    const g = stable(
+      materializeGraph(
+        shot({
+          graphVideoNodes: [
+            { id: "vid0", prompt: "Drift" },
+            { id: "vid1", prompt: "Follow @[Gondola]", refIds: ["videogen:vid0", "imagegen", "editvideo"] },
+            { id: "ev0", mode: "edit", prompt: "Grade it", refIds: ["videogen", "videogen:vid1"] },
+          ],
+        }),
+        REFS
+      )
+    );
+    expect(refWires(g, "videoprompt:vid1")).toEqual([
+      ["ref:r1", "in-ref-0"],
+      ["videogen", "in-ref-1"],
+      ["imagegen", "in-ref-2"],
+      ["editvideo", "in-ref-3"],
+    ]);
+    expect(refWires(g, "editvideoprompt")).toEqual([
+      ["videogen", "in-ref-0"],
+      ["videogen:vid1", "in-ref-1"],
+    ]);
+    expect(edgeIds(g)).toContain("e-videogen-videoprompt:vid1-1");
+    expect(edgeIds(g)).toContain("e-videogen:vid1-editvideoprompt-1");
+  });
+
+  it("a wire to a node that is gone, and a node's own clip, draw nothing and leave no gap in the sockets", () => {
+    const g = stable(
+      materializeGraph(
+        shot({
+          graphVideoNodes: [
+            { id: "vid0", prompt: "Drift", refIds: ["videogen:vid7", "videogen", "editgen:edit9", "videogen:vid1", "imagegen"] },
+            { id: "vid1", prompt: "Follow" },
+          ],
+        }),
+        REFS
+      )
+    );
+    expect(refWires(g, "videoprompt")).toEqual([
+      ["videogen:vid1", "in-ref-0"],
+      ["imagegen", "in-ref-1"],
+    ]);
+  });
 });
 
 describe("positions and placement", () => {

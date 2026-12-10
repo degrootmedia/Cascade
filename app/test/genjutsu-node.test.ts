@@ -285,6 +285,31 @@ describe("Genjutsu nodes in the node graph", () => {
     act(() => { withRef.root.unmount(); });
   });
 
+  it("a clip wired from a video node is not one of its image references; a wired frame is", async () => {
+    const clip = renderModal({
+      graphVideoNodes: [
+        { id: "vid0", prompt: "Drift", gens: [gen("a.mp4")], genIndex: 0 },
+        { id: "gm0", mode: "genjutsu-motion", prompt: "", model: MOTION, refIds: ["videogen"] },
+      ],
+    });
+    await settle();
+    const nodeA = clip.host.querySelector(".prod-graph-node.prod-graph-editvideo")!;
+    const goA = Array.from(nodeA.querySelectorAll("button")).find((b) => b.textContent?.includes("Transfer motion")) as HTMLButtonElement;
+    expect(goA.disabled).toBe(true);
+    expect(nodeA.textContent).toContain("at least 1 image reference");
+    act(() => { clip.root.unmount(); });
+
+    const frame = renderModal({
+      graphVideoNodes: [{ id: "gm0", mode: "genjutsu-motion", prompt: "", model: MOTION, refIds: ["imagegen", "videogen"] }],
+    });
+    await settle();
+    const nodeB = frame.host.querySelector(".prod-graph-node.prod-graph-editvideo")!;
+    const goB = Array.from(nodeB.querySelectorAll("button")).find((b) => b.textContent?.includes("Transfer motion")) as HTMLButtonElement;
+    expect(goB.disabled).toBe(false);
+    expect(nodeB.textContent).toContain("References: 1 image");
+    act(() => { frame.root.unmount(); });
+  });
+
   it("cycles a Genjutsu node's takes via its node id", async () => {
     const calls: unknown[][] = [];
     const { host, root } = renderModal(

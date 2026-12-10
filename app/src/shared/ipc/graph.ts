@@ -445,15 +445,125 @@ export function isTweenGenKeyframe(id: string): boolean {
   return id === TWEEN_KEY_IMGGEN || id === TWEEN_KEY_EDITGEN || id.startsWith(TWEEN_KEY_EDITGEN_PREFIX);
 }
 
+/** The video node (generate, edit or Genjutsu) behind a direct clip wire: the
+ *  source's canvas generator id, `videogen[:<id>]` or `editvideo[:<id>]`. The
+ *  first node of each family is written bare on the canvas and prefixed in
+ *  older stored graphs (`videogen` / `videogen:vid0`); both give `vid0`, so
+ *  compare clip wires through this, never as text. Null for anything else. */
+export function parseVideoClipRef(id: string): string | null {
+  return (parseVideoGenNode(id) ?? parseEditVideoGenNode(id)) || null;
+}
+
+/** True when a direct generation reference is a video node's clip. */
+export function isVideoClipRef(id: string): boolean {
+  return parseVideoClipRef(id) !== null;
+}
+
 /** A video prompt's direct generation reference: a generation node's output
  *  wired into its reference sockets without a saved `CustomRef`. Stored in
- *  `GraphVideoNode.refIds` alongside bare reference ids, using the same
- *  sentinel strings as the in-betweener (`"imagegen"`, `"editgen:<nodeId>"`) —
- *  a production reference id can never equal them, so the two are unambiguous.
- *  Resolved at submit time to the node's selected take (like the video source
- *  frame, but as an extra visual reference rather than the animated frame). */
+ *  `GraphVideoNode.refIds` alongside bare reference ids, as the source node's
+ *  id: the in-betweener's picture sentinels (`"imagegen"`,
+ *  `"editgen:<nodeId>"`) or a video node's canvas id (`"videogen[:<id>]"`,
+ *  `"editvideo[:<id>]"`, see `parseVideoClipRef`). A production reference id
+ *  can never equal them, so the two are unambiguous. Resolved at submit time
+ *  to the node's selected take (`genRefTakePath`), as an extra reference
+ *  rather than the animated frame. */
 export function isVideoGenRef(id: string): boolean {
-  return isTweenGenKeyframe(id);
+  return isTweenGenKeyframe(id) || isVideoClipRef(id);
+}
+
+/** Two direct generation references naming the same source node (a video
+ *  node's two spellings count as one). */
+export function sameGenRef(a: string, b: string): boolean {
+  if (a === b) return true;
+  const va = parseVideoClipRef(a);
+  if (va !== null) return va === parseVideoClipRef(b);
+  const ea = parseEditNodeKeyframe(a);
+  return ea !== null && isTweenGenKeyframe(b) && ea === parseEditNodeKeyframe(b);
+}
+
+/** What a direct generation reference is called, in the log and as the name
+ *  the provider gets: "Image node frame", "Edit node frame", "Video node #2
+ *  clip", "Edit video node #1 clip", "Genjutsu node #1 clip" (numbered as the
+ *  node's title on the canvas). */
+export function genRefLabel(id: string): string {
+  if (id === TWEEN_KEY_IMGGEN) return "Image node frame";
+  const clipId = parseVideoClipRef(id);
+  if (clipId === null) return "Edit node frame";
+  const n = /(\d+)$/.exec(clipId);
+  const kind = parseVideoGenNode(id) !== null ? "Video" : /^g[ms]\d+$/.test(clipId) ? "Genjutsu" : "Edit video";
+  return `${kind} node${n ? ` #${Number(n[1]) + 1}` : ""} clip`;
+}
+
+/** The take a direct generation reference sends: the selected take of the
+ *  node it names, whichever kind. Undefined when the node is gone or holds no
+ *  take (the wire is then not sent, and the submit says so). */
+export function genRefTakePath(
+  shot: { graphImageGens?: GraphGenItem[]; graphImageGenIndex?: number; graphEditNodes?: GraphEditNode[]; graphVideoNodes?: GraphVideoNode[] },
+  id: string
+): string | undefined {
+  if (id === TWEEN_KEY_IMGGEN) return shot.graphImageGens?.[shot.graphImageGenIndex ?? 0]?.path;
+  const editId = isTweenGenKeyframe(id) ? parseEditNodeKeyframe(id) : null;
+  if (editId) {
+    const node = (shot.graphEditNodes ?? []).find((n) => n.id === editId);
+    return node?.gens?.[node.genIndex ?? 0]?.path;
+  }
+  const videoId = parseVideoClipRef(id);
+  if (videoId) {
+    const node = (shot.graphVideoNodes ?? []).find((n) => n.id === videoId);
+    return node?.gens?.[node.genIndex ?? 0]?.path;
+  }
+  return undefined;
+}
+
+/** One clip a node's direct wires send. */
+export interface WiredClip {
+  /** The wire's id in the node's `refIds` (the source node's canvas id). */
+  refId: string;
+  /** What the log and the provider call it ("Video node #2 clip"). */
+  name: string;
+  /** Workspace-relative path of the source node's selected take. */
+  relPath: string;
+}
+
+/** The clips a node's direct wires send, in wire order, one per source node.
+ *  A wire whose node is gone or holds no take sends nothing and is left out.
+ *  Picture wires are not listed: this is the video that will travel. */
+export function wiredClips(shot: Parameters<typeof genRefTakePath>[0], refIds: unknown): WiredClip[] {
+  if (!Array.isArray(refIds)) return [];
+  const out: WiredClip[] = [];
+  const seen = new Set<string>();
+  for (const id of refIds) {
+    if (typeof id !== "string") continue;
+    const nodeId = parseVideoClipRef(id);
+    if (nodeId === null || seen.has(nodeId)) continue;
+    seen.add(nodeId);
+    const relPath = genRefTakePath(shot, id);
+    if (relPath) out.push({ refId: id, name: genRefLabel(id), relPath });
+  }
+  return out;
+}
+
+/** After nodes are deleted: every video node's `refIds` without the direct
+ *  wires that named them (an Edit Image node by its id, a video node by its
+ *  id). Node ids are handed out again, lowest free one first, so an id left
+ *  behind would send a later node's take with no wire on the canvas. Nodes
+ *  that lose nothing are returned as they are. */
+export function dropGenRefsOfRemovedNodes(
+  nodes: GraphVideoNode[],
+  removed: { editIds?: ReadonlySet<string>; videoIds?: ReadonlySet<string> }
+): GraphVideoNode[] {
+  const gone = (id: string): boolean => {
+    const videoId = parseVideoClipRef(id);
+    if (videoId !== null) return removed.videoIds?.has(videoId) ?? false;
+    if (id === TWEEN_KEY_IMGGEN || !isTweenGenKeyframe(id)) return false;
+    const editId = parseEditNodeKeyframe(id);
+    return editId !== null && (removed.editIds?.has(editId) ?? false);
+  };
+  return nodes.map((n) => {
+    if (!n.refIds?.some(gone)) return n;
+    return { ...n, refIds: n.refIds.filter((id) => !gone(id)) };
+  });
 }
 
 /** One stored output of a node-graph generation node. */

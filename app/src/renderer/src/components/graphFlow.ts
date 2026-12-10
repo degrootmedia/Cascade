@@ -47,8 +47,11 @@ export function edgeDeletable(fromNode: string, toNode: string): boolean {
   const fromKind = nodeKindForId(fromNode);
   const toKind = nodeKindForId(toNode);
   if (fromKind === "ref" && isPromptKind(toKind)) return true;
-  // Direct generation→video-prompt reference wires are user wires too.
-  if ((fromKind === "imagegen" || fromKind === "editgen") && toKind === "videoprompt") return true;
+  // Direct generation→video-prompt reference wires are user wires too: a
+  // picture node's frame or a video node's clip, into a video or edit-video
+  // prompt. (No other wire runs from a generator into a prompt node.)
+  const direct = fromKind === "imagegen" || fromKind === "editgen" || fromKind === "videogen" || fromKind === "editvideo";
+  if (direct && (toKind === "videoprompt" || toKind === "editvideoprompt")) return true;
   return false;
 }
 

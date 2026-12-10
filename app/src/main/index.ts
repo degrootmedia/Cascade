@@ -54,6 +54,8 @@ import { assemble, renderAnimatic, assemblyPlan, sendAssetToAssembly } from "./a
 import { generateProxies, listReadyProxies, timelineVideoSources } from "./proxies.js";
 import { buildStoryboardPdf, buildStyleFramePdf, detectImageKind, loadLogoImage, loadPanelImage, sanitizeVersion, storyboardPdfFileName, styleFramePanelsFor, styleFramePdfFileName } from "./storyboard-pdf.js";
 import { probeMedia, probeVideoSize, resolveFfmpeg, runFfmpeg } from "./ffmpeg.js";
+import { transcodeVideoFileTo720p } from "./video-ref.js";
+import { oversizeWiredClips, probeWiredClips, wiredClips720p } from "./wired-clips.js";
 import { resolveWhisperBinary, ensureWhisperModel, isModelReady, whisperModelPath, pcm16ToWav, transcribeWav } from "./voice.js";
 import { bundledTool, exeName, withBundledNode } from "./bundled.js";
 import { FORMA_SERVER, followForma, formaEntry, nodeWithNpm, setUpForma } from "./model3d/forma-setup.js";
@@ -80,7 +82,7 @@ import { makeOpenArtUploadTool } from "./openart-upload.js";
 import { PIPELINE_OFF, gateProductionTools, makeProductionAgentTools, type ProductionOp } from "./production-tools.js";
 import { createChatImages, type ChatImages } from "./chat-images.js";
 import type { ArtHost } from "./image-maker.js";
-import { ipcContract, TWEEN_KEY_IMGGEN, isVideoGenRef, parseEditNodeKeyframe, sanitizeGenParams, sortByModelOrder, 
+import { ipcContract, TWEEN_KEY_IMGGEN, isVideoGenRef, genRefLabel, genRefTakePath, wiredClips, type WiredClip, parseEditNodeKeyframe, sanitizeGenParams, sortByModelOrder,
 styleFrameOverride, normalizeCanvasBusy, nextPageZoomLevel, normalizeCameraGridData, recordSequenceVideoGen, sequenceSelectedTake, CAMERA_GRID_CATEGORY_ID, CAMERA_GRID_CATEGORY_NAME, 
 CAMERA_GRID_COLS, CAMERA_GRID_ROWS, type DisplayItem, type GraphSource, type ChatAttachment } from "../shared/ipc.js";
 import { validateIpcArgs } from "../shared/ipc-schemas.js";
@@ -3687,6 +3689,56 @@ function registerIpc() {
     });
   }
 
+  /** The same tick for clips wired straight from a video node (no saved
+   *  reference to duplicate): each one over 720p gets a 720p working file
+   *  outside the production, uploaded in its place for this submission (see
+   *  wired-clips.ts). Take path → that file. Like the swaps above this THROWS
+   *  when there is no encoder or a transcode fails, so nothing is submitted
+   *  at full size against the user's tick. */
+  async function buildWiredClip720p(p: Production, clips: WiredClip[]): Promise<Map<string, string>> {
+    if (!clips.length) return new Map();
+    const bin = await resolveFfmpeg();
+    if (!bin) throw new Error("Downsample reference video to 720p is on, but no video encoder is available — nothing was submitted.");
+    return wiredClips720p(clips, {
+      dir: path.join(os.tmpdir(), "cascade-wired-clips"),
+      abs: (rel) => assetPath(p, rel),
+      probe: (abs) => probeVideoSize(bin, abs),
+      transcode: (src, dest) => transcodeVideoFileTo720p(src, dest, {
+        resolveBin: resolveFfmpeg,
+        run: (b, argv) => runFfmpeg(b, argv),
+        probe: (b, abs) => probeVideoSize(b, abs),
+      }),
+    });
+  }
+
+  /** After a failed video submission that sent wired clips at their own size
+   *  (the tick was off): name each one over 720p and the tick that shrinks
+   *  it. A line in the log only; nothing is retried. Best-effort, like the
+   *  offer above, and silent while this job is still pending. */
+  async function emitWiredClipSizeHint(
+    id: string,
+    p: Production,
+    shot: ProductionShot,
+    args: { clips: WiredClip[]; providerId: string; olderPending: PendingVideoGen | undefined }
+  ): Promise<void> {
+    try {
+      if (!args.clips.length) return;
+      const leftPending = !!shot.pendingVideoGen && shot.pendingVideoGen !== args.olderPending;
+      if (leftPending) return;
+      const bin = await resolveFfmpeg();
+      if (!bin) return;
+      const probed = await probeWiredClips(args.clips, (rel) => assetPath(p, rel), (abs) => probeVideoSize(bin, abs));
+      const over = oversizeWiredClips({ clips: probed, hasPending: leftPending, providerId: args.providerId });
+      if (!over.length) return;
+      const names = over.map((c) => `${c.name} (${c.height}p)`).join(", ");
+      productionEmit(
+        id,
+        `Shot ${shot.number}: ${names} ${over.length === 1 ? "is" : "are"} over 720p — if the model rejected the size, tick "Downsample reference video to 720p" on the node and generate again.`,
+        "info"
+      );
+    } catch { /* the hint is best-effort; the real error is rethrown by the caller */ }
+  }
+
   /** Shared runner for the LLM/image-driven steps (3 & 4): status + log + persist. */
   async function runProductionStep(
     id: string,
@@ -5312,12 +5364,19 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       const proactiveSwaps = genNode?.downsampleVideoRefs
         ? await buildProactive720pSwaps(p, unionVideoInputs(videoRefsForIds(p, opts?.refIds), videoRefsForPromptTags(p, clean.prompt)))
         : [];
-      if (proactiveSwaps.length) emit(`Shot ${shot.number}: downsampling ${proactiveSwaps.length} reference video${proactiveSwaps.length === 1 ? "" : "s"} to 720p for this submission…`);
+      // Clips wired straight from another video node (no saved reference)
+      // upload at their own size; the same tick shrinks the ones over 720p
+      // to a working file for this submission.
+      const nodeWiredClips = wiredClips(shot, opts?.refIds);
+      const nodeClipFiles = genNode?.downsampleVideoRefs ? await buildWiredClip720p(p, nodeWiredClips) : new Map<string, string>();
+      const nodeDownsampled = proactiveSwaps.length + nodeClipFiles.size;
+      if (nodeDownsampled) emit(`Shot ${shot.number}: downsampling ${nodeDownsampled} reference video${nodeDownsampled === 1 ? "" : "s"} to 720p for this submission…`);
       const nodeSwaps = mergeRefSwaps(resolveRefSwaps(p, opts?.refSwaps), proactiveSwaps);
       if (nodeSwaps.length) clean.prompt = applyRefSwapsToPrompt(clean.prompt, nodeSwaps);
       clean.prompt = withNoMusicInstruction(clean.prompt);
       const effectiveRefIds = applyRefSwapsToIds(opts?.refIds, nodeSwaps);
-      const extraRefs = resolveGenRefIds(p, shot, effectiveRefIds);
+      const { refs: extraRefs, unsent: nodeUnsent } = resolveGenRefIds(p, shot, effectiveRefIds, nodeClipFiles);
+      if (nodeUnsent.length) emit(`Shot ${shot.number}: ${unsentWiresLine(nodeUnsent)}`);
       const sourcePath = typeof opts?.sourcePath === "string" && opts.sourcePath.trim() ? opts.sourcePath.trim() : undefined;
       const nodeProvider = mediaFor(clean.model);
       const nodeVideoInputs = unionVideoInputs(
@@ -5338,6 +5397,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
         rel = res.rel;
       } catch (e) {
         await emit720pRetryOffer(id, p, shot, { inputs: nodeVideoInputs, providerId: nodeProvider.id, surface: "videoNode", nodeId, mayHaveBilled: nodeSubmitted, olderPending });
+        await emitWiredClipSizeHint(id, p, shot, { clips: genNode?.downsampleVideoRefs ? [] : nodeWiredClips, providerId: nodeProvider.id, olderPending });
         throw e;
       }
       // Node-view generation: record on the node only — Frame Output
@@ -5529,7 +5589,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       const anchor = [...p.scenes.flatMap((s) => s.shots), ...(p.outdatedShots ?? [])].find((s) => seq.shotIds.includes(s.id));
       if (!anchor) throw new Error("This sequence has no member shots left to generate against.");
       emit(`${seq.name}: editing the video${clean.model !== "auto" ? ` via ${clean.model}` : ""}…`);
-      const extraRefs = resolveGenRefIds(p, seq.graph ?? anchor, opts?.refIds);
+      const { refs: extraRefs } = resolveGenRefIds(p, seq.graph ?? anchor, opts?.refIds);
       clean.prompt = withNoMusicInstruction(clean.prompt);
       // An orphaned job's receipt sits in the anchor's slot and names this
       // sequence node, so a Fetch lands the clip here, not on the anchor.
@@ -5590,7 +5650,14 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
             videoRefsForPromptTags(p, clean.prompt)
           ))
         : [];
-      if (editProactiveSwaps.length) emit(`Shot ${shot.number}: downsampling ${editProactiveSwaps.length} reference video${editProactiveSwaps.length === 1 ? "" : "s"} to 720p for this submission…`);
+      // Clips wired straight from another video node (no saved reference)
+      // upload at their own size; the same tick shrinks the ones over 720p
+      // to a working file for this submission.
+      const editDownsample = !genjutsuMode && !!node?.downsampleVideoRefs;
+      const editWiredClips = wiredClips(shot, opts?.refIds);
+      const editClipFiles = editDownsample ? await buildWiredClip720p(p, editWiredClips) : new Map<string, string>();
+      const editDownsampled = editProactiveSwaps.length + editClipFiles.size;
+      if (editDownsampled) emit(`Shot ${shot.number}: downsampling ${editDownsampled} reference video${editDownsampled === 1 ? "" : "s"} to 720p for this submission…`);
       const editSwaps = mergeRefSwaps(resolveRefSwaps(p, opts?.refSwaps), editProactiveSwaps);
       if (editSwaps.length) clean.prompt = applyRefSwapsToPrompt(clean.prompt, editSwaps);
       clean.prompt = withNoMusicInstruction(clean.prompt);
@@ -5638,7 +5705,8 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       // generation wires + saved refs ride the node's refIds (resolved here,
       // the same pass-through the video-generate submit uses).
       const editEffectiveRefIds = applyRefSwapsToIds(opts?.refIds, editSwaps);
-      const extraRefs = resolveGenRefIds(p, shot, editEffectiveRefIds);
+      const { refs: extraRefs, unsent: editUnsent } = resolveGenRefIds(p, shot, editEffectiveRefIds, editClipFiles);
+      if (editUnsent.length) emit(`Shot ${shot.number}: ${unsentWiresLine(editUnsent)}`);
       const editVideoInputs = unionVideoInputs(
         videoRefForEditSource(p, { sourceRefId, sourcePath }),
         videoRefsForIds(p, editEffectiveRefIds),
@@ -5683,6 +5751,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
         rel = (await generateTaggedVideo(shot, editTarget, () => generateVideoEdit(p, shot, clean, emit, sourcePath, extraRefs))).rel;
       } catch (e) {
         await emit720pRetryOffer(id, p, shot, { inputs: editVideoInputs, providerId: provider.id, surface: "editVideoNode", nodeId, mayHaveBilled: editSubmitted, olderPending });
+        await emitWiredClipSizeHint(id, p, shot, { clips: editDownsample || genjutsuMode ? [] : editWiredClips, providerId: provider.id, olderPending });
         throw e;
       }
       // Node-view generation: record on the node only — Frame Output
@@ -5695,9 +5764,15 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
   /** Read a workspace-relative asset as an uploadable data URL (JPEG/PNG/WebP
    *  by extension), for feeding stored generations into image-input models. */
   function fileDataUrl(p: Production, rel: string): string | null {
+    return absFileDataUrl(assetPath(p, rel));
+  }
+
+  /** A file on disk as a data URL, typed by its extension (null when it
+   *  cannot be read). */
+  function absFileDataUrl(abs: string): string | null {
     try {
-      const buf = fs.readFileSync(assetPath(p, rel));
-      const ext = (path.extname(rel).slice(1).toLowerCase() || "jpg").replace("jpeg", "jpg");
+      const buf = fs.readFileSync(abs);
+      const ext = (path.extname(abs).slice(1).toLowerCase() || "jpg").replace("jpeg", "jpg");
       const mime =
         ext === "jpg" ? "image/jpeg"
         : ext === "webp" ? "image/webp"
@@ -5715,11 +5790,22 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
 
   /** Resolve a node's `refIds` to uploadable references: saved references
    *  by id, plus direct generation wires (gen-ref sentinels resolve to the
-   *  wired node's selected take — no saved reference involved). Shared by
-   *  the video-generate and video-edit submits. */
-  function resolveGenRefIds(p: Production, shot: ProductionShot, refIds: unknown): { name: string; dataUrl: string }[] {
+   *  wired node's selected take — no saved reference involved; a video
+   *  node's clip travels as a video, by its file type). `clipFiles` names,
+   *  per take path, a file to upload in that take's place (a wired clip's
+   *  720p working copy). `unsent` lists the direct wires that sent nothing
+   *  (the node is gone, holds no take, or its file cannot be read), for the
+   *  caller's activity line. Shared by the video-generate and video-edit
+   *  submits. */
+  function resolveGenRefIds(
+    p: Production,
+    shot: Parameters<typeof genRefTakePath>[0],
+    refIds: unknown,
+    clipFiles?: ReadonlyMap<string, string>
+  ): { refs: { name: string; dataUrl: string }[]; unsent: string[] } {
     const extraRefs: { name: string; dataUrl: string }[] = [];
-    if (!Array.isArray(refIds)) return extraRefs;
+    const unsent: string[] = [];
+    if (!Array.isArray(refIds)) return { refs: extraRefs, unsent };
     // Style-tagged references never upload, even when wired by id.
     const styleTagged = styleTaggedRefIds(p);
     const pool = [
@@ -5733,17 +5819,14 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     ];
     for (const rid of refIds) {
       if (typeof rid === "string" && isVideoGenRef(rid)) {
-        const genPath = rid === TWEEN_KEY_IMGGEN
-          ? shot.graphImageGens?.[shot.graphImageGenIndex ?? 0]?.path
-          : (() => {
-            const editId = parseEditNodeKeyframe(rid);
-            const node = editId ? (shot.graphEditNodes ?? []).find((n) => n.id === editId) : undefined;
-            return node?.gens?.[node.genIndex ?? 0]?.path;
-          })();
-        const dataUrl = genPath ? fileDataUrl(p, genPath) : null;
-        if (dataUrl) {
-          const name = rid === TWEEN_KEY_IMGGEN ? "Image node frame" : "Edit node frame";
-          if (!extraRefs.some((e) => e.name === name && e.dataUrl === dataUrl)) extraRefs.push({ name, dataUrl });
+        const genPath = genRefTakePath(shot, rid);
+        const inPlace = genPath ? clipFiles?.get(genPath) : undefined;
+        const dataUrl = inPlace ? absFileDataUrl(inPlace) : genPath ? fileDataUrl(p, genPath) : null;
+        const name = genRefLabel(rid);
+        if (!dataUrl) {
+          if (!unsent.includes(name)) unsent.push(name);
+        } else if (!extraRefs.some((e) => e.name === name && e.dataUrl === dataUrl)) {
+          extraRefs.push({ name, dataUrl });
         }
         continue;
       }
@@ -5751,7 +5834,14 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       const ref = pool.find((r) => r.id === rid && r.data);
       if (ref?.data) extraRefs.push({ name: ref.name, dataUrl: ref.data });
     }
-    return extraRefs;
+    return { refs: extraRefs, unsent };
+  }
+
+  /** The activity line for direct wires that sent nothing, or "" when every
+   *  wire sent its take. */
+  function unsentWiresLine(unsent: string[]): string {
+    if (!unsent.length) return "";
+    return `not sent, the wired node has no take to send: ${unsent.join(", ")}.`;
   }
 
   /** Resolve a generation-source descriptor (`GraphSource`) to the uploadable

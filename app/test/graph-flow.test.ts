@@ -71,6 +71,37 @@ describe("graphEdgesToFlow reproduces the canvas picture", () => {
     expect(edgeDeletable("style", "composer")).toBe(false);
   });
 
+  it("a direct wire into a video or edit-video prompt is deletable too: a picture node's frame or a video node's clip", () => {
+    expect(edgeDeletable("imagegen", "videoprompt")).toBe(true);
+    expect(edgeDeletable("editgen:edit0", "videoprompt:vid1")).toBe(true);
+    expect(edgeDeletable("imagegen", "editvideoprompt")).toBe(true);
+    expect(edgeDeletable("editgen:edit0", "editvideoprompt:ev1")).toBe(true);
+    expect(edgeDeletable("videogen", "videoprompt:vid1")).toBe(true);
+    expect(edgeDeletable("videogen:vid1", "editvideoprompt")).toBe(true);
+    expect(edgeDeletable("editvideo", "videoprompt")).toBe(true);
+    expect(edgeDeletable("editvideo:ev1", "editvideoprompt")).toBe(true);
+    // The fixed wires around them stay fixed.
+    expect(edgeDeletable("videogen", "output")).toBe(false);
+    expect(edgeDeletable("videogen", "editvideo")).toBe(false);
+    expect(edgeDeletable("videoprompt", "videogen")).toBe(false);
+    expect(edgeDeletable("editvideoprompt", "editvideo")).toBe(false);
+    expect(edgeDeletable("imagegen", "videogen")).toBe(false);
+  });
+
+  it("a wired clip is drawn as video, a wired frame as an image, both deletable", () => {
+    const g = materializeGraph(
+      shot({ graphVideoNodes: [{ id: "vid0", prompt: "A" }, { id: "vid1", prompt: "B", refIds: ["videogen", "imagegen"] }] }),
+      REFS
+    );
+    const flow = graphEdgesToFlow(g, { selected: new Set(), colors: COLORS });
+    const clip = flow.find((e) => e.id === "e-videogen-videoprompt:vid1-0")!;
+    expect(clip).toMatchObject({ source: "videogen", target: "videoprompt:vid1", targetHandle: "in-ref-0", style: { stroke: "#d946ef" } });
+    expect(clip.deletable).toBeUndefined();
+    const frame = flow.find((e) => e.id === "e-imagegen-videoprompt:vid1-1")!;
+    expect(frame).toMatchObject({ targetHandle: "in-ref-1", style: { stroke: "#3b82c4" } });
+    expect(frame.deletable).toBeUndefined();
+  });
+
   it("stroke colors follow port semantics", () => {
     expect(edgeStroke("style", "in-style", COLORS)).toBe(COLORS.style);
     expect(edgeStroke("brand", "in-brand", COLORS)).toBe(COLORS.brand);

@@ -68,7 +68,7 @@ describe("referenceUsage", () => {
         refIds: ["r-hero"],
         graphOutputSource: "ref",
         graphOutputRefId: "r-silk",
-        graphVideoNodes: [{ id: "vid0", prompt: "", source: { kind: "ref", refId: "r-hero" }, refIds: ["imagegen", "r-silk"] }],
+        graphVideoNodes: [{ id: "vid0", prompt: "", source: { kind: "ref", refId: "r-hero" }, refIds: ["imagegen", "r-silk", "videogen:vid1", "editvideo"] }],
         graphEditNodes: [{ id: "edit0", prompt: "", source: { kind: "ref", refId: "r-silk" } }],
         graphTweenRefIds: ["imagegen", "r-hero", "editgen:edit0"],
         graphCameraGrid: { cols: 4, rows: 4, refIds: ["r-silk"] },
@@ -89,6 +89,10 @@ describe("referenceUsage", () => {
     expect(usage.get("r-silk")?.wiredShots).toEqual(["0200"]);
     expect(usage.has("imagegen")).toBe(false);
     expect(usage.has("seqframe:s1")).toBe(false);
+    // A clip wired straight from a video node is no reference either.
+    expect(usage.has("videogen:vid1")).toBe(false);
+    expect(usage.has("editvideo")).toBe(false);
+    expect([...usage.keys()].sort()).toEqual(["r-hero", "r-silk"]);
   });
 
   it("counts outdated shots and ignores ids no longer in the pool", () => {

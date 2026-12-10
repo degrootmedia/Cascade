@@ -15,7 +15,7 @@
  * step 10 deletes the legacy side.
  */
 import type { Graph, GraphEdge, GraphNode, GraphNodeKind, GraphVideoNode } from "../ipc.js";
-import { TWEEN_KEY_IMGGEN, TWEEN_KEY_EDITGEN_PREFIX, VIDEOGEN_NODE_PREFIX, VIDEOPROMPT_NODE_PREFIX, EDITVIDEO_NODE_PREFIX, EDITVIDEOPROMPT_NODE_PREFIX, videoGenNodeId, videoPromptNodeId, parseVideoGenNode, parseVideoPromptNode, editVideoGenNodeId, editVideoPromptNodeId, parseEditVideoGenNode, parseEditVideoPromptNode, isVideoEditFamilyMode } from "../ipc.js";
+import { TWEEN_KEY_IMGGEN, TWEEN_KEY_EDITGEN_PREFIX, VIDEOGEN_NODE_PREFIX, VIDEOPROMPT_NODE_PREFIX, EDITVIDEO_NODE_PREFIX, EDITVIDEOPROMPT_NODE_PREFIX, videoGenNodeId, videoPromptNodeId, parseVideoGenNode, parseVideoPromptNode, editVideoGenNodeId, editVideoPromptNodeId, parseEditVideoGenNode, parseEditVideoPromptNode, parseVideoClipRef, isGenjutsuMode, isVideoEditFamilyMode } from "../ipc.js";
 import { REF_SOCKET_RE, FRAME_SOCKET_RE } from "./ports.js";
 
 /** Structural canvas connection (ReactFlow Connection shape, no UI import). */
@@ -202,6 +202,71 @@ function refEdgeCount(graph: Graph, targetNode: string): number {
   return graph.edges.filter((e) => e.to.node === targetNode && REF_SOCKET_RE.test(e.to.port)).length;
 }
 
+/** How a generation node's output lands on a prompt's reference socket:
+ *  wired straight in (no saved reference), or saved as a reference first. */
+export type GenRefRoute = "direct" | "reference";
+
+/**
+ * The rule for dropping a generation node's output onto a prompt node's
+ * reference socket (the canvas asks it before lighting the socket up, and
+ * again on the drop). Null = the socket refuses.
+ *
+ * - A picture node (Image, Edit Image) goes onto any prompt: wired straight
+ *   into a video or edit-video prompt, saved as a reference for the image and
+ *   edit-image prompts (their prompts cite references by tag).
+ * - A clip node (Video, Edit Video, Genjutsu) goes only onto a video or
+ *   edit-video prompt, wired straight in. Never onto an image or edit-image
+ *   prompt (a picture model takes no video, and no reference is saved in its
+ *   place), never onto its own prompt (each new take would become the
+ *   reference for the next), never onto a Genjutsu prompt (its vendor call
+ *   takes exactly one video, the source clip), and not on the sequence canvas
+ *   (its loader and its submit do not carry these wires yet).
+ * - A node with no take has nothing to send.
+ */
+export function genOutputRefRoute(args: {
+  source: string;
+  target: string;
+  /** The source node holds a selected take. */
+  hasTake: boolean;
+  /** The shot's video nodes (the target prompt's mode is read from them). */
+  videoNodes: readonly Pick<GraphVideoNode, "id" | "mode">[];
+  /** The canvas is a shot sequence's. */
+  sequenceCanvas: boolean;
+}): GenRefRoute | null {
+  if (!args.hasTake) return null;
+  const source = canonicalNodeId(args.source);
+  const target = canonicalNodeId(args.target);
+  if (!isPromptTarget(target)) return null;
+  const srcKind = nodeKindForId(source);
+  const promptVideoId = parseVideoPromptNode(target) ?? parseEditVideoPromptNode(target);
+  if (srcKind === "imagegen" || srcKind === "editgen") return promptVideoId !== null ? "direct" : "reference";
+  if (srcKind !== "videogen" && srcKind !== "editvideo") return null;
+  if (promptVideoId === null || args.sequenceCanvas) return null;
+  if (parseVideoClipRef(source) === promptVideoId) return null;
+  if (isGenjutsuMode(args.videoNodes.find((n) => n.id === promptVideoId)?.mode)) return null;
+  return "direct";
+}
+
+/**
+ * A generation node's output wired directly into a video or edit-video
+ * prompt's reference socket (no saved reference): the take resolves at
+ * submit time from the video node's gen-ref sentinels. Same positional
+ * scheme as ref→prompt: a numbered socket replaces its wire, the open one
+ * appends. Null for any other target or handle.
+ */
+function genRefWire(graph: Graph, source: string, target: string, handle: string): ConnectionEdge | null {
+  if (parseVideoPromptNode(target) === null && parseEditVideoPromptNode(target) === null) return null;
+  const slot = REF_SOCKET_RE.exec(handle);
+  if (slot) {
+    const idx = Number(slot[1]);
+    const drop = graph.edges.find((e) => e.to.node === target && e.to.port === `in-ref-${idx}`);
+    return { edge: mkEdge(`e-${source}-${target}-${idx}`, source, "out", target, `in-ref-${idx}`), dropIds: drop ? [drop.id] : [] };
+  }
+  if (handle !== "in-ref-open") return null;
+  const idx = refEdgeCount(graph, target);
+  return { edge: mkEdge(`e-${source}-${target}-${idx}`, source, "out", target, `in-ref-${idx}`), dropIds: [] };
+}
+
 /**
  * Map a canvas connection to its stored edge. Returns null when the
  * connection carries no wire (tween keyframes — routed
@@ -285,26 +350,21 @@ export function connectionToEdge(conn: FlowConnection, graph: Graph): Connection
     // Keyframe sockets route through connectTweenKey (positional edge ids
     // need the full ordered key list, not a single edge).
     if (target === "tween" && tweenSlot) return null;
-    // Generation outputs can wire directly into a video prompt's reference
-    // sockets (no saved reference): the take resolves at submit time from the
-    // video node's gen-ref sentinels. Same positional scheme as ref→prompt.
-    if ((parseVideoPromptNode(target) !== null || parseEditVideoPromptNode(target) !== null) && (handle === "in-ref-open" || /^in-ref-\d+$/.test(handle))) {
-      const slot = /^in-ref-(\d+)$/.exec(handle);
-      if (slot) {
-        const idx = Number(slot[1]);
-        const drop = graph.edges.find((e) => e.to.node === target && e.to.port === `in-ref-${idx}`);
-        return { edge: mkEdge(`e-${source}-${target}-${idx}`, source, "out", target, `in-ref-${idx}`), dropIds: drop ? [drop.id] : [] };
-      }
-      const idx = refEdgeCount(graph, target);
-      return { edge: mkEdge(`e-${source}-${target}-${idx}`, source, "out", target, `in-ref-${idx}`), dropIds: [] };
-    }
-    return null;
+    return genRefWire(graph, source, target, handle);
   }
   const srcVidId = parseVideoGenNode(source);
+  const srcEvId = parseEditVideoGenNode(source);
+  // A video node's clip wires straight into another video or edit-video
+  // prompt's reference sockets, like a picture node's frame. Never into its
+  // own prompt: each new take would become the reference for the next.
+  const srcClipId = srcVidId ?? srcEvId;
+  if (srcClipId && srcClipId !== (parseVideoPromptNode(target) ?? parseEditVideoPromptNode(target))) {
+    const wire = genRefWire(graph, source, target, handle);
+    if (wire) return wire;
+  }
   if (srcVidId && target === "output") {
     return { edge: mkEdge(videoEdgeId("e-vid-out", srcVidId), source, "out", "output", "in-out"), dropIds: edgesInto(graph, "output", "in-out").map((e) => e.id) };
   }
-  const srcEvId = parseEditVideoGenNode(source);
   if (srcEvId && target === "output") {
     return { edge: mkEdge(editVideoEdgeId("e-editvideo-out", srcEvId), source, "out", "output", "in-out"), dropIds: edgesInto(graph, "output", "in-out").map((e) => e.id) };
   }
@@ -327,21 +387,8 @@ export function connectionToEdge(conn: FlowConnection, graph: Graph): Connection
     if (nodeKindForId(target) === "editgen" && handle === "in-image") {
       return { edge: mkEdge(`e-edit-edit:${target.slice(EDITGEN_PREFIX.length)}`, source, "out", target, "in-image"), dropIds: edgesInto(graph, target, "in-image").map((e) => e.id) };
     }
-    // Generation outputs can wire directly into a video prompt's reference
-    // sockets (no saved reference): the take resolves at submit time from the
-    // video node's gen-ref sentinels. Same positional scheme as ref→prompt.
-    if ((parseVideoPromptNode(target) !== null || parseEditVideoPromptNode(target) !== null) && (handle === "in-ref-open" || /^in-ref-\d+$/.test(handle))) {
-      const slot = /^in-ref-(\d+)$/.exec(handle);
-      if (slot) {
-        const idx = Number(slot[1]);
-        const drop = graph.edges.find((e) => e.to.node === target && e.to.port === `in-ref-${idx}`);
-        return { edge: mkEdge(`e-${source}-${target}-${idx}`, source, "out", target, `in-ref-${idx}`), dropIds: drop ? [drop.id] : [] };
-      }
-      const idx = refEdgeCount(graph, target);
-      return { edge: mkEdge(`e-${source}-${target}-${idx}`, source, "out", target, `in-ref-${idx}`), dropIds: [] };
-    }
-    // Keyframe sockets route through connectTweenKey (see above).
-    return null;
+    // Keyframe sockets route through connectTweenKey (see above): no edge here.
+    return genRefWire(graph, source, target, handle);
   }
 
   // Reference outputs.

@@ -27,7 +27,7 @@ import {
   type FinalConnectionState,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { TWEEN_KEY_IMGGEN, TWEEN_KEY_EDITGEN, TWEEN_KEY_EDITGEN_PREFIX, isVideoGenRef, modelOnSurface, UPSCALE_UNAVAILABLE_HINT, 
+import { TWEEN_KEY_IMGGEN, TWEEN_KEY_EDITGEN, TWEEN_KEY_EDITGEN_PREFIX, isVideoGenRef, isVideoClipRef, sameGenRef, genRefLabel, dropGenRefsOfRemovedNodes, modelOnSurface, UPSCALE_UNAVAILABLE_HINT,
 VIDEO_EDIT_UNAVAILABLE_HINT, GENJUTSU_UNAVAILABLE_HINT, defaultGenjutsuModelId, genjutsuJobTypesForMode, genjutsuModeForModelId, genjutsuNodes, isGenjutsuMode, isVideoEditFamilyMode, nextGenjutsuNodeId, rawMediaModelId, videoGenNodeId, videoPromptNodeId, parseVideoGenNode, parseVideoPromptNode, nextVideoNodeId, 
 editVideoGenNodeId, editVideoPromptNodeId, parseEditVideoGenNode, parseEditVideoPromptNode, nextEditVideoNodeId, 
 CAMERA_GRID_COLS, CAMERA_GRID_ROWS, CAMERA_GRID_SIZES, cameraGridSizeKey, resolveCameraGridPanels, resolvePanelLabels, 
@@ -84,7 +84,7 @@ import { groupIntoFrame, frameSockets, deactivatedNodes, deactivatedEdgeIds, tra
 import { planReroutes, moveReroute, removeReroute, polylineCrossing, type WireCrossing } from "../../../shared/graph/reroute.js";
 import { storedOrMaterializedGraph, videoNodesFor } from "../../../shared/graph/materialize.js";
 import { normalizeGraph } from "../../../shared/graph/normalize.js";
-import { addGraphNode, applyCameraGridRefs, applyConnection, applyTweenKeys, canonicalNodeId, connectionToEdge, connectTweenKey, ensurePromptPipe, graphEdgesForDetach, nodeKindForId, promptRefWires, promptWiresAfterConnect, reconcilePromptRefEdges, removeGraphEdge, removeGraphNode, setStyleEdge, syncOutputEdge, tweenKeyForSource, tweenKeyToNode, wireComposerRefs, withPromptRefWires } from "../../../shared/graph/connect.js";
+import { addGraphNode, applyCameraGridRefs, applyConnection, applyTweenKeys, canonicalNodeId, connectionToEdge, connectTweenKey, ensurePromptPipe, genOutputRefRoute, graphEdgesForDetach, nodeKindForId, promptRefWires, promptWiresAfterConnect, reconcilePromptRefEdges, removeGraphEdge, removeGraphNode, setStyleEdge, syncOutputEdge, tweenKeyForSource, tweenKeyToNode, wireComposerRefs, withPromptRefWires } from "../../../shared/graph/connect.js";
 // (pickGraphShotPatch fed the retired local snapshot stack; the narrow
 // command in main applies the same allowlist on every graph save.)
 import { tidyGraphLayout } from "../../../shared/graph/layout.js";
@@ -1393,7 +1393,7 @@ const VideoGenNodeView = memo(function VideoGenNodeView({ id, data }: NodeProps<
       <span className="prod-graph-socket-label ref" style={{ top: "33%" }}>Prompt</span>
       <Handle id="in-image" type="target" position={Position.Left} className="socket-ref" style={{ top: "67%" }} title="Source image — pipe the frame in" />
       <span className="prod-graph-socket-label ref" style={{ top: "67%" }}>Source</span>
-      <Handle type="source" position={Position.Right} title="Clip out — pipe into the output" />
+      <Handle type="source" position={Position.Right} title="Clip out — pipe into the output, or into another video prompt's reference sockets" />
       <div className="prod-graph-node-title">{data.title ?? "Video generation"}{data.label}</div>
       <div className="prod-graph-gen-controls">
         <select
@@ -1413,7 +1413,7 @@ const VideoGenNodeView = memo(function VideoGenNodeView({ id, data }: NodeProps<
         <DurationField className="prod-openart-select nodrag" opts={opts} value={durationSec} title="Clip length" onChange={(n) => { setDurationSec(n); data.onSaveFields(data.nodeId, { durationSec: n }); }} />
       </div>
       {data.showDownsampleVideoRefs && (
-        <label className="prod-graph-downsample nodrag" title="Shrink oversize (over 720p) reference videos to their 720p copies before uploading (created on first use)">
+        <label className="prod-graph-downsample nodrag" title="Shrink oversize (over 720p) reference videos before uploading: a saved reference to its 720p copy (created on first use), a clip wired in from a video node to a 720p copy made for the upload">
           <input type="checkbox" checked={downsampleVideoRefs} onChange={(e) => { setDownsampleVideoRefs(e.target.checked); data.onSaveFields(data.nodeId, { downsampleVideoRefs: e.target.checked }); }} /> Downsample reference video to 720p
         </label>
       )}
@@ -1586,7 +1586,7 @@ const EditVideoNodeView = memo(function EditVideoNodeView({ id, data }: NodeProp
       <span className="prod-graph-socket-label ref" style={{ top: "25%" }}>Prompt</span>
       <Handle id="in-video" type="target" position={Position.Left} className="socket-ref" style={{ top: "72%" }} title="Source clip — wire a video node output or a video reference (mandatory)" />
       <span className="prod-graph-socket-label ref" style={{ top: "72%" }}>Source</span>
-      <Handle type="source" position={Position.Right} title="Edited clip out — pipe into the output" />
+      <Handle type="source" position={Position.Right} title="Edited clip out — pipe into the output, or into another video prompt's reference sockets" />
       <div className="prod-graph-node-title">{variant.genjutsu === "genjutsu-motion" ? <GenjutsuMotionIcon size={13} className="prod-graph-title-icon" /> : variant.genjutsu === "genjutsu-swap" ? <GenjutsuSwapIcon size={13} className="prod-graph-title-icon" /> : <EditVideoIcon size={13} className="prod-graph-title-icon" />} {variant.title}{data.label}</div>
       <div className="prod-graph-gen-controls">
         <select
@@ -1608,7 +1608,7 @@ const EditVideoNodeView = memo(function EditVideoNodeView({ id, data }: NodeProp
         {!genjutsu && <DurationField className="prod-openart-select nodrag" opts={opts} value={durationSec} auto title="Clip length (Auto = the source clip's length, as near as the model allows)" onChange={(n) => { setDurationSec(n); save({ durationSec: n }); }} />}
       </div>
       {!genjutsu && data.showDownsampleVideoRefs && (
-        <label className="prod-graph-downsample nodrag" title="Shrink oversize (over 720p) reference videos to their 720p copies before uploading (created on first use)">
+        <label className="prod-graph-downsample nodrag" title="Shrink oversize (over 720p) reference videos before uploading: a saved reference to its 720p copy (created on first use), a clip wired in from a video node to a 720p copy made for the upload">
           <input type="checkbox" checked={downsampleVideoRefs} onChange={(e) => { setDownsampleVideoRefs(e.target.checked); save({ downsampleVideoRefs: e.target.checked }); }} /> Downsample reference video to 720p
         </label>
       )}
@@ -4404,6 +4404,8 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
     const imageRefIds = new Set<string>();
     for (const t of taggedVideoByNode.get(node.id) ?? []) if (t.ref && !t.ref.media) imageRefIds.add(t.ref.id);
     for (const rid of node.refIds ?? []) {
+      // A wired clip is a video, never one of the image references counted here.
+      if (isVideoClipRef(rid)) continue;
       if (isVideoGenRef(rid)) { imageRefIds.add(rid); continue; }
       const r = references.find((x) => x.id === rid);
       if (r && !r.media) imageRefIds.add(r.id);
@@ -5320,19 +5322,30 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
       if (tween.length !== (cb.current.graphTweenRefIds ?? []).length) patch.graphTweenRefIds = tween;
       graphField(patch);
     }
-    if (removedVidIds.size > 0 || removedVidEditIds.size > 0) {
+    if (removedVidIds.size > 0 || removedVidEditIds.size > 0 || removedEditIds.size > 0) {
       // Drop the removed video nodes (generate and/or edit); clear the output
       // feed if it pointed at one, and prune any node whose source cited it.
+      // A removed node (video or edit-image) also leaves every other video
+      // node's direct reference wires: its id is handed out again, so one
+      // left in `refIds` would send a later node's take with no wire shown.
       const gone = new Set([...removedVidIds, ...removedVidEditIds]);
-      const kept = (cb.current.graphVideoNodes ?? [])
-        .filter((n) => !gone.has(n.id))
-        .map((n) => (n.source?.kind === "video" && gone.has(n.source.nodeId) ? { ...n, source: undefined } : n));
-      const patch: Partial<ProductionShot> = { graphVideoNodes: kept };
+      const before = cb.current.graphVideoNodes ?? [];
+      const kept = dropGenRefsOfRemovedNodes(
+        before
+          .filter((n) => !gone.has(n.id))
+          .map((n) => (n.source?.kind === "video" && gone.has(n.source.nodeId) ? { ...n, source: undefined } : n)),
+        { editIds: removedEditIds, videoIds: gone }
+      );
+      // A deleted video node always writes the list, also an empty one: a shot
+      // from before video nodes holds its clip in the older fields, and only a
+      // written list keeps that node from being rebuilt from them.
+      const patch: Partial<ProductionShot> = {};
+      if (gone.size > 0 || kept.some((n, i) => n !== before[i])) patch.graphVideoNodes = kept;
       if (cb.current.graphOutputSource === "videogen" && gone.has(cb.current.graphOutputVideoNodeId ?? "")) {
         patch.graphOutputSource = undefined;
         patch.graphOutputVideoNodeId = undefined;
       }
-      graphField(patch);
+      if (Object.keys(patch).length > 0) graphField(patch);
     }
     // Ref node deletion (select + Delete/Backspace): strip the reference from
     // every prompt + pipe and drop its position so it returns to the shelf.
@@ -5681,7 +5694,9 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
     // a ref's tag is rewritten away, a generation's sentinel drops from
     // refIds — because both are rebuilt from the new wire list.
     connectPromptWire(target, handle, source);
-    const label = source === "imagegen" ? "Image node frame" : `Edit node ${source.slice("editgen:".length)}`;
+    const label = source === "imagegen" ? "Image node frame"
+      : isVideoClipRef(source) ? genRefLabel(source)
+      : `Edit node ${source.slice("editgen:".length)}`;
     showHint(`Wired ${label} directly into the prompt — no reference saved.`);
   };
 
@@ -5714,14 +5729,15 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
     // edit-image prompts save the take as a reference first (main copies the
     // file asynchronously, then the wire + tag land), since their prompts
     // cite references by @[name] tag.
+    // A video node's clip takes the direct route only, and only into another
+    // video or edit-video prompt (`genOutputRefRoute`): a refused drop does
+    // nothing, and never saves the clip as a reference in its place.
     const genRel = selectedGenerationRel(shot, canonicalNodeId(conn.source));
     if (genRel && isPromptNodeId(canonicalNodeId(conn.target)) && isRefSocketHandle(conn.targetHandle)) {
       const target = canonicalNodeId(conn.target);
-      if (parseVideoPromptNode(target) || parseEditVideoPromptNode(target)) {
-        attachGenerationDirect(target, conn.targetHandle ?? "", canonicalNodeId(conn.source));
-        return;
-      }
-      void attachGenerationAsReference(target, conn.targetHandle ?? "", genRel, generationNodeRefName(canonicalNodeId(conn.source)));
+      const route = genOutputRefRoute({ source: conn.source, target, hasTake: true, videoNodes: shot.graphVideoNodes ?? [], sequenceCanvas: !!shot.graphSequence });
+      if (route === "direct") attachGenerationDirect(target, conn.targetHandle ?? "", canonicalNodeId(conn.source));
+      else if (route === "reference") void attachGenerationAsReference(target, conn.targetHandle ?? "", genRel, generationNodeRefName(canonicalNodeId(conn.source)));
       return;
     }
     // Reference → prompt reference socket: the single-list sync path
@@ -5941,11 +5957,18 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
    *  videoprompt, editprompt) each accept Style / Reference / Brand exactly alike. */
   const isValidConnection = useCallback((c: Connection | Edge) => {
     const source = c.source ?? "";
-    // A generation node's output may be dropped onto any prompt reference
-    // socket: video prompts wire directly (no saved reference), every other
-    // prompt saves the selected take as a reference, then wires it in.
-    if (source && selectedGenerationRel(shot, canonicalNodeId(source))
-      && isPromptNodeId(canonicalNodeId(c.target ?? "")) && isRefSocketHandle(c.targetHandle)) return true;
+    // A generation node's output on a prompt reference socket. A picture
+    // node goes onto any prompt: video prompts wire it directly (no saved
+    // reference), the others save the selected take as a reference, then
+    // wire it in. A video node's clip goes only onto another video or
+    // edit-video prompt, directly (the full rule: `genOutputRefRoute`).
+    if (source && isRefSocketHandle(c.targetHandle) && genOutputRefRoute({
+      source,
+      target: c.target ?? "",
+      hasTake: !!selectedGenerationRel(shot, canonicalNodeId(source)),
+      videoNodes: shot.graphVideoNodes ?? [],
+      sequenceCanvas: !!shot.graphSequence,
+    })) return true;
     /** Shared tween keyframe-socket rule: a valid socket index (0–4) and room
      *  on the timeline (a source already wired may re-plug its own socket). */
     const tweenSlotOk = (keyId: string): boolean => {
@@ -6216,8 +6239,8 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
           if (genFrom && isVideoGenRef(genFrom)) {
             const nodes = cb.current.graphVideoNodes ?? [];
             const node = nodes.find((n) => n.id === vpId);
-            if (node && (node.refIds ?? []).includes(genFrom)) {
-              patchVideoNode(vpId, { refIds: (node.refIds ?? []).filter((id) => id !== genFrom) });
+            if (node && (node.refIds ?? []).some((id) => sameGenRef(id, genFrom))) {
+              patchVideoNode(vpId, { refIds: (node.refIds ?? []).filter((id) => !sameGenRef(id, genFrom)) });
             }
             return true;
           }
@@ -6258,8 +6281,8 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
           if (genFrom && isVideoGenRef(genFrom)) {
             const nodes = cb.current.graphVideoNodes ?? [];
             const node = nodes.find((n) => n.id === evpId);
-            if (node && (node.refIds ?? []).includes(genFrom)) {
-              patchVideoNode(evpId, { refIds: (node.refIds ?? []).filter((id) => id !== genFrom) });
+            if (node && (node.refIds ?? []).some((id) => sameGenRef(id, genFrom))) {
+              patchVideoNode(evpId, { refIds: (node.refIds ?? []).filter((id) => !sameGenRef(id, genFrom)) });
             }
             return true;
           }

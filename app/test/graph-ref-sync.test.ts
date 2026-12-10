@@ -11,7 +11,7 @@
  * wires and tags agree after each step.
  */
 import { describe, it, expect } from "vitest";
-import { addGraphNode, applyConnection, connectionToEdge, promptRefWires, promptWiresAfterConnect, reconcilePromptRefEdges, withPromptRefWires, type FlowConnection } from "../src/shared/graph/connect.js";
+import { addGraphNode, applyConnection, connectionToEdge, promptRefWires, promptWiresAfterConnect, reconcilePromptRefEdges, removeGraphNode, withPromptRefWires, type FlowConnection } from "../src/shared/graph/connect.js";
 import { refTagNames, syncRefTags } from "../src/shared/prompt-grammar.js";
 import { materializeGraph } from "../src/shared/graph/materialize.js";
 import { normalizeGraph } from "../src/shared/graph/normalize.js";
@@ -167,6 +167,37 @@ describe("video prompts: generation wires share the socket space", () => {
   it("text reorder pours refs around the generation wire, which keeps its slot", () => {
     const g = reconcilePromptRefEdges(videoGraph(), VP, ["rb", "ra"]);
     expect(promptRefWires(g, VP)).toEqual(["ref:rb", "imagegen", "ref:ra"]);
+  });
+
+  it("a video node's clip wire shares the sockets with the tags, keeps its place, and goes with its node", () => {
+    const CLIP = "videogen:vid1";
+    let g = materializeGraph(
+      shot({ prompt: "Base", graphVideoNodes: [{ id: "vid0", prompt: "Move @[Alpha] then @[Bravo]" }, { id: "vid1", prompt: "Source" }] }),
+      REFS
+    );
+    // Dropped on the open socket: appended after the two tag wires.
+    g = withPromptRefWires(g, VP, promptWiresAfterConnect(promptRefWires(g, VP), CLIP, null));
+    expect(promptRefWires(g, VP)).toEqual(["ref:ra", "ref:rb", CLIP]);
+    // Dropped again on the open socket: no second wire.
+    g = withPromptRefWires(g, VP, promptWiresAfterConnect(promptRefWires(g, VP), CLIP, null));
+    expect(promptRefWires(g, VP)).toEqual(["ref:ra", "ref:rb", CLIP]);
+    // Dropped on Alpha's socket: it takes that slot and is wired once.
+    g = withPromptRefWires(g, VP, promptWiresAfterConnect(promptRefWires(g, VP), CLIP, 0));
+    expect(promptRefWires(g, VP)).toEqual([CLIP, "ref:rb"]);
+    // The text is edited (tags reordered, one typed in): the clip keeps its slot.
+    g = reconcilePromptRefEdges(g, VP, ["rb", "ra"]);
+    expect(promptRefWires(g, VP)).toEqual([CLIP, "ref:rb", "ref:ra"]);
+    expect(normalizeGraph(g).issues.join(" | ")).toBe("");
+    // Its node is deleted: the wire goes and the others close up.
+    g = removeGraphNode(g, CLIP);
+    expect(promptRefWires(g, VP)).toEqual(["ref:rb", "ref:ra"]);
+    expect(g.edges.filter((e) => e.to.node === VP && /^in-ref-/.test(e.to.port)).map((e) => e.to.port).sort()).toEqual(["in-ref-0", "in-ref-1"]);
+  });
+
+  it("a clip source whose node is not on the canvas makes no wire", () => {
+    const g0 = videoGraph();
+    const g = withPromptRefWires(g0, VP, [...promptRefWires(g0, VP), "videogen:vid7"]);
+    expect(promptRefWires(g, VP)).toEqual(["ref:ra", "imagegen", "ref:rb"]);
   });
 });
 

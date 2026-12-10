@@ -36,6 +36,8 @@ let savedLayouts: Array<{ positions?: Record<string, { x: number; y: number }>; 
 let lastEmittedPrompt: string | null = null;
 let lastGraph: { edges: Array<{ id: string }> } | null = null;
 let lastShotPatch: Record<string, unknown> = {};
+/** Every `onGraphField` patch since a test last emptied it, oldest first. */
+let shotPatches: Record<string, unknown>[] = [];
 let renames: Array<[string, string]> = [];
 
 function Harness({ initial, shotPatch, prodPatch, refs, layout, saveRef, upscaleUnavailable, videoEditUnavailable, draftUpgradeAvailable, imageModels, videoModels, fetchVideo, fetchImage }: { initial?: string; shotPatch?: Record<string, unknown>; prodPatch?: Record<string, unknown>; refs?: typeof REFS; layout?: Record<string, unknown>; saveRef?: () => { id: string; name: string; artwork: string } | null; upscaleUnavailable?: boolean; videoEditUnavailable?: boolean; draftUpgradeAvailable?: boolean; imageModels?: unknown[]; videoModels?: unknown[]; fetchVideo?: () => void; fetchImage?: () => void }) {
@@ -88,7 +90,7 @@ function Harness({ initial, shotPatch, prodPatch, refs, layout, saveRef, upscale
     onFetchImage: async () => { fetchImage?.(); },
     onSelectGraphGen: () => {},
     onCycleGraphGen: () => {},
-    onGraphField: (patch: Record<string, unknown>) => { if (patch.graph) lastGraph = patch.graph as { edges: Array<{ id: string }> }; lastShotPatch = patch; setShotState((prev) => ({ ...prev, ...patch })); },
+    onGraphField: (patch: Record<string, unknown>) => { if (patch.graph) lastGraph = patch.graph as { edges: Array<{ id: string }> }; lastShotPatch = patch; shotPatches.push(patch); setShotState((prev) => ({ ...prev, ...patch })); },
     onRenameRef: (id: string, name: string) => { renames.push([id, name]); },
     onSaveGenerationAsReference: async () => {
       const ref = saveRef?.() ?? null;
@@ -813,6 +815,46 @@ describe("node-graph delete key", () => {
     await act(async () => { del!.click(); await new Promise((r) => setTimeout(r, 0)); });
 
     expect(host.querySelectorAll(".prod-graph-node.prod-graph-videogen").length).toBe(1);
+
+    await act(async () => { root.unmount(); });
+    document.body.removeChild(host);
+  });
+
+  it("a deleted node's direct reference wires leave the other video nodes (its id is handed out again)", async () => {
+    gWin.confirm = () => true;
+    shotPatches = [];
+    const { root, host } = renderModal({
+      shotPatch: {
+        graphEditNodes: [{ id: "edit0", prompt: "" }],
+        graphVideoNodes: [
+          { id: "vid0", prompt: "", refIds: ["r1", "videogen:vid1", "editgen:edit0", "imagegen"] },
+          { id: "vid1", prompt: "" },
+        ],
+      },
+    });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const savedRefIds = (): string[] | undefined => {
+      const patch = [...shotPatches].reverse().find((p) => Array.isArray(p.graphVideoNodes));
+      return (patch?.graphVideoNodes as Array<{ id: string; refIds?: string[] }> | undefined)?.find((n) => n.id === "vid0")?.refIds;
+    };
+
+    // The second Video node goes: its clip wire leaves the first, the rest stay.
+    expect(host.querySelectorAll(".prod-graph-node.prod-graph-videogen").length).toBe(2);
+    const second = host.querySelectorAll(".prod-graph-node.prod-graph-videogen")[1] as HTMLElement;
+    const del = second.closest(".react-flow__node")?.querySelector(".prod-graph-node-del") as HTMLButtonElement | null;
+    expect(del).toBeTruthy();
+    await act(async () => { del!.click(); await new Promise((r) => setTimeout(r, 0)); });
+    expect(host.querySelectorAll(".prod-graph-node.prod-graph-videogen").length).toBe(1);
+    expect(savedRefIds()).toEqual(["r1", "editgen:edit0", "imagegen"]);
+
+    // The Edit Image node goes: its frame wire leaves too, the video node stays.
+    const edit = host.querySelector(".prod-graph-node.prod-graph-editgen") as HTMLElement;
+    const delEdit = edit.closest(".react-flow__node")?.querySelector(".prod-graph-node-del") as HTMLButtonElement | null;
+    expect(delEdit).toBeTruthy();
+    await act(async () => { delEdit!.click(); await new Promise((r) => setTimeout(r, 0)); });
+    expect(host.querySelector(".prod-graph-node.prod-graph-editgen")).toBeNull();
+    expect(host.querySelectorAll(".prod-graph-node.prod-graph-videogen").length).toBe(1);
+    expect(savedRefIds()).toEqual(["r1", "imagegen"]);
 
     await act(async () => { root.unmount(); });
     document.body.removeChild(host);

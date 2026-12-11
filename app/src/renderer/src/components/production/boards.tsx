@@ -27,8 +27,9 @@ import { DragHandleIcon, EditIcon, FilmStripIcon, ImportIcon, MagnifyIcon, Nodes
 import { openImageSuite } from "../../features/suite/suite-handoff.js";
 import { MediaLightbox } from "../common/MediaLightbox.js";
 import { useClampedMenuStyle } from "../menu-position.js";
+import { ARRIVED_TITLE } from "./generation-rows.js";
 
-function BoardCardInner({ prod, shot, bust, regenerating, regenQueued, videoBusy, pending, rechecking, videoPending, videoRechecking, onRegenerate, onRecheck, onRecheckVideo, onClearPending, onImport, onOpenGraph, onEdit, onVideo, onTextChange, showScript, onPromptFocus, onFrameSelect, inRange, seqSlot, selected, onDropFrame, onDropFiles, onPromoteHistory, onDeleteGeneration, onSaveAsReference, onVideoStillSaved, draggable, onReorderDragStart, onReorderDrop, onReorderDragOver, onReorderDragEnd, isReorderTarget, isDragging, onInsertAfter, onDelete, onToggleDisabled, onSetColorTag, zoomOpen, onZoomChange, onZoomNavigate }: {
+function BoardCardInner({ prod, shot, bust, regenerating, regenQueued, videoBusy, pending, rechecking, videoPending, videoRendering = false, videoRechecking, arrivedTakes = 0, onAcknowledgeArrived, onRegenerate, onRecheck, onRecheckVideo, onClearPending, onImport, onOpenGraph, onEdit, onVideo, onTextChange, showScript, onPromptFocus, onFrameSelect, inRange, seqSlot, selected, onDropFrame, onDropFiles, onPromoteHistory, onDeleteGeneration, onSaveAsReference, onVideoStillSaved, draggable, onReorderDragStart, onReorderDrop, onReorderDragOver, onReorderDragEnd, isReorderTarget, isDragging, onInsertAfter, onDelete, onToggleDisabled, onSetColorTag, zoomOpen, onZoomChange, onZoomNavigate }: {
   prod: Production;
   shot: ProductionShot;
   bust: number;
@@ -36,21 +37,34 @@ function BoardCardInner({ prod, shot, bust, regenerating, regenQueued, videoBusy
   /** Extra regen clicks queued behind the running one for this shot. */
   regenQueued?: number;
   videoBusy: boolean;
-  /** A frame job outlived its wait — show a pending badge + recheck. */
+  /** A picture of this shot is still rendering at the provider and can be
+   *  fetched (a row of the generation log whose wait ran out): show a
+   *  pending badge + recheck. */
   pending?: boolean;
-  /** A recheck is currently polling the pending job. */
+  /** A recheck is currently asking about the shot's pictures. */
   rechecking?: boolean;
-  /** A video job outlived its wait — show a pending badge + fetch. */
+  /** A video of this shot is still rendering at the provider and can be
+   *  fetched: show a pending badge + fetch. */
   videoPending?: boolean;
-  /** A fetch is currently polling the pending video job. */
+  /** A video of this shot is rendering and its own job still waits for it:
+   *  the card says so (there is nothing to fetch; the job lands it). */
+  videoRendering?: boolean;
+  /** A fetch is currently asking about the shot's videos. */
   videoRechecking?: boolean;
+  /** How many results came in by a fetch and joined a node's takes without
+   *  being selected (something newer was asked of that node since): the card
+   *  shows a "new take" mark until it is clicked. */
+  arrivedTakes?: number;
+  /** The "new take" mark was clicked: the user has seen it. */
+  onAcknowledgeArrived?: (shotId: string) => void;
   onRegenerate: (shotId: string) => void;
-  /** Recheck the shot's pending generation job and download the frame when ready. */
+  /** Fetch every picture of the shot still rendering, each onto the node that asked. */
   onRecheck?: (shotId: string) => void;
-  /** Fetch the shot's pending video job and download the clip when ready. */
+  /** Fetch every video of the shot still rendering, each onto the node that asked. */
   onRecheckVideo?: (shotId: string) => void;
-  /** Discard the shot's pending frame/video job (right-click escape hatch for
-   *  a job stuck past recovery — it can't be rechecked afterwards). */
+  /** Stop tracking the shot's pictures or videos still rendering (right-click
+   *  escape hatch for a job stuck past recovery). The rows stay in the log
+   *  as stopped; they cannot be fetched afterwards. */
   onClearPending?: (shotId: string, kind: "image" | "video") => void;
   onImport: (shotId: string) => void;
   /** Open the per-shot node graph for this frame (the Nodes button right of
@@ -168,6 +182,8 @@ function BoardCardInner({ prod, shot, bust, regenerating, regenQueued, videoBusy
   const display = resolveShotDisplay(shot);
   const clipRel = display.media === "clip" ? display.path : undefined;
   const stillRel = display.media === "still" ? display.path : display.stillPath;
+  // The still on screen: a browsed history frame, else the shot's own.
+  const shownStillRel = histPath ?? stillRel;
   // The frame file can change on disk in place (external edit re-encoded, a
   // node Refresh): its media revision bumps, and the thumbnail fetch below
   // keys on it so the card refetches instead of holding the stale bitmap.
@@ -313,7 +329,11 @@ function BoardCardInner({ prod, shot, bust, regenerating, regenQueued, videoBusy
   async function clearMenuPending(kind: "image" | "video") {
     setMenu(null);
     const label = kind === "video" ? "video" : "frame";
-    if (!(await confirmDestructive({ title: `Clear the pending ${label} job for Shot ${shot.number}?`, body: "The vendor job can't be reclaimed afterwards — regenerate to try again.", confirmLabel: "Clear pending" }))) return;
+    if (!(await confirmDestructive({
+      title: `Stop tracking the ${label} still rendering for Shot ${shot.number}?`,
+      body: `Every ${label} job of this shot that is still rendering is kept in the log as stopped and can no longer be fetched. The provider may still finish it. Generate again to try again.`,
+      confirmLabel: "Stop tracking",
+    }))) return;
     onClearPending?.(shot.id, kind);
   }
   function saveMenuImage() {
@@ -492,7 +512,7 @@ function BoardCardInner({ prod, shot, bust, regenerating, regenQueued, videoBusy
               // Nudge past 0 so the first frame renders while paused.
               try { if (e.currentTarget.currentTime < 0.05) e.currentTarget.currentTime = 0.05; } catch {}
             }}
-            onMouseEnter={() => { try { boardVideoRef.current?.play(); } catch {} }}
+            onMouseEnter={() => { void boardVideoRef.current?.play().catch(() => {}); }}
             onMouseLeave={() => { try { boardVideoRef.current?.pause(); } catch {} }}
             onError={() => setVideoFailed(true)}
             onClick={(e) => { e.stopPropagation(); frameClick(e); }}
@@ -568,13 +588,30 @@ function BoardCardInner({ prod, shot, bust, regenerating, regenQueued, videoBusy
             video pending
           </span>
         )}
-        {!pending && !videoPending && stillRel && ((shot.graphImageGens?.find((g) => g.path === stillRel)?.mediaId ? mediaEntryForId(prod.media, shot.graphImageGens.find((g) => g.path === stillRel)?.mediaId) : undefined) ?? mediaEntryForPath(prod.media, stillRel))?.state === "missing" && (
+        {!videoPending && videoRendering && (
+          <span
+            className="prod-board-pending prod-board-pending-video prod-board-rendering-video"
+            title="A video for this shot is rendering at the provider. It appears here when it is done."
+          >
+            video rendering
+          </span>
+        )}
+        {!pending && !videoPending && shownStillRel && ((shot.graphImageGens?.find((g) => g.path === shownStillRel)?.mediaId ? mediaEntryForId(prod.media, shot.graphImageGens.find((g) => g.path === shownStillRel)?.mediaId) : undefined) ?? mediaEntryForPath(prod.media, shownStillRel))?.state === "missing" && (
           <span
             className="prod-board-pending prod-board-missing"
-            title="The file for this frame is missing on disk — regenerate it, or use Repair links to re-link it"
+            title="The file for this frame is not on disk. Refresh Storyboard Images links it again if it was moved or renamed; otherwise generate the frame again."
           >
             missing file
           </span>
+        )}
+        {arrivedTakes > 0 && (
+          <button
+            className="prod-board-arrived"
+            title={`${ARRIVED_TITLE} Open the node graph to find it. Click to dismiss this mark.`}
+            onClick={(e) => { e.stopPropagation(); onAcknowledgeArrived?.(shot.id); }}
+          >
+            {arrivedTakes === 1 ? "new take" : `${arrivedTakes} new takes`}
+          </button>
         )}
         <button
           className="prod-board-zoom"
@@ -750,7 +787,7 @@ function BoardCardInner({ prod, shot, bust, regenerating, regenQueued, videoBusy
               className="ctx-item"
               onClick={() => clearMenuPending("image")}
             >
-              Clear pending frame…
+              Stop tracking the frame…
             </button>
           )}
           {videoPending && onClearPending && (
@@ -758,7 +795,7 @@ function BoardCardInner({ prod, shot, bust, regenerating, regenQueued, videoBusy
               className="ctx-item"
               onClick={() => clearMenuPending("video")}
             >
-              Clear pending video…
+              Stop tracking the video…
             </button>
           )}
           {onToggleDisabled && (

@@ -197,27 +197,61 @@ describe("refreshShotVideos", () => {
   });
 });
 
-describe("fetch-pending-videos wiring (source guards)", () => {
-  const read = (rel: string) => fs.readFileSync(path.resolve(__dirname, rel), "utf8");
+describe("fetch-generations wiring (source guards)", () => {
+  // Normalized line ends: a Windows checkout may hold these files with CRLF.
+  const read = (rel: string) => fs.readFileSync(path.resolve(__dirname, rel), "utf8").replace(/\r\n/g, "\n");
 
-  it("main registers a bulk fetch handler that reclaims pendings and adopts orphans", () => {
+  it("main registers one bulk fetch that checks every row still rendering and adopts orphans", () => {
     const main = read("../src/main/index.ts");
-    expect(main).toContain('handle("production:fetchPendingVideos"');
-    expect(main).toContain("refreshShotVideos(");
-    // The bulk fetch dispatches the existing per-shot recheck (one reclaim
-    // path — billing/apply logic is never duplicated).
-    expect(main).toContain('ipcListeners.get("production:recheckVideo")');
+    // The button's channel, and the name it had while it covered videos only
+    // (the assistant's tool and older callers still send it): one function.
+    expect(main).toContain('handle("production:fetchGenerations", (_e, id: string): Promise<Production> => fetchAllGenerations(id));');
+    expect(main).toContain('handle("production:fetchPendingVideos", (_e, id: string): Promise<Production> => fetchAllGenerations(id));');
+    const bulk = main.slice(main.indexOf("async function fetchAllGenerations("), main.indexOf('handle("production:fetchGenerations"'));
+    // Rows are checked through the generation service (one landing path —
+    // billing/apply logic is never duplicated), pictures and videos alike.
+    expect(bulk).toContain("generations.rendering(id)");
+    expect(bulk).toContain("generations.checkRows(");
+    // Style frames keep their receipt on the style and are fetched with the rest.
+    expect(bulk).toContain("s.pendingImageGen");
+    // Clips that downloaded without being recorded are adopted in the same pass.
+    expect(bulk).toContain("refreshShotVideos(fresh)");
   });
 
-  it("the channel is exposed to the renderer", () => {
-    expect(read("../src/shared/ipc-channels/production.ts")).toContain('"production:fetchPendingVideos"');
-    expect(read("../src/shared/ipc.ts")).toContain("fetchPendingVideos(");
+  it("the channels are exposed to the renderer", () => {
+    const channels = read("../src/shared/ipc-channels/production.ts");
+    const api = read("../src/shared/ipc.ts");
+    for (const [channel, method] of [
+      ["production:fetchGenerations", "fetchGenerations("],
+      ["production:fetchPendingVideos", "fetchPendingVideos("],
+      ["production:recheckGeneration", "recheckGeneration("],
+      ["production:stopGeneration", "stopGeneration("],
+      ["production:acknowledgeGeneration", "acknowledgeGeneration("],
+      ["production:generationsSnapshot", "generationsSnapshot("],
+      ["production:generationsChanged", "onGenerationsChanged("],
+    ]) {
+      expect(channels, channel).toContain(`"${channel}"`);
+      expect(api, method).toContain(method);
+    }
   });
 
-  it("the storyboard shows the fetch affordance for any pending video target", () => {
+  it("the storyboard shows the fetch affordances from the generation log, never from the shot", () => {
     const ws = read("../src/renderer/src/components/ProductionWorkspace.tsx");
-    expect(ws).toContain("videoPending={!!shot.pendingVideoGen}");
-    expect(ws).not.toContain('pendingVideoGen?.target?.kind === "videoPath"');
-    expect(ws).toContain("fetchPendingVideos");
+    // A card is pending when the log has a row of the shot to fetch, whatever
+    // node or field asked for it.
+    expect(ws).toContain("pending={generationMarks(shot.id).image}");
+    expect(ws).toContain("videoPending={generationMarks(shot.id).video}");
+    expect(ws).toContain("arrivedTakes={generationMarks(shot.id).arrived.length}");
+    // The shot's old one-receipt-per-kind fields are no longer written by main.
+    expect(ws).not.toContain("shot.pendingVideoGen");
+    expect(ws).not.toContain("shot.pendingImageGen");
+    // The button fetches pictures and videos; its count is the log's rows to
+    // fetch plus the style frames still rendering.
+    expect(ws).toContain("window.cascade.fetchGenerations(prod.meta.id)");
+    expect(ws).not.toContain("window.cascade.fetchPendingVideos(");
+    expect(ws).toContain("fetchableRows(generations).length + (prod.styles ?? []).filter((s) => s.pendingImageGen).length");
+    // The snapshot is read only where this build of main offers it.
+    expect(ws).toContain('typeof window.cascade.generationsSnapshot !== "function"');
+    expect(ws).toContain('typeof window.cascade.onGenerationsChanged !== "function"');
   });
 });

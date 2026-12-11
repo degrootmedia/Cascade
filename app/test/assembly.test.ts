@@ -183,24 +183,26 @@ describe("assemblyPlan", () => {
   });
 
   it("flags a still as suspicious when the production shows a video generation", () => {
-    // A still shows while a video job is pending/expected (the clip never
-    // registered): the export ships the frame but flags it loudly instead of
-    // silently freezing. (A videogen pipe with no takes resolves to blank in
-    // the new world — a stale artwork mirror can no longer mask it.)
-    const stillShot = (over: Partial<import("../src/shared/ipc.js").ProductionShot> = {}) => makeShot({
+    // A still shows while a video job is still rendering at a provider (the
+    // generation log has its row; the caller passes the shots that have one):
+    // the export ships the frame but flags it loudly instead of silently
+    // freezing. (A videogen pipe with no takes resolves to blank in the new
+    // world — a stale artwork mirror can no longer mask it.)
+    const still = makeShot({
       number: "0200",
       graphImageGens: [{ path: "boards/0200/shot-0200-def.jpg", prompt: "", model: "", at: "" }],
       graphImageGenIndex: 0,
       graphOutputSource: "imagegen" as const,
-      pendingVideoGen: { prompt: "drift", model: "auto", at: "" },
-      ...over,
     });
     const p = makeProduction({
-      scenes: [makeScene([stillShot()])],
+      scenes: [makeScene([still])],
     });
-    const plan = assemblyPlan(p);
+    const plan = assemblyPlan(p, { renderingVideoShots: new Set([still.id]) });
     expect(plan.events[0].kind).toBe("still");
     expect(plan.suspiciousStills).toEqual(["0200"]);
+    // The same shot with nothing rendering is an ordinary still.
+    expect(assemblyPlan(p).suspiciousStills).toEqual([]);
+    expect(assemblyPlan(p, { renderingVideoShots: new Set(["another-shot"]) }).suspiciousStills).toEqual([]);
   });
 
   it("does not flag a legitimate still-only shot", () => {
@@ -312,20 +314,15 @@ describe("buildManifest", () => {
   });
 
   it("warns in the manifest when a clip is expected but missing", () => {
-    const p = makeProduction({
-      scenes: [
-        makeScene([
-          makeShot({
-            number: "0200",
-            graphImageGens: [{ path: "boards/0200/shot-0200-def.jpg", prompt: "", model: "", at: "" }],
-            graphImageGenIndex: 0,
-            graphOutputSource: "imagegen" as const,
-            pendingVideoGen: { prompt: "drift", model: "auto", at: "" },
-          }),
-        ]),
-      ],
+    const still = makeShot({
+      number: "0200",
+      graphImageGens: [{ path: "boards/0200/shot-0200-def.jpg", prompt: "", model: "", at: "" }],
+      graphImageGenIndex: 0,
+      graphOutputSource: "imagegen" as const,
     });
-    const md = buildManifest(assemblyPlan(p), { fps: 24, width: 1920, height: 1080 }, { title: "T", builtAt: "2026-01-01T00:00:00Z", edlName: "Assembly.edl", jsxName: "Assembly.jsx" });
+    const p = makeProduction({ scenes: [makeScene([still])] });
+    const plan = assemblyPlan(p, { renderingVideoShots: new Set([still.id]) });
+    const md = buildManifest(plan, { fps: 24, width: 1920, height: 1080 }, { title: "T", builtAt: "2026-01-01T00:00:00Z", edlName: "Assembly.edl", jsxName: "Assembly.jsx" });
     expect(md).toMatch(/WARNING.*0200/);
   });
 });

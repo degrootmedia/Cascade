@@ -40,7 +40,7 @@ let lastShotPatch: Record<string, unknown> = {};
 let shotPatches: Record<string, unknown>[] = [];
 let renames: Array<[string, string]> = [];
 
-function Harness({ initial, shotPatch, prodPatch, refs, layout, saveRef, upscaleUnavailable, videoEditUnavailable, draftUpgradeAvailable, imageModels, videoModels, fetchVideo, fetchImage }: { initial?: string; shotPatch?: Record<string, unknown>; prodPatch?: Record<string, unknown>; refs?: typeof REFS; layout?: Record<string, unknown>; saveRef?: () => { id: string; name: string; artwork: string } | null; upscaleUnavailable?: boolean; videoEditUnavailable?: boolean; draftUpgradeAvailable?: boolean; imageModels?: unknown[]; videoModels?: unknown[]; fetchVideo?: () => void; fetchImage?: () => void }) {
+function Harness({ initial, shotPatch, prodPatch, refs, layout, saveRef, upscaleUnavailable, videoEditUnavailable, draftUpgradeAvailable, imageModels, videoModels, generations, fetchRows, stopRow, ackRows }: { initial?: string; shotPatch?: Record<string, unknown>; prodPatch?: Record<string, unknown>; refs?: typeof REFS; layout?: Record<string, unknown>; saveRef?: () => { id: string; name: string; artwork: string } | null; upscaleUnavailable?: boolean; videoEditUnavailable?: boolean; draftUpgradeAvailable?: boolean; imageModels?: unknown[]; videoModels?: unknown[]; generations?: unknown; fetchRows?: (rowIds: string[]) => void | Promise<void>; stopRow?: (rowId: string) => void; ackRows?: (rowIds: string[]) => void }) {
   const [prompt, setPrompt] = useState(initial ?? P0);
   // References are stateful here so a "Save as reference" action can append the
   // created ref and the shelf re-render, like the real workspace's `apply()`.
@@ -86,8 +86,10 @@ function Harness({ initial, shotPatch, prodPatch, refs, layout, saveRef, upscale
     onRunImageGen: async () => {},
     onRunVideoGen: async () => {},
     onRunEditGen: async () => {},
-    onFetchVideo: async () => { fetchVideo?.(); },
-    onFetchImage: async () => { fetchImage?.(); },
+    generations: (generations ?? null) as never,
+    onFetchRows: async (rowIds: string[]) => { await fetchRows?.(rowIds); },
+    onStopRow: async (rowId: string) => { stopRow?.(rowId); },
+    onAcknowledgeRows: async (rowIds: string[]) => { ackRows?.(rowIds); },
     onSelectGraphGen: () => {},
     onCycleGraphGen: () => {},
     onGraphField: (patch: Record<string, unknown>) => { if (patch.graph) lastGraph = patch.graph as { edges: Array<{ id: string }> }; lastShotPatch = patch; shotPatches.push(patch); setShotState((prev) => ({ ...prev, ...patch })); },
@@ -112,7 +114,7 @@ function Harness({ initial, shotPatch, prodPatch, refs, layout, saveRef, upscale
   });
 }
 
-function renderModal(opts: { initial?: string; shotPatch?: Record<string, unknown>; prodPatch?: Record<string, unknown>; refs?: typeof REFS; layout?: Record<string, unknown>; saveRef?: () => { id: string; name: string; artwork: string } | null; upscaleUnavailable?: boolean; videoEditUnavailable?: boolean; draftUpgradeAvailable?: boolean; imageModels?: unknown[]; videoModels?: unknown[]; fetchVideo?: () => void; fetchImage?: () => void } = {}): { root: any; host: HTMLDivElement } {
+function renderModal(opts: { initial?: string; shotPatch?: Record<string, unknown>; prodPatch?: Record<string, unknown>; refs?: typeof REFS; layout?: Record<string, unknown>; saveRef?: () => { id: string; name: string; artwork: string } | null; upscaleUnavailable?: boolean; videoEditUnavailable?: boolean; draftUpgradeAvailable?: boolean; imageModels?: unknown[]; videoModels?: unknown[]; generations?: unknown; fetchRows?: (rowIds: string[]) => void | Promise<void>; stopRow?: (rowId: string) => void; ackRows?: (rowIds: string[]) => void } = {}): { root: any; host: HTMLDivElement } {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -582,72 +584,237 @@ describe("node-graph tool panel", () => {
     document.body.removeChild(host);
   });
 
-  it("shows a Fetch button on the video node for an orphaned job", async () => {
-    let fetched = 0;
+  // ---- The generation log on the canvas ----------------------------------
+  // One row per job a provider accepted. A row still rendering whose own job
+  // no longer waits for it shows as "⤓ Fetch (N)" on the node that asked.
+  const AT = "2026-01-01T00:00:00.000Z";
+  const row = (id: string, media: "image" | "video", target: Record<string, unknown> | undefined, extra: Record<string, unknown> = {}) => {
+    const { receipt, ...rest } = extra as { receipt?: Record<string, unknown> };
+    return {
+      id, shotId: "s1", media, state: "rendering", at: AT,
+      receipt: { historyId: `h-${id}`, prompt: "p", model: "auto", at: AT, ...(media === "image" ? { surface: "node" } : {}), ...(target ? { target } : {}), ...receipt },
+      ...rest,
+    };
+  };
+  const log = (rows: unknown[], waiting: string[] = []) => ({ productionId: "p1", rows, waiting });
+  const tick = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  const click = (el: Element | null | undefined) => act(async () => { (el as HTMLButtonElement).click(); await new Promise((r) => setTimeout(r, 0)); });
+  const buttonNamed = (within: Element, label: string) => [...within.querySelectorAll("button")].find((b) => b.textContent?.trim() === label) ?? null;
+
+  it("shows a Fetch button on the video node for a job that outlived its wait", async () => {
+    const fetched: string[][] = [];
     const { root, host } = renderModal({
-      fetchVideo: () => { fetched++; },
+      fetchRows: (ids) => { fetched.push(ids); },
+      generations: log([row("v1", "video", { kind: "videoNode" }, { receipt: { prompt: "motion" } })]),
       shotPatch: {
-        graphVideoGens: [{ path: "videos/clip1.mp4", prompt: "motion", model: "auto", at: "2026-01-01T00:00:00.000Z" }],
-        pendingVideoGen: {
-          historyId: "h-pending",
-          prompt: "motion",
-          model: "auto",
-          at: "2026-01-01T00:00:00.000Z",
-          target: { kind: "videoNode" },
-        },
+        graphVideoGens: [{ path: "videos/clip1.mp4", prompt: "motion", model: "auto", at: AT }],
       },
     });
-    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    await tick();
 
-    const fetchBtn = host.querySelector(".prod-graph-gen-fetch") as HTMLButtonElement | null;
-    expect(fetchBtn).toBeTruthy();
-    await act(async () => { fetchBtn!.click(); await new Promise((r) => setTimeout(r, 0)); });
-    expect(fetched).toBe(1);
+    const buttons = host.querySelectorAll<HTMLButtonElement>(".prod-graph-gen-fetch");
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].textContent).toBe("⤓ Fetch (1)");
+    expect(host.querySelector(".prod-graph-node.prod-graph-videogen")!.contains(buttons[0])).toBe(true);
+    await click(buttons[0]);
+    expect(fetched).toEqual([["v1"]]);
 
     await act(async () => { root.unmount(); });
     document.body.removeChild(host);
   });
 
-  // A timed-out image job's receipt names the node that asked; that node, and
-  // only that one, offers Fetch (the storyboard card already did).
-  describe("Fetch on the image nodes for an orphaned image job", () => {
-    const GEN = { path: "boards/a.jpg", prompt: "p", model: "auto", at: "2026-01-01T00:00:00.000Z" };
+  // A row names the node that asked; that node, and only that one, offers
+  // Fetch (the storyboard card does too, for the whole shot).
+  describe("Fetch on the image nodes for an image job that outlived its wait", () => {
+    const GEN = { path: "boards/a.jpg", prompt: "p", model: "auto", at: AT };
     const nodes = {
       graphEditNodes: [{ id: "edit0", prompt: "edit", genIndex: 0, gens: [GEN] }, { id: "edit1", prompt: "edit 2", genIndex: 0, gens: [GEN] }],
       graphUpscale: { gens: [GEN], genIndex: 0 },
       graphCameraGrid: { cols: 4, rows: 4, sheetPath: "references/grids/g.png" },
     };
-    const receipt = (target: Record<string, unknown> | undefined, surface: string | undefined) => ({
-      pendingImageGen: { historyId: "h-img", prompt: "p", model: "auto", at: "2026-01-01T00:00:00.000Z", ...(surface ? { surface } : {}), ...(target ? { target } : {}) },
-    });
     const cases: Array<{ name: string; target: Record<string, unknown> | undefined; node: string; surface?: string }> = [
       { name: "the image-gen node", target: { kind: "imagegen" }, node: ".prod-graph-node.prod-graph-imagegen" },
       { name: "the image-gen node for a node-view job from before targets", target: undefined, node: ".prod-graph-node.prod-graph-imagegen" },
       { name: "the edit node that asked", target: { kind: "editgen", nodeId: "edit1" }, node: '.react-flow__node[data-id="editgen:edit1"]' },
       { name: "the upscale node", target: { kind: "upscale" }, node: ".prod-graph-node.prod-graph-upscale" },
       { name: "the camera-grid node", target: { kind: "cameragrid" }, node: ".prod-graph-node.prod-graph-camera" },
-      // The result lands where the recheck puts it: a classic storyboard job on
+      // The result lands where the fetch puts it: a classic storyboard job on
       // the image-gen node, an edit whose node was deleted on the image-gen node.
       { name: "the image-gen node for a classic storyboard job", target: undefined, surface: "", node: ".prod-graph-node.prod-graph-imagegen" },
       { name: "the image-gen node when the edit node is gone", target: { kind: "editgen", nodeId: "edit9" }, node: ".prod-graph-node.prod-graph-imagegen" },
     ];
     for (const { name, target, node, surface = "node" } of cases) {
       it(`shows on ${name}, on no other node, and fetches`, async () => {
-        let fetched = 0;
-        const { root, host } = renderModal({ fetchImage: () => { fetched++; }, shotPatch: { ...nodes, ...receipt(target, surface) } });
-        await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+        const fetched: string[][] = [];
+        const { root, host } = renderModal({
+          fetchRows: (ids) => { fetched.push(ids); },
+          generations: log([row("i1", "image", target, { receipt: { surface: surface || undefined } })]),
+          shotPatch: nodes,
+        });
+        await tick();
         const buttons = host.querySelectorAll<HTMLButtonElement>(".prod-graph-gen-fetch");
         expect(buttons).toHaveLength(1);
+        expect(buttons[0].textContent).toBe("⤓ Fetch (1)");
         const owner = host.querySelector(node);
         expect(owner, node).toBeTruthy();
         expect(owner!.contains(buttons[0])).toBe(true);
-        await act(async () => { buttons[0].click(); await new Promise((r) => setTimeout(r, 0)); });
-        expect(fetched).toBe(1);
+        await click(buttons[0]);
+        expect(fetched).toEqual([["i1"]]);
         await act(async () => { root.unmount(); });
         document.body.removeChild(host);
       });
     }
 
+    it("leaves another shot's rows off this shot's canvas", async () => {
+      const { root, host } = renderModal({ generations: log([row("i1", "image", { kind: "imagegen" }, { shotId: "s2" })]), shotPatch: nodes });
+      await tick();
+      expect(host.querySelector(".prod-graph-gen-fetch")).toBeNull();
+      await act(async () => { root.unmount(); });
+      document.body.removeChild(host);
+    });
+  });
+
+  describe("a node with several generations still rendering", () => {
+    // Given newest first, as a log may hold them: the node asks oldest first.
+    const rows = () => [
+      row("new", "image", { kind: "imagegen" }, { at: "2026-01-01T00:05:00.000Z", receipt: { prompt: "A castle at dusk", model: "higgsfield-cli:nano-banana" }, note: "The picture would not download.", checkedAt: "2026-01-01T00:06:00.000Z" }),
+      row("old", "image", { kind: "imagegen" }, { at: "2026-01-01T00:01:00.000Z", receipt: { prompt: "A castle at dawn" } }),
+    ];
+    const imageNode = (host: HTMLElement) => host.querySelector(".prod-graph-node.prod-graph-imagegen") as HTMLElement;
+
+    it("counts them on one button and fetches each, oldest first", async () => {
+      const fetched: string[][] = [];
+      const { root, host } = renderModal({ fetchRows: (ids) => { fetched.push(ids); }, generations: log(rows()) });
+      await tick();
+      const buttons = host.querySelectorAll<HTMLButtonElement>(".prod-graph-gen-fetch");
+      expect(buttons).toHaveLength(1);
+      expect(buttons[0].textContent).toBe("⤓ Fetch (2)");
+      expect(imageNode(host).contains(buttons[0])).toBe(true);
+      // The list stays shut until its caret is opened.
+      expect(host.querySelector(".prod-graph-gen-rows")).toBeNull();
+      await click(buttons[0]);
+      expect(fetched).toEqual([["old", "new"]]);
+      await act(async () => { root.unmount(); });
+      document.body.removeChild(host);
+    });
+
+    it("lists each one behind the caret, with Check now and Stop tracking for that row alone", async () => {
+      const fetched: string[][] = [];
+      const stopped: string[] = [];
+      const { root, host } = renderModal({ fetchRows: (ids) => { fetched.push(ids); }, stopRow: (id) => { stopped.push(id); }, generations: log(rows()) });
+      await tick();
+      const caret = imageNode(host).querySelector(".prod-graph-gen-fetch-caret") as HTMLButtonElement;
+      expect(caret.getAttribute("aria-expanded")).toBe("false");
+      await click(caret);
+      expect(caret.getAttribute("aria-expanded")).toBe("true");
+
+      const items = [...imageNode(host).querySelectorAll<HTMLElement>(".prod-graph-gen-row")];
+      expect(items.map((li) => li.dataset.rowId)).toEqual(["old", "new"]);
+      expect(items[0].querySelector(".prod-graph-gen-row-prompt")?.textContent).toBe("A castle at dawn");
+      expect(items[1].querySelector(".prod-graph-gen-row-prompt")?.textContent).toBe("A castle at dusk");
+      // What it was sent to, and when; the last check's words only where there was one.
+      expect(items[1].querySelector(".prod-graph-gen-row-meta")?.textContent).toContain("Nano Banana (Higgsfield)");
+      expect(items[1].querySelector(".prod-graph-gen-row-meta")?.textContent).toMatch(/sent .+ · checked .+/);
+      expect(items[1].querySelector(".prod-graph-gen-row-note")?.textContent).toBe("The picture would not download.");
+      expect(items[0].querySelector(".prod-graph-gen-row-note")).toBeNull();
+
+      await click(buttonNamed(items[1], "Check now"));
+      expect(fetched).toEqual([["new"]]);
+      await click(buttonNamed(items[0], "Stop tracking"));
+      expect(stopped).toEqual(["old"]);
+      expect(fetched).toEqual([["new"]]);
+
+      await click(caret);
+      expect(imageNode(host).querySelector(".prod-graph-gen-rows")).toBeNull();
+      await act(async () => { root.unmount(); });
+      document.body.removeChild(host);
+    });
+
+    it("leaves out a row its own job is still waiting for", async () => {
+      // "new" is in progress in this Cascade: not to be fetched, not counted, not listed.
+      const { root, host } = renderModal({ generations: log(rows(), ["new"]) });
+      await tick();
+      expect(host.querySelector(".prod-graph-gen-fetch")?.textContent).toBe("⤓ Fetch (1)");
+      await click(imageNode(host).querySelector(".prod-graph-gen-fetch-caret"));
+      expect([...host.querySelectorAll<HTMLElement>(".prod-graph-gen-row")].map((li) => li.dataset.rowId)).toEqual(["old"]);
+      await act(async () => { root.unmount(); });
+      document.body.removeChild(host);
+
+      // Every row waited for: nothing to fetch, so no button at all.
+      const waitingOnly = renderModal({ generations: log(rows(), ["new", "old"]) });
+      await tick();
+      expect(waitingOnly.host.querySelector(".prod-graph-gen-fetch")).toBeNull();
+      await act(async () => { waitingOnly.root.unmount(); });
+      document.body.removeChild(waitingOnly.host);
+    });
+
+    it("follows the log: the button counts down and goes when the rows end", async () => {
+      const { root, host } = renderModal({ generations: log(rows()) });
+      await tick();
+      expect(host.querySelector(".prod-graph-gen-fetch")?.textContent).toBe("⤓ Fetch (2)");
+      const rerender = (generations: unknown) => act(async () => {
+        root.render(createElement(Fragment, null, createElement(Harness, { generations }), createElement(ConfirmHost)));
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      // One landed (a landed row is no longer rendering).
+      await rerender(log([{ ...rows()[0] }, { ...rows()[1], state: "landed" }]));
+      expect(host.querySelector(".prod-graph-gen-fetch")?.textContent).toBe("⤓ Fetch (1)");
+      // The other was stopped.
+      await rerender(log([{ ...rows()[0], state: "stopped" }, { ...rows()[1], state: "landed" }]));
+      expect(host.querySelector(".prod-graph-gen-fetch")).toBeNull();
+      await act(async () => { root.unmount(); });
+      document.body.removeChild(host);
+    });
+
+    it("says why beside the button when a check failed", async () => {
+      const { root, host } = renderModal({
+        fetchRows: () => Promise.reject(new Error("Error invoking remote method 'production:recheckGeneration': Error: Higgsfield said the job failed.")),
+        generations: log(rows()),
+      });
+      await tick();
+      await click(host.querySelector(".prod-graph-gen-fetch"));
+      const problem = imageNode(host).querySelector(".prod-graph-gen-rows-problem");
+      expect(problem?.querySelector("span")?.textContent).toBe("Higgsfield said the job failed.");
+      await click(problem!.querySelector(".prod-graph-gen-rows-problem-x"));
+      expect(host.querySelector(".prod-graph-gen-rows-problem")).toBeNull();
+      await act(async () => { root.unmount(); });
+      document.body.removeChild(host);
+    });
+  });
+
+  describe("a take that arrived without being selected", () => {
+    const takes = {
+      graphImageGens: [{ path: "boards/a.jpg", prompt: "p", model: "auto", at: AT }, { path: "boards/b.jpg", prompt: "p", model: "auto", at: AT }],
+      graphImageGenIndex: 0,
+    };
+    const arrived = (path: string) => row("late", "image", { kind: "imagegen" }, { state: "landed", arrived: true, path });
+
+    it("is named on its node until the chip is clicked", async () => {
+      const seen: string[][] = [];
+      const { root, host } = renderModal({ ackRows: (ids) => { seen.push(ids); }, generations: log([arrived("boards/b.jpg")]), shotPatch: takes });
+      await tick();
+      const chips = host.querySelectorAll<HTMLButtonElement>(".prod-graph-gen-arrived");
+      expect(chips).toHaveLength(1);
+      expect(chips[0].textContent).toBe("1 new take");
+      expect(chips[0].title).toContain("It was not selected, because something newer was asked of that node since.");
+      expect(host.querySelector(".prod-graph-node.prod-graph-imagegen")!.contains(chips[0])).toBe(true);
+      // A landed row is not something to fetch.
+      expect(host.querySelector(".prod-graph-gen-fetch")).toBeNull();
+      await click(chips[0]);
+      expect(seen).toEqual([["late"]]);
+      await act(async () => { root.unmount(); });
+      document.body.removeChild(host);
+    });
+
+    it("is not named once that take is the selected one, or is no longer among the takes", async () => {
+      for (const path of ["boards/a.jpg", "boards/gone.jpg"]) {
+        const { root, host } = renderModal({ generations: log([arrived(path)]), shotPatch: takes });
+        await tick();
+        expect(host.querySelector(".prod-graph-gen-arrived"), path).toBeNull();
+        await act(async () => { root.unmount(); });
+        document.body.removeChild(host);
+      }
+    });
   });
 
   it("dragging a tool tile places the node pair; removing returns it to the panel", async () => {

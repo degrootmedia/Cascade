@@ -29,6 +29,7 @@ import type {
   PendingVideoGen,
   Production,
   ProductionEvent,
+  ProviderJobListing,
   ModelDiscoveryState,
   ProductionShot,
   VideoGenOptions,
@@ -129,6 +130,17 @@ export interface MediaProvider {
    * receipt, as for `recheckPendingImage`.
    */
   recheckPendingVideo(rec: PendingVideoGen): Promise<{ buf: Buffer; ext: string } | null>;
+
+  /**
+   * The account's most recent jobs of one media kind, newest first, as the
+   * vendor lists them ("Find lost generations"). Read-only: nothing is
+   * submitted or downloaded. A job the list gives too little of to fetch
+   * later (no id, no model, an unknown status) is left out. Throws when the
+   * list cannot be read (not installed, not signed in, no network, a reply
+   * that is no list). Optional: a provider without it has no list Cascade
+   * can read.
+   */
+  listRecentJobs?(opts: { media: "image" | "video"; limit: number }): Promise<ProviderJobListing[]>;
 
   /**
    * Resolve the vendor-side project/collection a production's frames should

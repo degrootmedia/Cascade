@@ -13,7 +13,8 @@
  * needs to stay visually correct, never to persist novel shapes.
  */
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import type { CliModelSchema, GenParams, GraphGenItem, OpenArtModelChoice, TweenBlock, VideoModelOptions } from "../../../shared/ipc.js";
+import type { CliModelSchema, GenParams, GenerationRow, GraphGenItem, OpenArtModelChoice, TweenBlock, VideoModelOptions } from "../../../shared/ipc.js";
+import { ArrivedTakesChip, PendingRowsList, useRowActions } from "./production/generation-rows.js";
 import { closestResolution } from "./resolution.js";
 import { ModelOptionsForm, type ModelOptionValues } from "./ModelOptionsForm.js";
 import { seedModelOptionValues } from "./production/model-param-defaults.js";
@@ -244,10 +245,20 @@ export const TweenTimelineModal = memo(function TweenTimelineModal(props: {
    *  can be newer than the last save after a keyframe drag). */
   onRunBlock: (blockId: string, durationSec: number, model: string, params?: GenParams) => Promise<void>;
   busyBlock: string | null;
-  /** The action block whose video job outlived its wait (pending fetch). */
-  pendingBlockId?: string | null;
-  /** Recheck the pending job for a block and download its clip when ready. */
-  onFetchBlock?: (blockId: string) => Promise<void>;
+  /** By block id: the block's video jobs still rendering at the provider
+   *  that a Fetch can ask for (rows of the generation log), oldest first.
+   *  Several blocks can have some; a block can have several. */
+  pendingRows?: Record<string, GenerationRow[]>;
+  /** By block id: results that came in by a fetch and joined the block's
+   *  takes without being selected. */
+  arrivedRows?: Record<string, GenerationRow[]>;
+  /** Ask the provider about these rows, oldest first, one after another, and
+   *  land each clip on its block. Rejects with the reason when a check failed. */
+  onFetchRows?: (rowIds: string[]) => Promise<void>;
+  /** Stop tracking one row (it stays in the log as stopped). */
+  onStopRow?: (rowId: string) => Promise<void>;
+  /** The user has seen these arrived takes: take the mark off the rows. */
+  onAcknowledgeRows?: (rowIds: string[]) => Promise<void>;
   /** Stitch every block's selected clip into the continuous shot. */
   onStitch: () => Promise<void>;
   /** Undo the stitch — back to the individual block clips. */
@@ -268,7 +279,7 @@ export const TweenTimelineModal = memo(function TweenTimelineModal(props: {
     prodId, shotNumber, refIds, blocks, keyframes, model, resolution, videoModels,
     onModelOptions, onModelSchema, onModelChange, onResolutionChange,
     params, onParamsChange, onBlocksChange, onDeleteGen, onSaveAsRef,
-    onRunBlock, busyBlock, pendingBlockId, onFetchBlock, onStitch, onUnstitch, stitching, stitched, reencoded,
+    onRunBlock, busyBlock, pendingRows, arrivedRows, onFetchRows, onStopRow, onAcknowledgeRows, onStitch, onUnstitch, stitching, stitched, reencoded,
     stitchUrl, onPipeToOutput, piped, onClose,
   } = props;
 
@@ -277,15 +288,14 @@ export const TweenTimelineModal = memo(function TweenTimelineModal(props: {
   const [focusId, setFocusId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [drag, setDrag] = useState<{ index: number; t: number } | null>(null);
-  const [fetchingBlock, setFetchingBlock] = useState<string | null>(null);
+  /** The block whose still-rendering jobs are listed above the track. */
+  const [rowsBlockId, setRowsBlockId] = useState<string | null>(null);
+  const rowActions = useRowActions();
   const trackRef = useRef<HTMLDivElement | null>(null);
   const genMenu = useGenerationMenu();
 
-  const fetchBlock = async (blockId: string) => {
-    if (fetchingBlock) return;
-    setFetchingBlock(blockId);
-    try { await onFetchBlock?.(blockId); } finally { setFetchingBlock(null); }
-  };
+  const fetchRows = (rowIds: string[]): Promise<void> => onFetchRows?.(rowIds) ?? Promise.resolve();
+  const stopRow = (rowId: string): Promise<void> => onStopRow?.(rowId) ?? Promise.resolve();
 
   // Escape closes the timeline (the graph owns Escape otherwise — it yields
   // when this overlay is present).
@@ -512,6 +522,35 @@ export const TweenTimelineModal = memo(function TweenTimelineModal(props: {
             : <div className="prod-tween-preview-empty">Wire 2–5 keyframes (references or generated frames) into the in-betweener node to start a timeline.</div>}
         </div>
 
+        {(() => {
+          // The list behind a block's Fetch: it does not fit inside a block,
+          // so it sits above the track for the block whose caret was opened.
+          const block = display.find((b) => b.id === rowsBlockId);
+          const rows = block ? pendingRows?.[block.id] ?? [] : [];
+          if (!rowActions.problem && rows.length === 0) return null;
+          return (
+            <div className="prod-tween-rows">
+              {rowActions.problem && (
+                <div className="prod-graph-gen-rows-problem" role="status">
+                  <span>{rowActions.problem}</span>
+                  <button className="prod-graph-gen-rows-problem-x" aria-label="Dismiss" title="Dismiss" onClick={rowActions.clearProblem}>×</button>
+                </div>
+              )}
+              {block && rows.length > 0 && (
+                <>
+                  <div className="prod-tween-rows-head">Still rendering for the block {block.startSec.toFixed(0)}s → {(block.startSec + block.durationSec).toFixed(0)}s</div>
+                  <PendingRowsList
+                    rows={rows}
+                    working={rowActions.working}
+                    busy={busyBlock !== null}
+                    onCheck={(row) => { void rowActions.run(`check:${row.id}`, () => fetchRows([row.id])); }}
+                    onStop={(row) => { void rowActions.run(`stop:${row.id}`, () => stopRow(row.id)); }}
+                  />
+                </>
+              )}
+            </div>
+          );
+        })()}
         {display.length > 0 && (
           <div className="prod-tween-track" ref={trackRef}>
             {display.map((b, i) => {
@@ -528,6 +567,10 @@ export const TweenTimelineModal = memo(function TweenTimelineModal(props: {
               const probePending = videoModels.some((m) => allOpts[m.id] === undefined);
               const noneFit = !probePending && videoModels.length > 0 && compatible.length === 0;
               const blocked = badLength || noneFit;
+              // This block's jobs still rendering at the provider, and the
+              // takes that came in late (one of its takes, not the one shown).
+              const blockRows = pendingRows?.[b.id] ?? [];
+              const newTakes = (arrivedRows?.[b.id] ?? []).filter((r) => r.path !== sel?.path && (b.gens ?? []).some((g) => g.path === r.path));
               return (
                 <div
                   key={b.id}
@@ -537,7 +580,10 @@ export const TweenTimelineModal = memo(function TweenTimelineModal(props: {
                   onContextMenu={(e) => { if (sel) genMenu.open(e, sel.path, { src: tweenMediaUrl(prodId, sel.path), media: "video" }); }}
                   title={`${start?.name ?? ""} → ${keyframes.find((k) => k.id === b.endRefId)?.name ?? ""} · ${b.durationSec}s`}
                 >
-                  <div className="prod-tween-block-label">{b.startSec.toFixed(0)}s → {(b.startSec + b.durationSec).toFixed(0)}s</div>
+                  <div className="prod-tween-block-label">
+                    {b.startSec.toFixed(0)}s → {(b.startSec + b.durationSec).toFixed(0)}s
+                    {newTakes.length > 0 && onAcknowledgeRows && <> <ArrivedTakesChip rows={newTakes} onAcknowledgeRows={onAcknowledgeRows} /></>}
+                  </div>
                   {probePending && (
                     <div className="prod-tween-block-warn" title="Duration options are still loading.">
                       Checking compatibility…
@@ -568,16 +614,27 @@ export const TweenTimelineModal = memo(function TweenTimelineModal(props: {
                     onClick={(e) => e.stopPropagation()}
                     rows={2}
                   />
-                  <div className="prod-tween-block-row" onClick={(e) => e.stopPropagation()}>
-                    {pendingBlockId === b.id && (
-                      <button
-                        className="prod-btn prod-tween-fetch"
-                        disabled={fetchingBlock !== null || busyBlock !== null}
-                        onClick={() => { void fetchBlock(b.id); }}
-                        title="This block's video job outlived its wait (or its download failed) — fetch the clip when ready"
-                      >
-                        {fetchingBlock === b.id ? "Fetching…" : "⤓ Fetch"}
-                      </button>
+                  <div className={"prod-tween-block-row" + (blockRows.length > 0 ? " prod-tween-block-row--rows" : "")} onClick={(e) => e.stopPropagation()}>
+                    {blockRows.length > 0 && (
+                      <>
+                        <button
+                          className="prod-btn prod-tween-fetch"
+                          disabled={rowActions.working !== null || busyBlock !== null}
+                          onClick={() => { void rowActions.run(`all:${b.id}`, () => fetchRows(blockRows.map((r) => r.id))); }}
+                          title={`${blockRows.length === 1 ? "A clip for this block is" : `${blockRows.length} clips for this block are`} still rendering at the provider (the wait ran out, or the result would not download). Fetch asks for ${blockRows.length === 1 ? "it" : "each, oldest first,"} and brings it in when it is ready.`}
+                        >
+                          {rowActions.working === `all:${b.id}` ? "Fetching…" : `⤓ Fetch (${blockRows.length})`}
+                        </button>
+                        <button
+                          className="prod-btn prod-tween-fetch-caret"
+                          aria-expanded={rowsBlockId === b.id}
+                          aria-label={rowsBlockId === b.id ? "Hide the clips still rendering" : "Show the clips still rendering"}
+                          title={rowsBlockId === b.id ? "Hide the list" : "Show what is still rendering for this block: check one now, or stop tracking it"}
+                          onClick={() => setRowsBlockId((cur) => (cur === b.id ? null : b.id))}
+                        >
+                          {rowsBlockId === b.id ? "▴" : "▾"}
+                        </button>
+                      </>
                     )}
                     <button
                       className="prod-btn primary prod-tween-go"

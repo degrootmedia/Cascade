@@ -1,4 +1,4 @@
-import { isActiveJobState, type JobKind, type JobRecord } from "../../../../shared/ipc.js";
+import { generationRowForJob, isActiveJobState, type GenerationRow, type GenerationSnapshot, type JobKind, type JobRecord } from "../../../../shared/ipc.js";
 
 const VIDEO_KINDS: ReadonlySet<JobKind> = new Set<JobKind>([
   "video", "videoNode", "editVideoNode", "sequenceVideo", "sequenceEditVideo",
@@ -91,9 +91,22 @@ export function jobElapsedMs(job: JobRecord, nowMs: number): number {
   return Math.max(0, (Number.isNaN(end) ? nowMs : end) - start);
 }
 
-/** Footer summary: "2 generating, 1 queued, 1 failed". */
-export function queueFooterText(jobs: JobRecord[]): string {
-  const n = (f: (j: JobRecord) => boolean) => jobs.filter(f).length;
+/** The generation-log row of a queue job that ended as failed or interrupted
+ *  while the provider is still making it: its wait ran out, it did not fail.
+ *  Its result is fetched by this row; sending the job again would pay again.
+ *  Undefined for every other job. */
+export function jobStillRendering(job: Pick<JobRecord, "state" | "taskId">, generations: GenerationSnapshot | null | undefined): GenerationRow | undefined {
+  if ((job.state !== "failed" && job.state !== "interrupted") || !job.taskId) return undefined;
+  const row = generationRowForJob(generations, job.taskId);
+  return row?.state === "rendering" ? row : undefined;
+}
+
+/** Footer summary: "2 generating, 1 queued, 1 failed". `stillRendering`: ids
+ *  of the jobs `jobStillRendering` names; they count as rendering at the
+ *  provider, not as failed or interrupted. */
+export function queueFooterText(jobs: JobRecord[], stillRendering?: ReadonlySet<string>): string {
+  const rendering = jobs.filter((j) => stillRendering?.has(j.id)).length;
+  const n = (f: (j: JobRecord) => boolean) => jobs.filter((j) => !stillRendering?.has(j.id) && f(j)).length;
   const parts: string[] = [];
   const gen = n((j) => j.state === "submitting" || j.state === "running");
   const fetching = n((j) => j.state === "fetching");
@@ -104,6 +117,7 @@ export function queueFooterText(jobs: JobRecord[]): string {
   if (gen) parts.push(`${gen} generating`);
   if (fetching) parts.push(`${fetching} fetching`);
   if (queued) parts.push(`${queued} queued`);
+  if (rendering) parts.push(`${rendering} still rendering`);
   if (failed) parts.push(`${failed} failed`);
   if (interrupted) parts.push(`${interrupted} interrupted`);
   if (done) parts.push(`${done} done`);
@@ -151,8 +165,12 @@ export function runProgress(jobs: JobRecord[], runIds: ReadonlySet<string>): Run
 }
 
 /** Failed/interrupted jobs the user has not yet seen (panel not opened since). */
-export function unseenProblemIds(jobs: JobRecord[], seen: ReadonlySet<string>): string[] {
-  return jobs.filter((j) => (j.state === "failed" || j.state === "interrupted") && !seen.has(j.id)).map((j) => j.id);
+export function unseenProblemIds(jobs: JobRecord[], seen: ReadonlySet<string>, generations?: GenerationSnapshot | null): string[] {
+  // A job whose wait ran out while the provider is still making it is no
+  // problem: it did not fail, and Cascade brings its result in.
+  return jobs
+    .filter((j) => (j.state === "failed" || j.state === "interrupted") && !seen.has(j.id) && !jobStillRendering(j, generations))
+    .map((j) => j.id);
 }
 
 /** Does opening this job land in the node view (vs the classic shot panel)? */

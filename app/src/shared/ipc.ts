@@ -44,6 +44,8 @@ import type {
   GraphSource,
   TweenBlock,
   PendingImageGen,
+  PendingImageTarget,
+  PendingVideoTarget,
 } from "./ipc/graph.js";
 import type { SessionTasks } from "./ipc/todos.js";
 import type { SessionGoal, SessionGoalPatch } from "./ipc/goal.js";
@@ -66,6 +68,7 @@ import type {
 } from "./ipc/camera-grid.js";
 import type { SelectGraphTakeRequest } from "./selected-output.js";
 import type { JobSnapshot } from "./ipc/jobs.js";
+import type { GenerationSnapshot, LostGenerationJob, LostGenerationsResult } from "./ipc/generations.js";
 import type {
   ProductionMeta,
   ProductionScene,
@@ -120,6 +123,7 @@ import type {
 
 // Domain type modules (step 06 T1). Re-exported here so every existing
 // `shared/ipc.js` import path keeps working.
+export * from "./ipc/generations.js";
 export * from "./ipc/goal.js";
 export * from "./ipc/graph.js";
 export * from "./ipc/jobs.js";
@@ -913,31 +917,80 @@ export interface CascadeApi {
   /** Step 3: regenerate several frames in parallel (single shared production). */
   regenerateBoards(productionId: string, shotIds: string[]): Promise<Production>;
   /**
-   * Step 3: reclaim a shot's frame from an OpenArt job that outlived the
-   * generating call (the wait timed out or the finished image couldn't be
-   * downloaded). Rechecks the pending job and downloads the image when ready.
+   * Step 3: fetch every picture of this shot that is still rendering at its
+   * provider (jobs that outlived their wait, or whose result would not
+   * download). Each one is asked for by its own job id and lands on the node
+   * that asked for it (image node, an edit node, upscale, camera grid).
    */
   recheckBoard(productionId: string, shotId: string): Promise<Production>;
   /**
-   * Step 3/4: reclaim a shot's video clip from a job that outlived the
-   * generating call (the wait timed out or the finished clip couldn't be
-   * downloaded). Rechecks the pending job and downloads the clip when ready,
-   * applying it to whichever node/field submitted it (`pendingVideoGen.target`).
+   * Step 3/4: the same for this shot's videos (the storyboard clip, video and
+   * edit-video nodes, in-between blocks, sequences anchored on this shot).
+   * With nothing rendering it adopts clips already in the shot's `video/`
+   * folder that were never recorded.
    */
   recheckVideo(productionId: string, shotId: string): Promise<Production>;
   /**
-   * Step 3/4: fetch EVERY shot's pending video job at once (the bulk form of
-   * `recheckVideo`), then adopt any clips that downloaded to a shot's
-   * `video/` folder without ever being recorded on the shot. The recovery
-   * button after a batch of generations left some shots unpopulated.
+   * Fetch every generation of this production still rendering at a provider
+   * (frames, edits, upscales, camera grids, videos, in-betweens, sequences,
+   * style frames), then adopt clips on disk that were never recorded.
    */
+  fetchGenerations(productionId: string): Promise<Production>;
+  /** The name `fetchGenerations` had while it covered videos only. */
   fetchPendingVideos(productionId: string): Promise<Production>;
+  /** Ask the provider about one row of the generation log and land its
+   *  result ("Check now" on a node's list). */
+  recheckGeneration(productionId: string, rowId: string): Promise<Production>;
+  /** Stop tracking one row. It stays in the log as stopped; the provider may
+   *  still finish the job. Answers with the production's snapshot. */
+  stopGeneration(productionId: string, rowId: string): Promise<GenerationSnapshot>;
+  /** Take the "a take arrived" mark off a row (the user has seen it). */
+  acknowledgeGeneration(productionId: string, rowId: string): Promise<GenerationSnapshot>;
   /**
-   * Step 3/4: discard a shot's pending vendor job without reclaiming it (the
-   * job can't be rechecked afterwards — regenerate to try again). `kind`
-   * selects the frame or the video job; omitted clears whichever is pending.
-   * The escape hatch for a job stuck past recovery (expired result URL, dead
-   * vendor job that never reported FAILED).
+   * The generation log of one production as a window shows it: every row
+   * still rendering and what ended in the last day. Call on open, then
+   * subscribe with `onGenerationsChanged`.
+   */
+  generationsSnapshot(productionId: string): Promise<GenerationSnapshot>;
+  /** Subscribe to generation-log changes (every production; filter on
+   *  `snapshot.productionId`). Returns the unsubscribe function. */
+  onGenerationsChanged(cb: (snapshot: GenerationSnapshot) => void): () => void;
+  /**
+   * Find lost generations: each connected provider's recent jobs that this
+   * production has no take of and no live row for (finished ones, and ones
+   * still rendering there), newest first. Read-only; nothing is downloaded.
+   * A provider whose list cannot be read is reported in its own entry
+   * (`unavailable`), not as a failure of the call. `limit`: jobs asked of
+   * each provider per media kind (default 40, at most 200).
+   */
+  lostGenerations(productionId: string, opts?: { limit?: number }): Promise<LostGenerationsResult>;
+  /**
+   * The preview picture of one job of the last `lostGenerations` answer, as
+   * a data URL (a window may not load a provider's address itself). Null
+   * when the job has no preview or it could not be read.
+   */
+  lostGenerationThumb(productionId: string, jobId: string): Promise<string | null>;
+  /**
+   * Add one job from `lostGenerations` to a shot: it gets a row in the
+   * generation log, is fetched from the provider and lands on `target` as
+   * any late result does (it joins the node's takes; it is selected only
+   * when the node has nothing newer), and its cost is recorded in Expenses.
+   * Without `target` a picture goes on the image node and a video on the
+   * shot's first video node. A job still rendering is tracked and lands when
+   * it is done. Rejects with "That generation is already in this project."
+   * when a take of that job exists.
+   */
+  addLostGeneration(
+    productionId: string,
+    shotId: string,
+    job: LostGenerationJob,
+    target?: PendingImageTarget | PendingVideoTarget
+  ): Promise<Production>;
+  /**
+   * Step 3/4: stop tracking this shot's generations still rendering (they
+   * cannot be fetched afterwards; generate again to try again). `kind` picks
+   * pictures or videos; omitted means both. For a job stuck past recovery (an
+   * expired result link, a job the provider never called failed).
    */
   clearPending(productionId: string, shotId: string, kind?: "image" | "video"): Promise<Production>;
   /** Step 3: write every shot's generation prompt to <folder>/boards/prompts.md. */
@@ -990,12 +1043,11 @@ export interface CascadeApi {
    *  shots that resolved to artwork; missing frames are omitted. */
   boardThumbnails(productionId: string, shotIds: string[]): Promise<Record<string, string>>;
   /**
-   * Step 3: re-link broken storyboard image paths — after board files were
-   * moved/renamed externally (or a production folder was re-registered), a
-   * shot's `artwork`/history/node-graph generation paths can point at files
-   * that no longer exist. Each broken path is repointed to the newest
-   * `shot-<number>-*.jpg` present in that shot's board folder; valid paths are
-   * untouched. Returns the updated production.
+   * Refresh Storyboard Images: a stored path whose file was moved or renamed
+   * is linked to that same file again, found by the tag in its name. No take
+   * is made and no selection or output wire changes. A path whose file is
+   * nowhere is kept and marked missing in the media registry. Returns the
+   * updated production; the counts go out as activity lines.
    */
   refreshBoardLinks(productionId: string): Promise<Production>;
   /**

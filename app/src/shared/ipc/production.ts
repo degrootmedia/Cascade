@@ -262,16 +262,13 @@ graphImageGenIndex?: number;
   graphOutputRefId?: string;
   /** One-time marker: classic generations were moved into the gen nodes. */
   graphMigrated?: boolean;
-  /** An OpenArt frame job that outlived the generating call (timed out or the
-   *  finished image couldn't be downloaded). The job keeps rendering
-   *  server-side, so the frame can be reclaimed later instead of re-paid.
-   *  Cleared when a fresh generation supersedes it or the recheck recovers it. */
+  /** Not written since 2026-12-10. Until then: the one receipt a shot kept
+   *  for a picture job that outlived its wait. The next job on the shot took
+   *  its place, so an earlier result could no longer be fetched. Receipts
+   *  now live in the generation log, one row per job (`ipc/generations.ts`);
+   *  one still found here is moved there when the production is opened. */
   pendingImageGen?: PendingImageGen;
-  /** A video job that outlived the generating call (timed out or the finished
-   *  clip couldn't be downloaded). The job keeps rendering server-side, so the
-   *  clip can be fetched later instead of re-paid. `target` says which node /
-   *  field a reclaimed clip belongs to. Cleared when a fresh generation
-   *  supersedes it or the fetch recovers it. */
+  /** The same for a video job. Not written since 2026-12-10. */
   pendingVideoGen?: PendingVideoGen;
   /** True when the shot is disabled in the storyboard (right-click menu):
    *  it stays visible but faded, and is excluded from the animatic timeline

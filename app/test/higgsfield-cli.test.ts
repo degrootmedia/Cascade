@@ -843,6 +843,32 @@ describe("HiggsfieldCliProvider Genjutsu (generateVideoEdit)", () => {
     expect(args[args.indexOf("--resolution") + 1]).toBe("1080p");
   });
 
+  it("an edit that succeeds reports its receipt, then withdraws it, and leaves the shot's field as it was", async () => {
+    const { run, prod, shot } = genjutsuSetup([]);
+    const older: PendingVideoGen = { historyId: "h-vid1", prompt: "older", model: "m", at: "", target: { kind: "videoNode", nodeId: "vid1" } };
+    shot.pendingVideoGen = older;
+    const seen: (PendingVideoGen | null)[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      arrayBuffer: async () => Uint8Array.from([7]).buffer as ArrayBuffer,
+    }) as unknown as typeof fetch;
+    try {
+      await provider(run).generateVideoEdit(
+        prod,
+        shot,
+        { model: `${HIGGSFIELD_CLI_ID_PREFIX}hf_mult_motion_control`, resolution: "1080p", durationSec: 0, prompt: "", onPending: (rec) => { seen.push(rec); } },
+        () => {},
+        "videos/source.mp4",
+        [{ name: "Hero", dataUrl: "data:image/png;base64,SGVsbG8=" }]
+      );
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(seen).toEqual([expect.objectContaining({ historyId: JOB }), null]);
+    expect(shot.pendingVideoGen).toBe(older);
+  });
+
   it("rejects a Genjutsu submit with no image reference (nothing created)", async () => {
     const seen: string[][] = [];
     const { run, calls, prod, shot } = genjutsuSetup(seen);
@@ -1019,11 +1045,16 @@ describe("HiggsfieldCliProvider.imageGenFn", () => {
     const p = provider(run);
     const gen = p.imageGenFn(makeProduction())!;
     const shot: ProductionShot = { id: "s1", number: "0100", audio: "", visual: "" };
-    await expect(gen("A castle", [], shot)).rejects.toThrow(/timed out/i);
-    expect(shot.pendingImageGen).toMatchObject({ historyId: jobId, prompt: "A castle" });
+    const seen: (PendingImageGen | null)[] = [];
+    await expect(gen("A castle", [], shot, undefined, (rec) => { seen.push(rec); })).rejects.toThrow(/timed out/i);
+    // The receipt is reported once, through the callback, and stays (no
+    // null); the shot itself is left alone.
+    expect(seen).toEqual([expect.objectContaining({ historyId: jobId, prompt: "A castle" })]);
+    expect(shot.pendingImageGen).toBeUndefined();
+    const receipt = seen[0]!;
 
     // Still rendering → recheck reports pending (null).
-    await expect(p.recheckPendingImage(shot.pendingImageGen!)).resolves.toBeNull();
+    await expect(p.recheckPendingImage(receipt)).resolves.toBeNull();
 
     // Once finished server-side, a recheck downloads the frame.
     finished = true;
@@ -1033,7 +1064,7 @@ describe("HiggsfieldCliProvider.imageGenFn", () => {
       arrayBuffer: async () => Uint8Array.from([1, 2]).buffer as ArrayBuffer,
     }) as unknown as typeof fetch;
     try {
-      await expect(p.recheckPendingImage(shot.pendingImageGen!)).resolves.toEqual(Buffer.from([1, 2]));
+      await expect(p.recheckPendingImage(receipt)).resolves.toEqual(Buffer.from([1, 2]));
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -1042,13 +1073,15 @@ describe("HiggsfieldCliProvider.imageGenFn", () => {
   it("records the pending job at submission (before the wait ends) and clears it on success", async () => {
     const jobId = "33333333-4444-5555-6666-777777777777";
     const seen: (PendingImageGen | null)[] = [];
-    let atWait: PendingImageGen | undefined;
-    const shot: ProductionShot = { id: "s1", number: "0100", audio: "", visual: "" };
+    let atWait: (PendingImageGen | null)[] | undefined;
+    // Another job's receipt sits on the shot: this job must not touch it.
+    const older: PendingImageGen = { historyId: "h-older", prompt: "older", model: "m", at: "", surface: "node", target: { kind: "imagegen" } };
+    const shot: ProductionShot = { id: "s1", number: "0100", audio: "", visual: "", pendingImageGen: older };
     const { run } = fakeRun(
       baseHandler({
         "generate create gpt_image_2_5": () => ok(JSON.stringify([jobId])),
         [`generate wait ${jobId}`]: () => {
-          atWait = shot.pendingImageGen;
+          atWait = [...seen];
           return ok(JSON.stringify([{ id: jobId, status: "completed", image_url: "https://example.invalid/fast.png" }]));
         },
       })
@@ -1066,11 +1099,11 @@ describe("HiggsfieldCliProvider.imageGenFn", () => {
     } finally {
       globalThis.fetch = realFetch;
     }
-    expect(atWait).toMatchObject({ historyId: jobId, prompt: "A castle" });
-    expect(seen).toHaveLength(2);
-    expect(seen[0]).toMatchObject({ historyId: jobId });
-    expect(seen[1]).toBeNull();
-    expect(shot.pendingImageGen).toBeUndefined();
+    // Reported through the callback when the vendor returned the job id,
+    // before the wait; withdrawn once the result was downloaded.
+    expect(atWait).toEqual([expect.objectContaining({ historyId: jobId, prompt: "A castle" })]);
+    expect(seen).toEqual([expect.objectContaining({ historyId: jobId }), null]);
+    expect(shot.pendingImageGen).toBe(older);
   });
 
   it("throws a login hint when the CLI reports an expired session", async () => {
@@ -1125,11 +1158,12 @@ describe("HiggsfieldCliProvider.imageGenFn", () => {
       const err = await gen("A castle", [], shot, undefined, (rec) => { seen.push(rec); }).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(Error);
       expect(err).not.toBeInstanceOf(GenerationFailedError);
-      expect(shot.pendingImageGen).toMatchObject({ historyId: jobId, prompt: "A castle" });
-      expect(seen.at(-1)).toMatchObject({ historyId: jobId });
+      // Reported once at submit and never withdrawn (no null).
+      expect(seen).toEqual([expect.objectContaining({ historyId: jobId, prompt: "A castle" })]);
     });
 
     it("the wait reports no result and the follow-up get errors: the receipt is kept", async () => {
+      const seen: (PendingImageGen | null)[] = [];
       const { run } = fakeRun(
         baseHandler({
           "generate create gpt_image_2_5": () => ok(JSON.stringify([jobId])),
@@ -1139,8 +1173,10 @@ describe("HiggsfieldCliProvider.imageGenFn", () => {
       );
       const gen = provider(run).imageGenFn(makeProduction())!;
       const shot: ProductionShot = { id: "s1", number: "0100", audio: "", visual: "" };
-      await expect(gen("A castle", [], shot)).rejects.toThrow();
-      expect(shot.pendingImageGen).toMatchObject({ historyId: jobId });
+      await expect(gen("A castle", [], shot, undefined, (rec) => { seen.push(rec); })).rejects.toThrow();
+      // Reported once (the submit hook, not again when the wait runs out)
+      // and never withdrawn (no null).
+      expect(seen).toEqual([expect.objectContaining({ historyId: jobId })]);
     });
 
     it("the vendor reports the job failed: GenerationFailedError, the receipt is dropped", async () => {
@@ -1156,8 +1192,8 @@ describe("HiggsfieldCliProvider.imageGenFn", () => {
       const shot: ProductionShot = { id: "s1", number: "0100", audio: "", visual: "" };
       const err = await gen("A castle", [], shot, undefined, (rec) => { seen.push(rec); }).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(GenerationFailedError);
+      expect(seen).toEqual([expect.objectContaining({ historyId: jobId }), null]);
       expect(shot.pendingImageGen).toBeUndefined();
-      expect(seen.at(-1)).toBeNull();
     });
 
     it("a recheck of a failed job throws GenerationFailedError", async () => {
@@ -1168,7 +1204,7 @@ describe("HiggsfieldCliProvider.imageGenFn", () => {
       await expect(provider(run).recheckPendingImage(rec)).rejects.toBeInstanceOf(GenerationFailedError);
     });
 
-    it("a job that fails before it submits leaves an older job's receipt (another node's) as it was", async () => {
+    it("a job that fails before it submits reports no receipt and leaves the shot's field as it was", async () => {
       const seen: (PendingImageGen | null)[] = [];
       const { run } = fakeRun(baseHandler({ "generate create gpt_image_2_5": () => fail("Error: not enough credits") }));
       const gen = provider(run).imageGenFn(makeProduction())!;
@@ -1507,14 +1543,15 @@ describe("HiggsfieldCliProvider.generateVideoClip", () => {
     const p = provider(run);
     const prod = prodDir("prod-draft-404");
     const s = shot();
+    const seen: (PendingVideoGen | null)[] = [];
     await expect(p.generateVideoClip(
       prod,
       s,
-      { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`, resolution: "1080p", durationSec: 6, prompt: "animate", draft: true },
+      { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`, resolution: "1080p", durationSec: 6, prompt: "animate", draft: true, onPending: (rec) => { seen.push(rec); } },
       () => {}
     )).rejects.toThrow(/Draft Mode isn't available/);
-    // Nothing was submitted — no pending record to reclaim.
-    expect(s.pendingVideoGen).toBeUndefined();
+    // Nothing was submitted — no receipt is reported or withdrawn.
+    expect(seen).toEqual([]);
   });
 
   it("reports live status between wait slices instead of going silent for the whole wait", async () => {
@@ -1619,12 +1656,13 @@ describe("HiggsfieldCliProvider.generateVideoClip", () => {
         () => {}
       )
     ).rejects.toThrow(/timed out/i);
-    expect(s.pendingVideoGen).toMatchObject({ historyId: newId, resolution: "1080p", durationSec: 5 });
-    expect(s.pendingVideoGen?.draftJobId).toBeUndefined();
-    expect(seen.at(-1)).toMatchObject({ historyId: newId });
+    // Reported once, through the callback, and kept (no null).
+    expect(seen).toEqual([expect.objectContaining({ historyId: newId, resolution: "1080p", durationSec: 5 })]);
+    expect(seen[0]?.draftJobId).toBeUndefined();
+    expect(s.pendingVideoGen).toBeUndefined();
   });
 
-  it("a video or a draft finalize that fails before it submits leaves another node's receipt as it was", async () => {
+  it("a video or a draft finalize that fails before it submits reports no receipt and leaves the shot's field as it was", async () => {
     const older: PendingVideoGen = { historyId: "h-vid1", prompt: "older", model: "m", at: "", target: { kind: "videoNode", nodeId: "vid1" } };
     const { run } = fakeRun(
       baseHandler({
@@ -1664,8 +1702,41 @@ describe("HiggsfieldCliProvider.generateVideoClip", () => {
         () => {}
       )
     ).rejects.toBeInstanceOf(GenerationFailedError);
+    expect(seen).toEqual([expect.objectContaining({ historyId: newId }), null]);
     expect(s.pendingVideoGen).toBeUndefined();
-    expect(seen.at(-1)).toBeNull();
+  });
+
+  it("a video or a draft finalize that succeeds reports its receipt, then withdraws it, and leaves the shot's field as it was", async () => {
+    const jobId = "14141414-2222-3333-4444-555555555555";
+    const older: PendingVideoGen = { historyId: "h-vid1", prompt: "older", model: "m", at: "", target: { kind: "videoNode", nodeId: "vid1" } };
+    const done = () => ok(JSON.stringify({ job_id: jobId }));
+    const { run } = fakeRun(
+      baseHandler({
+        "generate create seedance_2_5": done,
+        "generate create seedance_2_0": done,
+        [`generate wait ${jobId}`]: () =>
+          ok(JSON.stringify([{ id: jobId, status: "succeeded", video_url: "https://example.invalid/done.mp4" }])),
+      })
+    );
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      arrayBuffer: async () => Uint8Array.from([3, 3]).buffer as ArrayBuffer,
+    }) as unknown as typeof fetch;
+    try {
+      for (const opts of [
+        { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`, resolution: "1080p", durationSec: 5, prompt: "", draftJobId: "d" },
+        { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_0`, resolution: "720p", durationSec: 5, prompt: "animate" },
+      ]) {
+        const seen: (PendingVideoGen | null)[] = [];
+        const s = { ...shot(), pendingVideoGen: older };
+        await provider(run).generateVideoClip(prodDir("prod-receipt-done"), s, { ...opts, onPending: (rec) => { seen.push(rec); } }, () => {});
+        expect(seen, opts.model).toEqual([expect.objectContaining({ historyId: jobId }), null]);
+        expect(s.pendingVideoGen, opts.model).toBe(older);
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 
   it("records a pending video when the wait outlives the cap, then a recheck reclaims it", async () => {
@@ -1684,13 +1755,18 @@ describe("HiggsfieldCliProvider.generateVideoClip", () => {
     const p = provider(run);
     const prod = prodDir("prod-vid-pending");
     const s = shot();
+    const seen: (PendingVideoGen | null)[] = [];
     await expect(
-      p.generateVideoClip(prod, s, { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_0`, resolution: "720p", durationSec: 5, prompt: "animate" }, () => {})
+      p.generateVideoClip(prod, s, { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_0`, resolution: "720p", durationSec: 5, prompt: "animate", onPending: (rec) => { seen.push(rec); } }, () => {})
     ).rejects.toThrow(/timed out/i);
-    expect(s.pendingVideoGen).toMatchObject({ historyId: jobId, prompt: "animate", durationSec: 5 });
+    // The receipt is reported once, through the callback, and stays (no
+    // null); the shot itself is left alone.
+    expect(seen).toEqual([expect.objectContaining({ historyId: jobId, prompt: "animate", durationSec: 5 })]);
+    expect(s.pendingVideoGen).toBeUndefined();
+    const receipt = seen[0]!;
 
     // Still rendering → recheck reports pending (null).
-    await expect(p.recheckPendingVideo(s.pendingVideoGen!)).resolves.toBeNull();
+    await expect(p.recheckPendingVideo(receipt)).resolves.toBeNull();
 
     // Once finished server-side, a recheck downloads the clip.
     finished = true;
@@ -1700,7 +1776,7 @@ describe("HiggsfieldCliProvider.generateVideoClip", () => {
       arrayBuffer: async () => Uint8Array.from([5, 5]).buffer as ArrayBuffer,
     }) as unknown as typeof fetch;
     try {
-      await expect(p.recheckPendingVideo(s.pendingVideoGen!)).resolves.toEqual({ buf: Buffer.from([5, 5]), ext: "mp4" });
+      await expect(p.recheckPendingVideo(receipt)).resolves.toEqual({ buf: Buffer.from([5, 5]), ext: "mp4" });
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -1716,10 +1792,12 @@ describe("HiggsfieldCliProvider.generateVideoClip", () => {
       })
     );
     const s = shot();
+    const seen: (PendingVideoGen | null)[] = [];
     await expect(
-      provider(run).generateVideoClip(prodDir("prod-vid-blip"), s, { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_0`, resolution: "720p", durationSec: 5, prompt: "animate" }, () => {})
+      provider(run).generateVideoClip(prodDir("prod-vid-blip"), s, { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_0`, resolution: "720p", durationSec: 5, prompt: "animate", onPending: (rec) => { seen.push(rec); } }, () => {})
     ).rejects.toThrow();
-    expect(s.pendingVideoGen).toMatchObject({ historyId: jobId, prompt: "animate" });
+    // Reported once at submit and never withdrawn (no null).
+    expect(seen).toEqual([expect.objectContaining({ historyId: jobId, prompt: "animate" })]);
   });
 
   it("a video recheck of a failed job throws GenerationFailedError", async () => {

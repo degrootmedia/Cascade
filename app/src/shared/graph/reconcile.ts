@@ -39,6 +39,14 @@ export function sameKeyframes(x: unknown, y: unknown): boolean {
   return ax.every((k, i) => k.id === by[i]?.id && k.name === by[i]?.name && k.artwork === by[i]?.artwork);
 }
 
+/** A generation node's rows of the generation log (what Fetch can ask for,
+ *  the takes that arrived): `rowsKey` is their ids, the last check's words
+ *  and time, built where the node's data is. Every node type that shows a
+ *  Fetch button or a "new take" chip compares it, or a row that came, went or
+ *  was checked would not show until something else changed the node. */
+const sameRows = (a: NodeData, b: NodeData): boolean =>
+  (a.rowsKey as string | undefined) === (b.rowsKey as string | undefined);
+
 const promptNodeEqual = (a: NodeData, b: NodeData): boolean =>
   (a.value as string) === (b.value as string) &&
   (a.includeBrand as boolean) === (b.includeBrand as boolean) &&
@@ -63,7 +71,8 @@ export const CANVAS_TYPE_EQUAL: Record<string, NodeDataEqual> = {
     (a.hasImageSource as boolean) === (b.hasImageSource as boolean) &&
     (a.selected as number) === (b.selected as number) &&
     sameGenItems(a.items, b.items) &&
-    (a.busy as boolean) === (b.busy as boolean),
+    (a.busy as boolean) === (b.busy as boolean) &&
+    sameRows(a, b),
   tween: (a, b) =>
     (a.refIds as string[]).length === (b.refIds as string[]).length &&
     (a.refIds as string[]).every((v, i) => v === (b.refIds as string[])[i]) &&
@@ -81,7 +90,8 @@ export const CANVAS_TYPE_EQUAL: Record<string, NodeDataEqual> = {
     (a.sourcePath as string | undefined) === (b.sourcePath as string | undefined) &&
     (a.selected as number) === (b.selected as number) &&
     sameGenItems(a.items, b.items) &&
-    (a.busy as boolean) === (b.busy as boolean),
+    (a.busy as boolean) === (b.busy as boolean) &&
+    sameRows(a, b),
   videoprompt: promptNodeEqual,
   sequenceprompt: (a, b) =>
     promptNodeEqual(a, b) && JSON.stringify(a.segments) === JSON.stringify(b.segments),
@@ -108,7 +118,8 @@ export const CANVAS_TYPE_EQUAL: Record<string, NodeDataEqual> = {
   imagegen: (a, b) =>
     (a.savedModel as string | undefined) === (b.savedModel as string | undefined) &&
     ((a.models as unknown[] | undefined)?.length ?? 0) === ((b.models as unknown[] | undefined)?.length ?? 0) &&
-    (a.selected as number) === (b.selected as number) && sameGenItems(a.items, b.items) && (a.busy as boolean) === (b.busy as boolean),
+    (a.selected as number) === (b.selected as number) && sameGenItems(a.items, b.items) && (a.busy as boolean) === (b.busy as boolean) &&
+    sameRows(a, b),
   editvideo: (a, b) =>
     (a.savedModel as string | undefined) === (b.savedModel as string | undefined) &&
     (a.selected as number) === (b.selected as number) &&
@@ -116,6 +127,7 @@ export const CANVAS_TYPE_EQUAL: Record<string, NodeDataEqual> = {
     (a.busy as boolean) === (b.busy as boolean) &&
     (a.piped as boolean) === (b.piped as boolean) &&
     (a.pending as boolean) === (b.pending as boolean) &&
+    sameRows(a, b) &&
     (a.savedPrompt as string) === (b.savedPrompt as string) &&
     (a.savedResolution as string | undefined) === (b.savedResolution as string | undefined) &&
     (a.savedDurationSec as number | undefined) === (b.savedDurationSec as number | undefined) &&
@@ -135,7 +147,8 @@ export const CANVAS_TYPE_EQUAL: Record<string, NodeDataEqual> = {
     (a.sourceLabel as string | null) === (b.sourceLabel as string | null) &&
     (a.gridSourceLabel as string | null) === (b.gridSourceLabel as string | null) &&
     JSON.stringify(a.refIds) === JSON.stringify(b.refIds) &&
-    (a.models as unknown[]).length === (b.models as unknown[]).length,
+    (a.models as unknown[]).length === (b.models as unknown[]).length &&
+    sameRows(a, b),
   upscale: (a, b) =>
     (a.busy as boolean | undefined) === (b.busy as boolean | undefined) &&
     (a.savedModel as string | undefined) === (b.savedModel as string | undefined) &&
@@ -146,7 +159,8 @@ export const CANVAS_TYPE_EQUAL: Record<string, NodeDataEqual> = {
     (a.sourcePath as string | undefined) === (b.sourcePath as string | undefined) &&
     (a.selected as number) === (b.selected as number) &&
     sameGenItems(a.items, b.items) &&
-    (a.models as unknown[]).length === (b.models as unknown[]).length,
+    (a.models as unknown[]).length === (b.models as unknown[]).length &&
+    sameRows(a, b),
 };
 
 /** The reconciliation pass's entry point: same canvas type and unchanged

@@ -587,6 +587,11 @@ export interface GraphGenItem {
   /** Tagged as a "select": exported with the assembly even when it is not the
    *  shot's active clip. */
   select?: boolean;
+  /** The provider's id of the job that made this take, when it reported one.
+   *  It says which of the provider's jobs are in Cascade already, and lets a
+   *  take be downloaded again when its file is gone. Absent on imports and on
+   *  takes made before 2026-12-10. */
+  jobId?: string;
 }
 
 /** One action block on the in-betweener timeline: a start keyframe, an end
@@ -613,6 +618,38 @@ export interface TweenBlock {
   gens?: GraphGenItem[];
   /** Selected generation index (0 = newest). Absent = show keyframes. */
   genIndex?: number;
+}
+
+/** How a provider's job ended when it withdraws its receipt
+ *  (`onPending(null, outcome)`). Absent: the job finished inside its wait and
+ *  its result is in hand. `failed`: the vendor reported the job failed or
+ *  cancelled, in the vendor's words; there is nothing to fetch. */
+export interface ReceiptOutcome {
+  failed: string;
+}
+
+/** A provider's receipt callback. Called once with the receipt the moment the
+ *  vendor accepts the job, and once more with `null` when that job is spent
+ *  (finished inside the wait, or reported failed). A job whose wait runs out
+ *  is never withdrawn: its receipt is how the result is fetched later. */
+export type ReceiptSink<R> = (rec: R | null, outcome?: ReceiptOutcome) => void;
+
+/** One job's receipts: made per job, never shared between two jobs. The
+ *  provider's sink exists only inside `run`, so the log always knows whether
+ *  the job's own call is still waiting for the result (nothing else fetches
+ *  it meanwhile, or it would land twice). */
+export interface JobReceipts<R> {
+  /** Make the provider call that sends the job, handing it this job's sink.
+   *  Settles as the call does. */
+  run<T>(call: (onPending: ReceiptSink<R>) => Promise<T>): Promise<T>;
+  /** The provider's id of this job, once it reported one. Written on the
+   *  take the job makes (`GraphGenItem.jobId`). */
+  jobId(): string | undefined;
+  /** The provider accepted the job (it may have been charged). */
+  submitted(): boolean;
+  /** The job was accepted and its result is not in hand: its wait ran out or
+   *  broke. The row in the generation log is how it is fetched later. */
+  rendering(): boolean;
 }
 
 /** Where a reclaimed video clip belongs once its pending job finally

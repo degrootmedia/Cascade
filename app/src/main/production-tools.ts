@@ -72,6 +72,9 @@ export interface ProductionToolHost {
   defaultParentFolder(): string;
   /** Timeline diagnostics for a production (from the pure `assemblyPlan`). */
   assemblyReport(id: string): AssemblyReport;
+  /** Ids of the shots with a video job still rendering at a provider (the
+   *  generation log). Absent: none are reported. */
+  renderingVideoShots?(id: string): ReadonlySet<string>;
 }
 
 // ---- arg coercion ---------------------------------------------------------
@@ -110,7 +113,7 @@ function requireId(host: ProductionToolHost, args: Record<string, unknown>): str
 
 /** A compact, model-readable digest of a production — enough to plan the next
  *  call without dumping the whole (potentially huge) document. */
-export function productionDigest(p: Production): Record<string, unknown> {
+export function productionDigest(p: Production, renderingVideoShots?: ReadonlySet<string>): Record<string, unknown> {
   const style = p.styles?.[0];
   return {
     id: p.meta.id,
@@ -153,7 +156,7 @@ export function productionDigest(p: Production): Record<string, unknown> {
         durationSec: s.durationSec ?? null,
         hasFrame: !!s.artwork,
         hasVideo: !!s.videoPath,
-        pendingVideo: !!s.pendingVideoGen,
+        pendingVideo: !!renderingVideoShots?.has(s.id),
         // Working-folder-relative media paths, so the model can `view_image`
         // a generated frame/clip and judge whether to regenerate it.
         artworkPath: s.artwork ?? null,
@@ -166,10 +169,10 @@ export function productionDigest(p: Production): Record<string, unknown> {
   };
 }
 
-function digestText(prefix: string, value: unknown): string {
+function digestTextFor(host: ProductionToolHost, prefix: string, value: unknown): string {
   const p = value as Production;
   if (p && p.meta && Array.isArray(p.scenes)) {
-    return `${prefix}\n${JSON.stringify(productionDigest(p), null, 2)}`;
+    return `${prefix}\n${JSON.stringify(productionDigest(p, host.renderingVideoShots?.(p.meta.id)), null, 2)}`;
   }
   return prefix;
 }
@@ -179,6 +182,7 @@ function digestText(prefix: string, value: unknown): string {
 /** Build the `cascade_*` agent tools over the host seam. */
 export function makeProductionAgentTools(host: ProductionToolHost): Record<string, AgentTool> {
   const tools: Record<string, AgentTool> = {};
+  const digestText = (prefix: string, value: unknown): string => digestTextFor(host, prefix, value);
 
   tools.cascade_list_productions = {
     requiresApproval: false,
@@ -204,7 +208,7 @@ export function makeProductionAgentTools(host: ProductionToolHost): Record<strin
       if (id) {
         const p = host.load(id);
         if (!p) return `ERROR: production "${id}" not found.`;
-        return JSON.stringify(productionDigest(p), null, 2);
+        return JSON.stringify(productionDigest(p, host.renderingVideoShots?.(id)), null, 2);
       }
       const active = host.activeId();
       return JSON.stringify(

@@ -53,6 +53,7 @@ import type {
   OpenArtModelChoice,
   PendingImageGen,
   PendingVideoGen,
+  ReceiptSink,
   Production,
   ProductionShot,
   VideoGenOptions,
@@ -606,12 +607,7 @@ export class OpenArtCliProvider implements MediaProvider {
 
     let projectId: string | null | undefined;
 
-    return async (prompt: string, refs: { name: string; dataUrl: string }[], shot?: ProductionShot, _params?: Record<string, string | number | boolean | string[]>, onPending?: (rec: PendingImageGen | null) => void): Promise<Buffer> => {
-      // A newer job takes the receipt slot when it submits (the submit hook
-      // overwrites it), never before: a job that fails before that leaves an
-      // older receipt (another node's) as it was. A success still clears it.
-      const supersededPending = !!shot?.pendingImageGen;
-
+    return async (prompt: string, refs: { name: string; dataUrl: string }[], shot?: ProductionShot, _params?: Record<string, string | number | boolean | string[]>, onPending?: ReceiptSink<PendingImageGen>): Promise<Buffer> => {
       let models: OpenArtModelChoice[] = [];
       try {
         models = await this.listModelChoices();
@@ -655,6 +651,12 @@ export class OpenArtCliProvider implements MediaProvider {
           shotId: shot?.id,
         };
         let done: { buf: Buffer; ext: string; historyId: string };
+        // This job's receipt travels only through onPending: reported once,
+        // when the vendor returns the job id (or from the pending error that
+        // carries it, if that hook never fired), and withdrawn (null) only by
+        // the job that reported it, once its result is downloaded or the
+        // vendor says it failed. A wait that runs out keeps it; a job that
+        // fails before it submits reports nothing.
         let submitted = false;
         const submitRec = (historyId: string): PendingImageGen => ({
           historyId, prompt, model: `${OPENART_CLI_ID_PREFIX}${modelId}`, resolution: cfgUsed.resolution, aspectRatio, at: new Date().toISOString(),
@@ -665,22 +667,18 @@ export class OpenArtCliProvider implements MediaProvider {
             // close or crash mid-wait can reclaim it instead of re-paying.
             submitted = true;
             const rec = submitRec(historyId);
-            if (shot) shot.pendingImageGen = rec;
             onPending?.(rec);
           });
         } catch (e) {
           if (e instanceof OpenArtCliPendingError) {
             const rec = submitRec(e.historyId);
-            if (shot) shot.pendingImageGen = rec;
             if (!submitted) onPending?.(rec);
           } else if (submitted && e instanceof GenerationFailedError) {
-            if (shot?.pendingImageGen) delete shot.pendingImageGen;
-            onPending?.(null);
+            onPending?.(null, { failed: e.message });
           }
           throw e;
         }
-        if (shot?.pendingImageGen) delete shot.pendingImageGen;
-        if (submitted || supersededPending) onPending?.(null);
+        if (submitted) onPending?.(null);
         this.fireGeneration(genMeta);
         return done.buf;
       } finally {
@@ -840,12 +838,13 @@ export class OpenArtCliProvider implements MediaProvider {
       args.push("--aspect-ratio", "16:9");
       if (projectId) args.push("--project", projectId);
 
-      // A newer job takes the receipt slot when it submits, never before: a
-      // job that fails before that leaves an older receipt (another node's)
-      // as it was. A success still clears it.
-      const supersededVideoPending = !!shot?.pendingVideoGen;
       emit(`Shot ${shot.number}: submitting video job via ${modelId} (OpenArt CLI)…`);
       let done: { buf: Buffer; ext: string; historyId: string };
+      // This job's receipt travels only through opts.onPending: reported once,
+      // when the vendor returns the job id (or from the pending error that
+      // carries it, if that hook never fired), and withdrawn (null) only by
+      // the job that reported it, once its clip is downloaded or the vendor
+      // says it failed. A job that fails before it submits reports nothing.
       let videoSubmitted = false;
       const videoRec = (historyId: string, url?: string): PendingVideoGen => ({
         historyId,
@@ -864,25 +863,21 @@ export class OpenArtCliProvider implements MediaProvider {
           (historyId) => {
             videoSubmitted = true;
             const rec = videoRec(historyId);
-            shot.pendingVideoGen = rec;
             opts.onPending?.(rec);
           }
         );
       } catch (e) {
         // The job keeps rendering (or finished but couldn't be downloaded) —
-        // record it as pending so the clip can be fetched instead of re-paid.
+        // its receipt stays, so the clip can be fetched instead of re-paid.
         if (e instanceof OpenArtCliPendingError) {
           const rec = videoRec(e.historyId, e.url);
-          shot.pendingVideoGen = rec;
           if (!videoSubmitted) opts.onPending?.(rec);
         } else if (videoSubmitted && e instanceof GenerationFailedError) {
-          if (shot.pendingVideoGen) delete shot.pendingVideoGen;
-          opts.onPending?.(null);
+          opts.onPending?.(null, { failed: e.message });
         }
         throw e;
       }
-      if (shot.pendingVideoGen) delete shot.pendingVideoGen;
-      if (videoSubmitted || supersededVideoPending) opts.onPending?.(null);
+      if (videoSubmitted) opts.onPending?.(null);
 
       const safeExt = /^[a-z0-9]{2,4}$/i.test(done.ext) ? done.ext : "mp4";
       const rel = writeShotVideo(p, shot, done.buf, safeExt);

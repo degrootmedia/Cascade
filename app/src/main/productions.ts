@@ -16,7 +16,7 @@ export { mergeGraphLayoutPatch };
 import { sanitizeGenParams, normalizeShotSequences, normalizeTimeline, validateTimeline, isVideoEditFamilyMode, SEQUENCE_ACCENT_COLORS, seedTimelineFromProduction, syncTimelineBeds } from "../shared/ipc.js";
 import { migrateBoardArtworkToJpeg, migrateEditNodes, migrateVideoNodes, migrateEditVideoNodes, migrateGraphGenerations,
 relocateBoardLayout, relocateVideoLayout, migrateReferenceArtwork, syncBoardOutputToPipe, syncTweenBlocks, assetPath, mediaFiles, productionMediaRefs,
-parseScriptMarkdown, parseBoardPromptsMarkdown, refreshBoardLinks, refreshShotVideos, scanBoardImportFolder, importBoards, markBoardsStatus, newRefId, STYLES_DIR, syncShotGraphOutput }
+parseScriptMarkdown, parseBoardPromptsMarkdown, adoptBoardFrames, refreshShotVideos, scanBoardImportFolder, importBoards, markBoardsStatus, newRefId, STYLES_DIR, syncShotGraphOutput }
 from "./pipeline.js";
 import * as shotter from "./shotter.js";
 import { normalizeMediaRegistry } from "../shared/media-registry.js";
@@ -1361,12 +1361,13 @@ function hydrateImportedProduction(p: ProductionFile): void {
     } catch { /* no prompts.md — prompts re-derive from audio/visual */ }
 
     // 4. Frames and clips already on disk: adopt boards/import/ drop-ins,
-    //    then re-link each shot to its newest frame / orphan clips.
+    //    then give each shot that records nothing its newest frame, and
+    //    every shot its unrecorded clips.
     try {
       const dropped = scanBoardImportFolder(p);
       if (dropped.length) importBoards(p, dropped, () => {});
     } catch { /* drop-in adoption is best-effort */ }
-    try { refreshBoardLinks(p); } catch { /* frames can re-link on demand */ }
+    try { adoptBoardFrames(p); } catch { /* frames can be imported later */ }
     try { refreshShotVideos(p); } catch { /* clips can re-link on demand */ }
     markBoardsStatus(p);
   }

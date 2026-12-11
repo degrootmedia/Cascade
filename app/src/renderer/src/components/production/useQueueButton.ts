@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { JobRecord } from "../../../../shared/ipc.js";
+import type { GenerationSnapshot, JobRecord } from "../../../../shared/ipc.js";
 import { nextRunIds, runProgress, unseenProblemIds, type RunProgress } from "./queue-format.js";
 
 export interface QueueButtonState extends RunProgress {
@@ -13,8 +13,10 @@ export interface QueueButtonState extends RunProgress {
 
 const DONE_MS = 2500;
 
-/** Derives the header button's state from the ledger's jobs. */
-export function useQueueButton(jobs: JobRecord[]): QueueButtonState {
+/** Derives the header button's state from the ledger's jobs. `generations`:
+ *  the production's generation log, so a job still rendering at its provider
+ *  after its wait ran out does not raise the warning dot. */
+export function useQueueButton(jobs: JobRecord[], generations?: GenerationSnapshot | null): QueueButtonState {
   const runRef = useRef<Set<string>>(new Set());
   const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
   const [justDone, setJustDone] = useState(false);
@@ -40,5 +42,5 @@ export function useQueueButton(jobs: JobRecord[]): QueueButtonState {
     });
   }, [jobs]);
 
-  return { ...progress, warn: unseenProblemIds(jobs, seen).length > 0, justDone, acknowledge };
+  return { ...progress, warn: unseenProblemIds(jobs, seen, generations).length > 0, justDone, acknowledge };
 }

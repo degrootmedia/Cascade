@@ -18,6 +18,10 @@
  * - poll:     `generate wait <id> --timeout … --interval … --json` →  final
  *               job object(s) with result URLs; `generate get <id> --json`
  *               for rechecks
+ * - history:  `generate list --image|--video --size N --json` →  the
+ *               account's recent jobs, newest first: an array of the same
+ *               object `generate get` prints (probed live on v1.2.3; see
+ *               `parseHiggsfieldJobList`)
  * - credits:  `account status --json`
  * - workflows: `workflow list --json` → `[{display_name, job_type, type}]`;
  *   `workflow get <name> --json` → `{params, cost_params, rules, type}`
@@ -77,6 +81,8 @@ import {
   type OpenArtModelChoice,
   type PendingImageGen,
   type PendingVideoGen,
+  type ProviderJobListing,
+  type ReceiptSink,
   type Production,
   type ProductionShot,
   type VideoGenOptions,
@@ -983,6 +989,104 @@ function cliJobStatus(stdout: string): { status: string; failed: boolean; reason
 function jobFailureMessage(jobId: string, status: string, reason: string): string {
   const head = `Higgsfield generation ${(status || "failed").toLowerCase()} (job ${jobId.slice(0, 8)}…).`;
   return reason ? `${head} ${reason.slice(0, 800)}` : head;
+}
+
+/** Most jobs one `generate list` call asks for (its `--size`; the CLI's own
+ *  default is 20 and it offers no further pages). */
+const LIST_JOBS_MAX = 200;
+
+/** Where a listed job is, from its status word: the vendor's terminal words
+ *  (the ones the wait reads), or one that says it is queued or being made.
+ *  Null for a word Cascade does not know: that job is left out of the list
+ *  rather than guessed at. */
+function listedJobStatus(status: string): ProviderJobListing["status"] | null {
+  if (!status) return null;
+  if (JOB_FAILED_RX.test(status)) return "failed";
+  if (JOB_DONE_RX.test(status) || /^succe/i.test(status)) return "finished";
+  if (/queue|pending|progress|running|process|render|start|wait/i.test(status)) return "rendering";
+  return null;
+}
+
+/**
+ * The jobs out of a `generate list --image|--video --json` reply, in the
+ * vendor's order (newest first). Live shape (v1.2.3, probed 2026-12-10, the
+ * same object `generate get` prints): a bare array of
+ * `{id, status, created_at, job_type, display_name, result_url,
+ * min_result_url (pictures: a small webp), thumbnail_url (videos),
+ * params: {prompt, resolution, aspect_ratio, duration, medias: [inputs], …}}`.
+ * Only `completed` was seen live; the other status words are read as the wait
+ * reads them (`listedJobStatus`).
+ *
+ * Tolerant per job, never per reply: a job with no id, no job type, no
+ * readable time or an unknown status is left out, and so is a finished job
+ * with no `result_url` (nothing a fetch could take: a layered workflow
+ * result, a result that was removed). The result is read from `result_url`
+ * alone, never searched for in the job, whose `params.medias` are its
+ * uploaded inputs. Null when the reply is no list at all, which is not the
+ * same as an empty list. Exported for tests.
+ */
+export function parseHiggsfieldJobList(stdout: string, media: "image" | "video"): ProviderJobListing[] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout.trim());
+  } catch {
+    parsed = parseJsonLooseArray(stdout);
+  }
+  let items: unknown[] | null = Array.isArray(parsed) ? parsed : null;
+  if (!items && parsed && typeof parsed === "object") {
+    for (const key of ["items", "data", "jobs", "list", "results"]) {
+      const v = (parsed as Record<string, unknown>)[key];
+      if (Array.isArray(v)) {
+        items = v;
+        break;
+      }
+    }
+  }
+  if (!items) return null;
+  const httpUrl = (v: unknown): string | undefined =>
+    typeof v === "string" && /^https?:\/\//i.test(v.trim()) ? v.trim() : undefined;
+  const text = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+  const positive = (v: unknown): number | undefined => {
+    const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN;
+    return Number.isFinite(n) && n > 0 ? n : undefined;
+  };
+  const out: ProviderJobListing[] = [];
+  const seen = new Set<string>();
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const job = raw as CliListItem;
+    const jobId = strField(job, "id", "job_id", "jobId");
+    const jobType = strField(job, "job_type", "jobType", "job_set_type");
+    const status = listedJobStatus(strField(job, "status", "state"));
+    const created = Date.parse(strField(job, "created_at", "createdAt"));
+    if (!jobId || !jobType || !status || !Number.isFinite(created) || seen.has(jobId)) continue;
+    const url = status === "finished" ? httpUrl(job.result_url) : undefined;
+    if (status === "finished" && !url) continue;
+    const params = job.params && typeof job.params === "object" && !Array.isArray(job.params) ? (job.params as CliListItem) : {};
+    const thumbUrl = status === "finished" ? httpUrl(job.thumbnail_url) ?? httpUrl(job.min_result_url) : undefined;
+    const modelName = strField(job, "display_name", "displayName");
+    const resolution = text(params.resolution);
+    const aspectRatio = text(params.aspect_ratio);
+    const durationSec = media === "video" ? positive(params.duration) : undefined;
+    const quality = text(params.quality);
+    seen.add(jobId);
+    out.push({
+      jobId,
+      media,
+      status,
+      createdAt: new Date(created).toISOString(),
+      prompt: typeof params.prompt === "string" ? params.prompt : "",
+      model: `${HIGGSFIELD_CLI_ID_PREFIX}${jobType}`,
+      ...(modelName ? { modelName } : {}),
+      ...(url ? { url } : {}),
+      ...(thumbUrl ? { thumbUrl } : {}),
+      ...(resolution ? { resolution } : {}),
+      ...(aspectRatio ? { aspectRatio } : {}),
+      ...(durationSec !== undefined ? { durationSec } : {}),
+      ...(quality ? { quality } : {}),
+    });
+  }
+  return out;
 }
 
 /** Collect http(s) media URLs out of a job reply, preferred-field first,
@@ -2258,11 +2362,12 @@ export class HiggsfieldCliProvider implements MediaProvider {
   ): ImageGenFn | null {
     if (!this.isAvailable()) return null;
 
-    return async (prompt: string, refs: { name: string; dataUrl: string }[], shot?: ProductionShot, genParams?: Record<string, string | number | boolean | string[]>, onPending?: (rec: PendingImageGen | null) => void): Promise<Buffer> => {
-      // A newer job takes the receipt slot when it submits (the submit hook
-      // overwrites it), never before: a job that fails before that leaves an
-      // older receipt (another node's) as it was. A success still clears it.
-      const supersededPending = !!shot?.pendingImageGen;
+    return async (prompt: string, refs: { name: string; dataUrl: string }[], shot?: ProductionShot, genParams?: Record<string, string | number | boolean | string[]>, onPending?: ReceiptSink<PendingImageGen>):Promise<Buffer> => {
+      // The receipt belongs to this job alone and travels only through
+      // `onPending`: reported once, when the vendor returns the job id, and
+      // withdrawn (`null`) only when this job's result was downloaded or the
+      // vendor says it failed. A job that fails before it submits reports
+      // nothing; the shot is never written.
 
       let items: CliListItem[] = [];
       try {
@@ -2416,26 +2521,20 @@ export class HiggsfieldCliProvider implements MediaProvider {
           done = await this.createAndWait(args, false, IMAGE_WAIT_TIMEOUT_MS, undefined, (jobId) => {
             // Record the receipt before the wait (see the MCP transport).
             submitted = true;
-            const rec = submitRec(jobId);
-            if (shot) shot.pendingImageGen = rec;
-            onPending?.(rec);
+            onPending?.(submitRec(jobId));
           });
         } catch (e) {
           // The job keeps rendering server-side — record it as pending so
           // the finished frame can be reclaimed instead of re-paid. Quality
           // and params ride along so the reclaim bills like the submit.
           if (e instanceof HiggsfieldCliPendingError) {
-            const rec = submitRec(e.jobId);
-            if (shot) shot.pendingImageGen = rec;
-            if (!submitted) onPending?.(rec);
+            if (!submitted) onPending?.(submitRec(e.jobId));
           } else if (submitted && e instanceof GenerationFailedError) {
-            if (shot?.pendingImageGen) delete shot.pendingImageGen;
-            onPending?.(null);
+            onPending?.(null, { failed: e.message });
           }
           throw e;
         }
-        if (shot?.pendingImageGen) delete shot.pendingImageGen;
-        if (submitted || supersededPending) onPending?.(null);
+        if (submitted) onPending?.(null);
         this.fireGeneration(genMeta);
         return done.buf;
       } finally {
@@ -2524,6 +2623,22 @@ export class HiggsfieldCliProvider implements MediaProvider {
   }
 
   /**
+   * The account's most recent jobs of one kind, newest first (`generate list
+   * --image|--video --size N`): the way back to a job Cascade has no record
+   * of. Read-only and free. Throws the CLI's own words when the list cannot
+   * be read (not installed, signed out, no workspace chosen, no network), and
+   * when the reply is no list: "could not be read" must never look like "no
+   * jobs".
+   */
+  async listRecentJobs(opts: { media: "image" | "video"; limit: number }): Promise<ProviderJobListing[]> {
+    const size = Math.max(1, Math.min(LIST_JOBS_MAX, Math.round(Number(opts.limit)) || 20));
+    const out = await this.json(["generate", "list", opts.media === "video" ? "--video" : "--image", "--size", String(size)], 60_000);
+    const jobs = parseHiggsfieldJobList(out, opts.media);
+    if (!jobs) throw new Error("Higgsfield's list of recent jobs could not be read: the reply was not a list.");
+    return jobs;
+  }
+
+  /**
    * Generate one video clip for a shot. Mirrors the MCP generateVideoClip
    * contract (same args, same { rel } result). Media routing never mixes
    * the two modes several models reject combining: an in-between
@@ -2564,9 +2679,10 @@ export class HiggsfieldCliProvider implements MediaProvider {
       emit(`Shot ${shot.number}: finalizing the draft at 1080p via ${modelId} (Higgsfield CLI)…`);
       // The finalize is a paid 1080p job of its own: keep its receipt like any
       // video's, so a wait that runs out or a failed download can be fetched
-      // later. It is not a draft (no draftJobId). It takes the shot's slot
-      // at submit, never before: a finalize the vendor rejects (an expired
-      // draft) leaves another node's receipt as it was.
+      // later. It is not a draft (no draftJobId). The receipt is reported
+      // through `opts.onPending` once, when the vendor returns the job id: a
+      // finalize the vendor rejects (an expired draft) reports nothing, and
+      // only this job's own receipt is ever withdrawn.
       let finalSubmitted = false;
       const finalRec = (jobId: string, url?: string): PendingVideoGen => ({
         historyId: jobId,
@@ -2586,26 +2702,18 @@ export class HiggsfieldCliProvider implements MediaProvider {
           (status) => emit(`Shot ${shot.number}: draft finalize ${status.toLowerCase()}… still rendering.`, "info"),
           (jobId) => {
             finalSubmitted = true;
-            const rec = finalRec(jobId);
-            shot.pendingVideoGen = rec;
-            opts.onPending?.(rec);
+            opts.onPending?.(finalRec(jobId));
           }
         );
       } catch (e) {
         if (e instanceof HiggsfieldCliPendingError) {
-          const rec = finalRec(e.jobId, e.url);
-          shot.pendingVideoGen = rec;
-          if (!finalSubmitted) opts.onPending?.(rec);
+          if (!finalSubmitted) opts.onPending?.(finalRec(e.jobId, e.url));
         } else if (finalSubmitted && e instanceof GenerationFailedError) {
-          if (shot.pendingVideoGen) delete shot.pendingVideoGen;
-          opts.onPending?.(null);
+          opts.onPending?.(null, { failed: e.message });
         }
         throw e;
       }
-      if (finalSubmitted) {
-        if (shot.pendingVideoGen) delete shot.pendingVideoGen;
-        opts.onPending?.(null);
-      }
+      if (finalSubmitted) opts.onPending?.(null);
       const safeExtF = /^[a-z0-9]{2,4}$/i.test(done.ext) ? done.ext : "mp4";
       const rel = writeShotVideo(p, shot, done.buf, safeExtF);
       this.fireGeneration({
@@ -2787,10 +2895,11 @@ export class HiggsfieldCliProvider implements MediaProvider {
       const wantAspect = resolveAspectRatio(typeof paramAspect === "string" ? paramAspect : undefined);
       if (aspects.includes(wantAspect)) args.push("--aspect_ratio", wantAspect);
 
-      // A newer job takes the receipt slot when it submits, never before: a
-      // job that fails before that leaves an older receipt (another node's)
-      // as it was. A success still clears it.
-      const supersededVideoPending = !!shot?.pendingVideoGen;
+      // The receipt belongs to this job alone and travels only through
+      // `opts.onPending`: reported once, when the vendor returns the job id,
+      // and withdrawn (`null`) only when this job's clip was downloaded or
+      // the vendor says it failed. A job that fails before it submits
+      // reports nothing; the shot is never written.
       emit(`Shot ${shot.number}: submitting video job via ${modelId} (Higgsfield CLI)…`);
       let done: { buf: Buffer; ext: string; jobId: string };
       let videoSubmitted = false;
@@ -2811,9 +2920,7 @@ export class HiggsfieldCliProvider implements MediaProvider {
           emit(`Shot ${shot.number}: video ${status.toLowerCase()}… still rendering.`, "info"),
           (jobId) => {
             videoSubmitted = true;
-            const rec = videoRec(jobId);
-            shot.pendingVideoGen = rec;
-            opts.onPending?.(rec);
+            opts.onPending?.(videoRec(jobId));
           }
         );
       } catch (e) {
@@ -2827,17 +2934,13 @@ export class HiggsfieldCliProvider implements MediaProvider {
         // The job keeps rendering (or finished but couldn't be downloaded) —
         // record it as pending so the clip can be fetched instead of re-paid.
         if (e instanceof HiggsfieldCliPendingError) {
-          const rec = videoRec(e.jobId, e.url);
-          shot.pendingVideoGen = rec;
-          if (!videoSubmitted) opts.onPending?.(rec);
+          if (!videoSubmitted) opts.onPending?.(videoRec(e.jobId, e.url));
         } else if (videoSubmitted && e instanceof GenerationFailedError) {
-          if (shot.pendingVideoGen) delete shot.pendingVideoGen;
-          opts.onPending?.(null);
+          opts.onPending?.(null, { failed: e.message });
         }
         throw e;
       }
-      if (shot.pendingVideoGen) delete shot.pendingVideoGen;
-      if (videoSubmitted || supersededVideoPending) opts.onPending?.(null);
+      if (videoSubmitted) opts.onPending?.(null);
 
       const safeExt = /^[a-z0-9]{2,4}$/i.test(done.ext) ? done.ext : "mp4";
       const rel = writeShotVideo(p, shot, done.buf, safeExt);
@@ -3014,10 +3117,11 @@ export class HiggsfieldCliProvider implements MediaProvider {
       const wantAspect = resolveAspectRatio(typeof paramAspect === "string" ? paramAspect : undefined);
       if (aspects.includes(wantAspect)) args.push("--aspect_ratio", wantAspect);
 
-      // A newer job takes the receipt slot when it submits, never before: a
-      // job that fails before that leaves an older receipt (another node's)
-      // as it was. A success still clears it.
-      const supersededVideoPending = !!shot?.pendingVideoGen;
+      // The receipt belongs to this job alone and travels only through
+      // `opts.onPending`: reported once, when the vendor returns the job id,
+      // and withdrawn (`null`) only when this job's clip was downloaded or
+      // the vendor says it failed. A job that fails before it submits
+      // reports nothing; the shot is never written.
       emit(`Shot ${shot.number}: submitting video-edit job via ${modelId} (Higgsfield CLI)…`);
       let done: { buf: Buffer; ext: string; jobId: string };
       let editSubmitted = false;
@@ -3036,9 +3140,7 @@ export class HiggsfieldCliProvider implements MediaProvider {
         emit(`Shot ${shot.number}: video edit ${status.toLowerCase()}… still rendering.`, "info"),
         (jobId) => {
           editSubmitted = true;
-          const rec = editRec(jobId);
-          shot.pendingVideoGen = rec;
-          opts.onPending?.(rec);
+          opts.onPending?.(editRec(jobId));
         }
       );
       try {
@@ -3063,17 +3165,13 @@ export class HiggsfieldCliProvider implements MediaProvider {
       } catch (e) {
         // Same contingency as the generate path — keep the job for a fetch.
         if (e instanceof HiggsfieldCliPendingError) {
-          const rec = editRec(e.jobId, e.url);
-          shot.pendingVideoGen = rec;
-          if (!editSubmitted) opts.onPending?.(rec);
+          if (!editSubmitted) opts.onPending?.(editRec(e.jobId, e.url));
         } else if (editSubmitted && e instanceof GenerationFailedError) {
-          if (shot.pendingVideoGen) delete shot.pendingVideoGen;
-          opts.onPending?.(null);
+          opts.onPending?.(null, { failed: e.message });
         }
         throw e;
       }
-      if (shot.pendingVideoGen) delete shot.pendingVideoGen;
-      if (editSubmitted || supersededVideoPending) opts.onPending?.(null);
+      if (editSubmitted) opts.onPending?.(null);
 
       const safeExt = /^[a-z0-9]{2,4}$/i.test(done.ext) ? done.ext : "mp4";
       const rel = writeShotVideo(p, shot, done.buf, safeExt, "edit");

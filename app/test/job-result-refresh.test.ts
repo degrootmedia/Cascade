@@ -11,7 +11,7 @@ import { resolve } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ProductionWorkspace } from "../src/renderer/src/components/ProductionWorkspace.js";
-import type { Production, ProductionShot } from "../src/shared/ipc.js";
+import type { GenerationRow, GenerationSnapshot, Production, ProductionShot } from "../src/shared/ipc.js";
 
 class ROStub { observe() {} unobserve() {} disconnect() {} }
 (globalThis as Record<string, unknown>).ResizeObserver = ROStub;
@@ -25,22 +25,41 @@ const frame = (n: number, takes: string[]): ProductionShot => ({
 
 let disk: Production & { rev: number };
 let announce: (productionId: string) => void;
+/** Main's generation log for p1 (one row per job a provider accepted), and
+ *  the window's listener for its changes. */
+let log: GenerationSnapshot;
+let announceLog: (snapshot: GenerationSnapshot) => void;
+/** Every call of the row actions and of Fetch generations, in order. */
+let calls: Array<[string, ...unknown[]]>;
 /** Runs while main is answering a read, before the answer reaches the window. */
 let duringRead: (() => void) | null;
 let host: HTMLElement;
 let root: Root;
 const settle = () => new Promise((r) => setTimeout(r, 10));
 
+/** A row of the log: a job of shot `n` the provider is still making. */
+const row = (id: string, n: number, media: "image" | "video", extra: Record<string, unknown> = {}): GenerationRow => ({
+  id, shotId: `s${n}`, media, state: "rendering", at: "2026-01-01T00:00:00.000Z",
+  receipt: { historyId: `h-${id}`, prompt: "", model: "m", at: "2026-01-01T00:00:00.000Z" },
+  ...extra,
+} as never);
+/** What main does when its log changes: send every window the new snapshot. */
+async function setLog(rows: GenerationRow[], waiting: string[] = [], productionId = "p1"): Promise<void> {
+  const next = { productionId, rows, waiting };
+  if (productionId === "p1") log = next;
+  await act(async () => { announceLog(structuredClone(next)); await settle(); });
+}
+
 /** What main does when a job finishes: save the new take, then announce it. */
 async function finishVideo(n: number, rel: string): Promise<void> {
   const node = disk.scenes[0].shots[n - 1].graphVideoNodes![0];
   node.gens = [{ path: rel, prompt: "", model: "m", at: "" }, ...(node.gens ?? [])];
   node.genIndex = 0;
-  delete disk.scenes[0].shots[n - 1].pendingVideoGen;
   disk.rev++;
   await act(async () => { announce("p1"); await settle(); });
 }
 const card = (n: number) => host.querySelectorAll<HTMLElement>(".prod-board")[n - 1];
+const fetchButton = () => [...host.querySelectorAll<HTMLButtonElement>(".prod-boards-controls button")].find((b) => /^Fetch(ing)? generations/.test(b.textContent?.trim() ?? ""))!;
 const shown = (n: number): string | null => {
   const src = card(n).querySelector("video")?.getAttribute("src");
   return src ? decodeURIComponent(src.replace("cascade-media://p1/", "")) : null;
@@ -48,6 +67,9 @@ const shown = (n: number): string | null => {
 
 beforeEach(async () => {
   announce = () => {};
+  announceLog = () => {};
+  log = { productionId: "p1", rows: [], waiting: [] };
+  calls = [];
   duringRead = null;
   disk = {
     rev: 1,
@@ -70,6 +92,15 @@ beforeEach(async () => {
     getSettings: async () => ({}), getBoardPrompt: async () => "",
     productionHistoryState: async () => ({ canUndo: false, canRedo: false, depth: 0 }),
     jobsSnapshot: async () => ({ productionId: "p1", jobs: [] }),
+    generationsSnapshot: async () => structuredClone(log),
+    onGenerationsChanged: (cb: (s: GenerationSnapshot) => void) => { announceLog = cb; return () => { announceLog = () => {}; }; },
+    // Main marks the row seen and answers with the log as it is now.
+    acknowledgeGeneration: async (id: string, rowId: string) => {
+      calls.push(["acknowledgeGeneration", id, rowId]);
+      log = { ...log, rows: log.rows.map((r) => (r.id === rowId ? { ...r, arrived: false } : r)) };
+      return structuredClone(log);
+    },
+    fetchGenerations: async (id: string) => { calls.push(["fetchGenerations", id]); return structuredClone(disk); },
   };
   (window as unknown as Record<string, unknown>).cascade = new Proxy(api, {
     get: (t, key: string) => t[key] ?? (key.startsWith("on") ? () => () => {} : async () => null),
@@ -98,12 +129,79 @@ describe("a job this window isn't awaiting", () => {
   });
 
   it("shows the pending badge while the job renders, and drops it when the video lands", async () => {
-    disk.scenes[0].shots[0].pendingVideoGen = { historyId: "h1", prompt: "", model: "m", at: "" } as never;
+    // The job's wait ran out; the provider is still making it. The log says so.
+    await setLog([row("r1", 1, "video")]);
+    expect(card(1).querySelector(".prod-board-pending-video")).not.toBeNull();
+    expect(card(2).querySelector(".prod-board-pending-video")).toBeNull();
+    expect(card(1).querySelector(".prod-board-pending:not(.prod-board-pending-video)")).toBeNull();
+    // It lands: main saves the take and the row is no longer rendering.
+    await finishVideo(1, "v/1.mp4");
+    await setLog([row("r1", 1, "video", { state: "landed" })]);
+    expect(card(1).querySelector(".prod-board-pending-video")).toBeNull();
+    expect(shown(1)).toBe("v/1.mp4");
+  });
+
+  it("a video its own job still waits for is marked as rendering, with nothing to fetch; when the wait runs out it offers Fetch", async () => {
+    await setLog([row("r1", 1, "video")], ["r1"]);
+    const badge = card(1).querySelector(".prod-board-rendering-video");
+    expect(badge?.textContent).toBe("video rendering");
+    expect(card(1).querySelector("button.prod-board-recheck-video")).toBeNull();
+    expect(card(2).querySelector(".prod-board-pending-video")).toBeNull();
+    // The wait ran out: the same row can be fetched now.
+    await setLog([row("r1", 1, "video")]);
+    expect(card(1).querySelector(".prod-board-rendering-video")).toBeNull();
+    expect(card(1).querySelector(".prod-board-pending-video")?.textContent).toBe("video pending");
+    expect(card(1).querySelector("button.prod-board-recheck-video")).not.toBeNull();
+  });
+
+  it("marks a frame pending for a picture still rendering, not for one its own job still waits for", async () => {
+    await setLog([row("r1", 1, "image"), row("r2", 2, "image")], ["r2"]);
+    expect(card(1).querySelector(".prod-board-pending:not(.prod-board-pending-video)")).not.toBeNull();
+    expect(card(1).querySelector("button.prod-board-recheck")).not.toBeNull();
+    // r2 is in progress in this Cascade: generating, nothing to fetch.
+    expect(card(2).querySelector(".prod-board-pending")).toBeNull();
+    expect(card(2).querySelector("button.prod-board-recheck")).toBeNull();
+  });
+
+  it("ignores another project's generation log", async () => {
+    await setLog([row("r1", 1, "video")], [], "another");
+    expect(card(1).querySelector(".prod-board-pending-video")).toBeNull();
+    expect(fetchButton().textContent?.trim()).toBe("Fetch generations");
+  });
+
+  it("Fetch generations counts what it would ask for: rows to fetch and style frames still rendering", async () => {
+    expect(fetchButton().textContent?.trim()).toBe("Fetch generations");
+    // Two pictures and a video to fetch; a fourth row is still waited for by
+    // its own job, a fifth already landed: neither is counted.
+    await setLog([
+      row("r1", 1, "image"), row("r2", 1, "image"), row("r3", 2, "video"),
+      row("r4", 2, "video"), row("r5", 2, "image", { state: "landed" }),
+    ], ["r4"]);
+    expect(fetchButton().textContent?.trim()).toBe("Fetch generations (3)");
+    // A style frame keeps its one receipt on the style: counted with the rows.
+    disk.styles = [{ id: "st1", index: 1, name: "Ink", prompt: "", pendingImageGen: { historyId: "h-style", prompt: "", model: "m", at: "" } }];
     disk.rev++;
     await act(async () => { announce("p1"); await settle(); });
-    expect(card(1).querySelector(".prod-board-pending-video")).not.toBeNull();
-    await finishVideo(1, "v/1.mp4");
-    expect(card(1).querySelector(".prod-board-pending-video")).toBeNull();
+    expect(fetchButton().textContent?.trim()).toBe("Fetch generations (4)");
+    expect(fetchButton().title).toContain("pictures and videos");
+
+    await act(async () => { fetchButton().click(); await settle(); });
+    expect(calls).toEqual([["fetchGenerations", "p1"]]);
+    await setLog([]);
+    expect(fetchButton().textContent?.trim()).toBe("Fetch generations (1)");
+  });
+
+  it("marks a take that arrived unselected on its frame until the mark is clicked", async () => {
+    await setLog([row("r1", 2, "video", { state: "landed", arrived: true, path: "v/2-late.mp4" })]);
+    expect(card(1).querySelector(".prod-board-arrived")).toBeNull();
+    const mark = card(2).querySelector("button.prod-board-arrived") as HTMLButtonElement | null;
+    expect(mark?.textContent?.trim()).toBe("new take");
+    // A landed row is nothing to fetch.
+    expect(card(2).querySelector(".prod-board-pending-video")).toBeNull();
+    expect(fetchButton().textContent?.trim()).toBe("Fetch generations");
+    await act(async () => { mark!.click(); await settle(); });
+    expect(calls).toEqual([["acknowledgeGeneration", "p1", "r1"]]);
+    expect(card(2).querySelector(".prod-board-arrived")).toBeNull();
   });
 
   it("never undoes an edit made while the result is being read", async () => {
@@ -127,11 +225,22 @@ describe("a job this window isn't awaiting", () => {
 
 describe("main announces every job save", () => {
   const main = readFileSync(resolve(__dirname, "../src/main/index.ts"), "utf8").replace(/\r\n/g, "\n");
+  const service = readFileSync(resolve(__dirname, "../src/main/generations.ts"), "utf8").replace(/\r\n/g, "\n");
   it("no job commit bypasses the announcement", () => {
     expect(main).not.toContain("productions.saveProduction(rebaseProduction(");
-    for (const sink of ["function pendingImageSink", "function pendingVideoSink"]) {
-      const body = main.slice(main.indexOf(sink), main.indexOf("\n  }\n", main.indexOf(sink)));
-      expect(body).toContain("saveJobResult(fresh)");
-    }
+    // A result fetched late lands through the generation service. Main hands
+    // it the announcing save, and it has no other way to write a production.
+    const wiring = main.slice(main.indexOf("createGenerationService({"), main.indexOf("generations.subscribe("));
+    expect(wiring).toMatch(/\n\s+saveJobResult,\n/);
+    expect(service).toContain("deps.saveJobResult(fresh)");
+    expect(service).not.toContain("saveProduction(");
+  });
+  it("every change of the generation log is sent to every window", () => {
+    // The badges, Fetch counts and "new take" marks are drawn from this alone.
+    const at = main.indexOf("generations.subscribe(");
+    expect(at).toBeGreaterThan(-1);
+    const body = main.slice(at, main.indexOf("\n  });\n", at));
+    expect(body).toContain("BrowserWindow.getAllWindows()");
+    expect(body).toContain('w.webContents.send("production:generationsChanged", snapshot)');
   });
 });

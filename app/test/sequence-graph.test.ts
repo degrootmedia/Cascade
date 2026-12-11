@@ -8,8 +8,9 @@ import { describe, it, expect } from "vitest";
 import { createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { act } from "react";
-import { SequenceGraphModal, sequenceFrameRefs, sequencePendingVideo } from "../src/renderer/src/components/production/sequence-graph.js";
-import type { Production, ShotSequence } from "../src/shared/ipc.js";
+import { SequenceGraphModal, sequenceFrameRefs } from "../src/renderer/src/components/production/sequence-graph.js";
+import { sequenceRowNode } from "../src/renderer/src/components/production/generation-rows.js";
+import type { GenerationRow, GenerationSnapshot, Production, ShotSequence } from "../src/shared/ipc.js";
 
 class ROStub { observe() {} unobserve() {} disconnect() {} }
 (globalThis as any).ResizeObserver = ROStub;
@@ -69,11 +70,22 @@ function seq(): ShotSequence {
 
 const generated: Array<Record<string, unknown>> = [];
 
-function Harness({ initial, prod = PROD, onFetchVideo }: { initial: ShotSequence; prod?: unknown; onFetchVideo?: (shotId: string) => Promise<void> }) {
+/** What the canvas is told of the generation log, and the three row actions. */
+interface RowProps {
+  generations?: GenerationSnapshot | null;
+  onFetchRows?: (rowIds: string[]) => Promise<void>;
+  onStopRow?: (rowId: string) => Promise<void>;
+  onAcknowledgeRows?: (rowIds: string[]) => Promise<void>;
+}
+
+function Harness({ initial, prod = PROD, generations, onFetchRows, onStopRow, onAcknowledgeRows }: { initial: ShotSequence; prod?: unknown } & RowProps) {
   const [seqState, setSeqState] = useState(initial);
   return createElement(SequenceGraphModal, {
     prod,
-    onFetchVideo,
+    generations,
+    onFetchRows,
+    onStopRow,
+    onAcknowledgeRows,
     seq: seqState,
     imageModels: [],
     videoModels: [VIDEO_MODEL],
@@ -93,7 +105,7 @@ function Harness({ initial, prod = PROD, onFetchVideo }: { initial: ShotSequence
   } as never);
 }
 
-function renderCanvas(s: ShotSequence = seq(), extra: { prod?: unknown; onFetchVideo?: (shotId: string) => Promise<void> } = {}): { host: HTMLDivElement } {
+function renderCanvas(s: ShotSequence = seq(), extra: { prod?: unknown } & RowProps = {}): { host: HTMLDivElement } {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -265,44 +277,87 @@ describe("sequence canvas (the node graph, hosted on the sequence)", () => {
   });
 });
 
-describe("Fetch on the sequence canvas for an orphaned sequence video job", () => {
-  /** PROD with one member shot carrying a receipt for `target`. */
-  function prodWithReceipt(shotId: string, target: Record<string, unknown>): unknown {
-    const p = structuredClone(PROD as unknown as Production);
-    const shot = p.scenes[0].shots.find((s) => s.id === shotId)!;
-    shot.pendingVideoGen = { historyId: "h-seq", prompt: "p", model: "higgsfield-cli:seedance", at: "", target: target as never };
-    return p;
-  }
+describe("Fetch on the sequence canvas for a sequence video job that outlived its wait", () => {
+  /** A row of the generation log: a video job of `shotId` sent for `target`. */
+  const videoRow = (id: string, shotId: string, target: Record<string, unknown>, extra: Record<string, unknown> = {}): GenerationRow => ({
+    id, shotId, media: "video", state: "rendering", at: "2026-01-01T00:00:00.000Z",
+    receipt: { historyId: `h-${id}`, prompt: "p", model: "higgsfield-cli:seedance", at: "2026-01-01T00:00:00.000Z", target },
+    ...extra,
+  } as never);
+  const log = (rows: GenerationRow[], waiting: string[] = []): GenerationSnapshot => ({ productionId: "p1", rows, waiting });
   const fetchOn = (host: HTMLElement, id: string) => node(host, id)?.querySelector(".prod-graph-gen-fetch") as HTMLButtonElement | null;
-
-  it("the video node the job was for shows Fetch, which rechecks the shot holding the receipt", async () => {
-    const asked: string[] = [];
+  const twoVideoNodes = (): ShotSequence => {
     const s = seq();
     s.graph!.graphVideoNodes = [{ id: "vid0", prompt: "" }, { id: "vid1", prompt: "" }];
-    const { host } = renderCanvas(s, {
-      prod: prodWithReceipt("s2", { kind: "sequence", sequenceId: "sq1", nodeId: "vid1" }),
-      onFetchVideo: async (shotId) => { asked.push(shotId); },
+    return s;
+  };
+
+  it("the video node the job was for shows Fetch, which checks that node's rows oldest first", async () => {
+    const asked: string[][] = [];
+    // A sequence's rows name its anchor shot; the node is in the row's target.
+    const { host } = renderCanvas(twoVideoNodes(), {
+      generations: log([
+        videoRow("b", "s1", { kind: "sequence", sequenceId: "sq1", nodeId: "vid1" }, { at: "2026-01-01T00:02:00.000Z" }),
+        videoRow("a", "s1", { kind: "sequence", sequenceId: "sq1", nodeId: "vid1" }, { at: "2026-01-01T00:01:00.000Z" }),
+      ]),
+      onFetchRows: async (rowIds) => { asked.push(rowIds); },
     });
     expect(fetchOn(host, "videogen")).toBeNull();
     const btn = fetchOn(host, "videogen:vid1");
     expect(btn).toBeTruthy();
+    expect(btn!.textContent).toBe("⤓ Fetch (2)");
     await act(async () => { btn!.click(); });
-    expect(asked).toEqual(["s2"]);
+    expect(asked).toEqual([["a", "b"]]);
   });
 
-  it("no Fetch for a receipt that belongs to another sequence or to the shot's own canvas", () => {
-    for (const target of [
-      { kind: "sequence", sequenceId: "other", nodeId: "vid0" },
-      { kind: "videoNode", nodeId: "vid0" },
+  it("lists the node's rows behind the caret: Check now and Stop tracking name the one row", async () => {
+    const asked: string[][] = [];
+    const stopped: string[] = [];
+    const { host } = renderCanvas(seq(), {
+      generations: log([videoRow("a", "s1", { kind: "sequence", sequenceId: "sq1", nodeId: "vid0" })]),
+      onFetchRows: async (rowIds) => { asked.push(rowIds); },
+      onStopRow: async (rowId) => { stopped.push(rowId); },
+    });
+    const video = node(host, "videogen")!;
+    await act(async () => { (video.querySelector(".prod-graph-gen-fetch-caret") as HTMLButtonElement).click(); });
+    const item = video.querySelector('.prod-graph-gen-row[data-row-id="a"]')!;
+    const named = (label: string) => [...item.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!;
+    await act(async () => { named("Check now").click(); });
+    expect(asked).toEqual([["a"]]);
+    await act(async () => { named("Stop tracking").click(); });
+    expect(stopped).toEqual(["a"]);
+  });
+
+  it("no Fetch for a row of another sequence, of a shot's own canvas, or one still waited for", () => {
+    for (const snapshot of [
+      log([videoRow("a", "s1", { kind: "sequence", sequenceId: "other", nodeId: "vid0" })]),
+      log([videoRow("a", "s1", { kind: "videoNode", nodeId: "vid0" })]),
+      log([videoRow("a", "s1", { kind: "sequence", sequenceId: "sq1", nodeId: "vid0" })], ["a"]),
     ]) {
-      const { host } = renderCanvas(seq(), { prod: prodWithReceipt("s1", target) });
-      expect(fetchOn(host, "videogen"), JSON.stringify(target)).toBeNull();
+      const { host } = renderCanvas(seq(), { generations: snapshot });
+      expect(fetchOn(host, "videogen"), JSON.stringify(snapshot)).toBeNull();
     }
   });
 
-  it("finds the receipt on whichever board shot holds it", () => {
-    const p = prodWithReceipt("s1", { kind: "sequence", sequenceId: "sq1", nodeId: "vid0" }) as Production;
-    expect(sequencePendingVideo(p, seq())).toMatchObject({ shotId: "s1", pending: { historyId: "h-seq", target: { kind: "videoNode", nodeId: "vid0" } } });
-    expect(sequencePendingVideo(PROD as unknown as Production, seq())).toBeNull();
+  it("a take that arrived unselected is named on the sequence's node", async () => {
+    const seen: string[][] = [];
+    const s = seq();
+    const take = (path: string) => ({ path, prompt: "p", model: "higgsfield-cli:seedance", at: "2026-01-01T00:00:00.000Z" });
+    s.graph!.graphVideoNodes = [{ id: "vid0", prompt: "", gens: [take("videos/sq1-a.mp4"), take("videos/sq1-b.mp4")], genIndex: 1 }];
+    const { host } = renderCanvas(s, {
+      generations: log([videoRow("late", "s1", { kind: "sequence", sequenceId: "sq1", nodeId: "vid0" }, { state: "landed", arrived: true, path: "videos/sq1-a.mp4" })]),
+      onAcknowledgeRows: async (rowIds) => { seen.push(rowIds); },
+    });
+    const chip = node(host, "videogen")!.querySelector(".prod-graph-gen-arrived") as HTMLButtonElement | null;
+    expect(chip?.textContent).toBe("1 new take");
+    await act(async () => { chip!.click(); });
+    expect(seen).toEqual([["late"]]);
+  });
+
+  it("maps a row to the sequence's own video node, and to nothing for anyone else's row", () => {
+    expect(sequenceRowNode(videoRow("a", "s2", { kind: "sequence", sequenceId: "sq1", nodeId: "vid1" }), "sq1")).toBe("video:vid1");
+    expect(sequenceRowNode(videoRow("a", "s1", { kind: "sequence", sequenceId: "other", nodeId: "vid0" }), "sq1")).toBeNull();
+    expect(sequenceRowNode(videoRow("a", "s1", { kind: "videoNode", nodeId: "vid0" }), "sq1")).toBeNull();
+    expect(sequenceRowNode(videoRow("a", "s1", { kind: "tween", blockId: "b1" }), "sq1")).toBeNull();
   });
 });

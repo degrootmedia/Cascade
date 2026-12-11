@@ -54,6 +54,7 @@ import type {
   ModelDiscoveryState,
   PendingImageGen,
   PendingVideoGen,
+  ReceiptSink,
   Production,
   ProductionShot,
   VideoGenOptions,
@@ -1217,28 +1218,6 @@ private videoRefsAssign = videoRefsAssign;
     throw new OpenArtImagePendingError(historyId);
   }
 
-  /** Record an OpenArt image job that outlived the generating call on the shot,
-   *  so the finished frame can be reclaimed later instead of re-paid. A fresh
-   *  submission or a successful recheck clears it. */
-  private recordPendingImage(
-    shot: ProductionShot | undefined,
-    rec: { historyId?: string; url?: string; prompt: string; model: string; resolution?: string; aspectRatio?: string }
-  ): PendingImageGen | undefined {
-    if (!shot) return undefined;
-    shot.pendingImageGen = { ...rec, at: new Date().toISOString() };
-    return shot.pendingImageGen;
-  }
-
-  /** Record an OpenArt video job that outlived the generating call on the
-   *  shot, so the finished clip can be fetched later instead of re-paid. A
-   *  fresh submission or a successful fetch clears it. The call site tags
-   *  `target` (the provider doesn't know which node asked). */
-  private recordPendingVideo(shot: ProductionShot | undefined, rec: Omit<PendingVideoGen, "at" | "target">): PendingVideoGen | undefined {
-    if (!shot) return undefined;
-    shot.pendingVideoGen = { ...rec, at: new Date().toISOString() };
-    return shot.pendingVideoGen;
-  }
-
   /**
    * Recheck a pending image job and return the finished bytes, or null when
    * it's still rendering (or the result URL still can't be fetched). With a
@@ -1506,42 +1485,27 @@ private videoRefsAssign = videoRefsAssign;
     // the rest of the run); null when the lookup/create fails.
     let projectId: string | null | undefined;
 
-    return async (prompt: string, refs: GenerationRef[], shot?: ProductionShot, genParams?: Record<string, string | number | boolean | string[]>, onPending?: (rec: PendingImageGen | null) => void): Promise<Buffer> => {
-      // A newer job's receipt replaces an older one when it is recorded
-      // (the new historyId is the one a future recheck must poll), never
-      // before: a job that fails before that leaves it as it was. A success
-      // clears it through clearPending, which also tells the persistence
-      // sink, or a run that never records its own pending (a synchronous
-      // reply with no historyId) would strand the stale record.
-      let supersededPending = !!shot?.pendingImageGen;
-
-      /** Persist an orphaned job both on the shot (the storyboard flow) and,
-       *  when the caller supplied a sink, wherever it stores pending jobs (a
-       *  style frame, a reference, …). */
+    return async (prompt: string, refs: GenerationRef[], shot?: ProductionShot, genParams?: Record<string, string | number | boolean | string[]>, onPending?: ReceiptSink<PendingImageGen>): Promise<Buffer> => {
+      // The receipt belongs to this job alone and travels only through
+      // `onPending`: reported once, when the vendor returns the job id (or,
+      // for a reply that carries no job id, when the finished image can't be
+      // downloaded: its URL), and withdrawn (`null`) only when this job's
+      // result was downloaded or the vendor says it failed. A job that fails
+      // before it submits reports nothing; the shot is never written.
       let pendingRecorded = false;
-      let sinkKey = "";
+      /** Report this job's receipt to the caller, once: a later report names
+       *  the job the first one already reported. */
       const recordPending = (rec: Omit<PendingImageGen, "at">): void => {
+        if (pendingRecorded) return;
         pendingRecorded = true;
-        const full: PendingImageGen = { ...rec, at: new Date().toISOString() };
-        this.recordPendingImage(shot, full);
-        // Notify on receipt changes only: the orphan re-report at the wait
-        // names the same job the submit already reported.
-        const key = `${full.historyId ?? ""}|${full.url ?? ""}`;
-        if (key !== sinkKey) {
-          sinkKey = key;
-          onPending?.(full);
-        }
+        onPending?.({ ...rec, at: new Date().toISOString() });
       };
-      /** The receipt is spent (job done or dead): drop it in memory and tell
-       *  the persistence sink, so a just-saved record can't strand the shot. */
-      const clearPending = (): void => {
-        if (shot?.pendingImageGen) delete shot.pendingImageGen;
-        if (pendingRecorded || supersededPending) {
-          supersededPending = false;
-          pendingRecorded = false;
-          sinkKey = "";
-          onPending?.(null);
-        }
+      /** The receipt is spent (job done or dead): withdraw it, and only if
+       *  this job reported one. */
+      const clearPending = (failed?: string): void => {
+        if (!pendingRecorded) return;
+        pendingRecorded = false;
+        onPending?.(null, failed === undefined ? undefined : { failed });
       };
 
       // Resolve the dropdown choice (incl. "auto") fresh per run, so edits to
@@ -1620,9 +1584,11 @@ private videoRefsAssign = videoRefsAssign;
       let buffer: Buffer | null = null;
       const historyId = this.openArtHistoryId(text);
       if (historyId) {
-        // Record the receipt NOW, before the wait: if the app closes (or
+        // Report the receipt NOW, before the wait: if the app closes (or
         // crashes) mid-wait, the persisted record still names the job and a
-        // recheck can download the finished frame instead of re-paying.
+        // recheck can download the finished frame instead of re-paying. The
+        // input identity rides along so the recheck excludes the same echoed
+        // references (notably the style frame) the wait does.
         recordPending({ historyId, prompt, model: modelId ?? "auto", resolution: cfgUsed.resolution, aspectRatio, ...sentParamsField, ...OpenArtClient.exclusionArrays(exclude) });
         try {
           const done = await this.waitOpenArtImage(historyId, IMAGE_WAIT_DEADLINE_MS, exclude);
@@ -1630,16 +1596,11 @@ private videoRefsAssign = videoRefsAssign;
           // no image surfaced despite completion — fall through to URL scan
         } catch (e) {
           // Any failure past submission — the wait cap passing OR a transient
-          // transport error — leaves the job rendering server-side. Record it
-          // as pending so the finished frame can be rechecked and downloaded
-          // without paying twice. Only a dead (FAILED/CANCELLED) job is skipped.
-          // The input identity rides along so the recheck excludes the same
-          // echoed references (notably the style frame) the wait did.
-          if (!(e instanceof OpenArtImageFailedError)) {
-            recordPending({ historyId, prompt, model: modelId ?? "auto", resolution: cfgUsed.resolution, aspectRatio, ...sentParamsField, ...OpenArtClient.exclusionArrays(exclude) });
-          } else {
-            clearPending();
-          }
+          // transport error — leaves the job rendering server-side: the
+          // receipt reported above stays, so the finished frame can be
+          // rechecked and downloaded without paying twice. Only a dead
+          // (FAILED/CANCELLED) job has its receipt withdrawn.
+          if (e instanceof OpenArtImageFailedError) clearPending(e.message);
           throw e;
         }
       }
@@ -1656,10 +1617,11 @@ private videoRefsAssign = videoRefsAssign;
         try {
           downloaded = (await downloadBytes(urls, { attempts: 3, kind: "image" })).buf;
         } catch (e) {
-          // The image is ready but couldn't be fetched — record the URL so a
-          // recheck can retry the download without regenerating. The input
-          // identity rides along so a later historyId recheck (or an echo
-          // check) can still tell input from output.
+          // The image is ready but couldn't be fetched — report the URL so a
+          // recheck can retry the download without regenerating (a job-id
+          // receipt reported at submission stays the job's one receipt). The
+          // input identity rides along so a later historyId recheck (or an
+          // echo check) can still tell input from output.
           recordPending({ url: e instanceof DownloadError && e.url ? e.url : urls[0], prompt, model: modelId ?? "auto", resolution: cfgUsed.resolution, aspectRatio, ...sentParamsField, ...OpenArtClient.exclusionArrays(exclude) });
           throw e;
         }
@@ -1932,11 +1894,6 @@ private videoRefsAssign = videoRefsAssign;
         ? `params ${durationKeys.map((k) => `${k}=${JSON.stringify(paramsObj[k])}`).join(", ")}`
         : `⚠ no duration/length param was set (OpenArt may default to 5s). Model form fields: [${formKeys.join(", ")}]${formDurationish.length ? ` — duration-ish: [${formDurationish.join(", ")}]` : ""}${schemaDump ? ` — ${schemaDump}` : ""}${formReplyInfo}`)
     );
-    // A newer job's receipt replaces an older one when it is recorded (the
-    // new job is the one a future Fetch must poll), never before: a job that
-    // fails before that leaves it as it was. A success still clears it.
-    const supersededVideoPending = !!shot.pendingVideoGen;
-
     const { text, images } = await this.mcp.callRawFull(SERVER, toolName, args);
 
     const historyId = this.openArtHistoryId(text);
@@ -1950,8 +1907,13 @@ private videoRefsAssign = videoRefsAssign;
     // structured extractor, never a blind scan: an echoed input is not a result.
     const directUrl = openArtCreationResultUrls(text, true).find((u) => !exclude?.urls.has(u));
 
-    // Record the receipt NOW (see the image path): a close or crash during
-    // the long video wait must not lose the job id a Fetch would poll.
+    // The receipt belongs to this job alone and travels only through
+    // `opts.onPending` (the call site tags `target`; the provider doesn't
+    // know which node asked): reported once, NOW (see the image path) — a
+    // close or crash during the long video wait must not lose the job id a
+    // Fetch would poll — and withdrawn (`null`) only when this job's clip
+    // was downloaded or the vendor says it failed. A job that fails before
+    // it submits reports nothing; the shot is never written.
     let videoPendingRecorded = false;
     const videoPendingFields = {
       ...(historyId ? { historyId } : {}),
@@ -1965,9 +1927,8 @@ private videoRefsAssign = videoRefsAssign;
       ...OpenArtClient.exclusionArrays(exclude),
     };
     if (historyId || directUrl) {
-      const full = this.recordPendingVideo(shot, videoPendingFields);
       videoPendingRecorded = true;
-      if (full) opts.onPending?.(full);
+      opts.onPending?.({ ...videoPendingFields, at: new Date().toISOString() });
     }
 
     const done = await (async (): Promise<{ buf: Buffer; ext: string }> => {
@@ -1984,7 +1945,7 @@ private videoRefsAssign = videoRefsAssign;
         }
         if (!directUrl) throw new Error(`OpenArt returned no video (${text.slice(0, 120) || "empty reply"})`);
         // Time-limited and retried like every other result download: a
-        // stalled transfer fails (the receipt below keeps the URL for a
+        // stalled transfer fails (the receipt above keeps the URL for a
         // Fetch) instead of holding the job forever.
         const { buf } = await downloadBytes([directUrl], { attempts: 3, kind: "video" });
         if (this.isExcludedInput(buf, exclude)) throw videoUnavailableError(historyId ?? "", "the reply only returned an uploaded input");
@@ -1992,17 +1953,14 @@ private videoRefsAssign = videoRefsAssign;
       } catch (e) {
         // Any failure past submission that isn't a dead job — the wait cap
         // passing, a transient transport error, or a finished clip whose
-        // download failed — leaves the job reclaimable server-side. Record it
-        // so the clip can be fetched later instead of re-paid. A FAILED/
-        // CANCELLED job has nothing to reclaim, and a job with neither an id
-        // nor a URL can't be re-polled, so neither is recorded.
-        if (!(e instanceof OpenArtVideoFailedError) && (historyId || directUrl)) {
-          const full = this.recordPendingVideo(shot, videoPendingFields);
-          if (full) opts.onPending?.(full);
-        } else if (e instanceof OpenArtVideoFailedError && videoPendingRecorded) {
-          if (shot.pendingVideoGen) delete shot.pendingVideoGen;
+        // download failed — leaves the job reclaimable server-side: the
+        // receipt reported at submission stays, so the clip can be fetched
+        // later instead of re-paid. A FAILED/CANCELLED job has nothing to
+        // reclaim, so its receipt is withdrawn. (A job with neither an id
+        // nor a URL can't be re-polled and never reported one.)
+        if (e instanceof OpenArtVideoFailedError && videoPendingRecorded) {
           videoPendingRecorded = false;
-          opts.onPending?.(null);
+          opts.onPending?.(null, { failed: e.message });
         }
         throw e;
       }
@@ -2011,8 +1969,7 @@ private videoRefsAssign = videoRefsAssign;
     const safeExt = /^[a-z0-9]{2,4}$/i.test(done.ext) ? done.ext : "mp4";
     const rel = writeShotVideo(p, shot, done.buf, safeExt);
 
-    if (shot.pendingVideoGen) delete shot.pendingVideoGen;
-    if (videoPendingRecorded || supersededVideoPending) opts.onPending?.(null);
+    if (videoPendingRecorded) opts.onPending?.(null);
 
     this.fireGeneration({
       kind: "video",

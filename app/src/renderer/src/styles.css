@@ -4509,6 +4509,29 @@ summary.default-models-name { cursor: pointer; }
 .prod-board-pending:not(.prod-board-pending-video) ~ .prod-board-pending-video { top: 66px; }
 .prod-board-recheck:not(.prod-board-recheck-video) ~ .prod-board-recheck-video { top: 92px; }
 
+/* "new take": a result that was still rendering came in and joined a node's
+   takes without being selected. Left edge, under the zoom button (the pending
+   badges own the right edge, the action row the bottom); click = seen. */
+.prod-board-arrived {
+  position: absolute;
+  top: 36px;
+  left: 6px;
+  max-width: calc(100% - 50px);
+  padding: 2px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: rgba(0, 0, 0, 0.55);
+  color: var(--accent);
+  font-size: 0.7rem;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  z-index: 3;
+}
+.prod-board-arrived:hover { color: var(--on-overlay); }
+
 /* Explicit missing-media state (media registry) — the brief's rule: never a
    silently blank frame. A corner badge in the frame's upper right, same inset
    as the "video pending" badge (it never shows alongside the pending badges).
@@ -4759,7 +4782,8 @@ summary.default-models-name { cursor: pointer; }
   overflow: hidden;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
 }
-.prod-graph-head { display: flex; align-items: center; gap: 14px; padding: 10px 14px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+/* Wraps: in a narrow window the buttons take a second line (right-aligned) instead of pushing Close out of the header. */
+.prod-graph-head { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px 14px; padding: 10px 14px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .prod-graph-title { font-weight: 600; color: var(--text); white-space: nowrap; margin-right: auto; }
 
 .prod-graph-canvas { flex: 1; min-height: 0; position: relative; --graph-socket-ref: var(--accent); --graph-socket-style: var(--cat-style); --graph-socket-brand: var(--cat-brand); --graph-socket-grid: var(--cat-grid); }
@@ -5411,8 +5435,44 @@ summary.default-models-name { cursor: pointer; }
 .prod-graph-gen-hint { font-size: 0.68rem; color: var(--text-dim); }
 .prod-graph-downsample { display: flex; align-items: center; gap: 6px; font-size: 0.68rem; color: var(--text-dim); cursor: pointer; }
 .prod-graph-gen-go { padding: 7px 10px; font-size: 0.78rem; }
-/* Fetch button for a video node whose vendor job outlived its wait. */
-.prod-graph-gen-fetch { padding: 5px 10px; font-size: 0.72rem; margin-bottom: 6px; }
+/* A node's generations still rendering at the provider after their wait ran
+   out: "⤓ Fetch (N)", a caret that opens the list of them, and the reason of
+   a check that failed. Everything takes its width from the node (a video
+   node's column is narrow) and long text wraps, so nothing sticks out of the
+   node at any window zoom. */
+.prod-graph-gen-pending { display: flex; flex-direction: column; gap: 4px; min-width: 0; margin-bottom: 6px; }
+.prod-graph-gen-pending-bar { display: flex; gap: 4px; min-width: 0; }
+.prod-graph-gen-fetch { flex: 1 1 0; min-width: 0; padding: 5px 8px; font-size: 0.72rem; overflow: hidden; text-overflow: ellipsis; }
+.prod-graph-gen-fetch-caret { flex: 0 0 auto; padding: 5px 7px; font-size: 0.72rem; line-height: 1; }
+.prod-graph-gen-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 190px; overflow-y: auto; }
+.prod-graph-gen-row { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 5px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-raised); }
+.prod-graph-gen-row-prompt { font-size: 0.7rem; line-height: 1.3; color: var(--text); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.prod-graph-gen-row-meta { font-size: 0.64rem; line-height: 1.3; color: var(--text-dim); overflow-wrap: anywhere; }
+.prod-graph-gen-row-note { font-size: 0.64rem; line-height: 1.3; color: var(--warn); overflow-wrap: anywhere; }
+.prod-graph-gen-row-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.prod-graph-gen-row-actions .prod-btn { flex: 1 1 auto; min-width: 0; padding: 3px 6px; border-radius: 6px; font-size: 0.66rem; }
+.prod-graph-gen-rows-problem { display: flex; align-items: flex-start; gap: 4px; font-size: 0.66rem; line-height: 1.3; color: var(--danger-pale); }
+.prod-graph-gen-rows-problem > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.prod-graph-gen-rows-problem-x { flex: 0 0 auto; padding: 0 2px; border: none; background: none; color: var(--text-dim); cursor: pointer; font-size: 0.85rem; line-height: 1; }
+.prod-graph-gen-rows-problem-x:hover { color: var(--text); }
+/* "N new take(s)": results that came in late and joined the node's takes
+   without being selected. Click = seen. */
+.prod-graph-gen-arrived {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 2px 7px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-size: 0.66rem;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.prod-graph-gen-arrived:hover { background: color-mix(in srgb, var(--accent) 26%, transparent); }
 /* Finalize button for an existing Seedance 2.5 draft take (480p → 1080p). */
 .prod-graph-gen-upgrade { padding: 5px 10px; font-size: 0.72rem; margin-bottom: 6px; }
 /* Generation history strip: every stored generation, click to select. */
@@ -5434,6 +5494,11 @@ summary.default-models-name { cursor: pointer; }
 }
 .prod-graph-gen-strip button img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .prod-graph-gen-strip button.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+/* A take whose file is not on disk: said on the tile, the take itself is kept. */
+.prod-graph-gen-strip button.missing,
+.prod-graph-history-tile.missing { border-color: var(--danger); }
+.prod-graph-take-missing { color: var(--danger); font-size: 0.56rem; line-height: 1.1; text-align: center; }
+.prod-graph-history-tile .prod-graph-take-missing { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; font-size: 0.72rem; }
 /* History button: shown when a node stores more takes than the strip lists. */
 .prod-graph-gen-strip button.prod-graph-gen-history { width: auto; min-width: 46px; padding: 0 7px; gap: 3px; color: var(--text-dim); }
 .prod-graph-gen-strip button.prod-graph-gen-history:hover { color: var(--text); border-color: var(--accent); }
@@ -5472,6 +5537,49 @@ summary.default-models-name { cursor: pointer; }
 .prod-graph-history-badge { position: absolute; left: 5px; bottom: 5px; padding: 1px 5px; border-radius: 5px; background: rgba(0, 0, 0, 0.62); color: var(--on-overlay); font-size: 0.66rem; }
 .prod-graph-history-upgrade { position: absolute; right: 5px; bottom: 5px; padding: 2px 6px; border-radius: 5px; background: var(--accent); color: var(--on-accent); font-size: 0.64rem; font-weight: 600; cursor: pointer; }
 .prod-graph-history-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); }
+
+/* Find lost generations (in the take-history dialog's shell): the providers'
+   recent jobs this project has no take of. Everything wraps, so the dialog
+   holds at any window zoom. */
+.prod-graph-history.prod-lost { width: min(860px, 92vw); }
+.prod-lost .prod-graph-history-head { flex-wrap: wrap; }
+.prod-lost-about { padding: 10px 14px 0; color: var(--text-dim); font-size: 0.74rem; line-height: 1.4; }
+.prod-lost-body { flex: 1 1 auto; min-height: 120px; overflow-y: auto; padding: 4px 14px 12px; }
+.prod-lost-provider h4 { margin: 12px 0 6px; font-size: 0.8rem; font-weight: 600; }
+.prod-lost-sub { margin: 12px 0 6px; color: var(--text-dim); font-size: 0.72rem; }
+.prod-lost-unavailable { color: var(--warn); font-size: 0.74rem; line-height: 1.4; overflow-wrap: anywhere; }
+.prod-lost-none { color: var(--text-dim); font-size: 0.74rem; }
+.prod-lost-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.prod-lost-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 0 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  color: var(--text);
+  text-align: left;
+  overflow: hidden;
+  cursor: pointer;
+}
+.prod-lost-tile:hover { border-color: var(--accent); }
+.prod-lost-tile.sel { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.prod-lost-thumb { display: flex; flex: 0 0 auto; align-self: stretch; align-items: center; justify-content: center; width: 100%; aspect-ratio: 16 / 9; background: var(--bg); }
+.prod-lost-thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.prod-lost-thumb-none { color: var(--text-dim); font-size: 0.7rem; }
+.prod-lost-kind { padding: 0 7px; color: var(--accent); font-size: 0.62rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.prod-lost-prompt { padding: 0 7px; font-size: 0.7rem; line-height: 1.3; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.prod-lost-meta { padding: 0 7px; color: var(--text-dim); font-size: 0.64rem; line-height: 1.3; overflow-wrap: anywhere; }
+.prod-lost-problem, .prod-lost-notice { padding: 8px 14px 0; font-size: 0.74rem; line-height: 1.4; overflow-wrap: anywhere; }
+.prod-lost-problem { color: var(--danger-pale); }
+.prod-lost-notice { color: var(--text); }
+.prod-lost-foot { flex-wrap: wrap; align-items: center; }
+.prod-lost-hint { margin-right: auto; color: var(--text-dim); font-size: 0.74rem; }
+.prod-lost-target { display: flex; align-items: center; gap: 6px; margin-right: auto; min-width: 0; color: var(--text-dim); font-size: 0.74rem; }
+.prod-lost-target select { min-width: 0; max-width: 260px; }
+.prod-lost-add { border-color: var(--accent); color: var(--accent); }
 
 /* The in-betweener shares the gen node chrome but is not resizable. */
 .prod-graph-tween { width: 300px; height: auto; }
@@ -5739,8 +5847,34 @@ summary.default-models-name { cursor: pointer; }
 }
 .prod-tween-prompt:focus { outline: none; border-color: var(--accent); }
 .prod-tween-block-row { display: flex; gap: 6px; }
+/* A block with clips still rendering also carries Fetch and its caret: the
+   row wraps (the prompt above gives up the height) so a narrow block keeps
+   every button inside it. */
+.prod-tween-block-row--rows { flex-wrap: wrap; }
+.prod-tween-fetch { flex: 1 1 auto; min-width: 0; font-size: 0.74rem; padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; }
+.prod-tween-fetch-caret { flex: 0 0 auto; font-size: 0.74rem; padding: 4px 7px; line-height: 1; }
 .prod-tween-go { flex-shrink: 0; font-size: 0.74rem; padding: 4px 10px; }
 .prod-tween-takes { flex: 1; min-width: 0; font-size: 0.74rem; }
+/* The list behind a block's Fetch: above the track, for the block whose caret
+   is open (a block is too narrow to hold it). */
+.prod-tween-rows {
+  flex-shrink: 0;
+  margin: 8px 14px 0;
+  padding: 8px 10px;
+  max-height: min(170px, 22vh);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.prod-tween-rows-head { font-size: 0.72rem; color: var(--text-dim); }
+.prod-tween-block-label .prod-graph-gen-arrived { vertical-align: middle; }
+.prod-tween-rows .prod-graph-gen-rows { flex-direction: row; flex-wrap: wrap; max-height: none; overflow: visible; }
+.prod-tween-rows .prod-graph-gen-row { flex: 1 1 240px; }
+.prod-tween-rows .prod-graph-gen-row-actions .prod-btn { flex: 0 1 auto; }
 .prod-tween-key {
   position: absolute;
   top: -44px;
@@ -6742,6 +6876,8 @@ summary.default-models-name { cursor: pointer; }
 .prod-queue-row-main { display: flex; justify-content: space-between; gap: 8px; }
 .prod-queue-row-state { color: var(--text-dim); white-space: nowrap; }
 .prod-queue-row--failed .prod-queue-row-state, .prod-queue-row--interrupted .prod-queue-row-state { color: var(--danger); }
+/* Its wait ran out but the provider is still making it: not a failure. */
+.prod-queue-row--rendering .prod-queue-row-state { color: var(--accent); }
 .prod-queue-row-error { color: var(--danger); margin-top: 2px; word-break: break-word; }
 .prod-queue-row-actions { display: flex; gap: 6px; margin-top: 4px; }
 .prod-queue-row-actions button { font-size: 0.75rem; cursor: pointer; }

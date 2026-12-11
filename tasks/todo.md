@@ -1,6 +1,6 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
-# A generation that outlives its wait can always be fetched; Refresh stops moving pictures between nodes (2026-12-10, plan only: not approved, nothing built)
+# A generation that outlives its wait can always be fetched; Refresh stops moving pictures between nodes (2026-12-10; approved with "Proceed" the same day, decisions as written; Steps 1 to 4 built and proved in the built app at 1 and 1.5 times; Step 5 and the paid live check not done; not committed)
 
 Asked: long generations on Higgsfield or OpenArt are finicky. More generations were queued rather than waited for,
 and the first ones, finished on the website, can no longer be fetched in the node. Wanted: a more robust generation
@@ -104,55 +104,142 @@ CLI. No generation was made and nothing was changed):
 ## Plan
 
 Step 1: Refresh stops moving pictures between nodes (small, on its own)
-- [ ] R1 `refreshBoardLinks` split in two: `adoptBoardFrames` (today's behaviour, for registering from a folder, only
+- [x] R1 `refreshBoardLinks` split in two: `adoptBoardFrames` (today's behaviour, for registering from a folder, only
   for shots with no recorded stills) and the new Refresh of D6. `artwork` is no longer read as a signal.
-- [ ] R2 Relink by tag across the production's board folders; "file missing" on the media registry entry and on the
-  take's tile (storyboard history and node); the report line says what was linked, downloaded, left missing.
-- [ ] R3 Tests: a shot fed by a video node with an edit take newer than the image take: Refresh changes nothing; a
+- [x] R2 Relink by tag across the production's board folders; "file missing" on the media registry entry and on the
+  take's tile (storyboard history and node); the report line says what was linked, written again from its
+  original, left missing. (Downloading a missing take again from the provider needs the take's job id: see G4.)
+- [x] R3 Tests: a shot fed by a video node with an edit take newer than the image take: Refresh changes nothing; a
   file moved to a renumbered folder is linked again by its tag; a file that is gone is marked, its path kept; two
   clicks equal one; registering from a folder still adopts. Each new test is run once with its protection out.
+  (`test/refresh-board-links.test.ts`, 20 tests; 8 fail with the protections out. `test/gen-history-strip.test.ts`.)
+- Found on the way and fixed: an upscale take's path was in neither `shotMediaRefs` nor `mapShotMediaPaths`, so a
+  renumber moved its file and left the take pointing at the old place.
 
 Step 2: the generation log, and Fetch for everything
-- [ ] G1 The log store (main only): read once and kept in memory, written whole on every change through a temp file;
+- [x] G1 The log store (main only): read once and kept in memory, written whole on every change through a temp file;
   only "no such file" means empty, any other read error refuses new jobs for that production before anything is paid.
-- [ ] G2 All three providers write a row at submit and change only their own row afterwards: picture, edit, upscale,
-  camera grid, video, edit video, draft finalize, in-between, sequence, style frame. The in-memory
-  `shot.pending...` writes and the "supersede" clears go, with the runner's copy of them.
-- [ ] G3 The three recheck handlers and "discard" work on a row id, not on a shot. Existing receipts become rows once
-  (schema version raised); the undo history's special case for receipts goes.
-- [ ] G4 Takes get `jobId` at every place a take is recorded (direct and fetched).
-- [ ] G5 Renderer: rows arrive as a snapshot plus a change event (as the queue's jobs do); storyboard badges, node
+  (`main/generation-log.ts`, `test/generation-log.test.ts`.)
+- [x] G2 All three providers write a row at submit and change only their own row afterwards: picture, edit, upscale,
+  camera grid, video, edit video, draft finalize, in-between, sequence. The in-memory `shot.pending...` writes and
+  the "supersede" clears are gone, with the runner's copy of them. Not as planned: a style frame keeps its one
+  receipt on the style (a style has one frame and no takes, so nothing can overwrite it); "Fetch generations"
+  counts and fetches it.
+- [x] G3 The recheck handlers and "discard" work on rows, not on the shot's field. Receipts older versions kept on a
+  shot become rows the first time the production's rows are asked for. Not as planned: no schema version was
+  raised (the move is by content: a shot that still has the field), and the undo history's special case for
+  receipts stays, because old undo steps can still hold them.
+- [x] G4 Takes get `jobId` at every place a take is recorded (direct and fetched).
+- [x] G5 Renderer: rows arrive as a snapshot plus a change event (as the queue's jobs do); storyboard badges, node
   "⤓ Fetch (N)" with its list, sequence and in-between blocks read rows instead of the shot's field.
-- [ ] G6 "Fetch generations (N)" replaces "Fetch videos" (D5); Image Suite entries still rendering are counted in.
-- [ ] G7 Queue: Retry on a row the provider accepted and has not called dead offers Fetch instead; "Stop tracking"
-  keeps the row in the log as stopped.
-- [ ] G8 Tests with the stand-in CLIs and the stand-in OpenArt server: A is sent and outlives its wait, B is sent on
-  the same node and lands, A finishes later and is fetched to the same node; the same over a restart; two nodes of
-  one shot; a job that fails before it is sent leaves the other rows; the provider says failed; a download that
-  fails keeps the row; a log that cannot be read. Built app with the fake vendor (`scripts/frame-video-verify.mjs`
-  as the model), at `--scale 1` and `--scale 1.5`.
+- [x] G6 "Fetch generations (N)" replaces "Fetch videos" (D5). Image Suite pictures still rendering are fetched by
+  it and named in its summary line; they are not in the number on the button (the suite's list is not held by the
+  storyboard).
+- [x] G7 Queue: a job the provider accepted and has not called failed offers Fetch and Stop tracking, never Retry
+  (main refuses the retry as well); "Stop tracking" keeps the row in the log as stopped.
+- [x] G8 Tests (`test/generations.test.ts`, 109): A is sent and outlives its wait, B is sent on the same node and
+  lands, A finishes later and is fetched to the same node; the same over a restart; two nodes of one shot; a job
+  that fails before it is sent leaves the other rows; the provider says failed; a download that fails keeps the
+  row; a log that cannot be read. Built app with a stand-in vendor: `scripts/generation-log-verify.mjs`, 33 of 33
+  at `--scale 1` and at `--scale 1.5`.
 
 Step 3: Cascade collects late results itself
-- [ ] C1 The collector in main (D3): one check at a time per provider, its own abort signal per call, stops for a
-  row after 7 days (the row stays, Fetch still works). Lands through the same code as Fetch; bills once, the
-  "billed" mark written on the row before anything that can fail.
-- [ ] C2 The selection rule of D4, and the "a take arrived" mark on the node and the storyboard card.
-- [ ] C3 Queue wording: a wait that ran out ends as "Rendering at <provider>" and the row is listed under it.
-- [ ] C4 Tests: a late result lands with no click, also after a restart and with the node graph closed; two late
-  results on one node keep their order; the app closing mid-download loses nothing and bills once.
+- [x] C1 The collector in main (D3): one check at a time per provider, stops for a row after 7 days (the row stays,
+  Fetch still works). Lands through the same code as Fetch; bills once, the "billed" mark written on the row
+  before the cost entry. Not as planned: a check has no abort signal of its own (the providers' recheck takes
+  none); each is bounded by the provider's own time limit for that call.
+- [x] C2 The selection rule of D4, and the "a take arrived" mark on the node and the storyboard card.
+- [x] C3 Queue wording: a wait that ran out reads "Rendering at <provider>"; the header button shows no warning dot
+  for it.
+- [x] C4 Tests: a late result lands with no click, also after a restart and with the node graph closed (tests and
+  the built app); two late results on one node keep their order. A crash in the middle of a download leaves the
+  row rendering, and the next check lands it once: the row says landed and billed in the same write as the save.
 
 Step 4: Find lost generations
-- [ ] L1 Higgsfield: `generate list` read and matched against the log by id; the dialog of D7; adding to a node goes
-  through the landing code with a row made for it. Try OpenArt's CLI and MCP for a listing first; if there is none,
-  the dialog says so for OpenArt.
-- [ ] L2 Tests against a fixture of the live list; one real run that adds a finished job of 2026-12-09 to a node
-  (no generation, nothing paid).
+- [x] L1 Higgsfield: `generate list` read and matched against the log by id; the dialog of D7 in the node graph's
+  header; adding to a node goes through the landing code with a row made for it. OpenArt: its CLI has
+  `creation list`, but it is not signed in on this computer, so its reply could not be read and no reader was
+  written from guesswork; the dialog says Cascade cannot read OpenArt's list yet.
+- [x] L2 Tests against a fixture of the live list (`test/lost-generations.test.ts`, `-modal.test.ts`), and one real
+  run in the built app that added a finished picture of 2026-12-09 to a node of a throwaway project (nothing
+  generated, credits the same before and after). Details in the Review.
 
 Step 5 (only if wanted): repair earlier damage (D8)
 - [ ] X1 The scan and its list in Repair Frame Links; apply on confirmation; nothing is deleted from disk.
 
 Needs your word before it is run: one live check of Steps 2 and 3 on Higgsfield with the cheapest picture model and
 a shortened wait (two pictures), since a slow job cannot be ordered up.
+
+## Review (2026-12-11)
+
+What is built
+- Main: `generation-log.ts` (the file per production), `generations.ts` (land, fetch, collect, stop, track, download
+  again), `lost-generations.ts` (the provider's list against the log, previews) are new. `pipeline.ts` (takes merge
+  instead of replace when a job saves; Refresh rules; `restoreTakeFile`), `index.ts` (handlers, billing of a fetched
+  result, "Fetch generations"), the three providers (`listRecentJobs` on the Higgsfield CLI; a receipt per job).
+- Renderer: `production/generation-rows.tsx` and `graph/lost-generations-modal.tsx` are new. `NodeGraphModal.tsx`
+  ("⤓ Fetch (N)" with its list, the new-take mark, the header button), `ProductionWorkspace.tsx`, `boards.tsx`,
+  `QueuePanel.tsx`, `queue-format.ts`, `useQueueButton.ts`, `sequence-graph.tsx`, `TweenTimelineModal.tsx`,
+  `styles.css`.
+- Nine channels in the contract (`production:fetchGenerations`, `recheckGeneration`, `stopGeneration`,
+  `acknowledgeGeneration`, `generationsSnapshot`, `generationsChanged`, `lostGenerations`, `lostGenerationThumb`,
+  `addLostGeneration`), each typed on `CascadeApi` and handled in main.
+
+Evidence
+- `npx tsc --noEmit -p tsconfig.json`: exit 0.
+- `npx vitest run` (whole suite, final code but for one CSS rule): 4894 passed, 15 skipped, 380 files, none failed.
+  After the CSS rule: the 11 test files that read `styles.css` and three graph files, 110 passed.
+- The files of this work: `generations.test.ts` 108, `job-take-merge.test.ts` 50, `lost-generations.test.ts` 40,
+  `generation-log.test.ts` 34, `refresh-board-links.test.ts` 21, `recheck-refresh-guards.test.ts` 14,
+  `lost-generations-modal.test.ts` 13, `queue-still-rendering.test.ts` 10.
+- The protections of the service (`generations.ts`), of the previews and of download-again were taken out one at
+  a time and a test seen to fail for each. One had no test (a row that already says billed is not billed again);
+  the test was added and fails without the guard.
+- Built app, stand-in vendor, `scripts/generation-log-verify.mjs`: 34 of 34 at `--scale 1`
+  (`tasks/screenshots/2026-12-11T05-11-56-619Z-generation-log-1`) and at `--scale 1.5`
+  (`...05-13-13-641Z-generation-log-1.5`), "No renderer errors logged." both times. It walks: job 1 outlives its
+  wait (card and node say so, the queue says "Rendering at Higgsfield" with Fetch and Stop tracking, no Retry);
+  job 2 on the same node lands and is selected, job 1's row stays; job 1 is collected with no click, is a take,
+  is not selected, costs once; job 3 is fetched by hand; job 4 lands after a restart; a job made outside Cascade
+  is found and added; a take whose file was deleted is downloaded again by Refresh; the vendor saw five jobs.
+- `scripts/frame-video-verify.mjs` (the older proof of a video's own wait): 7 of 7, twice, no errors.
+- Real account, built app, throwaway profile and project (2026-12-11, script kept out of the repo): the dialog
+  listed 48 generations of the signed-in Higgsfield account (11 pictures, 37 videos), all 48 previews shown;
+  picture `7db15110...` of 2026-12-09 was added to the image node: a 2.9 MB file in the project, a take with its
+  job id, the row "found, landed, billed", one entry in Expenses (2 credits, the price Higgsfield names for it).
+  Credits 1847.5 before and after; the five newest jobs at Higgsfield the same five. Screenshots:
+  `tasks/screenshots/2026-12-11T05-09-02-225Z-lost-generations-live`.
+
+Found on the way and fixed
+- The new header button pushed the node graph's Close out of the header in a window about 1080 wide. The header now
+  wraps. The proof has a check for it, which failed on the build without the fix ("Find lost generations" and
+  "Close" outside).
+- The queue's header button showed its warning dot for a job that is only still rendering.
+- A video's own wait showed no badge on the card after the receipt left the shot ("video rendering" is back).
+- Old, not from this work: hovering a card's video and leaving at once logged "play() was interrupted" (seen once
+  in four runs of the older proof); the rejected promise is now caught. The upscale renumber bug of Step 1.
+
+Not as planned, and limits
+- A style frame keeps its receipt on the style. No schema version raised. The undo history's receipt case stays.
+- A check by the collector or by Fetch cannot be aborted half way.
+- A camera-grid sheet that arrives after a newer sheet was made is kept as a file, not shown.
+- Image Suite pictures are fetched by "Fetch generations" but are not in its number.
+- OpenArt has no list in the dialog. Its CLI has `creation list`; it is signed out on this computer, so the reply
+  could not be read. The OpenArt MCP's listing was not looked at.
+- Higgsfield's list reaches only as far back as Higgsfield gives it: asked for 40 of each kind on this account it
+  gave 11 pictures and 38 videos, the oldest of 2026-12-09. A generation older than that cannot be found this way.
+- Adding a found generation records its cost in this project's Expenses (D7). One made for another project and
+  added here is counted here.
+- The fixture `test/fixtures/higgsfield-generate-list.json` is cut from the real list: six real job ids and the
+  first words of their prompts; the account's folder name in every address is replaced.
+- `scripts/default-models-verify.mjs` and `scripts/wired-clip-verify.mjs` still read the old field in one
+  condition each (always true now); left.
+
+Not done
+- Step 5 (X1, repairing pictures that Refresh moved before this fix): not started, waits for a yes.
+- The paid live check (two cheapest Higgsfield pictures): not run, waits for a yes.
+- The installed app was not tried, only the side build. Cascade in development must be restarted to load the new
+  main and preload code. Nothing is committed.
 
 # Settings shows Cascade's version beside Done (2026-12-09; built, proved in the built app; not committed)
 

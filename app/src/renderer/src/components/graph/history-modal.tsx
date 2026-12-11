@@ -1,7 +1,15 @@
-import { useEffect, useRef } from "react";
+import { createContext, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { GenerationMenu, useGenerationMenu, type GenerationMenuTarget } from "../generation-menu.js";
 import { refThumbUrl } from "../production/thumb-url.js";
+
+/** The paths the media registry says are not on disk (`MediaEntry.state ===
+ *  "missing"`). A take whose file is gone says so on its tile; its path stays
+ *  as it is, so the take is whole again when the file comes back. */
+export const MissingMediaContext = createContext<ReadonlySet<string>>(new Set<string>());
+
+/** The words on a take's tile when its file is not on disk. */
+export const MISSING_FILE_TITLE = "This take's file is not on disk. Refresh Storyboard Images links it again if it was moved or renamed.";
 
 /** Which node's take history a `GraphHistoryModal` shows. `nodeId` names the
  *  specific list entry (a video/edit node); image/upscale are singletons. */
@@ -27,9 +35,11 @@ export interface GraphHistoryItem {
  * right-click menu. Portaled to `document.body` so it escapes React Flow's
  * transformed viewport, like `GenerationMenu`.
  */
-export function GraphHistoryModal({ target, items, selected, media, onSelect, onClose, onZoom, onDelete, onSaveAsRef, onEditInSuite, onRefresh, onUpgradeDraft, upgradingRel }: {
+export function GraphHistoryModal({ target, items, selected, media, missing, onSelect, onClose, onZoom, onDelete, onSaveAsRef, onEditInSuite, onRefresh, onUpgradeDraft, upgradingRel }: {
   target: GraphHistoryTarget | null;
   items: GraphHistoryItem[];
+  /** Paths whose file is not on disk (see `MissingMediaContext`). */
+  missing?: ReadonlySet<string>;
   selected: number;
   media: "image" | "video";
   onSelect: (index: number) => void;
@@ -74,13 +84,17 @@ export function GraphHistoryModal({ target, items, selected, media, onSelect, on
               {items.map((it, i) => (
                 <button
                   key={i}
-                  className={"prod-graph-history-tile" + (i === selected ? " sel" : "")}
-                  title={`${it.prompt || `Take ${i + 1}`} — click to select, double-click to enlarge, right-click for options`}
+                  className={"prod-graph-history-tile" + (i === selected ? " sel" : "") + (missing?.has(it.path) ? " missing" : "")}
+                  title={missing?.has(it.path)
+                    ? `${MISSING_FILE_TITLE} (${it.path})`
+                    : `${it.prompt || `Take ${i + 1}`} — click to select, double-click to enlarge, right-click for options`}
                   onClick={() => onSelect(i)}
                   onDoubleClick={() => onZoom(target.title, it.url, media, it.path)}
                   onContextMenu={(e) => genMenu.open(e, it.path, { src: it.url, media })}
                 >
-                  <img src={refThumbUrl(it.url)} alt="" draggable={false} loading="lazy" decoding="async" />
+                  {missing?.has(it.path)
+                    ? <span className="prod-graph-take-missing">missing file</span>
+                    : <img src={refThumbUrl(it.url)} alt="" draggable={false} loading="lazy" decoding="async" />}
                   <span className="prod-graph-history-badge">{i + 1}</span>
                   {it.draftJobId && onUpgradeDraft && (
                     <span

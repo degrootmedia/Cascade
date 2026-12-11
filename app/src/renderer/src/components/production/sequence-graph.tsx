@@ -14,7 +14,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { mergeGraphLayoutPatch } from "../../../../shared/graph/layout.js";
-import type { GenParams, GraphLayout, GraphLayoutPatch, GraphVideoNode, OpenArtModelChoice, PendingVideoGen, Production, ProductionShot, SequenceSegment, ShotSequence } from "../../../../shared/ipc.js";
+import type { GenParams, GenerationRow, GenerationSnapshot, GraphLayout, GraphLayoutPatch, GraphVideoNode, OpenArtModelChoice, Production, ProductionShot, SequenceSegment, ShotSequence } from "../../../../shared/ipc.js";
 import { normalizeSequenceSegments, sequenceSelectedTake, sequenceSegmentLine, sequenceTotalDuration } from "../../../../shared/ipc.js";
 import { resolveShotDisplay } from "../../../../shared/selected-output.js";
 import {
@@ -29,6 +29,7 @@ import { NodeGraphModal, type GraphRef } from "../NodeGraphModal.js";
 import { promptRefsForShot } from "./references.js";
 import { cascadeMedia } from "./animatic.js";
 import { getPromptTemplate } from "./prompt-templates.js";
+import { sequenceRowNode } from "./generation-rows.js";
 
 /** The generators a sequence canvas hides entirely: image generation (with
  *  its composer prompt node) and the shot-only generator nodes. Only video
@@ -52,22 +53,6 @@ export function sequenceFrameRefs(prod: Production, seq: ShotSequence): GraphRef
       locked: true,
     }];
   });
-}
-
-/** A sequence video job that outlived its wait: its receipt sits on the member
- *  shot it ran against (the anchor) and names this sequence's node. Returns
- *  that shot (Fetch rechecks it) and the receipt as the canvas reads it (a
- *  video-node target), or null. Only board shots: `production:recheckVideo`
- *  looks there. */
-export function sequencePendingVideo(prod: Production, seq: ShotSequence): { shotId: string; pending: PendingVideoGen } | null {
-  for (const shot of prod.scenes.flatMap((s) => s.shots)) {
-    const pending = shot.pendingVideoGen;
-    const target = pending?.target;
-    if (pending && target?.kind === "sequence" && target.sequenceId === seq.id) {
-      return { shotId: shot.id, pending: { ...pending, target: { kind: "videoNode", nodeId: target.nodeId } } };
-    }
-  }
-  return null;
 }
 
 /** The ordered wired inputs (member shot ids and/or reference ids) a video
@@ -123,7 +108,7 @@ export interface SequenceEditVideoGenOpts {
 }
 
 /** Statement of what the sequence's graph can host. */
-export function SequenceGraphModal({ prod, seq, imageModels, videoModels, endFrameModelIds, videoEditUnavailable, busyNodeIds, readOnly, framePromptFor, onClose, onGraphField, onDocUndo, onDocRedo, canUndo, canRedo, historyRestoreTick, onGenerate, onGenerateEditVideo, onDropFile, onPasteFiles, onRenameRef, onWaveformColorRef, onSaveGenerationAsReference, onVideoStillSaved, onDeleteGeneration, onDetach, onFetchVideo }: {
+export function SequenceGraphModal({ prod, seq, imageModels, videoModels, endFrameModelIds, videoEditUnavailable, busyNodeIds, readOnly, framePromptFor, onClose, onGraphField, onDocUndo, onDocRedo, canUndo, canRedo, historyRestoreTick, onGenerate, onGenerateEditVideo, onDropFile, onPasteFiles, onRenameRef, onWaveformColorRef, onSaveGenerationAsReference, onVideoStillSaved, onDeleteGeneration, onDetach, generations, onFetchRows, onStopRow, onAcknowledgeRows }: {
   prod: Production;
   seq: ShotSequence;
   imageModels: OpenArtModelChoice[];
@@ -160,17 +145,28 @@ export function SequenceGraphModal({ prod, seq, imageModels, videoModels, endFra
   onVideoStillSaved?: (next: Production) => void;
   onDeleteGeneration?: (rel: string) => void;
   onDetach?: () => void;
-  /** Recheck the orphaned sequence video job on this member shot (its
-   *  anchor) and land the clip on the sequence's video node. */
-  onFetchVideo?: (shotId: string) => Promise<void>;
+  /** The production's generation log as this window has it. The sequence's
+   *  own rows (their receipt names `sequence:<this id>:<nodeId>`) show on
+   *  the video node that asked: Fetch while still rendering, a "new take"
+   *  chip when a result came in without being selected. */
+  generations?: GenerationSnapshot | null;
+  /** Ask the provider about these rows, oldest first, and land each clip on
+   *  the sequence's node. A row is fetched by its own id: the member shot it
+   *  ran against (its anchor) is not needed. */
+  onFetchRows?: (rowIds: string[]) => Promise<void>;
+  /** Stop tracking one row (it stays in the log as stopped). */
+  onStopRow?: (rowId: string) => Promise<void>;
+  /** The user has seen these arrived takes: take the mark off the rows. */
+  onAcknowledgeRows?: (rowIds: string[]) => Promise<void>;
 }) {
-  // An orphaned sequence job's receipt (on its anchor member shot) shows as
-  // Fetch on the video node that asked.
-  const pendingVideo = useMemo(() => sequencePendingVideo(prod, seq), [prod, seq]);
   const gshot = useMemo(() => {
     const base: ProductionShot = { id: seq.id, number: seq.name, audio: "", visual: "" };
-    return { ...(seq.graph ?? {}), ...base, ...(pendingVideo ? { pendingVideoGen: pendingVideo.pending } : {}) };
-  }, [seq, pendingVideo]);
+    return { ...(seq.graph ?? {}), ...base };
+  }, [seq]);
+  // A row of this sequence belongs to the video node its receipt names;
+  // every other row (another sequence's, a member shot's own) is not this
+  // canvas's.
+  const generationNodeOf = useCallback((row: GenerationRow) => sequenceRowNode(row, seq.id), [seq.id]);
 
   // Per-member effective prompts (fetched by the workspace), seeded into each
   // timeline row and restored by Revert.
@@ -402,7 +398,11 @@ export function SequenceGraphModal({ prod, seq, imageModels, videoModels, endFra
       onRunImageGen={async () => {}}
       onRunVideoGen={runVideoGen}
       onRunEditVideo={runEditVideo}
-      onFetchVideo={() => (pendingVideo && onFetchVideo ? onFetchVideo(pendingVideo.shotId) : Promise.resolve())}
+      generations={generations}
+      generationNodeOf={generationNodeOf}
+      onFetchRows={onFetchRows}
+      onStopRow={onStopRow}
+      onAcknowledgeRows={onAcknowledgeRows}
       onRunEditGen={async () => {}}
       onSelectGraphGen={(kind, index, nodeId) => selectGen(kind, index, nodeId)}
       onCycleGraphGen={(kind, dir, nodeId) => cycleGen(kind, dir, nodeId)}

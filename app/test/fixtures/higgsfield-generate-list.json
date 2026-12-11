@@ -1,0 +1,336 @@
+{
+  "_about": "Replies of `higgsfield generate list --image|--video --size 8 --json` (CLI 1.2.3), read live on 2026-12-10 and trimmed: three jobs of each list, prompts shortened, the account's folder in every address replaced by `user_ANON`, uploaded inputs renamed `input-N`, address hashes cut short. Field names, nesting, null values, status words and time formats are as the CLI printed them. `generate get <id> --json` prints one such object.",
+  "image": [
+    {
+      "created_at": "2026-12-10T15:01:34.617116Z",
+      "display_name": "Nano Banana 3",
+      "id": "3e2527c3-2322-4384-ab4b-c510622092a4",
+      "job_type": "nano_banana_3",
+      "min_result_url": "https://d8j0ntlcm91z4.cloudfront.net/user_ANON/hf_20261210_150134_3e2527c3-2322-4384-ab4b-c510622092a4_min.a9ba27b8.webp",
+      "params": {
+        "aspect_ratio": "16:9",
+        "background": "auto",
+        "batch_size": 1,
+        "height": 1530,
+        "medias": [
+          {
+            "data": {
+              "id": "input-1",
+              "type": "media_input",
+              "url": "https://d2ol7oe51mr4n9.cloudfront.net/user_ANON/input-1.png"
+            },
+            "role": "image"
+          },
+          {
+            "data": {
+              "id": "input-2",
+              "type": "media_input",
+              "url": "https://d2ol7oe51mr4n9.cloudfront.net/user_ANON/input-2.jpg"
+            },
+            "role": "image"
+          }
+        ],
+        "output_format": "png",
+        "prompt": "Style: Outdoor midwest Photorealistic cinematic realism (shortened).\n\nA closeup, head and shoulders shot of \nTruck Driver (reference image 1) (shortened)",
+        "reference_elements": [],
+        "resolution": "2k",
+        "thinking_level": "medium",
+        "width": 2720
+      },
+      "result_url": "https://d8j0ntlcm91z4.cloudfront.net/user_ANON/hf_20261210_150134_3e2527c3-2322-4384-ab4b-c510622092a4.8a00fb72.png",
+      "status": "completed"
+    },
+    {
+      "created_at": "2026-12-10T13:34:48.009008Z",
+      "display_name": "Nano Banana 3",
+      "id": "bc8960e7-2b92-49be-b304-ee5cf4c6b5ed",
+      "job_type": "nano_banana_3",
+      "min_result_url": "https://d8j0ntlcm91z4.cloudfront.net/user_ANON/hf_20261210_133448_bc8960e7-2b92-49be-b304-ee5cf4c6b5ed_min.1a732f7f.webp",
+      "params": {
+        "aspect_ratio": "16:9",
+        "background": "auto",
+        "batch_size": 1,
+        "height": 1530,
+        "medias": [],
+        "output_format": "png",
+        "prompt": "A cyberpunk cityscape. Moody. Dark. Neon lights.",
+        "reference_elements": [],
+        "resolution": "2k",
+        "thinking_level": "medium",
+        "width": 2720
+      },
+      "result_url": "https://d8j0ntlcm91z4.cloudfront.net/user_ANON/hf_20261210_133448_bc8960e7-2b92-49be-b304-ee5cf4c6b5ed.67a3e8e9.png",
+      "status": "completed"
+    },
+    {
+      "created_at": "2026-12-09T18:01:21.560911Z",
+      "display_name": "Nano Banana 3",
+      "id": "fb32b3b6-aa94-48c9-9201-681e280eac11",
+      "job_type": "nano_banana_3",
+      "min_result_url": "https://d8j0ntlcm91z4.cloudfront.net/user_ANON/hf_20261209_180121_fb32b3b6-aa94-48c9-9201-681e280eac11_min.11064664.webp",
+      "params": {
+        "aspect_ratio": "16:9",
+        "background": "auto",
+        "batch_size": 1,
+        "height": 3060,
+        "medias": [
+          {
+            "data": {
+              "id": "input-3",
+              "type": "media_input",
+              "url": "https://d2ol7oe51mr4n9.cloudfront.net/user_ANON/input-3.jpg"
+            },
+            "role": "image"
+          }
+        ],
+        "output_format": "png",
+        "prompt": "reference image 1  change the seatbelt to be a color closer to #c56024 (shortened)",
+        "reference_elements": [],
+        "resolution": "4k",
+        "thinking_level": "medium",
+        "width": 5440
+      },
+      "result_url": "https://d8j0ntlcm91z4.cloudfront.net/user_ANON/hf_20261209_180121_fb32b3b6-aa94-48c9-9201-681e280eac11.53fda7dd.png",
+      "status": "completed"
+    }
+  ],
+  "video": [
+    {
+      "created_at": "2026-12-10T18:59:10.425951Z",
+      "display_name": "MAGI-2",
+      "id": "b1c7d5d9-7445-499b-91d9-710b35af8229",
+      "job_type": "magi_2",
+      "min_result_url": null,
+      "params": {
+        "aspect_ratio": "16:9",
+        "batch_size": 1,
+        "duration": 6,
+        "enhance_prompt": false,
+        "generate_audio": true,
+        "height": 1080,
+        "medias": [
+          {
+            "data": {
+              "id": "input-4",
+              "type": "media_input",
+              "url": "https://d2ol7oe51mr4n9.cloudfront.net/user_ANON/input-4_resize.jpg"
+            },
+            "role": "image"
+          },
+          {
+            "data": {
+              "id": "input-5",
+              "type": "video_input",
+              "url": "https://d2ol7oe51mr4n9.cloudfront.net/user_ANON/input-5.mp4"
+            },
+            "role": "video"
+          }
+        ],
+        "prompt": "reference image 1\nI removed an extra mirror from the right side of the blue truck (shortened)\n\nNo music. Do not add any music or musical score. Audio: diegetic sound only.",
+        "resolution": "1080p",
+        "seed": null,
+        "width": 1920
+      },
+      "result_url": "https://d8j0ntlcm91z4.cloudfront.net/user_ANON/hf_20261210_185910_b1c7d5d9-7445-499b-91d9-710b35af8229.mp4",
+      "status": "completed",
+      "thumbnail_url": "https://cdn.higgsfield.ai/user_ANON/hf_20261210_185910_b1c7d5d9-7445-499b-91d9-710b35af8229_thumbnail.webp"
+    },
+    {
+      "created_at": "2026-12-10T18:01:58.378796Z",
+      "display_name": "Happy Wan",
+      "id": "f8b5b4d7-b1ae-4bd4-8331-9925d2165366",
+      "job_type": "happy_wan",
+      "min_result_url": null,
+      "params": {
+        "aspect_ratio": "16:9",
+        "duration": 5,
+        "generate_audio": true,
+        "height": 720,
+        "medias": [
+          {
+            "data": {
+              "id": "input-6",
+              "type": "media_input",
+              "url": "https://d2ol7oe51mr4n9.cloudfront.net/user_ANON/input-6_resize.jpg"
+            },
+            "role": "image"
+          },
+          {
+            "data": {
+              "id": "input-7",
+              "type": "video_input",
+              "url": "https://d2ol7oe51mr4n9.cloudfront.net/user_ANON/input-7.mp4"
+            },
+            "role": "video"
+          }
+        ],
+        "mode": "generate",
+        "prompt": "reference image 1\n\nSeat Pull Down Wide Ref (reference image 2) Show a closeup of the head from this video (shortened)",
+        "reference_elements": [],
+        "resolution": "720p",
+        "width": 1280
+      },
+      "result_url": "https://d8j0ntlcm91z4.cloudfront.net/user_ANON/hf_20261210_180158_f8b5b4d7-b1ae-4bd4-8331-9925d2165366.mp4",
+      "status": "completed",
+      "thumbnail_url": "https://cdn.higgsfield.ai/user_ANON/hf_20261210_180158_f8b5b4d7-b1ae-4bd4-8331-9925d2165366_thumbnail.webp"
+    },
+    {
+      "created_at": "2026-12-10T17:53:39.06418Z",
+      "display_name": "Happy Wan",
+      "id": "d22159e8-5a4b-46ad-bc51-ab24685cc918",
+      "job_type": "happy_wan",
+      "min_result_url": null,
+      "params": {
+        "aspect_ratio": "16:9",
+        "duration": 5,
+        "generate_audio": true,
+        "height": 720,
+        "medias": [
+          {
+            "data": {
+              "id": "input-8",
+              "type": "media_input",
+              "url": "https://d2ol7oe51mr4n9.cloudfront.net/user_ANON/input-8_resize.jpg"
+            },
+            "role": "image"
+          }
+        ],
+        "mode": "generate",
+        "prompt": "reference image 1\n\nShow the space between his head and roof as his seat is pulled down (shortened)",
+        "reference_elements": [],
+        "resolution": "720p",
+        "width": 1280
+      },
+      "result_url": "https://d8j0ntlcm91z4.cloudfront.net/user_ANON/hf_20261210_175339_d22159e8-5a4b-46ad-bc51-ab24685cc918.mp4",
+      "status": "completed",
+      "thumbnail_url": "https://cdn.higgsfield.ai/user_ANON/hf_20261210_175339_d22159e8-5a4b-46ad-bc51-ab24685cc918_thumbnail.webp"
+    }
+  ],
+  "handMade": {
+    "_about": "NOT from the live list: only `completed` jobs were in it on 2026-12-10. These follow the live object's shape, with the status words Cascade's wait and its other tests already read (queued, running, failed, cancelled) and one guess (in_progress), plus entries broken on purpose. Replace them with real ones when a live list shows a job that is not completed.",
+    "image": [
+      {
+        "created_at": "2026-12-10T19:20:00.000000Z",
+        "display_name": "Nano Banana 3",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "job_type": "nano_banana_3",
+        "min_result_url": null,
+        "params": { "aspect_ratio": "16:9", "medias": [], "prompt": "A picture still being made", "resolution": "1k" },
+        "result_url": null,
+        "status": "in_progress"
+      },
+      {
+        "created_at": "2026-12-10T19:10:00.000000Z",
+        "display_name": "Nano Banana 3",
+        "id": "00000000-0000-4000-8000-000000000002",
+        "job_type": "nano_banana_3",
+        "min_result_url": null,
+        "params": {
+          "aspect_ratio": "16:9",
+          "medias": [
+            { "data": { "id": "input-9", "type": "media_input", "url": "https://d2ol7oe51mr4n9.cloudfront.net/user_ANON/input-9.png" }, "role": "image" }
+          ],
+          "prompt": "A picture waiting in the queue",
+          "resolution": "1k"
+        },
+        "result_url": null,
+        "status": "queued"
+      },
+      {
+        "created_at": "2026-12-10T12:00:00.000000Z",
+        "display_name": "Nano Banana 3",
+        "id": "00000000-0000-4000-8000-000000000003",
+        "job_type": "nano_banana_3",
+        "min_result_url": null,
+        "params": { "aspect_ratio": "16:9", "medias": [], "prompt": "A picture the provider refused", "resolution": "1k" },
+        "result_url": null,
+        "status": "failed"
+      }
+    ],
+    "video": [
+      {
+        "created_at": "2026-12-10T19:25:00.000000Z",
+        "display_name": "MAGI-2",
+        "id": "00000000-0000-4000-8000-000000000004",
+        "job_type": "magi_2",
+        "min_result_url": null,
+        "params": { "aspect_ratio": "16:9", "duration": "8", "medias": [], "prompt": "A clip still being made", "resolution": "1080p" },
+        "result_url": null,
+        "status": "running"
+      },
+      {
+        "created_at": "2026-12-10T11:00:00.000000Z",
+        "display_name": "MAGI-2",
+        "id": "00000000-0000-4000-8000-000000000005",
+        "job_type": "magi_2",
+        "min_result_url": null,
+        "params": { "aspect_ratio": "16:9", "duration": 5, "medias": [], "prompt": "A clip that was cancelled", "resolution": "1080p" },
+        "result_url": null,
+        "status": "cancelled"
+      }
+    ],
+    "malformed": [
+      null,
+      "not a job",
+      {
+        "_why": "no id",
+        "created_at": "2026-12-10T10:00:00.000000Z",
+        "job_type": "nano_banana_3",
+        "params": { "prompt": "x" },
+        "result_url": "https://d8j0ntlcm91z4.cloudfront.net/user_ANON/no-id.png",
+        "status": "completed"
+      },
+      {
+        "_why": "no job type",
+        "created_at": "2026-12-10T10:00:00.000000Z",
+        "id": "00000000-0000-4000-8000-00000000000a",
+        "params": { "prompt": "x" },
+        "result_url": "https://d8j0ntlcm91z4.cloudfront.net/user_ANON/no-type.png",
+        "status": "completed"
+      },
+      {
+        "_why": "a time that cannot be read",
+        "created_at": "yesterday",
+        "id": "00000000-0000-4000-8000-00000000000b",
+        "job_type": "nano_banana_3",
+        "params": { "prompt": "x" },
+        "result_url": "https://d8j0ntlcm91z4.cloudfront.net/user_ANON/no-time.png",
+        "status": "completed"
+      },
+      {
+        "_why": "a status word Cascade does not know",
+        "created_at": "2026-12-10T10:00:00.000000Z",
+        "id": "00000000-0000-4000-8000-00000000000c",
+        "job_type": "nano_banana_3",
+        "params": { "prompt": "x" },
+        "result_url": "https://d8j0ntlcm91z4.cloudfront.net/user_ANON/odd-status.png",
+        "status": "archived"
+      },
+      {
+        "_why": "completed, but no result address: the only picture addresses in it are its uploaded input",
+        "created_at": "2026-12-10T10:00:00.000000Z",
+        "id": "00000000-0000-4000-8000-00000000000d",
+        "job_type": "nano_banana_3",
+        "min_result_url": null,
+        "params": {
+          "medias": [
+            { "data": { "id": "input-10", "type": "media_input", "url": "https://d2ol7oe51mr4n9.cloudfront.net/user_ANON/input-10.png" }, "role": "image" }
+          ],
+          "prompt": "x"
+        },
+        "result_url": null,
+        "status": "completed"
+      },
+      {
+        "_why": "params is not an object: the job is kept, with an empty prompt",
+        "created_at": "2026-12-10T09:00:00.000000Z",
+        "display_name": "Nano Banana 3",
+        "id": "00000000-0000-4000-8000-00000000000e",
+        "job_type": "nano_banana_3",
+        "params": "none",
+        "result_url": "https://d8j0ntlcm91z4.cloudfront.net/user_ANON/no-params.png",
+        "status": "completed"
+      }
+    ]
+  }
+}

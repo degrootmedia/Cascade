@@ -191,7 +191,15 @@ export function framesToTc(frames: number, fps: number): string {
 
 // ---- assemblyPlan ----------------------------------------------------------
 
-export function assemblyPlan(p: Production): AssemblyPlan {
+/** What a plan is told from outside the production document. */
+export interface AssemblyPlanOptions {
+  /** Ids of shots with a video job still rendering at a provider (from the
+   *  generation log). Such a shot showing a still is flagged: its clip was
+   *  made, or is being made, and is not in yet. */
+  renderingVideoShots?: ReadonlySet<string>;
+}
+
+export function assemblyPlan(p: Production, opts: AssemblyPlanOptions = {}): AssemblyPlan {
   const events: AssemblyEvent[] = [];
   const blanks: AssemblyPlan["blanks"] = [];
   const suspiciousStills: AssemblyPlan["suspiciousStills"] = [];
@@ -280,7 +288,7 @@ export function assemblyPlan(p: Production): AssemblyPlan {
       // clip was generated yet never registered. Flag it loudly rather than
       // silently shipping a frozen frame.
       const expectedClip =
-        !!shot.pendingVideoGen ||
+        !!opts.renderingVideoShots?.has(shot.id) ||
         shot.graphOutputSource === "videogen" ||
         (shot.graphVideoNodes ?? []).some((n) => (n.gens?.length ?? 0) > 0);
       if (!clipRel && stillRel && expectedClip) suspiciousStills.push(shot.number);
@@ -343,7 +351,7 @@ function bedFadeFields(clip: TimelineClip): Pick<AssemblyAudio, "fadeInSec" | "f
   };
 }
 
-export function assemblyPlanFromTimeline(p: Production): AssemblyPlan {
+export function assemblyPlanFromTimeline(p: Production, opts: AssemblyPlanOptions = {}): AssemblyPlan {
   const timeline = p.timeline;
   if (!timeline) {
     throw new Error("assemblyPlanFromTimeline: production has no timeline (seed it from the shot projection first)");
@@ -477,7 +485,7 @@ export function assemblyPlanFromTimeline(p: Production): AssemblyPlan {
       const stillRel = stillFrame ? originalForJpegRel(p, stillFrame) ?? stillFrame : undefined;
       if (stillRel && clip.sourceKind === "video") addMedia(stillRel, `shots/${shot.number}${extOf(stillRel, ".png")}`);
       const expectedClip =
-        !!shot.pendingVideoGen ||
+        !!opts.renderingVideoShots?.has(shot.id) ||
         shot.graphOutputSource === "videogen" ||
         (shot.graphVideoNodes ?? []).some((n) => (n.gens?.length ?? 0) > 0);
       if (clip.sourceKind === "still" && expectedClip) suspiciousStills.push(shot.number);
@@ -1263,11 +1271,11 @@ export function buildTimelineMixArgs(opts: {
  *  timeline when present; otherwise a timeline seeded in-memory from
  *  the shot projection — proven plan-identical to the legacy plan
  *  (A1), so single-track projects render through the same path. */
-export function assemblyPlanForProduction(p: Production): AssemblyPlan {
-  if (p.timeline) return assemblyPlanFromTimeline(p);
+export function assemblyPlanForProduction(p: Production, opts: AssemblyPlanOptions = {}): AssemblyPlan {
+  if (p.timeline) return assemblyPlanFromTimeline(p, opts);
   let n = 0;
   const timeline = seedTimelineFromProduction(p, (prefix) => `${prefix}-seed-${++n}`);
-  return assemblyPlanFromTimeline({ ...p, timeline });
+  return assemblyPlanFromTimeline({ ...p, timeline }, opts);
 }
 
 /** Pass C: mix the VO + music beds over the concat result (clip audio already
@@ -1337,7 +1345,7 @@ export interface AssembleResult {
   bytes: number;
 }
 
-export interface AssembleDeps {
+export interface AssembleDeps extends AssemblyPlanOptions {
   ffmpegBin?: string | null;
   probe?: ProbeFn;
 }
@@ -1351,7 +1359,7 @@ export async function assemble(
   deps: AssembleDeps = {}
 ): Promise<AssembleResult> {
   const cfg = assemblyConfig(p, cfgInput);
-  const plan = assemblyPlanForProduction(p);
+  const plan = assemblyPlanForProduction(p, { renderingVideoShots: deps.renderingVideoShots });
   const asm = p.assembly ?? { fps: 24, width: 1920, height: 1080, exportDir: `${p.assets.outDir}/${p.assets.assemblyDir}` };
   const exportAbs = assetPath(p, asm.exportDir);
   const mediaAbs = path.join(exportAbs, "media");

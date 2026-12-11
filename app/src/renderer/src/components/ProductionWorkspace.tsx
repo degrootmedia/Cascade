@@ -65,7 +65,8 @@ import { isContiguousSelection, nextBoardSelection, orderedSelection, type Board
 import { QueuePanel } from "./production/QueuePanel.js";
 import { useQueueButton } from "./production/useQueueButton.js";
 import { jobOpensNodeView, jobSuite, mographTab, suitesWorking } from "./production/queue-format.js";
-import { jobsToCanvasBusy, type JobRecord } from "../../../shared/ipc.js";
+import { fetchableRows, jobsToCanvasBusy, type GenerationSnapshot, type JobRecord, type LostGenerationJob, type PendingImageTarget, type PendingVideoTarget } from "../../../shared/ipc.js";
+import { shotGenerationMarks } from "./production/generation-rows.js";
 import { mergeGraphLayoutPatch } from "../../../shared/graph/layout.js";
 import { pickGraphShotPatch } from "../../../shared/graph/shot-patch.js";
 import { Cube3dIcon, EditIcon, ExpensesIcon, ImageIcon, MagicIcon, MagnifyIcon, MographIcon, MoodboardIcon, PlusIcon, RegenerateIcon, TrashIcon, XIcon } from "./icons.js";
@@ -401,12 +402,12 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   /** Per-shot count of regen clicks waiting behind the running batch. Reads as
    *  "Generating… (N queued)" on the frame buttons. */
   const [regenQueued, setRegenQueued] = useState<Record<string, number>>({});
-  /** Shot ids whose pending generation job is being rechecked. */
+  /** Shot ids whose pictures still rendering are being fetched. */
   const [recheckIds, setRecheckIds] = useState<Set<string>>(new Set());
-  /** Shot ids whose pending video job is being fetched. */
+  /** Shot ids whose videos still rendering are being fetched. */
   const [videoRecheckIds, setVideoRecheckIds] = useState<Set<string>>(new Set());
-  /** A bulk "Fetch videos" pass (every pending video + disk recovery) is running. */
-  const [fetchVideosBusy, setFetchVideosBusy] = useState(false);
+  /** A "Fetch generations" pass (everything still rendering + disk recovery) is running. */
+  const [fetchGenerationsBusy, setFetchGenerationsBusy] = useState(false);
   // Regeneration batches are dispatched via `regenerateBoards` (one shared
   // production → parallel workers → a single save). Overlapping batches would
   // each load/save the whole production and clobber each other, so batches run
@@ -620,6 +621,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     recheck: (id: string) => void;
     recheckVideo: (id: string) => void;
     clearPending: (id: string, kind: "image" | "video") => void;
+    acknowledgeArrived: (id: string) => void;
     importFrame: (id: string) => void;
     openGraph: (id: string) => void;
     edit: (id: string) => void;
@@ -649,6 +651,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     recheck: (id) => void recheckBoard(id),
     recheckVideo: (id) => void recheckVideo(id),
     clearPending: (id, kind) => void clearPending(id, kind),
+    acknowledgeArrived: (id) => void acknowledgeGenerationRows(generationMarks(id).arrived).catch(() => {}),
     importFrame: (id) => void importFrames(id),
     // Focus first: the graph composer reads the prompt scoped to
     // promptShotId, so opening for an unfocused shot must move focus to it
@@ -717,6 +720,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     onRecheck: (id: string) => boardHandlerRef.current.recheck(id),
     onRecheckVideo: (id: string) => boardHandlerRef.current.recheckVideo(id),
     onClearPending: (id: string, kind: "image" | "video") => boardHandlerRef.current.clearPending(id, kind),
+    onAcknowledgeArrived: (id: string) => boardHandlerRef.current.acknowledgeArrived(id),
     onImport: (id: string) => boardHandlerRef.current.importFrame(id),
     onOpenGraph: (id: string) => boardHandlerRef.current.openGraph(id),
     onEdit: (id: string) => boardHandlerRef.current.edit(id),
@@ -1577,7 +1581,6 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   const mographAway = !detached && detachedWindow?.open === true && detachedWindow.target === "mograph" && detachedWindow.productionId === prod?.meta.id;
   const [queueOpen, setQueueOpen] = useState(false);
   const queueBtnRef = useRef<HTMLButtonElement>(null);
-  const queueBtn = useQueueButton(ledgerJobs);
   useEffect(() => {
     if (!activeProdId || typeof window.cascade.jobsSnapshot !== "function") return;
     let live = true;
@@ -1592,6 +1595,32 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
       if (s.productionId === prodRef.current?.meta.id) { setLedgerJobs(s.jobs); genQueue.setLedgerJobs(s.jobs); }
     });
   }, []);
+  // ---- The generation log (one row per job a provider accepted) ----------
+  // Same pattern as the ledger: the snapshot of the production on screen,
+  // then every change. A row still rendering whose wait ran out is what a
+  // Fetch asks for; the storyboard cards, the node graph, the sequence
+  // canvas, the queue and the Fetch generations button all read it here.
+  const [generationLog, setGenerationLog] = useState<GenerationSnapshot | null>(null);
+  /** The snapshot, only while it is the open production's. */
+  const generations = generationLog && generationLog.productionId === activeProdId ? generationLog : null;
+  const applyGenerations = useCallback((s: GenerationSnapshot | null | undefined) => {
+    if (s && Array.isArray(s.rows) && s.productionId === prodRef.current?.meta.id) setGenerationLog(s);
+  }, []);
+  useEffect(() => {
+    if (!activeProdId || typeof window.cascade.generationsSnapshot !== "function") return;
+    let live = true;
+    void window.cascade.generationsSnapshot(activeProdId)
+      .then((s) => { if (live) applyGenerations(s); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [activeProdId, applyGenerations]);
+  useEffect(() => {
+    if (typeof window.cascade.onGenerationsChanged !== "function") return;
+    return window.cascade.onGenerationsChanged(applyGenerations);
+  }, [applyGenerations]);
+  /** What each storyboard card marks: pictures or videos to fetch, takes that arrived. */
+  const generationMarks = useMemo(() => shotGenerationMarks(generations), [generations]);
+  const queueBtn = useQueueButton(ledgerJobs, generations);
   // The ledger's running jobs, projected onto the canvas busy shape the node
   // graph (and the storyboard cards, through the derived sets below) renders.
   const remoteBusy = useMemo(
@@ -2559,25 +2588,76 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     }
   }
 
-  /** Fetch EVERY pending video at once and apply any clips that downloaded
-   *  without being recorded — the recovery pass after a batch of video
-   *  generations left shots unpopulated. Main tallies recovered / still
-   *  rendering / failed in the production log; here we just apply the fresh
-   *  snapshot and repaint every thumbnail. */
-  async function fetchPendingVideos() {
-    if (!prod || fetchVideosBusy) return;
+  /** Check EVERY generation of this production that is still rendering,
+   *  pictures and videos, oldest first, and apply any clips that downloaded
+   *  without being recorded. Main tallies recovered / still rendering / failed
+   *  in the production log; here we just apply the fresh snapshot and repaint
+   *  every thumbnail. */
+  async function fetchGenerations() {
+    if (!prod || fetchGenerationsBusy) return;
     setErr(null);
-    setFetchVideosBusy(true);
+    setFetchGenerationsBusy(true);
     try {
-      const next = await window.cascade.fetchPendingVideos(prod.meta.id);
+      const next = await window.cascade.fetchGenerations(prod.meta.id);
       applySnapshot(next);
       bustAll();
       void refreshList();
     } catch (e) {
       setErr(String(e).replace(/^Error:\s*/, ""));
     } finally {
-      setFetchVideosBusy(false);
+      setFetchGenerationsBusy(false);
     }
+  }
+
+  /** Check these rows of the generation log with their provider, one after
+   *  another in the order given (a node's Fetch passes them oldest first), and
+   *  bring in what is ready. Each answer is the production as main left it.
+   *  Rejects with the reason of the first check that failed, so the node that
+   *  asked can say it beside its button; the rest are left for the next Fetch. */
+  async function fetchGenerationRows(rowIds: string[]): Promise<void> {
+    const current = prodRef.current;
+    if (!current || rowIds.length === 0) return;
+    const prodId = current.meta.id;
+    const shotOf = new Map((generations?.rows ?? []).map((r) => [r.id, r.shotId]));
+    try {
+      for (const rowId of rowIds) {
+        const next = await window.cascade.recheckGeneration(prodId, rowId);
+        if (prodRef.current?.meta.id !== prodId) return;
+        applySnapshot(next);
+        const shotId = shotOf.get(rowId);
+        if (shotId) bustOne(shotId);
+      }
+    } finally {
+      void refreshList();
+    }
+  }
+
+  /** Stop tracking one generation: its row stays in the log as stopped and no
+   *  Fetch asks for it again. The provider may still finish it. */
+  async function stopGenerationRow(rowId: string): Promise<void> {
+    const prodId = prodRef.current?.meta.id;
+    if (!prodId) return;
+    applyGenerations(await window.cascade.stopGeneration(prodId, rowId));
+  }
+
+  /** Add a generation found in a provider's own list of recent jobs to a node
+   *  of a shot ("Find lost generations"). Main tracks it and lands it as any
+   *  late result lands; the answer is the production as main left it. */
+  async function addLostGeneration(shotId: string, job: LostGenerationJob, target: PendingImageTarget | PendingVideoTarget): Promise<void> {
+    const prodId = prodRef.current?.meta.id;
+    if (!prodId) return;
+    const next = await window.cascade.addLostGeneration(prodId, shotId, job, target);
+    if (prodRef.current?.meta.id !== prodId) return;
+    applySnapshot(next);
+    bustOne(shotId);
+    void refreshList();
+  }
+
+  /** The user has seen the takes that arrived without being selected. */
+  async function acknowledgeGenerationRows(rowIds: string[]): Promise<void> {
+    const prodId = prodRef.current?.meta.id;
+    if (!prodId) return;
+    for (const rowId of rowIds) applyGenerations(await window.cascade.acknowledgeGeneration(prodId, rowId));
   }
 
   /** Discard a shot's pending vendor job without reclaiming it (right-click
@@ -2689,11 +2769,9 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     }
   }
 
-  /** Step 3: re-link broken storyboard image paths — after board files were
-   *  moved/renamed externally (or a production folder was re-registered), a
-   *  shot's artwork/history/node-graph generation paths can point at files that
-   *  no longer exist. Repoints every broken path to the newest frame present in
-   *  that shot's board folder. */
+  /** Refresh Storyboard Images: takes whose files were moved or renamed are
+   *  linked to those same files again. No take is added and nothing is
+   *  reselected; what cannot be found is marked "missing file". */
   async function refreshBoardLinks() {
     if (!prod) return;
     setErr(null);
@@ -4716,8 +4794,10 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   const mountedSuites = keepMounted(kept, prod.meta.id, panel).panels;
   const visibleLog = log.filter((l) => l.id === prod.meta.id);
   const boardsDone = prod.scenes.flatMap((s) => s.shots).filter((s) => resolveShotDisplay(s).path || s.graphImageGens?.length).length;
-  /** Shots with a video job still unclaimed (rendering or undownloaded). */
-  const pendingVideoCount = prod.scenes.flatMap((s) => s.shots).filter((s) => s.pendingVideoGen).length;
+  /** What Fetch generations would ask for: every generation still rendering
+   *  whose own job no longer waits for it, and the style frames with a job
+   *  still rendering (those keep their receipt on the style). */
+  const fetchableCount = fetchableRows(generations).length + (prod.styles ?? []).filter((s) => s.pendingImageGen).length;
   // Brand swatches actually shown: trailing empty slots (saved by an older
   // version's pad-to-5 bug) are hidden but stay addressable for edits.
   const brandColors = (() => {
@@ -4783,6 +4863,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
               {queueOpen && (
                 <QueuePanel
                   jobs={ledgerJobs}
+                  generations={generations}
                   anchorRef={queueBtnRef}
                   projectName={undefined}
                   describeTarget={describeJobTarget}
@@ -5374,14 +5455,14 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                   {styleFramePdfBusy ? "Exporting…" : `Export style frames${seqSelection.size ? ` (${seqSelection.size})` : ""}`}
                 </button>
                 <span className="prod-boards-sep" />
-                <button disabled={boardsBusy || importBusy || !shotCount} onClick={() => void refreshBoardLinks()} title="Re-link broken storyboard frame paths to the newest frame files on disk">
+                <button disabled={boardsBusy || importBusy || !shotCount} onClick={() => void refreshBoardLinks()} title="Find the files of takes that were moved or renamed and link them again. No take is added and no selection changes; a file that cannot be found is marked missing.">
                   Refresh Storyboard Images
                 </button>
                 <button disabled={boardsBusy || importBusy || !shotCount} onClick={() => void repairBoardLinks()} title="Scan for shots whose board folders no longer match their numbers and relink them from the node graph (asks first, deletes nothing)">
                   Repair Frame Links
                 </button>
-                <button disabled={fetchVideosBusy || boardsBusy || importBusy || !shotCount} onClick={() => void fetchPendingVideos()} title="Download every pending video job and apply clips that finished downloading without landing on their shot">
-                  {fetchVideosBusy ? "Fetching videos…" : pendingVideoCount > 0 ? `Fetch videos (${pendingVideoCount} pending)` : "Fetch videos"}
+                <button disabled={fetchGenerationsBusy || boardsBusy || importBusy || !shotCount} onClick={() => void fetchGenerations()} title="Ask the providers about every generation of this production that is still rendering, pictures and videos, and bring in what is ready. Each result joins the node that asked for it. Also applies clips that finished downloading without landing on their shot.">
+                  {fetchGenerationsBusy ? "Fetching generations…" : fetchableCount > 0 ? `Fetch generations (${fetchableCount})` : "Fetch generations"}
                 </button>
                 <span className="hint">{boardsDone}/{shotCount} shots have frames</span>
               </div>
@@ -5424,14 +5505,17 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                     regenerating={regenIds.has(shot.id) || (regenQueued[shot.id] ?? 0) > 0 || editBusyIds.includes(shot.id) || nodeImageBusyAll.has(shot.id) || nodeEditBusyAll.has(shot.id)}
                     regenQueued={regenQueued[shot.id] ?? 0}
                     videoBusy={videoBusyIds.includes(shot.id) || nodeVideoBusyShots.has(shot.id) || tweenBusyAll[shot.id] !== undefined || tweenStitchingAll.has(shot.id)}
-                    pending={!!shot.pendingImageGen}
+                    pending={generationMarks(shot.id).image}
                     rechecking={recheckIds.has(shot.id)}
-                    videoPending={!!shot.pendingVideoGen}
+                    videoPending={generationMarks(shot.id).video}
+                    videoRendering={generationMarks(shot.id).videoWaiting}
                     videoRechecking={videoRecheckIds.has(shot.id)}
+                    arrivedTakes={generationMarks(shot.id).arrived.length}
                     onRegenerate={boardActions.onRegenerate}
                     onRecheck={boardActions.onRecheck}
                     onRecheckVideo={boardActions.onRecheckVideo}
                     onClearPending={boardActions.onClearPending}
+                    onAcknowledgeArrived={boardActions.onAcknowledgeArrived}
                     onImport={boardActions.onImport}
                     onOpenGraph={boardActions.onOpenGraph}
                     onEdit={boardActions.onEdit}
@@ -5584,8 +5668,11 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                   onRunTweenBlock={(blockId, durationSec, model, params) => graphShotId ? runTweenBlock(graphShotId, blockId, durationSec, model, params) : Promise.resolve()}
                   onStitchTween={() => graphShotId ? stitchTweenShot(graphShotId) : Promise.resolve()}
                   onUnstitchTween={() => graphShotId ? unstitchTweenShot(graphShotId) : Promise.resolve()}
-                  onFetchVideo={() => graphShotId ? recheckVideo(graphShotId) : Promise.resolve()}
-                  onFetchImage={() => graphShotId ? recheckBoard(graphShotId) : Promise.resolve()}
+                  generations={generations}
+                  onFetchRows={fetchGenerationRows}
+                  onStopRow={stopGenerationRow}
+                  onAcknowledgeRows={acknowledgeGenerationRows}
+                  onAddLostGeneration={graphShotId ? (job, target) => addLostGeneration(graphShotId, job, target) : undefined}
                   imageGenBusy={graphShotId ? nodeImageBusyAll.has(graphShotId) : false}
                   cameraGridBusy={graphShotId ? (remoteBusy?.cameraGrid ?? []).includes(graphShotId) : false}
                   upscaleBusy={graphShotId ? (remoteBusy?.upscale ?? []).includes(graphShotId) : false}
@@ -5661,7 +5748,10 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                   onSaveGenerationAsReference={(rel) => saveSequenceGenerationAsReference(seqCanvasId, rel)}
                   onVideoStillSaved={(next) => { applySnapshot(next); void refreshList(); }}
                   onDeleteGeneration={(rel) => deleteSequenceTake(seqCanvasId, rel)}
-                  onFetchVideo={(shotId) => recheckVideo(shotId)}
+                  generations={generations}
+                  onFetchRows={fetchGenerationRows}
+                  onStopRow={stopGenerationRow}
+                  onAcknowledgeRows={acknowledgeGenerationRows}
                   onDetach={detached ? undefined : detachSequence}
                 />
               ) : null;

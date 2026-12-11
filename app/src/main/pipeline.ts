@@ -34,7 +34,7 @@ import {
   stripReferenceClause,
   stripStyleParagraph,
 } from "../shared/prompt-grammar.js";
-import { isTweenGenKeyframe, isVideoEditFamilyMode, parseEditNodeKeyframe, TWEEN_KEY_EDITGEN, editNodeKeyframe, sequenceSelectedTake } from "../shared/ipc.js";
+import { isTweenGenKeyframe, isVideoEditFamilyMode, parseEditNodeKeyframe, TWEEN_KEY_EDITGEN, editNodeKeyframe, sequenceSelectedTake, recordSequenceVideoGen } from "../shared/ipc.js";
 import { findGeneration, generationInUse, generationInUseMessage, removeGeneration } from "../shared/generations.js";
 import { styleFrameForShot, withLookClause, ensureLookSeed, brandClauseText } from "../shared/look.js";
 import { CHARACTER_SHEET_TEMPLATE, EDIT_IMAGE_TEMPLATE, renderPromptTemplate } from "../shared/prompt-templates.js";
@@ -45,7 +45,7 @@ import { buildRefNameIndex, canonicalRefName, nextNumberedRefName, refAliasConfl
 import type { ReferenceSaveOptions } from "../shared/ipc/production.js";
 import { createMediaService, type MediaService } from "./media.js";
 import type { Production, ProductionScene, ProductionShot, GraphGenItem, GraphEditNode, GraphVideoNode, GraphSource, 
-GenParams, TweenBlock, ProductionStyle, CustomRef, UpscaleData, PendingImageGen, PendingVideoGen, PendingVideoTarget, ShotSequence, BoardRepairReport, BoardRelinkProposal, BoardPipeRestore } from "../shared/ipc.js";
+GenParams, TweenBlock, ProductionStyle, CustomRef, UpscaleData, PendingImageGen, PendingVideoGen, PendingVideoTarget, ReceiptSink, JobReceipts, ShotSequence, BoardRepairReport, BoardRelinkProposal, BoardPipeRestore } from "../shared/ipc.js";
 import * as shotter from "./shotter.js";
 import { extractVideoStillFrame, videoStillName } from "./video-still.js";
 import { queueVideoFilePostProcess } from "./video-faststart.js";
@@ -3212,6 +3212,7 @@ export function shotMediaRefs(shot: ProductionShot): string[] {
   for (const node of shot.graphVideoNodes ?? []) for (const g of node.gens ?? []) push(g.path);
   for (const g of shot.graphEditGens ?? []) push(g.path);
   for (const node of shot.graphEditNodes ?? []) for (const g of node.gens ?? []) push(g.path);
+  for (const g of shot.graphUpscale?.gens ?? []) push(g.path);
   push(shot.videoPath);
   push(shot.graphTweenOutput);
   for (const b of shot.graphTweenBlocks ?? []) for (const g of b.gens ?? []) push(g.path);
@@ -3266,6 +3267,9 @@ function mapShotMediaPaths(shot: ProductionShot, remap: (rel: string) => string)
   if (shot.graphEditGens?.length) shot.graphEditGens = shot.graphEditGens.map((g) => ({ ...g, path: one(g.path)! }));
   for (const node of shot.graphEditNodes ?? []) {
     if (node.gens?.length) node.gens = node.gens.map((g) => ({ ...g, path: one(g.path)! }));
+  }
+  if (shot.graphUpscale?.gens?.length) {
+    shot.graphUpscale.gens = shot.graphUpscale.gens.map((g) => ({ ...g, path: one(g.path)! }));
   }
   shot.videoPath = one(shot.videoPath);
   shot.graphTweenOutput = one(shot.graphTweenOutput);
@@ -3643,7 +3647,7 @@ export function moveShotMediaDir(
   fs.mkdirSync(path.dirname(toAbs), { recursive: true });
   fs.renameSync(fromAbs, toAbs);
   // A number change must also rename the inner `shot-<number>-` files so
-  // `refreshBoardLinks`/`writeBoardFrame` (which key on that prefix) still find
+  // `adoptBoardFrames`/`writeBoardFrame` (which key on that prefix) still find
   // them. The archive move keeps the number, so this is a no-op there.
   if (fromNumber !== toNumber) {
     const renameIn = (absDir: string) => {
@@ -3806,16 +3810,185 @@ export function deleteShotBoards(p: Production, shot: ProductionShot): string | 
   return toRel;
 }
 
-/** Re-link a shot's board-image paths to files that actually exist on disk.
- *  When board files are moved/renamed externally (or a production is
- *  re-registered from a folder whose JSON is gone), `shot.artwork`, its
- *  history, and the node-graph generation paths can point at files that no
- *  longer exist — the storyboard shows blank frames. This rescans each shot's
- *  per-shot board folder (`boards/<number>/shot-<number>-*.jpg`) and repoints
- *  every broken path to the newest existing frame. Valid paths are untouched.
- *  Returns the number of links repaired. */
-export function refreshBoardLinks(p: Production): number {
-  let repaired = 0;
+const BOARD_STILL_FILE = /\.(?:jpg|jpeg|png|webp)$/i;
+const BOARD_CLIP_FILE = /\.(?:mp4|mov|webm|m4v)$/i;
+
+/** The part of a generated file's name that is the file's own: everything
+ *  after `shot-<number>-` (variant, tag, extension), lower case. A renumber
+ *  renames the number and keeps this part, and the tag in it is unique to one
+ *  generation (`writeBoardFrame`, `shotVideoRelPath`). Null for a name Cascade
+ *  did not give. */
+function boardFileTail(name: string): string | null {
+  const m = /^shot-\d+-(.+)$/i.exec(name);
+  return m ? m[1].toLowerCase() : null;
+}
+
+/** What Refresh Storyboard Images found. */
+export interface BoardRefreshReport {
+  /** Stored paths linked to their own file again (moved or renumbered). */
+  relinked: number;
+  /** Served JPEGs written again from their archived original (same tag). */
+  rebuilt: number;
+  /** Stored paths whose file is nowhere in the board folders. The path stays. */
+  missing: Array<{ shotId: string; number: string; path: string }>;
+  /** Takes whose file was gone and was downloaded again from the provider
+   *  that made it (filled in by the caller: it needs the generation log). */
+  downloaded?: number;
+  /** Frame files in the shots' own folders that no shot records. Untouched. */
+  unrecorded: number;
+  /** True when the production changed and has to be saved. */
+  changed: boolean;
+}
+
+/** Refresh Storyboard Images: link every stored path whose file is gone to
+ *  that same file again, wherever it now is in the board folders.
+ *
+ *  A take's picture is the file that take's generation wrote. So this never
+ *  makes a take, never points a take at another take's picture, and never
+ *  changes a selection or the output wire (an empty `shot.artwork` is no
+ *  signal either: it is empty by design whenever a node or clip feeds the
+ *  output, see `shared/selected-output.ts`). A file is found again by the part
+ *  of its name that is its own (`boardFileTail`), and only when no shot
+ *  records the file found. A served JPEG that is gone while its archived
+ *  original is still there is written again from it. Everything else is
+ *  reported: the path is kept and its registry entry says `missing`, which
+ *  the storyboard card and the node's take strip show. */
+export function refreshBoardLinks(p: Production): BoardRefreshReport {
+  const report: BoardRefreshReport = { relinked: 0, rebuilt: 0, missing: [], unrecorded: 0, changed: false };
+  const boardsDir = p.assets.boardsDir;
+  const isFile = (rel: string): boolean => {
+    try {
+      const st = fs.statSync(assetPath(p, rel));
+      return st.isFile() && st.size > 0;
+    } catch { return false; }
+  };
+  const list = (rel: string): string[] => {
+    try { return fs.readdirSync(assetPath(p, rel)); } catch { return []; }
+  };
+  // Every frame, original and clip in the numbered board folders, by the part
+  // of its name that is its own.
+  const stills = new Map<string, string[]>();
+  const clips = new Map<string, string[]>();
+  const originals = new Map<string, string[]>();
+  const originalsByTag = new Map<string, string[]>();
+  const add = (map: Map<string, string[]>, key: string, rel: string): void => {
+    const at = map.get(key);
+    if (at) at.push(rel); else map.set(key, [rel]);
+  };
+  for (const folder of list(boardsDir)) {
+    if (!/^\d{4}$/.test(folder)) continue;
+    const dir = `${boardsDir}/${folder}`;
+    for (const f of list(dir)) {
+      const tail = BOARD_STILL_FILE.test(f) ? boardFileTail(f) : null;
+      if (tail) add(stills, tail, `${dir}/${f}`);
+    }
+    for (const f of list(`${dir}/originals`)) {
+      const tail = boardFileTail(f);
+      if (!tail) continue;
+      add(originals, tail, `${dir}/originals/${f}`);
+      add(originalsByTag, tail.replace(/\.[^.]+$/, ""), `${dir}/originals/${f}`);
+    }
+    for (const f of list(`${dir}/video`)) {
+      const tail = BOARD_CLIP_FILE.test(f) ? boardFileTail(f) : null;
+      if (tail) add(clips, tail, `${dir}/video/${f}`);
+    }
+  }
+  // A file some shot already records is that shot's: never linked to twice.
+  const recorded = new Set(productionMediaRefs(p));
+  const onlyFree = (found: string[] | undefined): string | null => {
+    const free = (found ?? []).filter((rel) => !recorded.has(rel) && isFile(rel));
+    return free.length === 1 ? free[0] : null;
+  };
+  const ownFile = (rel: string): { rel: string; rebuilt: boolean } | null => {
+    const slash = rel.lastIndexOf("/");
+    const parent = rel.slice(0, slash);
+    const tail = boardFileTail(rel.slice(slash + 1));
+    if (!tail) return null;
+    const place = parent.endsWith("/originals") ? originals : parent.endsWith("/video") ? clips : stills;
+    const moved = onlyFree(place.get(tail));
+    if (moved) return { rel: moved, rebuilt: false };
+    // The served JPEG is gone, its original is not: write the JPEG again
+    // beside that original, where `originalForJpegRel` looks for the pair.
+    if (place !== stills || !/\.jpe?g$/.test(tail)) return null;
+    const original = onlyFree(originalsByTag.get(tail.replace(/\.[^.]+$/, "")));
+    if (!original) return null;
+    const jpegRel = original.replace(/\/originals\/([^/]+)\.[^./]+$/, "/$1.jpg");
+    if (jpegRel === original || isFile(jpegRel) || (jpegRel !== rel && recorded.has(jpegRel))) return null;
+    return regenerateBoardJpeg(p, original, jpegRel) ? { rel: jpegRel, rebuilt: true } : null;
+  };
+
+  const shots = p.scenes.flatMap((sc) => sc.shots);
+  const moves = new Map<string, string>();
+  for (const shot of shots) {
+    let moved = false;
+    for (const rel of shotMediaRefs(shot)) {
+      if (isFile(rel)) continue;
+      let to = moves.get(rel);
+      if (!to) {
+        const found = ownFile(rel);
+        if (found) {
+          to = found.rel;
+          moves.set(rel, to);
+          recorded.add(to);
+          if (found.rebuilt) report.rebuilt++; else report.relinked++;
+        }
+      }
+      if (to) moved = true;
+      else report.missing.push({ shotId: shot.id, number: shot.number, path: rel });
+    }
+    if (moved) mapShotMediaPaths(shot, (rel) => moves.get(rel) ?? rel);
+  }
+
+  const liveFolders = new Set(shots.map((s) => `${boardsDir}/${s.number}`));
+  for (const found of stills.values()) {
+    for (const rel of found) {
+      if (!recorded.has(rel) && liveFolders.has(rel.slice(0, rel.lastIndexOf("/")))) report.unrecorded++;
+    }
+  }
+
+  // The registry follows the files, then says again which paths are there.
+  const before = JSON.stringify(p.media ?? []);
+  if (moves.size) mediaFiles.remapPaths(p, (rel) => moves.get(rel) ?? rel);
+  mediaFiles.bootstrap(p, productionMediaRefs(p));
+  report.changed = moves.size > 0 || JSON.stringify(p.media ?? []) !== before;
+  return report;
+}
+
+/** The activity lines for a Refresh report, in the order they are shown. */
+export function boardRefreshLines(report: BoardRefreshReport): Array<{ text: string; level: "info" | "done" | "error" }> {
+  const lines: Array<{ text: string; level: "info" | "done" | "error" }> = [];
+  const files = (n: number): string => (n === 1 ? "1 file" : `${n} files`);
+  if (report.relinked) {
+    lines.push({ text: `Refresh storyboard images: ${files(report.relinked)} had moved and ${report.relinked === 1 ? "is" : "are"} linked to ${report.relinked === 1 ? "its take" : "their takes"} again.`, level: "done" });
+  }
+  if (report.rebuilt) {
+    lines.push({ text: `Refresh storyboard images: ${report.rebuilt === 1 ? "1 picture was" : `${report.rebuilt} pictures were`} written again from ${report.rebuilt === 1 ? "its original" : "their originals"}.`, level: "done" });
+  }
+  if (report.downloaded) {
+    lines.push({ text: `Refresh storyboard images: ${files(report.downloaded)} that ${report.downloaded === 1 ? "was" : "were"} gone ${report.downloaded === 1 ? "was" : "were"} downloaded again from the provider that made ${report.downloaded === 1 ? "it" : "them"}. Nothing was generated.`, level: "done" });
+  }
+  if (report.missing.length) {
+    const numbers = [...new Set(report.missing.map((m) => m.number))].sort();
+    lines.push({
+      text: `Refresh storyboard images: ${files(report.missing.length)} could not be found (shot ${numbers.join(", ")}). ${report.missing.length === 1 ? "Its take is" : "Their takes are"} kept and marked "missing file"; no other picture was put in ${report.missing.length === 1 ? "its" : "their"} place.`,
+      level: "error",
+    });
+  }
+  if (report.unrecorded) {
+    lines.push({ text: `Refresh storyboard images: ${files(report.unrecorded)} in the shot folders ${report.unrecorded === 1 ? "belongs" : "belong"} to no take and ${report.unrecorded === 1 ? "was" : "were"} left as ${report.unrecorded === 1 ? "it is" : "they are"}.`, level: "info" });
+  }
+  if (!lines.length) lines.push({ text: "Refresh storyboard images: every take's file is in place.", level: "info" });
+  return lines;
+}
+
+/** Take in the frames found on disk for shots that record no still at all. A
+ *  production registered from a folder whose JSON is gone has frames and no
+ *  takes: the newest frame in each such shot's board folder becomes its image
+ *  node's take and feeds the output. A shot that records any still is left
+ *  alone, because its takes say which picture is whose (`refreshBoardLinks`
+ *  links those). Returns the number of shots that got a frame. */
+export function adoptBoardFrames(p: Production): number {
+  let adopted = 0;
   const scanNewest = (shot: ProductionShot): string | undefined => {
     const dirs = [`${p.assets.boardsDir}/${shot.number}`, `${p.assets.boardsDir}/${shot.number}/originals`];
     let newest: { rel: string; mtime: number; name: string } | null = null;
@@ -3838,78 +4011,23 @@ export function refreshBoardLinks(p: Production): number {
     }
     return newest?.rel;
   };
-  const fix = (shot: ProductionShot, rel: string | undefined): string | undefined => {
-    if (rel) {
-      try {
-        if (fs.existsSync(assetPath(p, rel))) return rel;
-      } catch { return rel; }
-    }
-    const found = scanNewest(shot);
-    if (!found) return rel;
-    repaired++;
-    return found;
-  };
-  const newestValidHistoryPath = (paths: (string | undefined)[]): string | undefined => {
-    let best: { rel: string; mtime: number; name: string } | null = null;
-    for (const rel of paths) {
-      if (!rel) continue;
-      try {
-        const abs = assetPath(p, rel);
-        if (!fs.existsSync(abs)) continue;
-        const st = fs.statSync(abs);
-        if (!st.isFile()) continue;
-        const name = rel.split("/").pop() ?? rel;
-        if (!best || st.mtimeMs > best.mtime || (st.mtimeMs === best.mtime && name < best.name)) {
-          best = { rel, mtime: st.mtimeMs, name };
-        }
-      } catch { /* skip */ }
-    }
-    return best?.rel;
-  };
-
   for (const sc of p.scenes) {
     for (const shot of sc.shots) {
-      const artworkBefore = shot.artwork;
-      shot.artwork = fix(shot, shot.artwork);
-      if (shot.artworkHistory?.length) {
-        shot.artworkHistory = shot.artworkHistory.map((rel) => fix(shot, rel) ?? rel);
-      }
-      for (const g of shot.graphImageGens ?? []) g.path = fix(shot, g.path) ?? g.path;
-      for (const g of shot.graphEditGens ?? []) g.path = fix(shot, g.path) ?? g.path;
-      for (const node of shot.graphEditNodes ?? []) for (const g of node.gens ?? []) g.path = fix(shot, g.path) ?? g.path;
-      // Adopt from node history: a recorded generation whose artwork was never
-      // set becomes visible without changing graphOutputSource (additive only).
-      if (!shot.artwork) {
-        const seeded = newestValidHistoryPath([
-          shot.graphImageGens?.[shot.graphImageGenIndex ?? 0]?.path,
-          ...(shot.graphImageGens ?? []).map((g) => g.path),
-          ...(shot.graphEditGens ?? []).map((g) => g.path),
-          ...(shot.graphEditNodes ?? []).flatMap((n) => (n.gens ?? []).map((g) => g.path)),
-          ...(shot.artworkHistory ?? []),
-        ]);
-        if (seeded) {
-          shot.artwork = seeded;
-          repaired++;
-        }
-      }
-      // Surface a disk-recovered frame in the image-generation node: when this
-      // run actually repaired/adopted the artwork (not merely re-read a valid
-      // path), record it as the node's newest output — same order as the
-      // import path (record then hook). The head guard makes repeat refreshes
-      // no-ops; hookImageGenToOutput stays additive-only (never displaces a
-      // videogen/tween/editgen/ref pipe). Prompt is empty (recovered from disk,
-      // not generated) and the model sentinel marks refresh provenance, as
+      // Any recorded still, a pipe or a clip: the shot has its own record.
+      if (shotHasStillRefs(shot) || shot.graphOutputSource) continue;
+      const found = scanNewest(shot);
+      if (!found) continue;
+      // Same order as the import path (record, then hook). The prompt is
+      // empty (taken from disk, not generated) and the model says so, as
       // "import" does for imported frames.
-      if (shot.artwork && shot.artwork !== artworkBefore) {
-        const head = shot.graphImageGens?.[0];
-        if (!head || head.path !== shot.artwork) {
-          recordGraphImageGen(shot, shot.artwork, "", "refresh");
-          hookImageGenToOutput(shot);
-        }
-      }
+      shot.artwork = found;
+      recordGraphImageGen(shot, found, "", "refresh");
+      hookImageGenToOutput(shot);
+      mediaFiles.register(p, found, "image", "adopted");
+      adopted++;
     }
   }
-  return repaired;
+  return adopted;
 }
 
 
@@ -4066,7 +4184,7 @@ export function applyBoardRelinks(
       selectBoardFrame(shot, truth.rel);
     } catch {
       // Not a stored generation (disk-only frame): adopt it the way
-      // refreshBoardLinks does, as the image node's newest output.
+      // adoptBoardFrames does, as the image node's newest output.
       recordGraphImageGen(shot, truth.rel, "", "repair");
       hookImageGenToOutput(shot);
     }
@@ -4103,7 +4221,7 @@ export function applyBoardRelinks(
 }
 
 /** Adopt generated clips that reached disk but were never recorded on their
- *  shot — the video counterpart of `refreshBoardLinks`. A provider writes
+ *  shot. A provider writes
  *  the finished clip into `boards/<number>/video/` (see `writeShotVideo`)
  *  BEFORE the generating job records it, so a crash or a dropped commit in
  *  between leaves an orphan file with no node-history entry and no pending
@@ -4528,65 +4646,187 @@ export function completePendingImageGeneration(shot: ProductionShot, rel: string
 }
 
 /** Who asked for an image job: the node (`target`) and the surface it was
- *  started from. Carried on the job's pending receipt. */
+ *  started from. Carried on the job's receipt, in the generation log. */
 export type PendingImageTag = Required<Pick<PendingImageGen, "surface" | "target">>;
 
+/** Every take list a shot holds (a sequence's graph is shot-shaped too). */
+function shotTakeLists(shot: ProductionShot): GraphGenItem[][] {
+  return [
+    shot.graphImageGens ?? [],
+    shot.graphEditGens ?? [],
+    ...(shot.graphEditNodes ?? []).map((n) => n.gens ?? []),
+    shot.graphUpscale?.gens ?? [],
+    shot.graphVideoGens ?? [],
+    ...(shot.graphVideoNodes ?? []).map((n) => n.gens ?? []),
+    ...(shot.graphTweenBlocks ?? []).map((b) => b.gens ?? []),
+  ];
+}
+
+/** The take of `shot` that holds `rel`, wherever on the shot it is recorded. */
+export function takeAtPath(shot: ProductionShot, rel: string): GraphGenItem | undefined {
+  for (const list of shotTakeLists(shot)) {
+    const hit = list.find((g) => g.path === rel);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+/** Put back the file of a take after its result was downloaded again from the
+ *  provider that made it (`GenerationService.restoreTake`). The bytes are
+ *  written as a new file of the shot, and every place that named the lost
+ *  file names the new one: the take, the storyboard's frame, the registry.
+ *  It is the same job's result under a new file name, so no take is added and
+ *  no selection changes. Returns the new path. */
+export function restoreTakeFile(p: Production, shot: ProductionShot, lostRel: string, media: "image" | "video", bytes: Buffer, ext: string): string {
+  const rel = media === "image" ? writeBoardFrame(p, shot, bytes, ext).jpegRel : writeShotVideo(p, shot, bytes, ext);
+  const remap = (r: string): string => (r === lostRel ? rel : r);
+  mapShotMediaPaths(shot, remap);
+  mediaFiles.remapPaths(p, remap);
+  // The lost file's entry now names the new file: say again that it is there.
+  mediaFiles.bootstrap(p, productionMediaRefs(p));
+  return rel;
+}
+
+/** Write the provider's job id on the take that holds `rel`, wherever on the
+ *  shot it was recorded. Called right after a take is recorded, by the direct
+ *  path and by a fetch alike, so every take says which job made it. A no-op
+ *  without a job id (a result that came back with none). */
+export function setTakeJob(shot: ProductionShot, rel: string, jobId: string | undefined): void {
+  if (!jobId || !rel) return;
+  for (const list of shotTakeLists(shot)) {
+    for (const g of list) if (g.path === rel) g.jobId = jobId;
+  }
+}
+
+/** The take a provider job made, anywhere in the production (shots and
+ *  sequences). It is the proof that a job's result is in Cascade: a fetch
+ *  that finds one lands nothing twice. */
+export function findTakeByJob(p: Production, jobId: string | undefined): GraphGenItem | undefined {
+  if (!jobId) return undefined;
+  const holders: ProductionShot[] = [
+    ...p.scenes.flatMap((sc) => sc.shots),
+    ...(p.shotSequences ?? []).flatMap((s) => (s.graph ? [s.graph] : [])),
+  ];
+  for (const shot of holders) {
+    for (const list of shotTakeLists(shot)) {
+      const hit = list.find((g) => g.jobId === jobId);
+      if (hit) return hit;
+    }
+  }
+  return undefined;
+}
+
+/** Run `record` (which puts a new take first and selects it) on a node whose
+ *  selection must stay: afterwards the node's index points at the take it
+ *  pointed at before. With nothing selected before, the new take stays
+ *  selected, as there is nothing else to show. */
+export function keepingSelection(node: { gens?: GraphGenItem[]; genIndex?: number }, record: () => void): void {
+  const selected = node.gens?.[node.genIndex ?? 0]?.path;
+  record();
+  if (!selected) return;
+  const at = (node.gens ?? []).findIndex((g) => g.path === selected);
+  if (at >= 0) node.genIndex = at;
+}
+
 /**
- * Run one image generation on `shot` so a receipt it leaves names the node
- * that asked. `run` gets `tagReceipt` for the sink that stores the receipt on
- * disk at submit. The provider also puts an untagged receipt on the in-memory
- * shot, and a failed job's runner saves that shot over the disk copy, so the
- * same tag goes on the in-memory receipt when the call fails. Only a receipt
- * this call put there is tagged: a call that fails before it submits leaves an
- * older receipt (another node's) as it was.
+ * Land a fetched picture on the node that asked for it. `select: true` is a
+ * job nothing newer followed: it lands as a direct completion would
+ * (`completePendingImageGeneration`). `select: false` joins the node's takes
+ * and leaves the node's selected take, the output wire and the frame as they
+ * are, because a take that selects itself while the user works changes what
+ * the nodes wired after it use.
  */
-export async function generateTagged<T>(
+export function landPendingImage(shot: ProductionShot, rel: string, pending: PendingImageGen, opts: { jobId?: string; select: boolean }): void {
+  if (opts.select) {
+    completePendingImageGeneration(shot, rel, pending);
+  } else {
+    const target = pending.target;
+    const editNode = target?.kind === "editgen" ? getEditNode(shot, target.nodeId) : undefined;
+    if (editNode) {
+      keepingSelection(editNode, () => recordGraphEditGen(shot, editNode.id, rel, pending.prompt, pending.model));
+    } else if (target?.kind === "upscale") {
+      const node = (shot.graphUpscale ??= {});
+      keepingSelection(node, () => recordGraphUpscaleGen(shot, rel, pending.model));
+    } else {
+      const selected = shot.graphImageGens?.[shot.graphImageGenIndex ?? 0]?.path;
+      recordGraphImageGen(shot, rel, pending.prompt, pending.model);
+      const at = selected ? (shot.graphImageGens ?? []).findIndex((g) => g.path === selected) : -1;
+      if (at >= 0) shot.graphImageGenIndex = at;
+    }
+  }
+  setTakeJob(shot, rel, opts.jobId);
+}
+
+/**
+ * Land a fetched clip where its job belongs (`pending.target`): the
+ * storyboard's own clip, a video or edit-video node, an in-between block, or
+ * a sequence's node. An in-between block or a sequence that was removed
+ * meanwhile falls back to the shot's video node, so a paid clip is never
+ * dropped. Returns the clip's final path (a sequence's clip moves into the
+ * sequence's folder) and the file the landing displaced, for the caller to
+ * trash (the storyboard clip it replaced, the draft it finalized).
+ *
+ * `select: false` (something newer was asked of that node since) joins the
+ * node's takes and leaves its selected take, the output wire and `videoPath`
+ * as they are. A draft finalize replaces its draft in place either way: that
+ * is one take, and its place in the list does not change.
+ */
+export function landPendingVideo(
+  p: Production,
   shot: ProductionShot,
-  tag: PendingImageTag,
-  run: (tagReceipt: (rec: PendingImageGen) => PendingImageGen) => Promise<T>
-): Promise<T> {
-  const tagReceipt = (rec: PendingImageGen): PendingImageGen => ({ ...rec, ...tag });
-  const older = shot.pendingImageGen;
-  try {
-    return await run(tagReceipt);
-  } catch (e) {
-    if (shot.pendingImageGen && shot.pendingImageGen !== older) shot.pendingImageGen = tagReceipt(shot.pendingImageGen);
-    throw e;
+  rel: string,
+  pending: PendingVideoGen,
+  opts: { jobId?: string; select: boolean }
+): { rel: string; displaced: string | null } {
+  const target = pending.target;
+  if (target?.kind === "sequence") {
+    const seq = (p.shotSequences ?? []).find((s) => s.id === target.sequenceId);
+    if (seq) {
+      const moved = relocateClipToSequence(p, seq, rel);
+      const nodeId = target.nodeId || "vid0";
+      const node = (seq.graph?.graphVideoNodes ?? []).find((n) => n.id === nodeId);
+      const record = (): void => recordSequenceVideoGen(seq, nodeId, moved, pending.prompt, pending.model);
+      if (opts.select || !node) record();
+      else keepingSelection(node, record);
+      if (seq.graph) setTakeJob(seq.graph, moved, opts.jobId);
+      return { rel: moved, displaced: null };
+    }
   }
-}
-
-/**
- * Land a fetched video job's clip on the video node that asked (node
- * surface, bound like a direct generation). A draft finalize
- * (`target.replacesTake`) replaces its draft take in place, as the live
- * finalize does, and returns the draft's file for the caller to trash; if
- * that take is gone meanwhile, or for any other job, the clip lands as a new
- * take and null is returned.
- */
-export function completePendingVideoNode(shot: ProductionShot, rel: string, pending: PendingVideoGen): string | null {
-  const target = pending.target?.kind === "videoNode" ? pending.target : undefined;
-  const nodeId = target?.nodeId ?? "vid0";
-  const replaced = target?.replacesTake ? replaceVideoGenTake(shot, nodeId, target.replacesTake, rel) : null;
-  if (replaced) return replaced;
-  completeVideoGeneration(shot, nodeId, rel, pending.prompt, pending.model, pending.draftJobId, "node");
-  return null;
-}
-
-/**
- * The video twin of `generateTagged`: run one video job on `shot` so a
- * receipt it leaves names where its clip belongs (`target`; the sink is given
- * the same target). Only a receipt this call put in the slot is tagged: one
- * that fails before it submits leaves an older receipt (another node's) as it
- * was.
- */
-export async function generateTaggedVideo<T>(shot: ProductionShot, target: PendingVideoTarget, run: () => Promise<T>): Promise<T> {
-  const older = shot.pendingVideoGen;
-  try {
-    return await run();
-  } catch (e) {
-    if (shot.pendingVideoGen && shot.pendingVideoGen !== older) shot.pendingVideoGen = { ...shot.pendingVideoGen, target };
-    throw e;
+  if (target?.kind === "tween") {
+    syncTweenBlocks(p, shot);
+    const block = (shot.graphTweenBlocks ?? []).find((b) => b.id === target.blockId);
+    if (block) {
+      const record = (): void => recordTweenBlockGen(block, rel, pending.prompt, pending.model);
+      if (opts.select) record();
+      else keepingSelection(block, record);
+      setTakeJob(shot, rel, opts.jobId);
+      return { rel, displaced: null };
+    }
   }
+  let displaced: string | null = null;
+  const nodeTarget = target?.kind === "videoNode" ? target : undefined;
+  const nodeId = target?.kind === "videoPath" ? "vid0" : target?.kind === "editVideoNode" ? "ev0" : nodeTarget?.nodeId ?? "vid0";
+  const replaced = nodeTarget?.replacesTake ? replaceVideoGenTake(shot, nodeId, nodeTarget.replacesTake, rel) : null;
+  if (replaced) {
+    displaced = replaced;
+  } else if (!opts.select) {
+    const node = (shot.graphVideoNodes ?? []).find((n) => n.id === nodeId);
+    const record = (): void => recordGraphVideoGen(shot, nodeId, rel, pending.prompt, pending.model, pending.draftJobId);
+    if (node) keepingSelection(node, record);
+    else record();
+  } else if (target?.kind === "videoPath") {
+    // The storyboard's own clip: it replaces the clip the shot had and
+    // becomes the output, as the direct generation does.
+    if (shot.videoPath && shot.videoPath !== rel) displaced = shot.videoPath;
+    shot.videoPath = rel;
+    completeVideoGeneration(shot, "vid0", rel, pending.prompt, pending.model, pending.draftJobId, "classic");
+  } else {
+    // A node's clip stays on its node (the pipe resolves it where the node
+    // feeds the output); an old flat edit-video receipt lands on `ev0`.
+    completeVideoGeneration(shot, nodeId, rel, pending.prompt, pending.model, target?.kind === "editVideoNode" ? undefined : pending.draftJobId, "node");
+  }
+  setTakeJob(shot, rel, opts.jobId);
+  return { rel, displaced: displaced && displaced !== rel ? displaced : null };
 }
 
 /**
@@ -4648,9 +4888,47 @@ export interface JobNodeMerge {
   graphEditNodes?: GraphEditNode[];
   graphVideoNodes?: GraphVideoNode[];
   graphUpscale?: UpscaleData;
+  /** The image node's takes and selection, set only when the job changed
+   *  them (else the disk copy stands). */
+  graphImageGens?: GraphGenItem[];
+  graphImageGenIndex?: number;
+  /** The in-between blocks, set only when the job changed them. */
+  graphTweenBlocks?: TweenBlock[];
 }
 
-type JobNode = { id: string; gens?: GraphGenItem[]; genIndex?: number };
+type TakeList = { gens?: GraphGenItem[]; genIndex?: number };
+type JobNode = TakeList & { id: string };
+
+/**
+ * One take list of a finished job, merged onto the freshest disk copy.
+ * Concurrent jobs each hold a snapshot, and a late result is landed on disk
+ * while another job on the same node is still waiting (`landPendingImage`,
+ * `landPendingVideo`): replacing the list with this job's copy would drop
+ * every take that reached disk meanwhile. Only this job's additions and
+ * removals are replayed onto the fresh list. The job's selection stands when
+ * the job moved it (onto a take it added, or onto an older take it picked);
+ * otherwise the selection on disk does. Selections are compared by file, not
+ * by position: a take landed in front shifts every position after it.
+ */
+export function mergeJobTakes(pn: TakeList | undefined, fn: TakeList, jn: TakeList): { gens: GraphGenItem[] | undefined; genIndex: number | undefined } {
+  const freshUnchanged = JSON.stringify(pn?.gens ?? []) === JSON.stringify(fn.gens ?? []);
+  if (freshUnchanged) {
+    return { gens: jn.gens, genIndex: rebaseGenIndex(pn?.gens, pn?.genIndex, fn.gens, fn.genIndex, jn.gens, jn.genIndex) };
+  }
+  const prevPaths = new Set((pn?.gens ?? []).map((g) => g.path));
+  const nextPaths = new Set((jn.gens ?? []).map((g) => g.path));
+  const added = (jn.gens ?? []).filter((g) => !prevPaths.has(g.path));
+  const removed = new Set([...prevPaths].filter((p) => !nextPaths.has(p)));
+  const kept = (fn.gens ?? []).filter((g) => !removed.has(g.path));
+  const freshPaths = new Set(kept.map((g) => g.path));
+  const merged = [...added.filter((g) => !freshPaths.has(g.path)), ...kept].slice(0, GRAPH_HISTORY_CAP);
+  const jobSel = jn.gens?.[jn.genIndex ?? 0]?.path;
+  const prevSel = pn?.gens?.[pn.genIndex ?? 0]?.path;
+  const freshSel = fn.gens?.[fn.genIndex ?? 0]?.path;
+  const wantPath = jobSel && jobSel !== prevSel ? jobSel : freshSel;
+  const at = wantPath ? merged.findIndex((g) => g.path === wantPath) : -1;
+  return { gens: merged, genIndex: at >= 0 ? at : 0 };
+}
 
 function mergeJobNodeLists<T extends JobNode>(
   prev: T[] | undefined,
@@ -4671,31 +4949,9 @@ function mergeJobNodeLists<T extends JobNode>(
       if (!prevIds.has(jn.id)) out.push(jn);
       continue;
     }
-    const pn = prevById.get(jn.id);
-    // Concurrent jobs each hold a snapshot: replacing the history with this
-    // job's array would drop takes another job (or the user) landed on disk
-    // meanwhile. Replay only this job's additions/removals onto fresh gens.
-    const prevPaths = new Set((pn?.gens ?? []).map((g) => g.path));
-    const nextPaths = new Set((jn.gens ?? []).map((g) => g.path));
-    const freshUnchanged = JSON.stringify(pn?.gens ?? []) === JSON.stringify(fn.gens ?? []);
-    if (freshUnchanged) {
-      out.push({
-        ...fn,
-        gens: jn.gens,
-        genIndex: rebaseGenIndex(pn?.gens, pn?.genIndex, fn.gens, fn.genIndex, jn.gens, jn.genIndex),
-      });
-      continue;
-    }
-    const added = (jn.gens ?? []).filter((g) => !prevPaths.has(g.path));
-    const removed = new Set([...prevPaths].filter((p) => !nextPaths.has(p)));
-    const kept = (fn.gens ?? []).filter((g) => !removed.has(g.path));
-    const freshPaths = new Set(kept.map((g) => g.path));
-    const merged = [...added.filter((g) => !freshPaths.has(g.path)), ...kept].slice(0, GRAPH_HISTORY_CAP);
-    const jobSel = jn.gens?.[jn.genIndex ?? 0]?.path;
-    const freshSel = fn.gens?.[fn.genIndex ?? 0]?.path;
-    const wantPath = jobSel && added.some((g) => g.path === jobSel) ? jobSel : freshSel;
-    const at = wantPath ? merged.findIndex((g) => g.path === wantPath) : -1;
-    out.push({ ...fn, gens: merged, genIndex: at >= 0 ? at : 0 });
+    // Node histories are the job's (merged onto what reached disk meanwhile);
+    // every other node field is the disk's.
+    out.push({ ...fn, ...mergeJobTakes(prevById.get(jn.id), fn, jn) });
   }
   for (const fn of fresh ?? []) {
     if (seen.has(fn.id) || prevIds.has(fn.id)) continue;
@@ -4721,18 +4977,42 @@ export function mergeJobShotNodes(
   if (video !== undefined) out.graphVideoNodes = video;
   if (fresh.graphUpscale || next.graphUpscale) {
     if (fresh.graphUpscale && next.graphUpscale) {
-      out.graphUpscale = {
-        ...fresh.graphUpscale,
-        gens: next.graphUpscale.gens,
-        genIndex: rebaseGenIndex(
-          prev.graphUpscale?.gens, prev.graphUpscale?.genIndex,
-          fresh.graphUpscale.gens, fresh.graphUpscale.genIndex,
-          next.graphUpscale.gens, next.graphUpscale.genIndex
-        ),
-      };
+      out.graphUpscale = { ...fresh.graphUpscale, ...mergeJobTakes(prev.graphUpscale, fresh.graphUpscale, next.graphUpscale) };
     } else {
       out.graphUpscale = next.graphUpscale ?? fresh.graphUpscale;
     }
+  }
+  // The image node keeps its takes flat on the shot, and the in-between
+  // blocks keep theirs in a list the job's copy replaces whole: both get the
+  // same merge, so a take that reached disk while this job waited stays.
+  // A job that only moved the image node's selection is merged too: its
+  // position is a position in its own copy of the list, not in the disk's.
+  if (
+    JSON.stringify(prev.graphImageGens ?? []) !== JSON.stringify(next.graphImageGens ?? []) ||
+    prev.graphImageGenIndex !== next.graphImageGenIndex
+  ) {
+    const image = mergeJobTakes(
+      { gens: prev.graphImageGens, genIndex: prev.graphImageGenIndex },
+      { gens: fresh.graphImageGens, genIndex: fresh.graphImageGenIndex },
+      { gens: next.graphImageGens, genIndex: next.graphImageGenIndex }
+    );
+    out.graphImageGens = image.gens;
+    out.graphImageGenIndex = image.genIndex;
+  }
+  if (next.graphTweenBlocks && JSON.stringify(prev.graphTweenBlocks ?? []) !== JSON.stringify(next.graphTweenBlocks)) {
+    const prevBlocks = new Map((prev.graphTweenBlocks ?? []).map((b) => [b.id, b]));
+    const freshBlocks = new Map((fresh.graphTweenBlocks ?? []).map((b) => [b.id, b]));
+    out.graphTweenBlocks = next.graphTweenBlocks.map((block) => {
+      const onDisk = freshBlocks.get(block.id);
+      if (!onDisk) return block;
+      const takes = mergeJobTakes(prevBlocks.get(block.id), onDisk, block);
+      const merged: TweenBlock = { ...block };
+      if (takes.gens !== undefined) merged.gens = takes.gens;
+      else delete merged.gens;
+      if (takes.genIndex !== undefined) merged.genIndex = takes.genIndex;
+      else delete merged.genIndex;
+      return merged;
+    });
   }
   return out;
 }
@@ -5169,17 +5449,17 @@ export function migrateEditVideoNodes(shot: ProductionShot): boolean {
 
 /** Image generator injected by the caller (OpenArt MCP in production).
  *  `refs` carries the shot's reference artwork (if any) for image-input models.
- *  `shot` (when given) lets the generator record a pending async job on the
- *  shot if the generation outlives its wait — the frame can then be reclaimed
- *  later instead of being lost. `onPending` (when given) receives the same
- *  record for callers whose generation target isn't a shot (a style frame, a
- *  reference) so they can persist it for a later recheck too. */
+ *  `shot` (when given) is the frame the picture is for (ledger scope, the
+ *  shot's settings); the generator never writes to it. `onPending` (when
+ *  given) receives the job's receipt the moment the vendor accepts it, and
+ *  `null` when the job is spent (`ReceiptSink`): the caller keeps the receipt
+ *  so a picture whose wait ran out is fetched later instead of being lost. */
 export type ImageGenFn = (
   prompt: string,
   refs: GenerationRef[],
   shot?: ProductionShot,
   params?: Record<string, string | number | boolean | string[]>,
-  onPending?: (rec: PendingImageGen | null) => void
+  onPending?: ReceiptSink<PendingImageGen>
 ) => Promise<Buffer>;
 
 /**
@@ -5192,7 +5472,11 @@ export async function generateBoards(
   p: Production,
   generate: ImageGenFn,
   emit: EmitFn,
-  opts: { maxShots?: number; regenerateAll?: boolean; onlyShotId?: string; shotIds?: string[]; concurrency?: number; providerName?: string; lookClause?: string; onPending?: (shot: ProductionShot, rec: PendingImageGen | null) => void } = {}
+  opts: {
+    maxShots?: number; regenerateAll?: boolean; onlyShotId?: string; shotIds?: string[]; concurrency?: number; providerName?: string; lookClause?: string;
+    /** Makes the receipts of one shot's job (asked once per job). */
+    receipts?: (shot: ProductionShot) => JobReceipts<PendingImageGen>;
+  } = {}
 ): Promise<Production> {
   const max = Math.max(1, Math.min(opts.maxShots ?? 50, 200));
   const all = p.scenes.flatMap((s) => s.shots);
@@ -5233,11 +5517,15 @@ export async function generateBoards(
         ? [{ name: `Look — ${frameStyle!.name || "style"}`.slice(0, 80), dataUrl: frameDataUrl }, ...refs]
         : refs;
       const genPrompt = openArtPrompt(p, shot, opts.lookClause);
-      const png = await generate(genPrompt, genRefs, shot, undefined, (rec) => opts.onPending?.(shot, rec));
+      const receipts = opts.receipts?.(shot);
+      const png = receipts
+        ? await receipts.run((onPending) => generate(genPrompt, genRefs, shot, undefined, onPending))
+        : await generate(genPrompt, genRefs, shot, undefined);
       const { jpegRel } = writeBoardFrame(p, shot, png, "png");
       // Classic flow: hook the image node in so the new frame shows in
       // the storyboard AND the node view (never displaces a pipe).
       completeImageGeneration(shot, jpegRel, genPrompt, "auto", "classic");
+      setTakeJob(shot, jpegRel, receipts?.jobId());
       done++;
     } catch (e) {
       failed++;

@@ -24,8 +24,11 @@ import type { HistoryCommitMeta } from "../shared/production-history.js";
 import { nextNumberedRefName, sanitizeReferenceName, suggestSuiteRefName } from "../shared/ref-names.js";
 import { parseStylePreset, STYLE_PRESET_SEEDS, type StylePreset } from "../shared/style-presets.js";
 import * as shotter from "./shotter.js";
-import { ingestScript, refineStylePrompt, refineCharacterDescription, generateStyleSet, stylePromptFromImage, assetPath, scriptMarkdown, generateBoards, planAnimatic, exportBoardPrompts, importBoards, importBoardDataUrl, importBoardVideo, pipeVideoFileToShot, pipeImageFileToShot, deleteReference, renameReference, assignReferenceAlias, dismissCitedRefName, describeReference, applyMagicRefDecision, deleteGeneration, saveGenerationAsReference, saveVideoStillAsReference, validReferenceCategoryId, newRefId, uniqueReferenceName, scanBoardImportFolder, effectivePrompt, shotReferences, refArtworkDataUrl, refMediaDataUrl, recordBoardArtwork, recordGraphImageGen, recordGraphVideoGen, completeImageGeneration, completePendingImageGeneration, completePendingVideoNode, ensureEditNode, newClassicEditNode, generateTagged, generateTaggedVideo, applyJobShotChanges, completeVideoGeneration, completeEditGeneration, completeUpscaleGeneration, replaceVideoGenTake, recordGraphEditGen, hookImageGenToOutput, hookVideoGenToOutput, writeBoardFrame, writeStyleFrame, brandPrompt, archiveAsset, generateMagicPrompts, composeVideoPrompt, stripMagicLeakage, originalForJpegRel, regenerateBoardJpeg, relocateBoardsForRenumber, refreshBoardLinks, refreshShotVideos, restoreOutdatedShot, removeOutdatedShot, deleteShotBoards, scanBoardRelinks, applyBoardRelinks, rehomeJobFilesAfterRenumber, characterSheetPrompt, upsertCharacterSheetRef, recordTweenBlockGen, tweenSelectedClips, tweenClampGap, syncTweenBlocks, buildTweenConcatList, unstitchTween, removeShotSequence, removeShotsFromSequences, relocateClipToSequence, deleteSequenceTake, effectiveShotStyle, styleFrameDataUrl } from "./pipeline.js";
+import { ingestScript, refineStylePrompt, refineCharacterDescription, generateStyleSet, stylePromptFromImage, assetPath, scriptMarkdown, generateBoards, planAnimatic, exportBoardPrompts, importBoards, importBoardDataUrl, importBoardVideo, pipeVideoFileToShot, pipeImageFileToShot, deleteReference, renameReference, assignReferenceAlias, dismissCitedRefName, describeReference, applyMagicRefDecision, deleteGeneration, saveGenerationAsReference, saveVideoStillAsReference, validReferenceCategoryId, newRefId, uniqueReferenceName, scanBoardImportFolder, effectivePrompt, shotReferences, refArtworkDataUrl, refMediaDataUrl, recordBoardArtwork, recordGraphImageGen, recordGraphVideoGen, completeImageGeneration, setTakeJob, takeAtPath, ensureEditNode, newClassicEditNode, applyJobShotChanges, completeVideoGeneration, completeEditGeneration, completeUpscaleGeneration, replaceVideoGenTake, recordGraphEditGen, hookImageGenToOutput, hookVideoGenToOutput, writeBoardFrame, writeStyleFrame, brandPrompt, archiveAsset, generateMagicPrompts, composeVideoPrompt, stripMagicLeakage, originalForJpegRel, regenerateBoardJpeg, relocateBoardsForRenumber, refreshBoardLinks, boardRefreshLines, refreshShotVideos, restoreOutdatedShot, removeOutdatedShot, deleteShotBoards, scanBoardRelinks, applyBoardRelinks, rehomeJobFilesAfterRenumber, characterSheetPrompt, upsertCharacterSheetRef, recordTweenBlockGen, tweenSelectedClips, tweenClampGap, syncTweenBlocks, buildTweenConcatList, unstitchTween, removeShotSequence, removeShotsFromSequences, relocateClipToSequence, deleteSequenceTake, effectiveShotStyle, styleFrameDataUrl } from "./pipeline.js";
 import { create720pReference, undoTrashDir } from "./pipeline.js";
+import { createGenerationLog } from "./generation-log.js";
+import { createGenerationService } from "./generations.js";
+import { createLostThumbs, findLostGenerations, trackFoundJob } from "./lost-generations.js";
 import { productionBrandOf, styleFramePrompt, withLookClause, styleFrameForShot } from "../shared/look.js";
 import { resolvePromptTemplate, renderPromptTemplate, cameraGridPromptVars } from "../shared/prompt-templates.js";
 import { McpManager } from "./mcp.js";
@@ -82,7 +85,7 @@ import { makeOpenArtUploadTool } from "./openart-upload.js";
 import { PIPELINE_OFF, gateProductionTools, makeProductionAgentTools, type ProductionOp } from "./production-tools.js";
 import { createChatImages, type ChatImages } from "./chat-images.js";
 import type { ArtHost } from "./image-maker.js";
-import { ipcContract, TWEEN_KEY_IMGGEN, isVideoGenRef, genRefLabel, genRefTakePath, wiredClips, type WiredClip, parseEditNodeKeyframe, sanitizeGenParams, sortByModelOrder,
+import { ipcContract, generationProviderName, TWEEN_KEY_IMGGEN, isVideoGenRef, genRefLabel, genRefTakePath, wiredClips, type WiredClip, parseEditNodeKeyframe, sanitizeGenParams, sortByModelOrder,
 styleFrameOverride, normalizeCanvasBusy, nextPageZoomLevel, normalizeCameraGridData, recordSequenceVideoGen, sequenceSelectedTake, CAMERA_GRID_CATEGORY_ID, CAMERA_GRID_CATEGORY_NAME, 
 CAMERA_GRID_COLS, CAMERA_GRID_ROWS, type DisplayItem, type GraphSource, type ChatAttachment } from "../shared/ipc.js";
 import { validateIpcArgs } from "../shared/ipc-schemas.js";
@@ -93,7 +96,7 @@ import { DetachedCanvasController } from "./detached-window.js";
 import { pathToFileURL } from "node:url";
 import { dataUrlToBytes, parsePromptBoxes, refTagNames, stripReferenceClause, addStyleParagraph } from "../shared/prompt-grammar.js";
 import { appendNoMusicInstruction } from "../shared/no-music.js";
-import type { OpenArtModelChoice, RefSwap, Retry720pAction } from "../shared/ipc.js";
+import type { OpenArtModelChoice, RefSwap, Retry720pAction, GenerationRow, GenerationSnapshot, LostGenerationJob, LostGenerationsResult } from "../shared/ipc.js";
 import { stripSharedSections } from "../shared/graph/render.js";
 import { cleanApiKey, extractModelList, getProvider, normalizeModelList, rawModelsFromAnthropic, tokenRates } from "../shared/providers.js";
 import { loadSuiteSession, saveSuiteSession, removeSuiteEntry, upsertSuiteEntry, suiteDirRel, uniqueSuiteRel, imageExtFor, unlinkSuiteFile } from "./suite.js";
@@ -1578,12 +1581,15 @@ function registerIpc() {
         const fn = ipcListeners.get(channel);
         if (!fn || !job.shotId) throw new Error("Cannot resume this job: its target is unknown.");
         await fn(undefined, job.productionId, job.shotId);
-        const p = productions.loadProduction(job.productionId);
-        const shot = p?.scenes.flatMap((s) => s.shots).find((s) => s.id === job.shotId);
-        const stillPending = channel === "production:recheckVideo" ? !!shot?.pendingVideoGen
-          : channel === "production:recheckBoard" ? !!shot?.pendingImageGen
-          : !!p?.styles?.some((s) => s.id === job.shotId && s.pendingImageGen);
-        return stillPending ? "pending" : "done";
+        // Done when the job's own row left "rendering" (by its provider id;
+        // a shot may have other rows still rendering, which are not this
+        // job's business). A style frame keeps its receipt on the style.
+        if (channel === "production:recheckStyleFrame") {
+          const p = productions.loadProduction(job.productionId);
+          return p?.styles?.some((s) => s.id === job.shotId && s.pendingImageGen) ? "pending" : "done";
+        }
+        const row = job.taskId ? generationLog.byJobId(job.productionId, job.taskId) : undefined;
+        return row?.state === "rendering" ? "pending" : "done";
       },
     });
   }, 2000);
@@ -1633,6 +1639,8 @@ function registerIpc() {
   // no-op listener keeps the contract-drift guard happy (every declared
   // channel must be handled).
   on("production:jobsChanged", () => {});
+  // The generation log's broadcast, same pattern (generations.ts).
+  on("production:generationsChanged", () => {});
   // Same broadcast pattern for undo/redo availability (main emits on
   // every history change; renderers only subscribe).
   on("production:historyChanged", () => {});
@@ -3508,7 +3516,11 @@ function registerIpc() {
         graphEditNodes: shot.graphEditNodes,
         graphVideoNodes: shot.graphVideoNodes,
         graphUpscale: shot.graphUpscale,
+        graphImageGens: shot.graphImageGens,
+        graphImageGenIndex: shot.graphImageGenIndex,
+        graphTweenBlocks: shot.graphTweenBlocks,
       } as ProductionShot;
+      const freshVideoGens = { gens: shot.graphVideoGens, genIndex: shot.graphVideoGenIndex };
       const freshGraph = shot.graph;
       // Copy every shot field the job mutated (artwork, artworkHistory,
       // durationSec/transition for timing, …) but leave untouched fields —
@@ -3516,24 +3528,29 @@ function registerIpc() {
       // fresher on-disk values.
       applyJobShotChanges(prev, next, shot);
       // A mid-job selection change (Make Primary / node cycling) must survive
-      // the job's copied generation arrays — re-anchor at the user's path.
-      const genPairs = [
-        ["graphImageGens", "graphImageGenIndex"],
-        ["graphVideoGens", "graphVideoGenIndex"],
-      ] as const;
-      for (const [arrKey, idxKey] of genPairs) {
-        if (JSON.stringify(prev[arrKey]) === JSON.stringify(next[arrKey])) continue;
-        (shot as unknown as Record<string, unknown>)[idxKey] = rebaseGenIndex(
-          prev[arrKey], prev[idxKey], shot[arrKey], shot[idxKey], next[arrKey], next[idxKey],
+      // the job's copied generation array — re-anchor at the user's path.
+      // (The old flat video list; the image node's list is merged below.)
+      if (JSON.stringify(prev.graphVideoGens) !== JSON.stringify(next.graphVideoGens)) {
+        shot.graphVideoGenIndex = rebaseGenIndex(
+          prev.graphVideoGens, prev.graphVideoGenIndex, freshVideoGens.gens, freshVideoGens.genIndex, next.graphVideoGens, next.graphVideoGenIndex,
         );
       }
-      // Node histories are the job's; every other node field (prompt/tags,
-      // source wiring, reference lists, picks) and node membership belong to
-      // the fresher disk state, so a node rewired mid-job keeps its wire.
+      // Take lists are the job's additions on top of what reached disk while
+      // it ran (a late result fetched meanwhile, another job's take); every
+      // other node field (prompt/tags, source wiring, reference lists, picks)
+      // and node membership belong to the fresher disk state, so a node
+      // rewired mid-job keeps its wire.
       const mergedNodes = mergeJobShotNodes(prev, freshNodeState, next);
       if (mergedNodes.graphEditNodes !== undefined) shot.graphEditNodes = mergedNodes.graphEditNodes;
       if (mergedNodes.graphVideoNodes !== undefined) shot.graphVideoNodes = mergedNodes.graphVideoNodes;
       if (mergedNodes.graphUpscale !== undefined) shot.graphUpscale = mergedNodes.graphUpscale;
+      if ("graphImageGens" in mergedNodes) {
+        if (mergedNodes.graphImageGens !== undefined) shot.graphImageGens = mergedNodes.graphImageGens;
+        else delete shot.graphImageGens;
+        if (mergedNodes.graphImageGenIndex !== undefined) shot.graphImageGenIndex = mergedNodes.graphImageGenIndex;
+        else delete shot.graphImageGenIndex;
+      }
+      if (mergedNodes.graphTweenBlocks !== undefined) shot.graphTweenBlocks = mergedNodes.graphTweenBlocks;
       // The stored graph is wiring the user may have edited mid-job. When
       // both sides changed it, the disk wiring wins and only the job's
       // output binding is re-applied onto it.
@@ -3589,62 +3606,121 @@ function registerIpc() {
     return fresh;
   }
 
-  /** Persist a shot's pending-generation receipt the moment a provider
-   *  reports it (submission), and clear it when the provider reports the
-   *  job spent (null). Without this, the receipt lived only in the running
-   *  job's memory and a quit/crash mid-wait lost the finished result. The
-   *  write is a narrow field merge onto the freshest document — the same
-   *  rule as every other mid-job save — and rides the production queue so
-   *  it can never cross the job's own commit. */
-  function pendingImageSink(id: string, shotId: string, wrap?: (rec: PendingImageGen) => PendingImageGen, onDisk?: (shot: ProductionShot) => void): (rec: PendingImageGen | null) => void {
-    return (rec) => {
-      // The provider accepted the job: store its task id on the ledger job
-      // (synchronously, still inside the job's async context).
-      if (rec?.historyId) recordProviderTask(rec.historyId, providerFromModel(rec.model), rec.model);
-      void enqueueProduction(id, async () => {
-        const fresh = productions.loadProduction(id);
-        const shot = fresh?.scenes.flatMap((s) => s.shots).find((s) => s.id === shotId);
-        if (!fresh || !shot) return;
-        // `onDisk` stores what the receipt names alongside it (a classic
-        // edit's new node).
-        if (rec) {
-          shot.pendingImageGen = wrap ? wrap(rec) : rec;
-          onDisk?.(shot);
-        }
-        else delete shot.pendingImageGen;
-        saveJobResult(fresh);
-      }).catch(() => {});
-    };
+  // ---- The generation log ---------------------------------------------------
+  // One row per job a provider accepted, in a file of main's own per
+  // production (not in the production document: a job's save copies its own
+  // copy of the shot over the disk, so two jobs on one shot dropped each
+  // other's receipts, and the next job on a shot took the one slot a shot
+  // had). A row is how a result that outlived its wait is fetched later, on
+  // the node that asked. See generations.ts.
+  const generationLog = createGenerationLog({
+    dir: path.join(app.getPath("userData"), "generations"),
+    // The rows stay in memory and go out with the next change.
+    onWriteError: (file, e) => mainLog(`generation log: could not write ${file}: ${e instanceof Error ? e.message : String(e)}`),
+  });
+  /** What a fetched result costs, recorded as its direct generation would
+   *  have been (the submit never reached its own recorder: the wait ran out
+   *  or the download failed). Uses the settings kept on the receipt. */
+  async function billFetchedGeneration(productionId: string, row: GenerationRow): Promise<void> {
+    const pending = row.receipt;
+    const params = pending.params && Object.keys(pending.params).length ? { params: { ...pending.params } } : {};
+    if (row.media === "image") {
+      const credits = await mediaFor(row.receipt.model).getGenerationCost?.({
+        model: row.receipt.model, kind: "image",
+        ...(row.receipt.resolution ? { resolution: row.receipt.resolution } : {}),
+        ...(row.receipt.aspectRatio ? { aspectRatio: row.receipt.aspectRatio } : {}),
+        ...(row.receipt.quality ? { quality: row.receipt.quality } : {}),
+        ...params,
+      }) ?? undefined;
+      ledger.recordGeneration({
+        kind: "image", model: row.receipt.model, resolution: row.receipt.resolution ?? "", aspectRatio: row.receipt.aspectRatio,
+        ...params, credits, at: Date.now(), productionId, shotId: row.shotId,
+      }, settings.getHiggsfieldCreditUsd());
+      return;
+    }
+    const credits = await mediaFor(row.receipt.model).getGenerationCost?.({
+      model: row.receipt.model, kind: "video",
+      ...(row.receipt.resolution ? { resolution: row.receipt.resolution } : {}),
+      ...(row.receipt.durationSec ? { durationSec: row.receipt.durationSec } : {}),
+      ...params,
+    }) ?? undefined;
+    ledger.recordGeneration({
+      kind: "video", model: row.receipt.model, resolution: row.receipt.resolution ?? "", durationSec: row.receipt.durationSec,
+      ...params, credits, at: Date.now(), productionId, shotId: row.shotId,
+    }, settings.getHiggsfieldCreditUsd());
   }
-
-  function pendingVideoSink(id: string, shotId: string, target?: PendingVideoTarget): (rec: PendingVideoGen | null) => void {
-    return (rec) => {
-      if (rec?.historyId) recordProviderTask(rec.historyId, providerFromModel(rec.model), rec.model);
-      void enqueueProduction(id, async () => {
-        const fresh = productions.loadProduction(id);
-        const shot = fresh?.scenes.flatMap((s) => s.shots).find((s) => s.id === shotId);
-        if (!fresh || !shot) return;
-        if (rec) shot.pendingVideoGen = target ? { ...rec, target } : rec;
-        else delete shot.pendingVideoGen;
-        saveJobResult(fresh);
-      }).catch(() => {});
-    };
+  const generations = createGenerationService({
+    log: generationLog,
+    loadProduction: (id) => productions.loadProduction(id),
+    enqueueProduction,
+    saveJobResult,
+    provider: (model) => mediaFor(model),
+    // The provider accepted the job: its id goes on the queue job that is
+    // running (synchronously, still inside that job's async context).
+    onAccepted: (jobId, model) => recordProviderTask(jobId, providerFromModel(model), model),
+    bill: billFetchedGeneration,
+    // A receipt that kept no hashes of what was uploaded: work them out from
+    // the shot's style frame and references, so a fetch can still tell an
+    // echoed input (usually the style frame) from the finished picture.
+    imageRefHashes(p, shot) {
+      const style = styleFrameForShot(p, shot);
+      const styleDataUrl = style ? styleFrameDataUrl(p, style) : undefined;
+      const dataUrls = [
+        ...(styleDataUrl ? [styleDataUrl] : []),
+        ...shotReferences(p, shot).filter((r) => r.artwork).map((r) => r.artwork!),
+      ];
+      const hashes = new Set<string>();
+      for (const du of dataUrls) {
+        const bytes = dataUrlToBytes(du);
+        if (bytes && bytes.length) hashes.add(createHash("sha1").update(bytes).digest("hex"));
+      }
+      return [...hashes];
+    },
+    // The queue row of the job whose wait ran out said "failed": its result
+    // is in now, so the row goes.
+    onLanded(_productionId, row) {
+      const jobId = row.receipt.historyId;
+      if (!jobId) return;
+      for (const job of jobLedger.snapshot().jobs) {
+        if (job.taskId === jobId && (job.state === "failed" || job.state === "interrupted")) jobLedger.dismiss(job.id);
+      }
+    },
+    emit: (id, text, level) => productionEmit(id, text, level),
+  });
+  generations.subscribe((snapshot) => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      try {
+        if (!w.isDestroyed()) w.webContents.send("production:generationsChanged", snapshot);
+      } catch { /* a destroyed window must not break the broadcast */ }
+    }
+  });
+  /** Ids of the shots with a video job still rendering at a provider (empty
+   *  when the log cannot be read: this only feeds warnings and summaries). */
+  function renderingVideoShots(productionId: string): Set<string> {
+    try {
+      return new Set(generationLog.rows(productionId).filter((r) => r.state === "rendering" && r.media === "video").map((r) => r.shotId));
+    } catch {
+      return new Set();
+    }
   }
+  // Late results are collected without a click (generations.ts, collector).
+  const stopGenerationCollector = generations.startCollector();
+  app.once("before-quit", stopGenerationCollector);
 
   /** After a failed video submission: if an oversize (>720p) saved video
    *  reference took part and this job is not still pending, offer the
    *  one-click 720p-copy retry on the production log. Best-effort — a probe
    *  failure simply means no offer; the original error still surfaces.
-   *  `olderPending` is the shot's receipt before the call: one the call
-   *  left differs from it, while an older one (another node's) stays. */
+   *  `leftPending`: this job was accepted and is still rendering (its row
+   *  is in the generation log), so there is nothing to retry. */
   async function emit720pRetryOffer(
     id: string,
     p: Production,
     shot: ProductionShot,
-    args: { inputs: ReturnType<typeof videoRefsForIds>; providerId: string; surface: Retry720pAction["surface"]; nodeId?: string; mayHaveBilled: boolean; olderPending: PendingVideoGen | undefined }
+    args: { inputs: ReturnType<typeof videoRefsForIds>; providerId: string; surface: Retry720pAction["surface"]; nodeId?: string; mayHaveBilled: boolean; leftPending: boolean }
   ): Promise<void> {
     try {
-      const leftPending = !!shot.pendingVideoGen && shot.pendingVideoGen !== args.olderPending;
+      const leftPending = args.leftPending;
       if (!args.inputs.length || leftPending) return;
       const bin = await resolveFfmpeg();
       if (!bin) return;
@@ -3719,11 +3795,11 @@ function registerIpc() {
     id: string,
     p: Production,
     shot: ProductionShot,
-    args: { clips: WiredClip[]; providerId: string; olderPending: PendingVideoGen | undefined }
+    args: { clips: WiredClip[]; providerId: string; leftPending: boolean }
   ): Promise<void> {
     try {
       if (!args.clips.length) return;
-      const leftPending = !!shot.pendingVideoGen && shot.pendingVideoGen !== args.olderPending;
+      const leftPending = args.leftPending;
       if (leftPending) return;
       const bin = await resolveFfmpeg();
       if (!bin) return;
@@ -3887,7 +3963,7 @@ function registerIpc() {
       return;
     }
     emit(`Using ${routed.displayName} for image generation.`);
-    await generateBoards(p, gen, emit, { ...genOpts, providerName: routed.displayName, lookClause: settings.getPromptTemplates().lookClause, onPending: (shot, rec) => pendingImageSink(p.meta.id, shot.id)(rec) });
+    await generateBoards(p, gen, emit, { ...genOpts, providerName: routed.displayName, lookClause: settings.getPromptTemplates().lookClause, receipts: (shot) => generations.imageReceipts(p.meta.id, shot.id) });
   };
 
   handle("production:generateBoards", (_e, id: string, opts?: { maxShots?: number; regenerateAll?: boolean }) =>
@@ -3916,130 +3992,136 @@ function registerIpc() {
   // the wait timed out or the finished image couldn't be downloaded. The job
   // keeps rendering server-side, so a recheck re-polls it and downloads the
   // image when ready, recovering the frame without a second generation.
-  handle("production:recheckBoard", (_e, id: string, shotId: string) =>
-    runProductionJob(id, "rechecking a pending frame", async (p, emit) => {
-      const shot = p.scenes.flatMap((s) => s.shots).find((s) => s.id === shotId);
-      if (!shot) throw new Error("Shot not found.");
-      const pending = shot.pendingImageGen;
-      if (!pending) {
-        emit(`Shot ${shot.number}: nothing pending to recheck.`, "info");
-        return;
-      }
-      // Backfill pre-fix pending records (no stored input identity): hash the
-      // shot's current style frame + content refs so the recheck can still
-      // tell an echoed input attachment (usually the style frame) apart from
-      // the finished generation. Persists via the runner's save even when the
-      // job is still rendering.
-      if (pending.historyId && (!pending.refHashes || !pending.refHashes.length)) {
-        try {
-          const style = styleFrameForShot(p, shot);
-          const styleDataUrl = style ? styleFrameDataUrl(p, style) : undefined;
-          const dataUrls = [
-            ...(styleDataUrl ? [styleDataUrl] : []),
-            ...shotReferences(p, shot).filter((r) => r.artwork).map((r) => r.artwork!),
-          ];
-          const hashes = new Set(pending.refHashes ?? []);
-          for (const du of dataUrls) {
-            const bytes = dataUrlToBytes(du);
-            if (bytes && bytes.length) hashes.add(createHash("sha1").update(bytes).digest("hex"));
-          }
-          if (hashes.size) pending.refHashes = [...hashes];
-        } catch { /* backfill is best-effort — recheck still runs */ }
-      }
-      emit(`Shot ${shot.number}: rechecking the pending generation job…`, "info");
-      let buf: Buffer;
-      try {
-        const got = await mediaFor(pending.model).recheckPendingImage(pending);
-        if (!got) {
-          emit(`Shot ${shot.number}: the frame is still rendering — check again in a minute.`, "info");
-          return;
-        }
-        buf = got;
-      } catch (e) {
-        // Only a job the vendor reports FAILED/CANCELLED is dead: drop its
-        // record so the shot stops showing as pending (the user regenerates).
-        // Any other error (network, CLI, a download that failed) keeps the
-        // receipt for the next recheck; the error still surfaces.
-        if (e instanceof GenerationFailedError) delete shot.pendingImageGen;
-        throw e;
-      }
-      if (pending.target?.kind === "cameragrid") {
-        // A reclaimed camera-grid sheet: write it like a fresh generation
-        // (grids folder + registry + node state), not as a board frame.
-        const dir = `${p.assets.referencesDir}/grids`;
-        fs.mkdirSync(assetPath(p, dir), { recursive: true });
-        const rel = `${dir}/camera-grid-${shot.id}-${Date.now().toString(36)}.png`;
-        fs.writeFileSync(assetPath(p, rel), buf);
-        mediaFiles.register(p, rel, "image", "generated");
-        const prevGrid = normalizeCameraGridData(shot.graphCameraGrid);
-        shot.graphCameraGrid = {
-          ...(prevGrid ?? { cols: CAMERA_GRID_COLS, rows: CAMERA_GRID_ROWS }),
-          sheetPath: rel,
-          sheetAt: new Date().toISOString(),
-          gridSource: undefined,
-          generation: { provider: prevGrid?.generation?.provider ?? "", model: pending.model, prompt: pending.prompt },
-        };
-      } else {
-        const { jpegRel } = writeBoardFrame(p, shot, buf, "png");
-        completePendingImageGeneration(shot, jpegRel, pending);
-      }
-      // The original submit never reached its generation recorder (the wait
-      // timed out), so the cost was unbilled. Bill it now, once, using the
-      // submit-time resolution/aspect kept on the pending record. Higgsfield
-      // rows re-quote their credits from the kept config (best-effort).
-      // The frame is downloaded and recorded: clear the pending record NOW,
-      // before billing, so a billing failure can never strand the shot's
-      // pending tag after a successful reclaim.
-      delete shot.pendingImageGen;
-      try {
-        const reclaimCredits = await mediaFor(pending.model).getGenerationCost?.({
-          model: pending.model, kind: "image",
-          ...(pending.resolution ? { resolution: pending.resolution } : {}),
-          ...(pending.aspectRatio ? { aspectRatio: pending.aspectRatio } : {}),
-          ...(pending.quality ? { quality: pending.quality } : {}),
-          ...(pending.params && Object.keys(pending.params).length ? { params: { ...pending.params } } : {}),
-        }) ?? undefined;
-        ledger.recordGeneration({
-          kind: "image",
-          model: pending.model,
-          resolution: pending.resolution ?? "",
-          aspectRatio: pending.aspectRatio,
-          ...(pending.params && Object.keys(pending.params).length ? { params: { ...pending.params } } : {}),
-          credits: reclaimCredits,
-          at: Date.now(),
-          productionId: p.meta.id,
-          shotId: shot.id,
-        }, settings.getHiggsfieldCreditUsd());
-      } catch { /* billing is best-effort — the reclaim itself succeeded */ }
-      emit(`Shot ${shot.number}: frame recovered from the pending generation job.`, "done");
-    })
-  );
+  // The fetch itself is `generations.check`: it asks the provider by the
+  // job's own id, lands the result on the node that asked, marks the row and
+  // then bills, in that order, so a billing failure can never leave a landed
+  // result looking as if it were still rendering.
+  /** Move the receipts an older Cascade kept on the shot into the log, once. */
+  async function adoptOldReceipts(id: string): Promise<void> {
+    await enqueueProduction(id, async () => {
+      const fresh = productions.loadProduction(id);
+      if (fresh && generations.adoptShotReceipts(fresh)) saveJobResult(fresh);
+    });
+  }
+  /** Check `rows` and answer with the production as it is now. The first
+   *  thing that went wrong is thrown after every row was tried, so the
+   *  caller sees why a result did not come in. */
+  async function fetchGenerationRows(id: string, rows: GenerationRow[]): Promise<Production> {
+    const tally = await generations.checkRows(id, rows);
+    if (tally.firstError) {
+      productionEmit(id, friendlyApiError(tally.firstError), "error");
+      throw new Error(friendlyApiError(tally.firstError));
+    }
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    return p;
+  }
+  function shotOrThrow(id: string, shotId: string): { p: Production; shot: ProductionShot } {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    const shot = p.scenes.flatMap((s) => s.shots).find((s) => s.id === shotId);
+    if (!shot) throw new Error("Shot not found.");
+    return { p, shot };
+  }
+
+  handle("production:recheckBoard", async (_e, id: string, shotId: string): Promise<Production> => {
+    const { p, shot } = shotOrThrow(id, shotId);
+    await adoptOldReceipts(id);
+    const rows = generations.rendering(id, shotId, "image");
+    if (!rows.length) {
+      productionEmit(id, `Shot ${shot.number}: nothing pending to recheck.`, "info");
+      return productions.loadProduction(id) ?? p;
+    }
+    return fetchGenerationRows(id, rows);
+  });
+
+  // One row: the node's own "Check now".
+  handle("production:recheckGeneration", async (_e, id: string, rowId: string): Promise<Production> => {
+    const row = generationLog.get(id, rowId);
+    if (!row) throw new Error("That generation is no longer in the list.");
+    return fetchGenerationRows(id, [row]);
+  });
+
+  // Stop tracking one row. It stays in the log as stopped; the provider may
+  // still finish the job, and "Find lost generations" can bring it in.
+  handle("production:stopGeneration", (_e, id: string, rowId: string): GenerationSnapshot => {
+    const row = generationLog.get(id, rowId);
+    if (row && generations.stop(id, rowId)) {
+      const shot = productions.loadProduction(id)?.scenes.flatMap((s) => s.shots).find((s) => s.id === row.shotId);
+      productionEmit(id, `${shot ? `Shot ${shot.number}: s` : "S"}topped tracking a ${row.media === "image" ? "frame" : "video"} still rendering at ${generationProviderName(row.receipt.model)}. Generate again to try again.`, "info");
+    }
+    return generations.snapshot(id);
+  });
+
+  // "A take arrived" was seen: the mark comes off.
+  handle("production:acknowledgeGeneration", (_e, id: string, rowId: string): GenerationSnapshot => {
+    generations.acknowledge(id, rowId);
+    return generations.snapshot(id);
+  });
+
+  handle("production:generationsSnapshot", async (_e, id: string): Promise<GenerationSnapshot> => {
+    await adoptOldReceipts(id);
+    return generations.snapshot(id);
+  });
+
+  const lostThumbs = createLostThumbs({ fetch: (url, init) => fetch(url, init) });
+  // Find lost generations (lost-generations.ts): each connected provider's
+  // recent jobs that this production has no take of and no live row for.
+  // Read-only. A provider that cannot be asked, or that throws, is reported
+  // in its own entry.
+  handle("production:lostGenerations", async (_e, id: string, opts?: { limit?: number }): Promise<LostGenerationsResult> => {
+    if (!productions.loadProduction(id)) throw new Error("Production not found.");
+    await adoptOldReceipts(id);
+    const result = await findLostGenerations({
+      providers: PROVIDER_IDS.map((pid) => providers[pid])
+        .filter((provider) => provider.isAvailable())
+        .map((provider) => ({ id: provider.id, name: provider.displayName, listRecentJobs: provider.listRecentJobs?.bind(provider) })),
+      // Read after the providers answered: a result may land meanwhile.
+      known() {
+        const production = productions.loadProduction(id);
+        if (!production) throw new Error("Production not found.");
+        return { rows: generationLog.rows(id), production };
+      },
+      limit: opts?.limit,
+    });
+    lostThumbs.remember(id, result);
+    return result;
+  });
+
+  // The preview picture of one job of that list, as a data URL (a window may
+  // not load a provider's address itself). Only what the last lookup listed.
+  handle("production:lostGenerationThumb", (_e, id: string, jobId: string): Promise<string | null> =>
+    lostThumbs.get(String(id), String(jobId)));
+
+  // Add one of those jobs to a shot: a row in the log (or its stopped row,
+  // tracked again), then the same fetch as "Check now", so it lands and is
+  // recorded in Expenses exactly as a late result is.
+  handle("production:addLostGeneration", async (_e, id: string, shotId: string, job: LostGenerationJob, target?: PendingImageTarget | PendingVideoTarget): Promise<Production> => {
+    await adoptOldReceipts(id);
+    const { p } = shotOrThrow(id, shotId);
+    const row = trackFoundJob({ production: p, shotId, job, target, track: (found) => generations.track(id, found) });
+    return fetchGenerationRows(id, [row]);
+  });
 
   // Step 3/4: discard a shot's pending vendor job without reclaiming it.
   // The escape hatch for a job stuck past recovery (an expired result URL or
   // a dead vendor job that never reported FAILED): the pending record is
   // dropped so the shot stops showing as pending, and a later Regenerate
   // submits fresh. A discarded job can't be reclaimed afterwards.
-  handle("production:clearPending", (_e, id: string, shotId: string, kind?: "image" | "video") =>
-    enqueueProduction(id, async () =>
-      mutateShots(id, (p) => {
-        if (kind !== undefined && kind !== "image" && kind !== "video") throw new Error(`Unknown pending kind "${kind}".`);
-        const shot = p.scenes.flatMap((s) => s.shots).find((s) => s.id === shotId);
-        if (!shot) throw new Error("Shot not found.");
-        const cleared: string[] = [];
-        if ((kind === undefined || kind === "image") && shot.pendingImageGen) {
-          delete shot.pendingImageGen;
-          cleared.push("frame");
-        }
-        if ((kind === undefined || kind === "video") && shot.pendingVideoGen) {
-          delete shot.pendingVideoGen;
-          cleared.push("video");
-        }
-        if (!cleared.length) throw new Error(`Shot ${shot.number}: nothing pending to clear.`);
-        productionEmit(id, `Shot ${shot.number}: discarded the pending ${cleared.join(" + ")} job — regenerate to try again.`, "info");
-      })
-    )
-  );
+  handle("production:clearPending", async (_e, id: string, shotId: string, kind?: "image" | "video"): Promise<Production> => {
+    if (kind !== undefined && kind !== "image" && kind !== "video") throw new Error(`Unknown pending kind "${kind}".`);
+    const { shot } = shotOrThrow(id, shotId);
+    await adoptOldReceipts(id);
+    const cleared = new Set<string>();
+    for (const row of generations.rendering(id, shotId, kind)) {
+      if (generations.stop(id, row.id)) cleared.add(row.media === "image" ? "frame" : "video");
+    }
+    if (!cleared.size) throw new Error(`Shot ${shot.number}: nothing pending to clear.`);
+    productionEmit(id, `Shot ${shot.number}: stopped tracking the ${[...cleared].join(" + ")} still rendering. Generate again to try again.`, "info");
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    return p;
+  });
 
   // Step 3/4: reclaim a video clip whose vendor job outlived the generating
   // call — the wait timed out or the finished clip couldn't be downloaded. The
@@ -4047,100 +4129,33 @@ function registerIpc() {
   // applied to whichever node/field submitted it (`pendingVideoGen.target`):
   // the shot's video (classic), the video node, the edit-video node, or a
   // tween action block.
-  handle("production:recheckVideo", (_e, id: string, shotId: string) =>
-    runVideoJob(id, "fetching a pending video", async (p, emit) => {
-      const shot = p.scenes.flatMap((s) => s.shots).find((s) => s.id === shotId);
-      if (!shot) throw new Error("Shot not found.");
-      const pending = shot.pendingVideoGen;
-      if (!pending) {
-        // No vendor receipt — but the clip may have downloaded without ever
-        // being recorded (an orphan file in the shot's video/ folder, left
-        // by a crash or a dropped commit between the provider's file write
-        // and the job's save). Adopt it so Fetch also repairs that case.
-        const adopted = refreshShotVideos(p, shot.id);
-        if (adopted > 0) {
-          emit(`Shot ${shot.number}: recovered ${adopted} clip${adopted === 1 ? "" : "s"} already on disk that hadn't been applied to the shot.`, "done");
-        } else {
-          emit(`Shot ${shot.number}: nothing pending to fetch.`, "info");
-        }
-        return;
-      }
-      emit(`Shot ${shot.number}: checking the pending video job…`, "info");
-      let got: { buf: Buffer; ext: string } | null;
-      try {
-        got = await mediaFor(pending.model).recheckPendingVideo(pending);
-      } catch (e) {
-        // Only a job the vendor reports FAILED/CANCELLED is dead: drop its
-        // record so the shot stops showing as pending (the user regenerates).
-        // Anything else, such as a FINISHED job whose clip couldn't be
-        // downloaded or a network error, keeps the receipt so the next Fetch
-        // can retry (the error still surfaces).
-        if (e instanceof GenerationFailedError) delete shot.pendingVideoGen;
-        throw e;
-      }
-      if (!got) {
-        emit(`Shot ${shot.number}: the video is still rendering — fetch again in a minute.`, "info");
-        return;
-      }
-      const rel = writeShotVideo(p, shot, got.buf, got.ext);
-      const target = pending.target;
-      if (target?.kind === "videoPath") {
-        if (shot.videoPath && shot.videoPath !== rel) mediaFiles.trashFile(p, shot.videoPath, undoTrashDir(p));
-        shot.videoPath = rel;
-        completeVideoGeneration(shot, "vid0", rel, pending.prompt, pending.model, pending.draftJobId, "classic");
-      } else if (target?.kind === "editVideoNode") {
-        // Legacy pending record (flat edit-video node): land it on the migrated
-        // ev0 entry and bind it, like a direct edit-video generation. The
-        // recorded take + pipe bind resolve the clip; no mirror pin needed.
-        completeVideoGeneration(shot, "ev0", rel, pending.prompt, pending.model, undefined, "node");
-      } else if (target?.kind === "tween") {
-        syncTweenBlocks(p, shot);
-        const block = (shot.graphTweenBlocks ?? []).find((b) => b.id === target.blockId);
-        if (block) recordTweenBlockGen(block, rel, pending.prompt, pending.model);
-      } else if (target?.kind === "sequence" && (p.shotSequences ?? []).some((s) => s.id === target.sequenceId)) {
-        // A sequence's job (run against this anchor shot): the clip moves into
-        // the sequence's folder and onto its video node, as a direct
-        // generation does. A sequence removed meanwhile falls through to the
-        // shot's video node below, so a paid clip is never lost.
-        const seq = (p.shotSequences ?? []).find((s) => s.id === target.sequenceId)!;
-        recordSequenceVideoGen(seq, target.nodeId, relocateClipToSequence(p, seq, rel), pending.prompt, pending.model);
-      } else {
-        // Default to the video generation node (the node-graph video flow):
-        // bind the recovered take like a direct generation so it shows
-        // without an unplug/replug round-trip. A draft finalize replaces its
-        // draft take, whose 480p file goes, as the live finalize does.
-        const superseded = completePendingVideoNode(shot, rel, pending);
-        if (superseded && superseded !== rel) mediaFiles.trashFile(p, superseded, undoTrashDir(p));
-      }
-      // The original submit never reached its generation recorder (the wait
-      // timed out or the download failed), so the cost was unbilled. Bill it
-      // now, once, using the submit-time config kept on the pending record.
-      // The clip is downloaded and recorded: clear the pending record NOW,
-      // before billing, so a billing failure can never strand the shot's
-      // pending tag after a successful reclaim.
-      delete shot.pendingVideoGen;
-      try {
-        const reclaimCredits = await mediaFor(pending.model).getGenerationCost?.({
-          model: pending.model, kind: "video",
-          ...(pending.resolution ? { resolution: pending.resolution } : {}),
-          ...(pending.durationSec ? { durationSec: pending.durationSec } : {}),
-          ...(pending.params && Object.keys(pending.params).length ? { params: { ...pending.params } } : {}),
-        }) ?? undefined;
-        ledger.recordGeneration({
-          kind: "video",
-          model: pending.model,
-          resolution: pending.resolution ?? "",
-          durationSec: pending.durationSec,
-          ...(pending.params && Object.keys(pending.params).length ? { params: { ...pending.params } } : {}),
-          credits: reclaimCredits,
-          at: Date.now(),
-          productionId: p.meta.id,
-          shotId: shot.id,
-        }, settings.getHiggsfieldCreditUsd());
-      } catch { /* billing is best-effort — the reclaim itself succeeded */ }
-      emit(`Shot ${shot.number}: video recovered from the pending generation job.`, "done");
-    })
-  );
+  handle("production:recheckVideo", async (_e, id: string, shotId: string): Promise<Production> => {
+    const { shot } = shotOrThrow(id, shotId);
+    await adoptOldReceipts(id);
+    const rows = generations.rendering(id, shotId, "video");
+    if (rows.length) return fetchGenerationRows(id, rows);
+    // Nothing rendering: but a clip may have downloaded without ever being
+    // recorded (a file in the shot's video/ folder, left by a crash or a
+    // dropped commit between the provider's file write and the job's save).
+    // Fetch repairs that too.
+    let adopted = 0;
+    await enqueueProduction(id, async () => {
+      const fresh = productions.loadProduction(id);
+      if (!fresh) return;
+      adopted = refreshShotVideos(fresh, shotId);
+      if (adopted > 0) saveJobResult(fresh);
+    });
+    productionEmit(
+      id,
+      adopted > 0
+        ? `Shot ${shot.number}: recovered ${adopted} clip${adopted === 1 ? "" : "s"} already on disk that hadn't been applied to the shot.`
+        : `Shot ${shot.number}: nothing pending to fetch.`,
+      adopted > 0 ? "done" : "info"
+    );
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    return p;
+  });
 
   // Step 3/4: fetch EVERY pending video in the production at once, then adopt
   // any clips that downloaded to a shot's video/ folder without ever being
@@ -4150,33 +4165,59 @@ function registerIpc() {
   // ledger-wrapped like the agent door), so the apply/billing logic lives in
   // exactly one place; rechecks run concurrently like the generations
   // themselves did, and one shot's dead job never stops the others.
-  handle("production:fetchPendingVideos", async (_e, id: string): Promise<Production> => {
+  async function fetchAllGenerations(id: string): Promise<Production> {
     const p0 = productions.loadProduction(id);
     if (!p0) throw new Error("Production not found.");
-    const pendingShots = p0.scenes.flatMap((s) => s.shots).filter((s) => s.pendingVideoGen);
-    let recovered = 0;
-    let stillRendering = 0;
-    let dead = 0;
-    let undownloadable = 0;
-    if (pendingShots.length) {
-      productionEmit(id, `Fetching ${pendingShots.length} pending video${pendingShots.length === 1 ? "" : "s"}…`);
-      const recheck = ipcListeners.get("production:recheckVideo");
-      if (!recheck) throw new Error("Video fetch is unavailable (no recheck handler registered).");
-      const shotNow = (shotId: string) => productions.loadProduction(id)?.scenes.flatMap((s) => s.shots).find((s) => s.id === shotId);
-      await Promise.all(pendingShots.map(async (shot) => {
-        try {
-          await runWithJobLedger(jobLedger, "production:recheckVideo", [id, shot.id], async () => { await recheck(undefined, id, shot.id); });
-          const now = shotNow(shot.id);
-          if (now && !now.pendingVideoGen) recovered++;
-          else stillRendering++;
-        } catch {
-          // The recheck logged the failure per shot; just tally it for the
-          // summary. A dead vendor job had its receipt cleared; a finished
-          // job whose clip couldn't be downloaded keeps it for another Fetch.
-          if (shotNow(shot.id)?.pendingVideoGen) undownloadable++;
-          else dead++;
-        }
-      }));
+    await adoptOldReceipts(id);
+    const rows = generations.rendering(id);
+    // Style frames keep their one receipt on the style itself (a style has
+    // one frame, no takes); they are fetched here with everything else.
+    const pendingStyles = (p0.styles ?? []).filter((s) => s.pendingImageGen);
+    // Image Suite pictures keep theirs on the entry (one entry, one job).
+    const suitePending = (): string[] => {
+      try {
+        return loadSuiteSession(id).entries.filter((e) => e.pending).map((e) => e.id);
+      } catch { return []; }
+    };
+    const pendingSuite = suitePending();
+    const total = rows.length + pendingStyles.length + pendingSuite.length;
+    if (total) productionEmit(id, `Fetching ${total} generation${total === 1 ? "" : "s"} still rendering…`);
+    // Rows of one shot go one at a time, oldest first, so two late results
+    // of one node land in the order they were sent; shots side by side.
+    const byShot = new Map<string, GenerationRow[]>();
+    for (const row of rows) byShot.set(row.shotId, [...(byShot.get(row.shotId) ?? []), row]);
+    const tallies = await Promise.all([...byShot.values()].map((list) => generations.checkRows(id, list, { quiet: true })));
+    let recovered = tallies.reduce((n, t) => n + t.recovered, 0);
+    let stillRendering = tallies.reduce((n, t) => n + t.rendering, 0);
+    let dead = tallies.reduce((n, t) => n + t.dead, 0);
+    let undownloadable = tallies.reduce((n, t) => n + t.errors, 0);
+    for (const t of tallies) if (t.firstError) productionEmit(id, friendlyApiError(t.firstError), "error");
+    const recheckStyle = ipcListeners.get("production:recheckStyleFrame");
+    const styleNow = (styleId: string) => productions.loadProduction(id)?.styles?.find((s) => s.id === styleId);
+    for (const style of pendingStyles) {
+      try {
+        await recheckStyle?.(undefined, id, style.id);
+        if (styleNow(style.id)?.pendingImageGen) stillRendering++;
+        else recovered++;
+      } catch {
+        // The recheck logged why. A job the provider called failed had its
+        // receipt taken off; anything else keeps it for another Fetch.
+        if (styleNow(style.id)?.pendingImageGen) undownloadable++;
+        else dead++;
+      }
+    }
+    const recheckSuite = ipcListeners.get("suite:recheckEntry");
+    for (const entryId of pendingSuite) {
+      try {
+        // Answers with the entry: still pending, landed, or ended as failed.
+        const entry = (await recheckSuite?.(undefined, id, entryId)) as SuiteEntry | undefined;
+        if (entry?.pending) stillRendering++;
+        else if (entry?.error) dead++;
+        else recovered++;
+      } catch (e) {
+        productionEmit(id, friendlyApiError(e), "error");
+        undownloadable++;
+      }
     }
     let adopted = 0;
     await enqueueProduction(id, async () => {
@@ -4186,18 +4227,22 @@ function registerIpc() {
       if (adopted > 0) saveJobResult(fresh);
     });
     if (recovered + stillRendering + dead + undownloadable + adopted === 0) {
-      productionEmit(id, "Fetch videos: nothing pending and no unrecorded clips on disk — every video is already applied.", "info");
+      productionEmit(id, "Fetch generations: nothing is still rendering and no unrecorded clips are on disk. Every result is in.", "info");
     } else {
       const parts: string[] = [];
-      if (recovered) parts.push(`recovered ${recovered}`);
-      if (adopted) parts.push(`applied ${adopted} already-downloaded`);
-      if (stillRendering) parts.push(`${stillRendering} still rendering (fetch again in a minute)`);
-      if (undownloadable) parts.push(`${undownloadable} finished but couldn't be downloaded (still pending — fetch again)`);
-      if (dead) parts.push(`${dead} failed job${dead === 1 ? "" : "s"} cleared (regenerate those)`);
-      productionEmit(id, `Fetch videos: ${parts.join(", ")}.`, recovered + adopted > 0 ? "done" : "info");
+      if (recovered) parts.push(`${recovered} came in`);
+      if (adopted) parts.push(`applied ${adopted} clip${adopted === 1 ? "" : "s"} already on disk`);
+      if (stillRendering) parts.push(`${stillRendering} still rendering (Cascade keeps checking)`);
+      if (undownloadable) parts.push(`${undownloadable} could not be checked or downloaded (kept; fetch again)`);
+      if (dead) parts.push(`${dead} failed at the provider (generate those again)`);
+      productionEmit(id, `Fetch generations: ${parts.join(", ")}.`, recovered + adopted > 0 ? "done" : "info");
     }
     return productions.loadProduction(id) ?? p0;
-  });
+  }
+  handle("production:fetchGenerations", (_e, id: string): Promise<Production> => fetchAllGenerations(id));
+  // The name this had while it covered videos only (the assistant's tool and
+  // older callers still send it).
+  handle("production:fetchPendingVideos", (_e, id: string): Promise<Production> => fetchAllGenerations(id));
 
   // Step 2: reclaim a style frame whose async vendor job outlived the
   // generating call. Same contingency as production:recheckBoard, but the
@@ -5043,11 +5088,6 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     return out;
   });
 
-  // Step 3: re-link broken storyboard image paths — after board files were
-  // moved/renamed externally (or a production folder was re-registered), a
-  // shot's artwork/history/node-graph generation paths can point at files that
-  // no longer exist. Repoints every broken path to the newest frame present in
-  // that shot's board folder; valid paths are untouched.
   // Repair a production whose shot numbers and board folders drifted apart:
   // scan proposes relinks from the node graph's wiring (the canvas truth);
   // apply — and only apply, on the user's confirmation — renames folders to
@@ -5077,17 +5117,33 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     })
   );
 
-  handle("production:refreshBoardLinks", (_e, id: string) => {
+  // Refresh Storyboard Images: a stored path whose file was moved or renamed
+  // is linked to that same file again (`refreshBoardLinks`). It makes no take
+  // and moves no selection; what cannot be found is reported and marked.
+  handle("production:refreshBoardLinks", async (_e, id: string) => {
     const p = productions.loadProduction(id);
     if (!p) throw new Error("Production not found.");
-    const repaired = refreshBoardLinks(p);
-    if (repaired > 0) {
-      productions.saveProduction(p);
-      productionEmit(id, `Refresh storyboard images: re-linked ${repaired} broken frame path(s) to files on disk.`, "done");
-    } else {
-      productionEmit(id, "Refresh storyboard images: no broken links — every frame path already resolves.", "info");
+    const report = refreshBoardLinks(p);
+    if (report.changed) productions.saveProduction(p);
+    // A take whose file is nowhere on disk but which says what job made it:
+    // that job's result is asked of the provider again (free, nothing is
+    // generated). What does not come back stays marked "missing file".
+    const shotsById = new Map(p.scenes.flatMap((s) => s.shots).map((s) => [s.id, s]));
+    const stillMissing: typeof report.missing = [];
+    let downloaded = 0;
+    for (const lost of report.missing) {
+      const shot = shotsById.get(lost.shotId);
+      let restored: string | null = null;
+      if (shot && takeAtPath(shot, lost.path)?.jobId) {
+        try {
+          restored = await generations.restoreTake(id, lost.shotId, lost.path);
+        } catch { /* the provider no longer has it, or could not be asked */ }
+      }
+      if (restored) downloaded++;
+      else stillMissing.push(lost);
     }
-    return p;
+    for (const line of boardRefreshLines({ ...report, missing: stillMissing, downloaded })) productionEmit(id, line.text, line.level);
+    return downloaded ? productions.loadProduction(id) ?? p : p;
   });
 
   handle("production:deleteBoardImage", (_e, id: string, shotId: string) => {
@@ -5253,18 +5309,14 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       if (classicSwaps.length) clean.prompt = applyRefSwapsToPrompt(clean.prompt, classicSwaps);
       clean.prompt = withNoMusicInstruction(clean.prompt);
       const classicVideoInputs = videoRefsForPromptTags(p, clean.prompt);
-      let classicSubmitted = false;
-      // An orphaned job is tagged so a later Fetch applies the clip as the
-      // shot's video (the classic flow).
-      const classicTarget: PendingVideoTarget = { kind: "videoPath" };
-      const classicSink = pendingVideoSink(id, shotId, classicTarget);
-      clean.onPending = (rec) => { if (rec) classicSubmitted = true; classicSink(rec); };
-      const olderPending = shot.pendingVideoGen;
+      // A job that outlives its wait is tagged so a later fetch applies the
+      // clip as the shot's video (the classic flow).
+      const classicReceipts = generations.videoReceipts(id, shotId, { kind: "videoPath" });
       let rel: string;
       try {
-        rel = (await generateTaggedVideo(shot, classicTarget, () => classicProvider.generateVideoClip(p, shot, clean, emit))).rel;
+        rel = (await classicReceipts.run((onPending) => classicProvider.generateVideoClip(p, shot, { ...clean, onPending }, emit))).rel;
       } catch (e) {
-        await emit720pRetryOffer(id, p, shot, { inputs: classicVideoInputs, providerId: classicProvider.id, surface: "classic", mayHaveBilled: classicSubmitted, olderPending });
+        await emit720pRetryOffer(id, p, shot, { inputs: classicVideoInputs, providerId: classicProvider.id, surface: "classic", mayHaveBilled: classicReceipts.submitted(), leftPending: classicReceipts.rendering() });
         throw e;
       }
       // The finished clip replaces any clip the shot showed before (the old
@@ -5274,6 +5326,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
         mediaFiles.trashFile(p, showing.path, undoTrashDir(p));
       }
       completeVideoGeneration(shot, "vid0", rel, clean.prompt, clean.model, undefined, "classic");
+      setTakeJob(shot, rel, classicReceipts.jobId());
       emit(`Shot ${shot.number}: video ready — it will play for the shot's ${shot.durationSec ?? 3}s window in the animatic.`, "done");
     })
   );
@@ -5308,13 +5361,13 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       emit(`Shot ${shot.number}: generating a node-graph frame…`);
       // A timed-out node-view job is reclaimed later on this node, and stays
       // local to it.
-      const png = await generateTagged(shot, { surface: "node", target: { kind: "imagegen" } }, (tagReceipt) =>
-        gen(resolved, extras, shot, opts?.params, pendingImageSink(id, shotId, tagReceipt))
-      );
+      const frameReceipts = generations.imageReceipts(id, shotId, { surface: "node", target: { kind: "imagegen" } });
+      const png = await frameReceipts.run((onPending) => gen(resolved, extras, shot, opts?.params, onPending));
       const { jpegRel } = writeBoardFrame(p, shot, png, "png");
       // Node-view generation: record on the node only — Frame Output
       // never changes until the user wires this node explicitly.
       completeImageGeneration(shot, jpegRel, prompt, frameModel ?? "auto", "node");
+      setTakeJob(shot, jpegRel, frameReceipts.jobId());
       emit(`Shot ${shot.number}: node frame ready.`, "done");
     }, { needsApiKey: false })
   );
@@ -5384,25 +5437,22 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
         videoRefsForPromptTags(p, clean.prompt)
       );
       emit(`Shot ${shot.number}: generating a ${clean.durationSec}s video${clean.model !== "auto" ? ` via ${clean.model}` : ""}${extraRefs.length ? ` (${extraRefs.length} reference${extraRefs.length === 1 ? "" : "s"})` : ""}…`);
-      let nodeSubmitted = false;
-      // An orphaned job is tagged so a later Fetch stores the clip on the
-      // video generation node (and the output when it feeds it).
-      const nodeTarget: PendingVideoTarget = { kind: "videoNode", ...(sourcePath ? { sourcePath } : {}), nodeId };
-      const nodeSink = pendingVideoSink(id, shotId, nodeTarget);
-      clean.onPending = (rec) => { if (rec) nodeSubmitted = true; nodeSink(rec); };
-      const olderPending = shot.pendingVideoGen;
+      // A job that outlives its wait is tagged so a later fetch stores the
+      // clip on the video generation node (and the output when it feeds it).
+      const nodeReceipts = generations.videoReceipts(id, shotId, { kind: "videoNode", ...(sourcePath ? { sourcePath } : {}), nodeId });
       let rel: string;
       try {
-        const res = await generateTaggedVideo(shot, nodeTarget, () => nodeProvider.generateVideoClip(p, shot, clean, emit, sourcePath, extraRefs));
+        const res = await nodeReceipts.run((onPending) => nodeProvider.generateVideoClip(p, shot, { ...clean, onPending }, emit, sourcePath, extraRefs));
         rel = res.rel;
       } catch (e) {
-        await emit720pRetryOffer(id, p, shot, { inputs: nodeVideoInputs, providerId: nodeProvider.id, surface: "videoNode", nodeId, mayHaveBilled: nodeSubmitted, olderPending });
-        await emitWiredClipSizeHint(id, p, shot, { clips: genNode?.downsampleVideoRefs ? [] : nodeWiredClips, providerId: nodeProvider.id, olderPending });
+        await emit720pRetryOffer(id, p, shot, { inputs: nodeVideoInputs, providerId: nodeProvider.id, surface: "videoNode", nodeId, mayHaveBilled: nodeReceipts.submitted(), leftPending: nodeReceipts.rendering() });
+        await emitWiredClipSizeHint(id, p, shot, { clips: genNode?.downsampleVideoRefs ? [] : nodeWiredClips, providerId: nodeProvider.id, leftPending: nodeReceipts.rendering() });
         throw e;
       }
       // Node-view generation: record on the node only — Frame Output
       // never changes until the user wires this node explicitly.
       completeVideoGeneration(shot, nodeId, rel, clean.prompt, clean.model, undefined, "node");
+      setTakeJob(shot, rel, nodeReceipts.jobId());
       emit(`Shot ${shot.number}: node video ready.`, "done");
     })
   );
@@ -5429,18 +5479,15 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       // The finalize is a paid job of its own: its receipt is stored at submit
       // and, when the wait runs out, kept on this node for Fetch (the clip
       // then replaces the draft take, as below).
-      const finalTarget: PendingVideoTarget = { kind: "videoNode", nodeId: nodeId || "vid0", replacesTake: rel };
-      let finalSubmitted = false;
-      const finalSink = pendingVideoSink(id, shotId, finalTarget);
-      clean.onPending = (rec) => { if (rec) finalSubmitted = true; finalSink(rec); };
+      const finalReceipts = generations.videoReceipts(id, shotId, { kind: "videoNode", nodeId: nodeId || "vid0", replacesTake: rel });
       emit(`Shot ${shot.number}: finalizing the draft at 1080p…`);
       let nextRel: string;
       try {
-        nextRel = (await generateTaggedVideo(shot, finalTarget, () => mediaFor(clean.model).generateVideoClip(p, shot, clean, emit))).rel;
+        nextRel = (await finalReceipts.run((onPending) => mediaFor(clean.model).generateVideoClip(p, shot, { ...clean, onPending }, emit))).rel;
       } catch (e) {
-        // A submitted finalize may still be rendering: its receipt is kept for
+        // A submitted finalize may still be rendering: its row is kept for
         // Fetch, and the vendor's own message says why it stopped.
-        if (finalSubmitted && shot.pendingVideoGen) throw e;
+        if (finalReceipts.rendering()) throw e;
         // Surface the vendor reason with a hint about the upgrade window, since
         // an expired draft is the common cause.
         throw new Error(`${friendlyApiError(e)} The draft may be past its 7-day vendor upgrade window (or already finalized).`);
@@ -5448,6 +5495,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       // Replace the take in place — same slot/selection, no dangling 480p file.
       const superseded = replaceVideoGenTake(shot, nodeId, rel, nextRel);
       if (superseded && superseded !== nextRel) mediaFiles.trashFile(p, superseded, undoTrashDir(p));
+      setTakeJob(shot, nextRel, finalReceipts.jobId());
       emit(`Shot ${shot.number}: draft finalized at 1080p.`, "done");
     })
   );
@@ -5516,13 +5564,14 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       if (!anchor) throw new Error("This sequence has no member shots left to generate against.");
       emit(`${seq.name}: generating a ${clean.durationSec}s video${clean.model !== "auto" ? ` via ${clean.model}` : ""} from ${inputs.length} input${inputs.length === 1 ? "" : "s"}…`);
       clean.prompt = withNoMusicInstruction(clean.prompt);
-      // An orphaned job's receipt sits in the anchor's slot and names this
-      // sequence node, so a Fetch lands the clip here, not on the anchor.
-      const seqTarget: PendingVideoTarget = { kind: "sequence", sequenceId: seq.id, nodeId };
-      clean.onPending = pendingVideoSink(id, anchor.id, seqTarget);
-      const res = await generateTaggedVideo(anchor, seqTarget, () => mediaFor(clean.model).generateVideoClip(p, anchor, clean, emit, sourcePath, extraRefs));
+      // A job that outlives its wait is logged under the anchor shot and
+      // names this sequence node, so a fetch lands the clip here, not on the
+      // anchor.
+      const seqReceipts = generations.videoReceipts(id, anchor.id, { kind: "sequence", sequenceId: seq.id, nodeId });
+      const res = await seqReceipts.run((onPending) => mediaFor(clean.model).generateVideoClip(p, anchor, { ...clean, onPending }, emit, sourcePath, extraRefs));
       const rel = relocateClipToSequence(p, seq, res.rel);
       recordSequenceVideoGen(seq, nodeId, rel, clean.prompt, clean.model);
+      if (seq.graph) setTakeJob(seq.graph, rel, seqReceipts.jobId());
       emit(`${seq.name}: sequence video ready.`, "done");
     })
   );
@@ -5591,14 +5640,15 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       emit(`${seq.name}: editing the video${clean.model !== "auto" ? ` via ${clean.model}` : ""}…`);
       const { refs: extraRefs } = resolveGenRefIds(p, seq.graph ?? anchor, opts?.refIds);
       clean.prompt = withNoMusicInstruction(clean.prompt);
-      // An orphaned job's receipt sits in the anchor's slot and names this
-      // sequence node, so a Fetch lands the clip here, not on the anchor.
-      const seqTarget: PendingVideoTarget = { kind: "sequence", sequenceId: seq.id, nodeId };
-      clean.onPending = pendingVideoSink(id, anchor.id, seqTarget);
+      // A job that outlives its wait is logged under the anchor shot and
+      // names this sequence node, so a fetch lands the clip here, not on the
+      // anchor.
+      const seqReceipts = generations.videoReceipts(id, anchor.id, { kind: "sequence", sequenceId: seq.id, nodeId });
       const generateVideoEdit = provider.generateVideoEdit.bind(provider);
-      const res = await generateTaggedVideo(anchor, seqTarget, () => generateVideoEdit(p, anchor, clean, emit, sourcePath, extraRefs));
+      const res = await seqReceipts.run((onPending) => generateVideoEdit(p, anchor, { ...clean, onPending }, emit, sourcePath, extraRefs));
       const rel = relocateClipToSequence(p, seq, res.rel);
       recordSequenceVideoGen(seq, nodeId, rel, clean.prompt, clean.model);
+      if (seq.graph) setTakeJob(seq.graph, rel, seqReceipts.jobId());
       emit(`${seq.name}: sequence edit ready.`, "done");
     })
   );
@@ -5736,27 +5786,23 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
         }
       }
       emit(`Shot ${shot.number}: ${genjutsuMode ? (genjutsuMode === "genjutsu-motion" ? "Genjutsu motion transfer" : "Genjutsu object swap") : "editing the video"}${clean.model !== "auto" ? ` via ${clean.model}` : ""}…`);
-      let editSubmitted = false;
-      // An orphaned job is tagged so a later Fetch stores the edit clip on
-      // this video node (and the output when it feeds it). Reuses the
-      // video-node pending target so recheckVideo handles it like any video
-      // node.
-      const editTarget: PendingVideoTarget = { kind: "videoNode", ...(sourcePath ? { sourcePath } : {}), nodeId };
-      const editSink = pendingVideoSink(id, shotId, editTarget);
-      clean.onPending = (rec) => { if (rec) editSubmitted = true; editSink(rec); };
-      const olderPending = shot.pendingVideoGen;
+      // A job that outlives its wait is tagged so a later fetch stores the
+      // edit clip on this video node (and the output when it feeds it). It
+      // uses the video-node target, so it lands like any video node's clip.
+      const editReceipts = generations.videoReceipts(id, shotId, { kind: "videoNode", ...(sourcePath ? { sourcePath } : {}), nodeId });
       let rel: string;
       try {
         const generateVideoEdit = provider.generateVideoEdit.bind(provider);
-        rel = (await generateTaggedVideo(shot, editTarget, () => generateVideoEdit(p, shot, clean, emit, sourcePath, extraRefs))).rel;
+        rel = (await editReceipts.run((onPending) => generateVideoEdit(p, shot, { ...clean, onPending }, emit, sourcePath, extraRefs))).rel;
       } catch (e) {
-        await emit720pRetryOffer(id, p, shot, { inputs: editVideoInputs, providerId: provider.id, surface: "editVideoNode", nodeId, mayHaveBilled: editSubmitted, olderPending });
-        await emitWiredClipSizeHint(id, p, shot, { clips: editDownsample || genjutsuMode ? [] : editWiredClips, providerId: provider.id, olderPending });
+        await emit720pRetryOffer(id, p, shot, { inputs: editVideoInputs, providerId: provider.id, surface: "editVideoNode", nodeId, mayHaveBilled: editReceipts.submitted(), leftPending: editReceipts.rendering() });
+        await emitWiredClipSizeHint(id, p, shot, { clips: editDownsample || genjutsuMode ? [] : editWiredClips, providerId: provider.id, leftPending: editReceipts.rendering() });
         throw e;
       }
       // Node-view generation: record on the node only — Frame Output
       // never changes until the user wires this node explicitly.
       completeVideoGeneration(shot, nodeId, rel, clean.prompt, clean.model, undefined, "node");
+      setTakeJob(shot, rel, editReceipts.jobId());
       emit(`Shot ${shot.number}: edited video ready.`, "done");
     })
   );
@@ -5897,7 +5943,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     params?: Record<string, string | number | boolean | string[]>;
     emit: (m: string, l?: "info" | "error" | "done") => void;
     describeSource: (sourceName: string) => string;
-  }): Promise<{ buf: Buffer; providerId: string }> {
+  }): Promise<{ buf: Buffer; providerId: string; jobId: string | undefined }> {
     const media = mediaFor(args.modelId);
     const gen = media.imageGenFn(args.p, args.modelId, args.resolution, (m) => args.emit(m, "info"));
     if (!gen) throw new Error(`${media.displayName} isn't connected (no image-generation tool found).`);
@@ -5913,10 +5959,9 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     const { resolved, extras } = resolvePromptRefs(args.p, args.prompt, 1);
     const refs = [{ name: sourceName, dataUrl }, ...(args.extraRefs ?? []), ...extras];
     args.emit(args.describeSource(sourceName), "info");
-    const buf = await generateTagged(args.shot, { surface: "node", target: args.pendingTarget }, (tagReceipt) =>
-      gen(args.frame ? args.frame(resolved) : resolved, refs, args.shot, args.params, pendingImageSink(args.p.meta.id, args.shot.id, tagReceipt))
-    );
-    return { buf, providerId: media.id };
+    const receipts = generations.imageReceipts(args.p.meta.id, args.shot.id, { surface: "node", target: args.pendingTarget });
+    const buf = await receipts.run((onPending) => gen(args.frame ? args.frame(resolved) : resolved, refs, args.shot, args.params, onPending));
+    return { buf, providerId: media.id, jobId: receipts.jobId() };
   }
 
   /** Resolve an in-betweener keyframe source id to its display name + image
@@ -5980,12 +6025,12 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       };
       emit(`Shot ${shot.number}: in-betweening ${start.name} → ${end.name} (${clean.durationSec}s)${clean.model !== "auto" ? ` via ${clean.model}` : ""}…`);
       clean.prompt = withNoMusicInstruction(clean.prompt);
-      // An orphaned job is tagged so a later Fetch stores the clip back on its
-      // action block.
-      const tweenTarget: PendingVideoTarget = { kind: "tween", blockId };
-      clean.onPending = pendingVideoSink(id, shotId, tweenTarget);
-      const rel = (await generateTaggedVideo(shot, tweenTarget, () => mediaFor(clean.model).generateVideoClip(p, shot, clean, emit, undefined, [], { start, end }))).rel;
+      // A job that outlives its wait is tagged so a later fetch stores the
+      // clip back on its action block.
+      const tweenReceipts = generations.videoReceipts(id, shotId, { kind: "tween", blockId });
+      const rel = (await tweenReceipts.run((onPending) => mediaFor(clean.model).generateVideoClip(p, shot, { ...clean, onPending }, emit, undefined, [], { start, end }))).rel;
       recordTweenBlockGen(block, rel, prompt, clean.model);
+      setTakeJob(shot, rel, tweenReceipts.jobId());
       emit(`Shot ${shot.number}: in-between ready — pick it in the block's dropdown to preview.`, "done");
     })
   );
@@ -6081,7 +6126,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       // Source: the node's own pipe (parent edit / image node / reference),
       // then the shot's current frame. The submission is the shared
       // `submitGraphImage` path (identical to the camera-grid node).
-      const { buf: png } = await submitGraphImage({
+      const { buf: png, jobId } = await submitGraphImage({
         p, shot, source: node.source, prompt: text,
         frame: (resolved) => buildEditGenPrompt(resolved, settings.getPromptTemplates().editImage),
         modelId, resolution, params: opts?.params, emit,
@@ -6093,6 +6138,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       // Node-view generation: record on the node only — Frame Output
       // never changes until the user wires this node explicitly.
       completeEditGeneration(shot, node.id, jpegRel, text, modelId ?? "auto", "node");
+      setTakeJob(shot, jpegRel, jobId);
       emit(`Shot ${shot.number}: node edit ready.`, "done");
     }, { needsApiKey: false })
   );
@@ -6110,13 +6156,14 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       const modelId = namesModel(opts?.model) ? opts.model.trim() : await defaultModelFor("upscale");
       const resolution = typeof opts?.resolution === "string" && opts.resolution.trim() ? opts.resolution.trim() : undefined;
       // No prompt: upscalers reject `--prompt` and the node has no prompt UI.
-      const { buf: png, providerId } = await submitGraphImage({
+      const { buf: png, providerId, jobId } = await submitGraphImage({
         p, shot, source: node.source, prompt: "",
         modelId, resolution, params: opts?.params, emit, pendingTarget: { kind: "upscale" },
         describeSource: (sourceName) => `Shot ${shot.number}: upscaling ${sourceName}${modelId ? ` via ${modelId}` : ""}…`,
       });
       const { jpegRel } = writeBoardFrame(p, shot, png, "png");
       completeUpscaleGeneration(shot, jpegRel, modelId ?? "auto", "node");
+      setTakeJob(shot, jpegRel, jobId);
       shot.graphUpscale = { ...(shot.graphUpscale ?? {}), generation: { provider: providerId, model: modelId ?? "auto" } };
       emit(`Shot ${shot.number}: upscaled frame ready.`, "done");
     }, { needsApiKey: false })
@@ -6281,6 +6328,11 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     if (!old || isActiveJobState(old.state)) throw new Error("This job can't be retried.");
     if (old.taskId && old.state === "interrupted") {
       throw new Error("This job was already accepted by the provider and may still finish there. Check the shot for a pending result (recheck) instead of retrying, to avoid paying twice.");
+    }
+    // A wait that ran out ends the queue job as failed, but the provider has
+    // the job and is still making it: sending it again is paying again.
+    if (old.taskId && generationLog.byJobId(old.productionId, old.taskId)?.state === "rendering") {
+      throw new Error("The provider accepted this job and is still rendering it. Fetch it instead of sending it again, to avoid paying twice.");
     }
     const channel = old.channel;
     const fn = channel ? ipcListeners.get(channel) : undefined;
@@ -6514,20 +6566,27 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       // so the cited references are uploaded alongside the frame. The frame
       // occupies @image1 (token 0), so tags start at 1.
       const { resolved: editText, extras } = resolvePromptRefs(p, text, 1);
-      // A timed-out classic edit is reclaimed onto the edit node made above,
-      // and becomes the output, as it would have on completion. The node is
-      // stored with the receipt, so a Fetch after a quit mid-wait finds it.
-      const png = await generateTagged(shot, { surface: "classic", target: { kind: "editgen", nodeId: node.id } }, (tagReceipt) =>
+      // A classic edit that outlives its wait is fetched onto the edit node
+      // made above, and becomes the output, as it would have on completion.
+      // The node is stored when the job is accepted, so a fetch after a quit
+      // mid-wait finds it.
+      const editReceipts = generations.imageReceipts(
+        id, shot.id,
+        { surface: "classic", target: { kind: "editgen", nodeId: node.id } },
+        (s) => ensureEditNode(s, node)
+      );
+      const png = await editReceipts.run((onPending) =>
         gen(
           buildEditGenPrompt(editText, settings.getPromptTemplates().editImage),
           [{ name: sourceName, dataUrl }, ...extras],
           shot,
           editParams,
-          pendingImageSink(id, shot.id, tagReceipt, (s) => ensureEditNode(s, node))
+          onPending
         )
       );
       const { jpegRel } = writeBoardFrame(p, shot, png, "png");
       recordBoardEdit(shot, jpegRel, text, modelId ?? "auto", node, editParams, resolutionOverride);
+      setTakeJob(shot, jpegRel, editReceipts.jobId());
       productionEmit(id, `Shot ${shot.number}: frame edited.`);
     }, { needsApiKey: false })
   );
@@ -7152,7 +7211,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       5,
       "Build assembly package",
       async (p, emit) => {
-        await assemble(p, cfg, emit, { ffmpegBin: await resolveFfmpeg(), probe: probeMedia });
+        await assemble(p, cfg, emit, { ffmpegBin: await resolveFfmpeg(), probe: probeMedia, renderingVideoShots: renderingVideoShots(id) });
         p.status[5] = "done";
       },
       { needsApiKey: false }
@@ -7329,10 +7388,11 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     load: (id) => productions.loadProduction(id),
     activeId: () => settings.getActiveProductionId(),
     defaultParentFolder: () => app.getPath("documents"),
+    renderingVideoShots: (id) => renderingVideoShots(id),
     assemblyReport: (id) => {
       const p = productions.loadProduction(id);
       if (!p) return { totalSec: 0, stills: [], blanks: [], suspiciousStills: [] };
-      const plan = assemblyPlan(p);
+      const plan = assemblyPlan(p, { renderingVideoShots: renderingVideoShots(id) });
       return {
         totalSec: plan.totalSec,
         stills: plan.events.filter((e) => e.kind === "still").map((e) => e.number),

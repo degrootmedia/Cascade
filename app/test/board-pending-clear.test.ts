@@ -8,13 +8,10 @@ import { resetBoardThumbSchedulerForTests } from "../src/renderer/src/components
 
 type BoardCardProps = Parameters<typeof BoardCard>[0];
 
-const PENDING = { historyId: "h-stuck", prompt: "Draw a castle", model: "m", at: "2026-09-27T00:00:00Z" };
-
+// What is still rendering for a shot lives in the generation log now; the card
+// is told through `pending` / `videoPending` / `arrivedTakes`, never the shot.
 function makeShot(): ProductionShot {
-  return {
-    id: "shot1", number: "0100", audio: "", visual: "A hero walks.",
-    pendingImageGen: { ...PENDING },
-  };
+  return { id: "shot1", number: "0100", audio: "", visual: "A hero walks." };
 }
 
 function makeProduction(shot: ProductionShot): Production {
@@ -45,7 +42,7 @@ describe("BoardCard pending clear", () => {
 
   const baseProps = (shot: ProductionShot, extra: Partial<BoardCardProps> = {}): BoardCardProps => ({
     prod: makeProduction(shot), shot, bust: 0, regenerating: false, videoBusy: false,
-    pending: !!shot.pendingImageGen, videoPending: false,
+    pending: false, videoPending: false,
     onRegenerate: vi.fn(), onImport: vi.fn(), onEdit: vi.fn(), onVideo: vi.fn(),
     onTextChange: vi.fn(), showScript: false, selected: false,
     onDropFrame: vi.fn(), onPromoteHistory: vi.fn(), onPromptFocus: vi.fn(),
@@ -128,21 +125,35 @@ describe("BoardCard pending clear", () => {
     expect(host.querySelector(".prod-board-pending")?.textContent?.trim()).toBe("pending");
     expect(host.querySelector("button.prod-board-recheck")).not.toBeNull();
 
-    // Clearing the pending record (what production:clearPending persists)
-    // removes BOTH the badge and the fetch icon — they share the one flag.
-    await renderCard(baseProps({ ...shot, pendingImageGen: undefined }, { pending: false }));
+    // No row of the shot is left to fetch (the last one landed, failed or was
+    // stopped): BOTH the badge and the fetch icon go — they share the one flag.
+    await renderCard(baseProps(shot, { pending: false }));
     expect(host.querySelector(".prod-board-pending")).toBeNull();
     expect(host.querySelector("button.prod-board-recheck")).toBeNull();
   });
 
-  it("right-click offers Clear pending frame and calls back with (shotId, image) on confirm", async () => {
+  it("the fetch icons call back with the shot id (every row of that kind is fetched)", async () => {
+    const onRecheck = vi.fn();
+    const onRecheckVideo = vi.fn();
+    await renderCard(baseProps(makeShot(), { pending: true, videoPending: true, onRecheck, onRecheckVideo }));
+    await act(async () => { (host.querySelector("button.prod-board-recheck:not(.prod-board-recheck-video)") as HTMLButtonElement).click(); });
+    expect(onRecheck).toHaveBeenCalledWith("shot1");
+    expect(onRecheckVideo).not.toHaveBeenCalled();
+    await act(async () => { (host.querySelector("button.prod-board-recheck-video") as HTMLButtonElement).click(); });
+    expect(onRecheckVideo).toHaveBeenCalledWith("shot1");
+  });
+
+  it("right-click offers Stop tracking the frame and calls back with (shotId, image) on confirm", async () => {
     const onClearPending = vi.fn();
     await renderCard(baseProps(makeShot(), { pending: true, onClearPending }));
     openMenu();
-    const item = menuItem("Clear pending frame…");
-    expect(item, "Clear pending frame menu item").not.toBeNull();
+    // The old wording said the job was cleared; it is only no longer tracked.
+    expect(menuItem("Clear pending frame…")).toBeNull();
+    const item = menuItem("Stop tracking the frame…");
+    expect(item, "Stop tracking the frame menu item").not.toBeNull();
     await act(async () => { item!.click(); });
-    const confirmBtn = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Clear pending");
+    expect(document.body.textContent).toContain("Stop tracking the frame still rendering for Shot 0100?");
+    const confirmBtn = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Stop tracking");
     expect(confirmBtn, "confirm dialog button").not.toBeNull();
     await act(async () => { confirmBtn!.click(); });
     expect(onClearPending).toHaveBeenCalledWith("shot1", "image");
@@ -152,8 +163,8 @@ describe("BoardCard pending clear", () => {
     const onClearPending = vi.fn();
     await renderCard(baseProps(makeShot(), { pending: true, onClearPending }));
     openMenu();
-    const item = menuItem("Clear pending frame…");
-    expect(item, "Clear pending frame menu item").not.toBeNull();
+    const item = menuItem("Stop tracking the frame…");
+    expect(item, "Stop tracking the frame menu item").not.toBeNull();
     await act(async () => { item!.click(); });
     const cancelBtn = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Cancel");
     expect(cancelBtn, "confirm dialog cancel").not.toBeNull();
@@ -161,19 +172,42 @@ describe("BoardCard pending clear", () => {
     expect(onClearPending).not.toHaveBeenCalled();
   });
 
-  it("a pending video offers Clear pending video with the video kind", async () => {
+  it("a pending video offers Stop tracking the video with the video kind", async () => {
     const onClearPending = vi.fn();
     await renderCard(baseProps(makeShot(), { pending: false, videoPending: true, onClearPending }));
     expect(host.querySelector(".prod-board-pending-video")).not.toBeNull();
     openMenu();
-    expect(menuItem("Clear pending frame…")).toBeNull();
-    const item = menuItem("Clear pending video…");
-    expect(item, "Clear pending video menu item").not.toBeNull();
+    expect(menuItem("Stop tracking the frame…")).toBeNull();
+    const item = menuItem("Stop tracking the video…");
+    expect(item, "Stop tracking the video menu item").not.toBeNull();
     await act(async () => { item!.click(); });
-    const confirmBtn = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Clear pending");
+    const confirmBtn = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Stop tracking");
     expect(confirmBtn, "confirm dialog button").not.toBeNull();
     await act(async () => { confirmBtn!.click(); });
     expect(onClearPending).toHaveBeenCalledWith("shot1", "video");
+  });
+
+  it("marks a take that arrived unselected, and a click on the mark says it was seen", async () => {
+    const onAcknowledgeArrived = vi.fn();
+    const onPromptFocus = vi.fn();
+    await renderCard(baseProps(makeShot(), { arrivedTakes: 1, onAcknowledgeArrived, onPromptFocus }));
+    const mark = host.querySelector("button.prod-board-arrived") as HTMLButtonElement | null;
+    expect(mark, "new take mark").not.toBeNull();
+    expect(mark!.textContent?.trim()).toBe("new take");
+    expect(mark!.title).toContain("A result that was still rendering came in and joined its node's takes. It was not selected, because something newer was asked of that node since.");
+    await act(async () => { mark!.click(); });
+    expect(onAcknowledgeArrived).toHaveBeenCalledTimes(1);
+    expect(onAcknowledgeArrived).toHaveBeenCalledWith("shot1");
+    // The mark is its own control: clicking it does not also select the card.
+    expect(onPromptFocus).not.toHaveBeenCalled();
+
+    await renderCard(baseProps(makeShot(), { arrivedTakes: 3, onAcknowledgeArrived }));
+    expect(host.querySelector("button.prod-board-arrived")?.textContent?.trim()).toBe("3 new takes");
+  });
+
+  it("shows no new take mark when nothing arrived", async () => {
+    await renderCard(baseProps(makeShot(), { pending: true, videoPending: true }));
+    expect(host.querySelector(".prod-board-arrived")).toBeNull();
   });
 
   it("right-click Delete shot confirms, then calls onDelete with the shot id", async () => {
@@ -191,7 +225,7 @@ describe("BoardCard pending clear", () => {
 
   it("right-click Delete shot on a blank shot deletes without a confirm", async () => {
     const onDelete = vi.fn();
-    const blank = { ...makeShot(), visual: "", pendingImageGen: undefined };
+    const blank = { ...makeShot(), visual: "" };
     await renderCard(baseProps(blank, { pending: false, onDelete }));
     openMenu();
     const item = menuItem("Delete shot…");
@@ -200,12 +234,11 @@ describe("BoardCard pending clear", () => {
     expect(onDelete).toHaveBeenCalledWith("shot1");
   });
 
-  it("offers no clear items when nothing is pending", async () => {
-    const shot = { ...makeShot(), pendingImageGen: undefined };
-    await renderCard(baseProps(shot, { pending: false, videoPending: false, onClearPending: vi.fn() }));
+  it("offers no stop tracking items when nothing is pending", async () => {
+    await renderCard(baseProps(makeShot(), { pending: false, videoPending: false, onClearPending: vi.fn() }));
     openMenu();
-    expect(menuItem("Clear pending frame…")).toBeNull();
-    expect(menuItem("Clear pending video…")).toBeNull();
+    expect(menuItem("Stop tracking the frame…")).toBeNull();
+    expect(menuItem("Stop tracking the video…")).toBeNull();
     // The menu itself still opens (Delete shot… is always there).
     expect(menuItem("Delete shot…")).not.toBeNull();
   });

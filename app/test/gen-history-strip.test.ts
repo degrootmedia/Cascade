@@ -9,6 +9,7 @@ import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { act } from "react";
 import { GenHistoryStrip } from "../src/renderer/src/components/NodeGraphModal.js";
+import { MissingMediaContext } from "../src/renderer/src/components/graph/history-modal.js";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
@@ -78,5 +79,39 @@ describe("GenHistoryStrip order", () => {
     const buttons = renderStrip(6);
     expect(buttons).toHaveLength(6);
     expect(container.querySelector(".prod-graph-gen-history")).toBeNull();
+  });
+});
+
+describe("a take whose file is not on disk", () => {
+  it("says so on its tile and keeps its place in the strip; the other takes show as before", () => {
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        createElement(
+          MissingMediaContext.Provider,
+          { value: new Set(["boards/0100/take-1.jpg"]) },
+          createElement(GenHistoryStrip, {
+            items: makeItems(3),
+            selected: 1,
+            media: "image" as const,
+            onSelect: noop,
+            onContextMenu: noop,
+            history: { kind: "image" as const, title: "Image generations" },
+          }),
+        ),
+      );
+    });
+    // Oldest first: stored indexes 2, 1, 0.
+    const buttons = [...container.querySelectorAll(".prod-graph-gen-strip > button")];
+    expect(buttons).toHaveLength(3);
+    expect(buttons.map((b) => b.classList.contains("missing"))).toEqual([false, true, false]);
+    expect(buttons[1].textContent).toBe("missing");
+    expect(buttons[1].querySelector("img")).toBeNull();
+    expect(buttons[1].getAttribute("title")).toContain("not on disk");
+    expect(buttons[1].getAttribute("title")).toContain("boards/0100/take-1.jpg");
+    // Still the selected take: a missing file does not move the selection.
+    expect(buttons[1].classList.contains("sel")).toBe(true);
+    expect(buttons[0].querySelector("img")).not.toBeNull();
+    expect(buttons[2].getAttribute("title")).toBe("Take 0 — right-click for options");
   });
 });

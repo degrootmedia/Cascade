@@ -104,6 +104,14 @@ function makeProduction(overrides: Partial<Production> = {}): Production {
   };
 }
 
+/** The receipt a job reported through its `onPending` callback: the last one
+ *  seen (the provider never puts it on the shot). */
+function lastReceipt<T extends object>(seen: (T | null)[]): T {
+  const recs = seen.filter((r): r is T => r !== null);
+  if (!recs.length) throw new Error("no receipt was reported");
+  return recs[recs.length - 1];
+}
+
 beforeEach(() => {
   vi.restoreAllMocks();
 });
@@ -1122,7 +1130,7 @@ describe("OpenArtClient.imageGenFn", () => {
 describe("OpenArtClient pending-image contingency", () => {
   const shot = (): ProductionShot => ({ id: "s1", number: "0100", audio: "", visual: "" });
 
-  it("records the shot as pending when the image wait times out, then a recheck reclaims the frame", async () => {
+  it("reports the job's receipt when the image wait times out, then a recheck reclaims the frame", async () => {
     let completed = false;
     const mcp = fakeMcp({
       openart_model_list: () => JSON.stringify([{ model: "m", media: ["image"], modes: [] }]),
@@ -1136,11 +1144,12 @@ describe("OpenArtClient pending-image contingency", () => {
     const client = new OpenArtClient(mcp);
     const gen = client.imageGenFn(makeProduction())!;
     const s = shot();
+    const seen: (PendingImageGen | null)[] = [];
 
     vi.useFakeTimers();
     try {
       // The original wait runs its ~2.5 min cap with the job never completing.
-      const first = gen("Draw a castle", [], s);
+      const first = gen("Draw a castle", [], s, undefined, (rec) => { seen.push(rec); });
       const assertion = expect(first).rejects.toThrow(/timed out/i);
       await vi.advanceTimersByTimeAsync(151_000);
       await assertion;
@@ -1148,13 +1157,18 @@ describe("OpenArtClient pending-image contingency", () => {
       vi.useRealTimers();
     }
 
-    // The job wasn't lost — it's recorded on the shot for a later recheck.
-    expect(s.pendingImageGen).toMatchObject({ historyId: "h-slow", prompt: "Draw a castle", model: "m" });
+    // The job wasn't lost — its receipt was reported once (at submission) and
+    // never withdrawn, for a later recheck. It travels only through the
+    // callback: the provider leaves the shot's own field alone.
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ historyId: "h-slow", prompt: "Draw a castle", model: "m" });
+    expect(s.pendingImageGen).toBeUndefined();
+    const receipt = lastReceipt(seen);
 
     // While it's still rendering, a recheck probes and reports pending.
     vi.useFakeTimers();
     try {
-      const pendingProbe = client.recheckPendingImage(s.pendingImageGen!);
+      const pendingProbe = client.recheckPendingImage(receipt);
       const probeAssertion = expect(pendingProbe).resolves.toBeNull();
       await vi.advanceTimersByTimeAsync(61_000);
       await probeAssertion;
@@ -1164,40 +1178,42 @@ describe("OpenArtClient pending-image contingency", () => {
 
     // Once the job finishes server-side, a recheck downloads the frame.
     completed = true;
-    await expect(client.recheckPendingImage(s.pendingImageGen!)).resolves.toEqual(Buffer.from("late-jpeg"));
+    await expect(client.recheckPendingImage(receipt)).resolves.toEqual(Buffer.from("late-jpeg"));
   });
 
   it("records the pending job at submission (before the wait ends) and clears it on success", async () => {
     const seen: (PendingImageGen | null)[] = [];
-    let atWait: PendingImageGen | undefined;
+    let atWait: (PendingImageGen | null)[] = [];
     const s = shot();
     const mcp = fakeMcp({
       openart_model_list: () => JSON.stringify([{ model: "m", media: ["image"], modes: [] }]),
       openart_model_form_get: () => JSON.stringify({ jsonSchema: { properties: {} } }),
       openart_generate_image: () => '{"status":"PENDING","historyId":"h-fast","pollAfterSeconds":0}',
       openart_creation_wait: () => {
-        atWait = s.pendingImageGen;
+        atWait = [...seen];
         return { text: '{"status":"SUCCEEDED"}', images: [Buffer.from("ok-jpeg")], uris: [] };
       },
     });
     const gen = new OpenArtClient(mcp).imageGenFn(makeProduction())!;
     const out = await gen("Draw a castle", [], s, undefined, (rec) => { seen.push(rec); });
     expect(out.toString()).toBe("ok-jpeg");
-    // The receipt existed while the job was still rendering — a crash or
-    // close during the wait can now reclaim it instead of losing it.
-    expect(atWait).toMatchObject({ historyId: "h-fast", prompt: "Draw a castle" });
+    // The receipt had been reported while the job was still rendering — a
+    // crash or close during the wait can now reclaim it instead of losing it.
+    expect(atWait).toHaveLength(1);
+    expect(atWait[0]).toMatchObject({ historyId: "h-fast", prompt: "Draw a castle" });
     expect(seen).toHaveLength(2);
     expect(seen[0]).toMatchObject({ historyId: "h-fast", prompt: "Draw a castle" });
     expect(seen[1]).toBeNull();
     expect(s.pendingImageGen).toBeUndefined();
   });
 
-  it("a synchronous success supersedes a stale pending record through the sink (shot 0200)", async () => {
-    // Regression: an earlier job orphaned a persisted pending record (the
-    // sink owns the on-disk copy). A later generation that returns pixels
-    // synchronously (no historyId, so this run never records its own
-    // pending) must still tell the sink to clear — otherwise the shot shows
-    // "pending" forever despite newer takes (0000_Co-Mo Santa Tests 0200).
+  it("a synchronous success reports no receipt and leaves another job's receipt as it was", async () => {
+    // An earlier job left a receipt (here still on the shot, where the test
+    // put it). A later generation that returns pixels synchronously (no
+    // historyId) never reports a receipt of its own, so it has none to
+    // withdraw: `null` is only ever for this job's own receipt. The older
+    // job's receipt is not this job's to clear — clearing it lost that
+    // job's paid result.
     const seen: (PendingImageGen | null)[] = [];
     const mcp = fakeMcp({
       openart_model_list: () => JSON.stringify([{ model: "m", media: ["image"], modes: [] }]),
@@ -1205,14 +1221,12 @@ describe("OpenArtClient pending-image contingency", () => {
       openart_generate_image: () => ({ text: '{"status":"SUCCEEDED"}', images: [Buffer.from("sync-jpeg")] }),
     });
     const gen = new OpenArtClient(mcp).imageGenFn(makeProduction())!;
-    const s: ProductionShot = {
-      ...shot(),
-      pendingImageGen: { historyId: "h-stale", prompt: "old", model: "m", at: "2026-10-14T19:04:35.443Z" },
-    };
+    const older: PendingImageGen = { historyId: "h-stale", prompt: "old", model: "m", at: "2026-10-14T19:04:35.443Z" };
+    const s: ProductionShot = { ...shot(), pendingImageGen: older };
     const out = await gen("Fresh frame", [], s, undefined, (rec) => { seen.push(rec); });
     expect(out.toString()).toBe("sync-jpeg");
-    expect(seen).toEqual([null]);
-    expect(s.pendingImageGen).toBeUndefined();
+    expect(seen).toEqual([]);
+    expect(s.pendingImageGen).toBe(older);
   });
 
   it("records the result URL as pending when the finished image can't be downloaded, then a recheck retries it", async () => {
@@ -1224,16 +1238,21 @@ describe("OpenArtClient pending-image contingency", () => {
     const client = new OpenArtClient(mcp);
     const gen = client.imageGenFn(makeProduction())!;
     const s = shot();
+    const seen: (PendingImageGen | null)[] = [];
     const realFetch = globalThis.fetch;
 
     globalThis.fetch = vi.fn().mockResolvedValue({ ok: false, status: 503 }) as unknown as typeof fetch;
     try {
-      await expect(gen("Draw a castle", [], s)).rejects.toThrow(/Couldn't download/i);
+      await expect(gen("Draw a castle", [], s, undefined, (rec) => { seen.push(rec); })).rejects.toThrow(/Couldn't download/i);
     } finally {
       globalThis.fetch = realFetch;
     }
 
-    expect(s.pendingImageGen).toMatchObject({ url: "https://example.invalid/out.png", prompt: "Draw a castle", model: "m" });
+    // The reply carried no job id, so the receipt is reported here: once,
+    // naming the result URL, and it is kept (no `null`).
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ url: "https://example.invalid/out.png", prompt: "Draw a castle", model: "m" });
+    expect(s.pendingImageGen).toBeUndefined();
 
     // A recheck retries the URL once the download works again.
     const bytes = Uint8Array.from([1, 2, 3, 4]);
@@ -1243,10 +1262,35 @@ describe("OpenArtClient pending-image contingency", () => {
       arrayBuffer: async () => bytes.buffer as ArrayBuffer,
     }) as unknown as typeof fetch;
     try {
-      await expect(client.recheckPendingImage(s.pendingImageGen!)).resolves.toEqual(Buffer.from(bytes));
+      await expect(client.recheckPendingImage(lastReceipt(seen))).resolves.toEqual(Buffer.from(bytes));
     } finally {
       globalThis.fetch = realFetch;
     }
+  });
+
+  it("reports one receipt per job: a failed download after the job id was reported adds no second one", async () => {
+    // No wait/get tool is exposed, so the job id reported at submission can't
+    // be polled and the reply's own result URL is tried — and fails. The job
+    // already has its receipt; the URL is not reported as a second one.
+    const mcp = fakeMcp({
+      openart_model_list: () => JSON.stringify([{ model: "m", media: ["image"], modes: [] }]),
+      openart_model_form_get: () => JSON.stringify({ jsonSchema: { properties: {} } }),
+      openart_generate_image: () => '{"status":"SUCCEEDED","historyId":"h-once","results":[{"url":"https://example.invalid/once.png"}]}',
+    });
+    const gen = new OpenArtClient(mcp).imageGenFn(makeProduction())!;
+    const seen: (PendingImageGen | null)[] = [];
+    const realFetch = globalThis.fetch;
+
+    globalThis.fetch = vi.fn().mockResolvedValue({ ok: false, status: 503 }) as unknown as typeof fetch;
+    try {
+      await expect(gen("Draw a castle", [], shot(), undefined, (rec) => { seen.push(rec); })).rejects.toThrow(/Couldn't download/i);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ historyId: "h-once" });
+    expect(seen[0]?.url).toBeUndefined();
   });
 
   it("reports a FAILED recheck as an error and does not fake a pending record", async () => {
@@ -1260,8 +1304,13 @@ describe("OpenArtClient pending-image contingency", () => {
     const gen = client.imageGenFn(makeProduction())!;
     const s = shot();
 
-    // FAILED/CANCELLED is a hard error — not a pending job to reclaim.
-    await expect(gen("any", [], s)).rejects.toThrow(/failed/i);
+    // FAILED/CANCELLED is a hard error — not a pending job to reclaim: the
+    // receipt reported at submission is withdrawn, so none is left.
+    const seen: (PendingImageGen | null)[] = [];
+    await expect(gen("any", [], s, undefined, (rec) => { seen.push(rec); })).rejects.toThrow(/failed/i);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toMatchObject({ historyId: "h-fail2" });
+    expect(seen[1]).toBeNull();
     expect(s.pendingImageGen).toBeUndefined();
 
     // Rechecking a dead job throws too.
@@ -1304,11 +1353,11 @@ describe("OpenArtClient pending-image contingency", () => {
       openart_creation_get: () => ({ text: '{"status":"STILL_RUNNING","pollAfterSeconds":0}', images: [], uris: [] }),
     });
     const gen = new OpenArtClient(mcp).imageGenFn(makeProduction())!;
-    const seen: PendingImageGen[] = [];
+    const seen: (PendingImageGen | null)[] = [];
 
     vi.useFakeTimers();
     try {
-      const pending = gen("style plate", [], undefined, undefined, (rec) => { if (rec) seen.push(rec); });
+      const pending = gen("style plate", [], undefined, undefined, (rec) => { seen.push(rec); });
       const assertion = expect(pending).rejects.toThrow(/timed out/i);
       await vi.advanceTimersByTimeAsync(151_000);
       await assertion;
@@ -1316,6 +1365,7 @@ describe("OpenArtClient pending-image contingency", () => {
       vi.useRealTimers();
     }
 
+    // Reported once, and kept: a wait that runs out never withdraws it.
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({ historyId: "h-sink", prompt: "style plate" });
   });
@@ -1359,10 +1409,11 @@ describe("OpenArtClient pending-image contingency", () => {
     const client = new OpenArtClient(mcp);
     const gen = client.imageGenFn(makeProduction())!;
     const s = shot();
+    const seen: (PendingImageGen | null)[] = [];
 
     vi.useFakeTimers();
     try {
-      const first = gen("Draw a castle", [{ name: "Look — Heroic", dataUrl: `data:image/png;base64,${source.toString("base64")}` }], s);
+      const first = gen("Draw a castle", [{ name: "Look — Heroic", dataUrl: `data:image/png;base64,${source.toString("base64")}` }], s, undefined, (rec) => { seen.push(rec); });
       const assertion = expect(first).rejects.toThrow(/timed out/i);
       await vi.advanceTimersByTimeAsync(151_000);
       await assertion;
@@ -1370,10 +1421,11 @@ describe("OpenArtClient pending-image contingency", () => {
       vi.useRealTimers();
     }
 
-    // The orphaned job kept the input identity for the recheck.
-    expect(s.pendingImageGen).toMatchObject({ historyId: "h-style" });
-    expect(s.pendingImageGen?.refHashes).toBeDefined();
-    expect(s.pendingImageGen?.refHashes?.length).toBeGreaterThan(0);
+    // The orphaned job's receipt kept the input identity for the recheck.
+    const receipt = lastReceipt(seen);
+    expect(receipt).toMatchObject({ historyId: "h-style" });
+    expect(receipt.refHashes).toBeDefined();
+    expect(receipt.refHashes?.length).toBeGreaterThan(0);
 
     // Once the job finishes, the reply echoes the style frame first — the
     // recheck must skip it and return the real generation.
@@ -1382,7 +1434,7 @@ describe("OpenArtClient pending-image contingency", () => {
       openart_creation_wait: () => ({ text: '{"status":"SUCCEEDED"}', images: [source, output], uris: [] }),
     });
     const doneClient = new OpenArtClient(mcpDone);
-    await expect(doneClient.recheckPendingImage(s.pendingImageGen!)).resolves.toEqual(output);
+    await expect(doneClient.recheckPendingImage(receipt)).resolves.toEqual(output);
   });
 });
 
@@ -1413,10 +1465,11 @@ describe("OpenArtClient pending-video contingency", () => {
     const client = new OpenArtClient(mcp);
     const p = prod();
     const s = shot();
+    const seen: (PendingVideoGen | null)[] = [];
 
     vi.useFakeTimers();
     try {
-      const first = client.generateVideoClip(p, s, { model: "auto", resolution: "1080p", durationSec: 5, prompt: "animate" }, () => {});
+      const first = client.generateVideoClip(p, s, { model: "auto", resolution: "1080p", durationSec: 5, prompt: "animate", onPending: (rec) => { seen.push(rec); } }, () => {});
       const assertion = expect(first).rejects.toThrow(/timed out/i);
       await vi.advanceTimersByTimeAsync(20 * 60_000 + 10_000);
       await assertion;
@@ -1424,13 +1477,18 @@ describe("OpenArtClient pending-video contingency", () => {
       vi.useRealTimers();
     }
 
-    // The job wasn't lost — it's recorded on the shot (with submit metadata).
-    expect(s.pendingVideoGen).toMatchObject({ historyId: "h-slow", prompt: "animate", model: "veo-3", durationSec: 5 });
+    // The job wasn't lost — its receipt (with submit metadata) was reported
+    // once, at submission, and never withdrawn. It travels only through the
+    // callback: the provider leaves the shot's own field alone.
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ historyId: "h-slow", prompt: "animate", model: "veo-3", durationSec: 5 });
+    expect(s.pendingVideoGen).toBeUndefined();
+    const receipt = lastReceipt(seen);
 
     // A recheck probe while it's still rendering reports pending (null).
     vi.useFakeTimers();
     try {
-      const probe = client.recheckPendingVideo(s.pendingVideoGen!);
+      const probe = client.recheckPendingVideo(receipt);
       const probeAssertion = expect(probe).resolves.toBeNull();
       await vi.advanceTimersByTimeAsync(61_000);
       await probeAssertion;
@@ -1440,7 +1498,7 @@ describe("OpenArtClient pending-video contingency", () => {
 
     // Once the job finishes server-side, a recheck downloads the clip.
     completed = true;
-    await expect(client.recheckPendingVideo(s.pendingVideoGen!)).resolves.toEqual({ buf: Buffer.from("late-mp4"), ext: "mp4" });
+    await expect(client.recheckPendingVideo(receipt)).resolves.toEqual({ buf: Buffer.from("late-mp4"), ext: "mp4" });
   });
 
   it("records the result URL when the finished clip can't be downloaded, then a recheck retries it", async () => {
@@ -1451,17 +1509,22 @@ describe("OpenArtClient pending-video contingency", () => {
     });
     const client = new OpenArtClient(mcp);
     const s = shot();
+    const seen: (PendingVideoGen | null)[] = [];
     const realFetch = globalThis.fetch;
 
     globalThis.fetch = vi.fn().mockResolvedValue({ ok: false, status: 503 }) as unknown as typeof fetch;
     try {
       await expect(
-        client.generateVideoClip(prod(), s, { model: "auto", resolution: "1080p", durationSec: 5, prompt: "animate" }, () => {})
+        client.generateVideoClip(prod(), s, { model: "auto", resolution: "1080p", durationSec: 5, prompt: "animate", onPending: (rec) => { seen.push(rec); } }, () => {})
       ).rejects.toThrow(/Couldn't download/i);
     } finally {
       globalThis.fetch = realFetch;
     }
-    expect(s.pendingVideoGen).toMatchObject({ url: "https://example.invalid/out.mp4", prompt: "animate", model: "veo-3" });
+    // Reported once (the reply named the result URL) and kept: a failed
+    // download never withdraws the receipt.
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ url: "https://example.invalid/out.mp4", prompt: "animate", model: "veo-3" });
+    expect(s.pendingVideoGen).toBeUndefined();
 
     const bytes = Uint8Array.from([9, 8, 7, 6]);
     globalThis.fetch = vi.fn().mockResolvedValue({
@@ -1470,7 +1533,7 @@ describe("OpenArtClient pending-video contingency", () => {
       arrayBuffer: async () => bytes.buffer as ArrayBuffer,
     }) as unknown as typeof fetch;
     try {
-      await expect(client.recheckPendingVideo(s.pendingVideoGen!)).resolves.toEqual({ buf: Buffer.from(bytes), ext: "mp4" });
+      await expect(client.recheckPendingVideo(lastReceipt(seen))).resolves.toEqual({ buf: Buffer.from(bytes), ext: "mp4" });
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -1484,6 +1547,7 @@ describe("OpenArtClient pending-video contingency", () => {
     });
     const client = new OpenArtClient(mcp);
     const s = shot();
+    const seen: (PendingVideoGen | null)[] = [];
     const realFetch = globalThis.fetch;
     const signals: unknown[] = [];
     // A transfer that never answers: only a time limit (an abort signal) ends
@@ -1495,14 +1559,16 @@ describe("OpenArtClient pending-video contingency", () => {
     }) as unknown as typeof fetch;
     try {
       await expect(
-        client.generateVideoClip(prod(), s, { model: "auto", resolution: "1080p", durationSec: 5, prompt: "animate" }, () => {})
+        client.generateVideoClip(prod(), s, { model: "auto", resolution: "1080p", durationSec: 5, prompt: "animate", onPending: (rec) => { seen.push(rec); } }, () => {})
       ).rejects.toThrow(/Couldn't download/i);
     } finally {
       globalThis.fetch = realFetch;
     }
     expect(signals.length).toBeGreaterThan(1); // retried
     expect(signals.every((sig) => sig instanceof AbortSignal)).toBe(true);
-    expect(s.pendingVideoGen).toMatchObject({ url: "https://example.invalid/stall.mp4", prompt: "animate" });
+    // The one receipt reported keeps the URL, and it was not withdrawn.
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ url: "https://example.invalid/stall.mp4", prompt: "animate" });
   }, 15_000);
 
   it("does not record a dead (FAILED) video job as pending", async () => {
@@ -1514,9 +1580,15 @@ describe("OpenArtClient pending-video contingency", () => {
     });
     const client = new OpenArtClient(mcp);
     const s = shot();
+    const seen: (PendingVideoGen | null)[] = [];
     await expect(
-      client.generateVideoClip(prod(), s, { model: "auto", resolution: "1080p", durationSec: 5, prompt: "animate" }, () => {})
+      client.generateVideoClip(prod(), s, { model: "auto", resolution: "1080p", durationSec: 5, prompt: "animate", onPending: (rec) => { seen.push(rec); } }, () => {})
     ).rejects.toThrow(/failed/i);
+    // The receipt reported at submission is withdrawn once the vendor says
+    // the job failed: nothing is left pending.
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toMatchObject({ historyId: "h-fail" });
+    expect(seen[1]).toBeNull();
     expect(s.pendingVideoGen).toBeUndefined();
   });
 });
@@ -1665,14 +1737,14 @@ describe("OpenArtClient generation recorder", () => {
     fs.mkdirSync(path.join(folder, "boards"), { recursive: true });
     fs.writeFileSync(path.join(folder, "boards", "shot-0100.jpg"), Buffer.from("jpeg-bytes"));
     const seen: (PendingVideoGen | null)[] = [];
-    let atWait: PendingVideoGen | undefined;
+    let atWait: (PendingVideoGen | null)[] = [];
     const shot: ProductionShot = { id: "s1", number: "0100", audio: "", visual: "", artwork: "boards/shot-0100.jpg" };
     const mcp = fakeMcp({
       openart_model_list: () => JSON.stringify([{ model: "veo-3", displayName: "Veo 3", media: ["image"], modes: ["video"] }]),
       openart_model_form_get: () => JSON.stringify({ jsonSchema: { properties: {} } }),
       openart_generate_video: () => '{"status":"PENDING","historyId":"h-vid-fast","pollAfterSeconds":0}',
       openart_creation_wait: () => {
-        atWait = shot.pendingVideoGen;
+        atWait = [...seen];
         return { text: '{"status":"SUCCEEDED"}', images: [Buffer.from("fake-mp4")] };
       },
     });
@@ -1687,21 +1759,27 @@ describe("OpenArtClient generation recorder", () => {
       () => {}
     );
     expect(rel).toContain("shot-0100-");
-    expect(atWait).toMatchObject({ historyId: "h-vid-fast", prompt: "animate" });
+    // The receipt had been reported by the time the wait began.
+    expect(atWait).toHaveLength(1);
+    expect(atWait[0]).toMatchObject({ historyId: "h-vid-fast", prompt: "animate" });
     expect(seen).toHaveLength(2);
     expect(seen[0]).toMatchObject({ historyId: "h-vid-fast" });
     expect(seen[1]).toBeNull();
     expect(shot.pendingVideoGen).toBeUndefined();
   });
 
-  it("a synchronous video success supersedes a stale pending record through the sink", async () => {
+  it("a synchronous video success reports no receipt and leaves another job's receipt as it was", async () => {
+    // The reply carries the clip and no job id: this job reports no receipt,
+    // so it has none to withdraw, and an older job's receipt (here still on
+    // the shot, where the test put it) is not this job's to clear.
     const folder = path.join(dataDir, "prod-vid-supersede");
     fs.mkdirSync(path.join(folder, "boards"), { recursive: true });
     fs.writeFileSync(path.join(folder, "boards", "shot-0100.jpg"), Buffer.from("jpeg-bytes"));
     const seen: (PendingVideoGen | null)[] = [];
+    const older: PendingVideoGen = { historyId: "h-stale-vid", prompt: "old", model: "veo-3", at: "2026-10-14T19:04:35.443Z" };
     const shot: ProductionShot = {
       id: "s1", number: "0100", audio: "", visual: "", artwork: "boards/shot-0100.jpg",
-      pendingVideoGen: { historyId: "h-stale-vid", prompt: "old", model: "veo-3", at: "2026-10-14T19:04:35.443Z" },
+      pendingVideoGen: older,
     };
     const mcp = fakeMcp({
       openart_model_list: () => JSON.stringify([{ model: "veo-3", displayName: "Veo 3", media: ["image"], modes: ["video"] }]),
@@ -1719,8 +1797,8 @@ describe("OpenArtClient generation recorder", () => {
       () => {}
     );
     expect(rel).toContain("shot-0100-");
-    expect(seen).toEqual([null]);
-    expect(shot.pendingVideoGen).toBeUndefined();
+    expect(seen).toEqual([]);
+    expect(shot.pendingVideoGen).toBe(older);
   });
 
   it("a job that never records a receipt of its own leaves an older one (another node's) as it was", async () => {
@@ -2239,13 +2317,18 @@ describe("OpenArt video generation with a video input", () => {
   it("stores the generated video — never the echoed input video", async () => {
     const t = setup({ withVideoRef: true });
     const client = new OpenArtClient(videoMcp(() => completedCreationReply(bothInputs, VIN.output)));
+    const seen: (PendingVideoGen | null)[] = [];
     const { rel } = await withFetch(
       routeFetch({ [VIN.input]: t.inputBytes, [VIN.output]: t.outputBytes }),
-      () => client.generateVideoClip(t.p, t.shot, draft(t.prompt), () => {})
+      () => client.generateVideoClip(t.p, t.shot, { ...draft(t.prompt), onPending: (rec) => { seen.push(rec); } }, () => {})
     );
     const stored = fs.readFileSync(path.join(t.folder, rel));
     expect(stored.equals(t.outputBytes)).toBe(true);
     expect(stored.equals(t.inputBytes)).toBe(false);
+    // The receipt reported at submission was withdrawn once the clip was stored.
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toMatchObject({ historyId: "h-vin" });
+    expect(seen[1]).toBeNull();
     expect(t.shot.pendingVideoGen).toBeUndefined();
   });
 
@@ -2274,29 +2357,33 @@ describe("OpenArt video generation with a video input", () => {
     );
 
     // The input is downloadable, the generated output is not (CDN says 403).
+    const seen: (PendingVideoGen | null)[] = [];
     const failed = await withFetch(routeFetch({ [VIN.input]: t.inputBytes, [VIN.output]: 403 }), () =>
-      settleWithTimers(() => client.generateVideoClip(t.p, t.shot, draft(t.prompt), () => {}), 5 * 60_000)
+      settleWithTimers(() => client.generateVideoClip(t.p, t.shot, { ...draft(t.prompt), onPending: (rec) => { seen.push(rec); } }, () => {}), 5 * 60_000)
     );
     expect(String(failed.error)).toMatch(UNAVAILABLE);
     expect(failed.error).toBeInstanceOf(ResultUnavailableError);
     // Nothing was stored as the "result" — in particular not the input.
     expect(t.clips()).toEqual([]);
-    // The finished job stays reclaimable, and its receipt names the inputs.
-    expect(t.shot.pendingVideoGen).toMatchObject({ historyId: "h-vin", model: "byte-plus-seedance-2-5-draft" });
-    expect(t.shot.pendingVideoGen?.url).toBeUndefined();
-    expect(t.shot.pendingVideoGen?.refUrls).toContain(VIN.input);
+    // The finished job stays reclaimable (its one receipt was not withdrawn),
+    // and its receipt names the inputs.
+    expect(seen).toHaveLength(1);
+    const receipt = lastReceipt(seen);
+    expect(receipt).toMatchObject({ historyId: "h-vin", model: "byte-plus-seedance-2-5-draft" });
+    expect(receipt.url).toBeUndefined();
+    expect(receipt.refUrls).toContain(VIN.input);
 
     // Still undownloadable: Fetch reports the same visible error (not "still
     // rendering"), as the reclaimable kind so the receipt is kept.
     const again = await withFetch(routeFetch({ [VIN.input]: t.inputBytes, [VIN.output]: 403 }), () =>
-      settleWithTimers(() => client.recheckPendingVideo(t.shot.pendingVideoGen!), 5 * 60_000)
+      settleWithTimers(() => client.recheckPendingVideo(receipt), 5 * 60_000)
     );
     expect(String(again.error)).toMatch(UNAVAILABLE);
     expect(again.error).toBeInstanceOf(ResultUnavailableError);
 
     // Once the CDN serves it, Fetch returns the generated video.
     const got = await withFetch(routeFetch({ [VIN.input]: t.inputBytes, [VIN.output]: t.outputBytes }), () =>
-      client.recheckPendingVideo(t.shot.pendingVideoGen!)
+      client.recheckPendingVideo(receipt)
     );
     expect(got?.buf.equals(t.outputBytes)).toBe(true);
     expect(got?.ext).toBe("mp4");
@@ -2305,12 +2392,15 @@ describe("OpenArt video generation with a video input", () => {
   it("fails visibly when the finished job lists no output — instead of showing the input", async () => {
     const t = setup({ withVideoRef: true });
     const client = new OpenArtClient(videoMcp(() => completedCreationReply(bothInputs, null)));
+    const seen: (PendingVideoGen | null)[] = [];
     const failed = await withFetch(routeFetch({ [VIN.input]: t.inputBytes }), () =>
-      settleWithTimers(() => client.generateVideoClip(t.p, t.shot, draft(t.prompt), () => {}), 5 * 60_000)
+      settleWithTimers(() => client.generateVideoClip(t.p, t.shot, { ...draft(t.prompt), onPending: (rec) => { seen.push(rec); } }, () => {}), 5 * 60_000)
     );
     expect(String(failed.error)).toMatch(UNAVAILABLE);
     expect(t.clips()).toEqual([]);
-    expect(t.shot.pendingVideoGen).toMatchObject({ historyId: "h-vin" });
+    // The job's one receipt stays: an unavailable result is not a failed job.
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ historyId: "h-vin" });
   });
 
   it("keeps waiting through in-progress polls that echo the inputs (live RUNNING shape)", async () => {
@@ -2345,10 +2435,15 @@ describe("OpenArt video generation with a video input", () => {
     const client = new OpenArtClient(
       videoMcp(() => ({ text: completedCreationReply([{ url: VIN.frame }], VIN.output), uris: [VIN.output] }))
     );
+    const seen: (PendingVideoGen | null)[] = [];
     const { rel } = await withFetch(routeFetch({ [VIN.output]: t.outputBytes }), () =>
-      client.generateVideoClip(t.p, t.shot, draft(t.prompt), () => {})
+      client.generateVideoClip(t.p, t.shot, { ...draft(t.prompt), onPending: (rec) => { seen.push(rec); } }, () => {})
     );
     expect(fs.readFileSync(path.join(t.folder, rel)).equals(t.outputBytes)).toBe(true);
+    // Reported at submission, withdrawn once the clip was stored.
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toMatchObject({ historyId: "h-vin" });
+    expect(seen[1]).toBeNull();
     expect(t.shot.pendingVideoGen).toBeUndefined();
   });
 

@@ -5,7 +5,7 @@
  * `../shared/ipc.js` import paths are unchanged.
  */
 
-import type { GenjutsuMode, PendingVideoGen, PendingWorkflowGen } from "./graph.js";
+import type { GenjutsuMode, PendingVideoGen, PendingWorkflowGen, ReceiptSink } from "./graph.js";
 
 /** Which vendor serves image/video generation (global setting).
  *  `higgsfield-cli` is the Higgsfield account driven through the local
@@ -403,12 +403,12 @@ export interface VideoGenOptions {
    */
   draftJobId?: string;
   /**
-   * Pending-job receipt hook: fired with the vendor job's record the moment
-   * it is submitted (so the caller can persist it — a crash or quit during
-   * the wait can then reclaim the finished clip instead of losing it), again
-   * if the job orphans at the wait, and with `null` when it completes.
+   * The job's receipt hook (see `ReceiptSink`): called with the vendor job's
+   * record the moment it is accepted, so the caller can keep it (a wait that
+   * runs out, a crash or a quit then loses nothing: the clip is fetched
+   * later), and with `null` when the job is spent.
    */
-  onPending?: (rec: PendingVideoGen | null) => void;
+  onPending?: ReceiptSink<PendingVideoGen>;
   /** Per-submission reference substitutions (see RefSwap). */
   refSwaps?: RefSwap[];
 }

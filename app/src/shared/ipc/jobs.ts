@@ -198,6 +198,7 @@ export function jobForChannel(channel: string, args: unknown[]): { kind: JobKind
     "production:generateSequenceEditVideo": "sequenceEditVideo",
     "production:recheckVideo": "recheckVideo",
     "production:fetchPendingVideos": "fetchVideos",
+    "production:fetchGenerations": "fetchVideos",
     "production:generateTweenBlock": "tweenBlock",
     "production:stitchTween": "stitch",
     "production:unstitchTween": "unstitch",
@@ -236,8 +237,10 @@ export function jobTargetKey(kind: JobKind, args: unknown[]): string | null {
   const o = args[2] && typeof args[2] === "object" && !Array.isArray(args[2]) ? (args[2] as Record<string, unknown>) : {};
   const nodeId = typeof o.nodeId === "string" ? o.nodeId : "";
   switch (kind) {
+    // A fetch (`boardRecheck`) is not in this list: it lands a result that is
+    // already made, on the freshest document, and must not wait behind a
+    // generation that is still running on the same frame.
     case "frameNode":
-    case "boardRecheck":
       return a1 ? `image:${a1}` : null;
     case "editNode":
       return a1 ? `edit:${a1}:${nodeId}` : null;
@@ -278,7 +281,7 @@ export function jobLabel(kind: JobKind): string {
     sequenceVideo: "Generating a sequence video",
     sequenceEditVideo: "Editing a sequence video",
     recheckVideo: "Fetching a video",
-    fetchVideos: "Fetching pending videos",
+    fetchVideos: "Fetching generations",
     tweenBlock: "Generating an in-between clip",
     stitch: "Stitching in-between clips",
     unstitch: "Unstitching in-between clips",

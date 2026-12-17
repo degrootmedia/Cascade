@@ -180,6 +180,36 @@ describe("referenceUsage", () => {
     expect(usage.has("r-silk")).toBe(false);
   });
 
+  it("counts a shot sequence's canvas: either prompt mode's chips, wires and ids, and its timeline rows", () => {
+    const dock = { id: "r-dock", name: "Dock", imagePath: "references/dock.png" };
+    const gull = { id: "r-gull", name: "Gull", imagePath: "references/gull.png" };
+    const fog = { id: "r-fog", name: "Fog", imagePath: "references/fog.png" };
+    const reel = { id: "r-reel", name: "Reel", imagePath: "references/reel.png" };
+    const p = prod({
+      references: [hero, silk, dock, gull, fog, reel],
+      shotSequences: [{
+        id: "sq1", name: "Sequence 01", shotIds: ["s1"], enabled: true, accent: "blue",
+        graph: {
+          id: "sq1", number: "Sequence 01", audio: "", visual: "",
+          // Showing: Magic, citing Hero Cape.
+          graphVideoNodes: [{ id: "vid0", prompt: "[0:00–0:05] @[Hero Cape] runs." }],
+          graphSequence: {
+            mode: "magic",
+            segments: [{ shotId: "s1", durationSec: 5, prompt: "the @[Red Silk] falls" }],
+            // Parked Scene References: a chip, a wire and a plain id.
+            parked: { scenes: { prompt: "Dawn, @[Dock].", wires: ["ref:r-gull"], refIds: ["r-reel"] } },
+          },
+          graph: { version: 1, nodes: [], edges: [{ id: "e1", from: { node: "ref:r-fog", port: "out" }, to: { node: "videoprompt", port: "in-ref-0" } }] },
+        },
+      }],
+    } as Partial<Production>);
+    const usage = referenceUsage(p);
+    for (const id of ["r-hero", "r-silk", "r-dock", "r-gull", "r-fog", "r-reel"]) {
+      expect(usage.get(id), id).toEqual({ tagShots: [], wiredShots: [], other: ["used in Sequence 01"] });
+    }
+    expect(formatReferenceUsage(usage.get("r-dock")!)).toBe("used in Sequence 01");
+  });
+
   it("formats a compact summary with capped shot lists", () => {
     expect(formatReferenceUsage({ tagShots: ["0200"], wiredShots: ["0300", "0500"], other: [] }))
       .toBe("wired into Shot 0300, Shot 0500 · tagged in Shot 0200");

@@ -21,6 +21,8 @@ import { seedModelOptionValues } from "./production/model-param-defaults.js";
 import { GenerationCostSuffix } from "./production/generation-cost-label.js";
 import { costAspect, isQuotableCostModel } from "./production/generation-cost.js";
 import { GenerationMenu, useGenerationMenu } from "./generation-menu.js";
+import { DraftMark } from "./production/draft-ui.js";
+import { resolutionLabel } from "../../../shared/draft.js";
 
 export const TWEEN_MIN_REFS = 2;
 export const TWEEN_MAX_REFS = 5;
@@ -189,16 +191,19 @@ function BlockPreview({ prodId, block, keyframes }: { prodId: string; block: Twe
   const end = keyframes.find((k) => k.id === block.endRefId);
   if (sel?.path) {
     return (
-      <video
-        key={sel.path}
-        className="prod-tween-preview-video"
-        src={tweenMediaUrl(prodId, sel.path)}
-        controls
-        loop
-        playsInline
-        preload="metadata"
-        title={sel.prompt || "Generated in-between"}
-      />
+      <>
+        <video
+          key={sel.path}
+          className="prod-tween-preview-video"
+          src={tweenMediaUrl(prodId, sel.path)}
+          controls
+          loop
+          playsInline
+          preload="metadata"
+          title={sel.prompt || "Generated in-between"}
+        />
+        <DraftMark rel={sel.path} />
+      </>
     );
   }
   return (
@@ -473,7 +478,7 @@ export const TweenTimelineModal = memo(function TweenTimelineModal(props: {
           )}
           <select className="prod-openart-select" value={resolution} onChange={(e) => onResolutionChange(e.target.value)} title="Resolution">
             {resolutions.includes(resolution) ? null : <option value={resolution}>{resolution}</option>}
-            {resolutions.map((r) => <option key={r} value={r}>{r}</option>)}
+            {resolutions.map((r) => <option key={r} value={r}>{resolutionLabel(effectiveModel, r)}</option>)}
           </select>
           <ModelOptionsForm
             schema={schema}

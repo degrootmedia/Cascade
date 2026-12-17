@@ -41,7 +41,6 @@ import {
   wireEditNodeToCurrentFrame,
   recordGraphEditGen,
   recordGraphVideoGen,
-  replaceVideoGenTake,
   rebaseGenIndex,
   refTokens,
   resolveReferenceTags,
@@ -1000,40 +999,14 @@ describe("composeVideoPrompt", () => {
   });
 });
 
-describe("recordGraphVideoGen / replaceVideoGenTake (Seedance draft lifecycle)", () => {
-  it("records a draft take with its vendor job id", () => {
-    const shot = makeShot();
-    recordGraphVideoGen(shot, "vid0", "boards/0100/video/a.mp4", "animate", "higgsfield-cli:seedance_2_5", "job-123");
-    expect(shot.graphVideoNodes?.[0].gens?.[0]).toMatchObject({ path: "boards/0100/video/a.mp4", draftJobId: "job-123" });
-  });
-
-  it("omits draftJobId for an ordinary take", () => {
+describe("recordGraphVideoGen", () => {
+  it("records a take as an ordinary take; what makes it a draft is written after (setTakeDraft, see draft-upgrade.test.ts)", () => {
     const shot = makeShot();
     recordGraphVideoGen(shot, "vid0", "boards/0100/video/a.mp4", "animate", "higgsfield-cli:seedance_2_5");
-    expect(shot.graphVideoNodes?.[0].gens?.[0].draftJobId).toBeUndefined();
-  });
-
-  it("replaces a draft take in place and clears the draft id (the display resolves the new path)", () => {
-    const shot = makeShot({ videoPath: "boards/0100/video/a.mp4", graphOutputSource: "videogen", graphOutputVideoNodeId: "vid0" });
-    recordGraphVideoGen(shot, "vid0", "boards/0100/video/a.mp4", "animate", "higgsfield-cli:seedance_2_5", "job-123");
-    recordGraphVideoGen(shot, "vid0", "boards/0100/video/older.mp4", "older", "higgsfield-cli:seedance_2_5");
-    const node = shot.graphVideoNodes![0];
-    node.genIndex = 1; // the draft is the older take; selection must NOT move
-    const superseded = replaceVideoGenTake(shot, "vid0", "boards/0100/video/a.mp4", "boards/0100/video/final.mp4");
-    expect(superseded).toBe("boards/0100/video/a.mp4");
-    const replaced = shot.graphVideoNodes![0].gens![1];
-    expect(replaced.path).toBe("boards/0100/video/final.mp4");
-    expect(replaced.draftJobId).toBeUndefined();
-    expect(replaced.prompt).toBe("animate");
-    expect(shot.graphVideoNodes![0].genIndex).toBe(1);
-    // The retired videoPath mirror is untouched (inert under a pipe); the
-    // display resolves the replaced take from the node's history.
-    expect(resolveShotDisplay(shot)).toMatchObject({ media: "clip", path: "boards/0100/video/final.mp4" });
-  });
-
-  it("returns null when the take isn't in the node's history", () => {
-    const shot = makeShot();
-    recordGraphVideoGen(shot, "vid0", "boards/0100/video/a.mp4", "animate", "auto");
-    expect(replaceVideoGenTake(shot, "vid0", "boards/0100/video/missing.mp4", "boards/0100/video/x.mp4")).toBeNull();
+    const take = shot.graphVideoNodes?.[0].gens?.[0];
+    expect(take).toMatchObject({ path: "boards/0100/video/a.mp4", prompt: "animate", model: "higgsfield-cli:seedance_2_5" });
+    expect(take?.draft).toBeUndefined();
+    expect(take?.draftJobId).toBeUndefined();
+    expect(shot.graphVideoNodes?.[0].genIndex).toBe(0);
   });
 });

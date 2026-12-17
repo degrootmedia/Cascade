@@ -24,7 +24,9 @@
  * vendor's models (namespaced `<vendor>:<id>`) with zero edits under
  * `features/suite/`.
  */
+import * as fs from "node:fs";
 import type { McpManager } from "../mcp.js";
+import { bundledTool, exeName } from "../bundled.js";
 import { OpenArtClient } from "./openart.js";
 import { HiggsfieldCliProvider } from "./higgsfield-cli.js";
 import { OpenArtCliProvider } from "./openart-cli.js";
@@ -132,6 +134,23 @@ export function mediaForModel(
   return providers[providerOfModelId(model) ?? activeId] ?? providers[activeId];
 }
 
+/**
+ * The Higgsfield CLI that came with Cascade. `CASCADE_HIGGSFIELD_BUNDLED`
+ * names another file in its place, or `none` for "there is none": a check
+ * run from the repo would otherwise find the real one in `app/resources` and
+ * could send a real, paid job through it. Whatever is named still has to
+ * report a version new enough before a draft upgrade is sent with it.
+ */
+export function bundledHiggsfield(env: NodeJS.ProcessEnv = process.env): string | null {
+  const named = env.CASCADE_HIGGSFIELD_BUNDLED;
+  if (named === undefined) return bundledTool("higgsfield", exeName("hf"));
+  try {
+    return named && named !== "none" && fs.statSync(named).isFile() ? named : null;
+  } catch {
+    return null;
+  }
+}
+
 export function createProviders(
   mcp: McpManager,
   recorder?: GenerationRecorder,
@@ -142,7 +161,13 @@ export function createProviders(
 ): Record<MediaProviderId, MediaProvider> {
   return {
     openart: new OpenArtClient(mcp, recorder),
-    "higgsfield-cli": new HiggsfieldCliProvider({ binary: higgsCliBinary ?? (() => null), recorder }),
+    // `bundledBinary`: the copy that comes with Cascade, the only one a draft
+    // upgrade may fall back to (never an older one found on PATH).
+    "higgsfield-cli": new HiggsfieldCliProvider({
+      binary: higgsCliBinary ?? (() => null),
+      bundledBinary: bundledHiggsfield,
+      recorder,
+    }),
     "openart-cli": new OpenArtCliProvider({ binary: openArtCliBinary ?? (() => null), recorder }),
   };
 }

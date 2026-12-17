@@ -9,6 +9,7 @@
 import { useState } from "react";
 import type { Production } from "../../../../shared/ipc.js";
 import { askReferenceSave } from "../NamePromptDialog.js";
+import { referenceCategoryCreator } from "../reference-category-create.js";
 import { nextNumberedRefName } from "../../../../shared/ref-names.js";
 
 export function SaveVideoStillButton({
@@ -53,6 +54,7 @@ export function SaveVideoStillButton({
         confirmLabel: "Save reference",
         initialName: nextNumberedRefName(existingNames, "Video still"),
         categories,
+        onCreateCategory: referenceCategoryCreator(productionId),
       });
       if (!choice) return;
       const next = await window.cascade.saveVideoStill(productionId, videoRel, timeSec, choice);

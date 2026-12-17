@@ -47,11 +47,26 @@ export function sameKeyframes(x: unknown, y: unknown): boolean {
 const sameRows = (a: NodeData, b: NodeData): boolean =>
   (a.rowsKey as string | undefined) === (b.rowsKey as string | undefined);
 
+const sameSourceLine = (x: unknown, y: unknown): boolean => {
+  const a = x as { text?: string; warn?: boolean } | undefined;
+  const b = y as { text?: string; warn?: boolean } | undefined;
+  return a?.text === b?.text && a?.warn === b?.warn;
+};
+
+/** A prompt node's empty reference places (a removed chip's, shown as an
+ *  "Empty" socket): a place that empties or fills must rebuild the node. */
+const sameEmptyPlaces = (x: unknown, y: unknown): boolean => {
+  const a = (x as string[] | undefined) ?? [];
+  const b = (y as string[] | undefined) ?? [];
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+};
+
 const promptNodeEqual = (a: NodeData, b: NodeData): boolean =>
   (a.value as string) === (b.value as string) &&
   (a.includeBrand as boolean) === (b.includeBrand as boolean) &&
   (a.refHandles as string[]).length === (b.refHandles as string[]).length &&
   (a.refHandles as string[]).every((v, i) => v === (b.refHandles as string[])[i]) &&
+  sameEmptyPlaces(a.emptyRefHandles, b.emptyRefHandles) &&
   (a.openHandleId as string) === (b.openHandleId as string);
 
 /** Per-canvas-type equality rules. Keys are React Flow node type names —
@@ -64,6 +79,7 @@ export const CANVAS_TYPE_EQUAL: Record<string, NodeDataEqual> = {
     (a.magicActive as boolean) === (b.magicActive as boolean) &&
     (a.refHandles as string[]).length === (b.refHandles as string[]).length &&
     (a.refHandles as string[]).every((v, i) => v === (b.refHandles as string[])[i]) &&
+    sameEmptyPlaces(a.emptyRefHandles, b.emptyRefHandles) &&
     (a.openHandleId as string) === (b.openHandleId as string),
   videogen: (a, b) =>
     (a.savedModel as string | undefined) === (b.savedModel as string | undefined) &&
@@ -72,7 +88,13 @@ export const CANVAS_TYPE_EQUAL: Record<string, NodeDataEqual> = {
     (a.selected as number) === (b.selected as number) &&
     sameGenItems(a.items, b.items) &&
     (a.busy as boolean) === (b.busy as boolean) &&
-    sameRows(a, b),
+    sameRows(a, b) &&
+    // What the node says it is made from, and a sequence's length (the
+    // timeline total, or the Magic prompt's length) and mode: each changes
+    // what the node shows, so each must rebuild it.
+    sameSourceLine(a.sourceLine, b.sourceLine) &&
+    (a.sequenceTotal as number | undefined) === (b.sequenceTotal as number | undefined) &&
+    (a.sequenceMagic as boolean | undefined) === (b.sequenceMagic as boolean | undefined),
   tween: (a, b) =>
     (a.refIds as string[]).length === (b.refIds as string[]).length &&
     (a.refIds as string[]).every((v, i) => v === (b.refIds as string[])[i]) &&
@@ -94,7 +116,10 @@ export const CANVAS_TYPE_EQUAL: Record<string, NodeDataEqual> = {
     sameRows(a, b),
   videoprompt: promptNodeEqual,
   sequenceprompt: (a, b) =>
-    promptNodeEqual(a, b) && JSON.stringify(a.segments) === JSON.stringify(b.segments),
+    promptNodeEqual(a, b) && JSON.stringify(a.segments) === JSON.stringify(b.segments) &&
+    (a.mode as string | undefined) === (b.mode as string | undefined) &&
+    (a.contentKey as string | undefined) === (b.contentKey as string | undefined) &&
+    JSON.stringify(a.magic) === JSON.stringify(b.magic),
   editprompt: promptNodeEqual,
   editvideoprompt: (a, b) =>
     promptNodeEqual(a, b) && (a.mode as string | undefined) === (b.mode as string | undefined),
@@ -114,6 +139,7 @@ export const CANVAS_TYPE_EQUAL: Record<string, NodeDataEqual> = {
   frame: (a, b) =>
     (a.previewUrl as string) === (b.previewUrl as string) &&
     (a.previewKind as string) === (b.previewKind as string) &&
+    (a.previewRel as string | undefined) === (b.previewRel as string | undefined) &&
     (a.bound as boolean) === (b.bound as boolean),
   imagegen: (a, b) =>
     (a.savedModel as string | undefined) === (b.savedModel as string | undefined) &&

@@ -11,10 +11,26 @@
  *  - a shot has it attached (`refIds`, `CustomRef.shotIds`, per-ref prompt
  *    overrides) or wired into its node graph (output pipe, node sources,
  *    reference sockets, tween keyframes, stored `ref:` edges);
+ *  - a shot sequence's canvas cites or wires it, in either prompt mode
+ *    (reported as "used in <sequence>");
  *  - it is placed on the reference moodboard (a board node dangles if its
  *    reference is deleted — delete does not prune the board);
  *  - it is style-tagged (style-only / style-category / style-purpose —
- *    prompt context for Magic, never uploaded) or Magic has cast it.
+ *    prompt context for Magic, never uploaded) or Magic has cast it;
+ *  - its node sits on a shot's or a sequence's canvas with no wire (a saved
+ *    position is what places it there);
+ *  - its file is what a shot plays (`videoPath`, a clip left playing after
+ *    its pipe was removed) or what an animatic timeline clip plays;
+ *  - the Story Bible binds it by name (an entity's reference, a shot plan's
+ *    "must cite");
+ *  - (custom references) another record points at the same file — the
+ *    character whose sheet it mirrors, a product, a style, another
+ *    reference — or it is the `<Name>_720p` copy of a reference in use.
+ *
+ * Not counted here, though "Purge unused" still keeps a reference for them
+ * (`reference-purge.ts`): a tag left in stashed or deprecated prompt text, a
+ * note on the moodboard, a mention in a field this file does not know, and
+ * anything outside the project document (the suites, the job queue).
  *
  * Same-name twins share one verdict: pool entries carrying the same
  * canonical name (a character sheet also saved as a custom reference, say)
@@ -30,7 +46,7 @@
  * `editgen:<id>`, `ref:seqframe:*`) never count: usage is keyed to ids that
  * exist in the production's reference pool.
  */
-import type { GraphSource, Production } from "./ipc.js";
+import type { GraphSource, Production, ProductionShot } from "./ipc.js";
 import { isTweenGenKeyframe, isVideoGenRef } from "./ipc.js";
 import { refTagNames } from "./prompt-grammar.js";
 import { buildRefNameIndex, refLookupKey } from "./ref-names.js";
@@ -74,59 +90,74 @@ export function referenceUsage(prod: Production): Map<string, ReferenceUsage> {
       }
     }
   };
-  const noteIds = (ids: readonly string[] | undefined, shotNo: string) => {
-    for (const id of ids ?? []) note(wired, id, shotNo);
-  };
-  const noteSource = (source: GraphSource | undefined, shotNo: string) => {
-    if (source?.kind === "ref") note(wired, source.refId, shotNo);
-  };
-
   const shots = [
     ...prod.scenes.flatMap((sc) => sc.shots),
     ...(prod.outdatedShots ?? []),
   ];
   const numberByShotId = new Map(shots.map((s) => [s.id, s.number]));
 
-  for (const shot of shots) {
-    const no = shot.number;
-    noteTags(tag, [
-      shot.prompt,
-      prod.magicPrompts?.[shot.id],
-      shot.graphEditPrompt,
-      ...(shot.graphVideoNodes ?? []).map((n) => n.prompt),
-      ...(shot.graphEditNodes ?? []).map((n) => n.prompt),
-      ...(shot.graphTweenBlocks ?? []).map((b) => b.prompt),
-      ...(shot.graphSequence?.segments ?? []).map((seg) => seg.prompt),
-    ], no);
+  /** One node-graph document's uses: a shot's (tags and wiring kept apart,
+   *  by shot number) or a shot sequence's (the same shape, reported as one
+   *  "used in <sequence>" line). */
+  const noteDoc = (doc: ProductionShot, tagMap: UsageMap, wiredMap: UsageMap, label: string, extraTexts: (string | undefined)[] = []) => {
+    const noteIds = (ids: readonly string[] | undefined) => {
+      for (const id of ids ?? []) note(wiredMap, id, label);
+    };
+    const noteSource = (source: GraphSource | undefined) => {
+      if (source?.kind === "ref") note(wiredMap, source.refId, label);
+    };
+    // A sequence prompt node's other mode (Magic / Scene References) waits
+    // parked: its text, wires and ids are as much in use as the showing one.
+    const parked = Object.values(doc.graphSequence?.parked ?? {}).filter((s): s is NonNullable<typeof s> => !!s);
+    noteTags(tagMap, [
+      doc.prompt,
+      ...extraTexts,
+      doc.graphEditPrompt,
+      ...(doc.graphVideoNodes ?? []).map((n) => n.prompt),
+      ...(doc.graphEditNodes ?? []).map((n) => n.prompt),
+      ...(doc.graphTweenBlocks ?? []).map((b) => b.prompt),
+      ...(doc.graphSequence?.segments ?? []).map((seg) => seg.prompt),
+      ...parked.map((s) => s.prompt),
+    ], label);
 
-    noteIds(shot.refIds, no);
-    noteIds(Object.keys(shot.refPromptOverrides ?? {}), no);
-    note(wired, shot.graphOutputRefId, no);
-    noteSource(shot.graphCameraGrid?.source, no);
-    noteSource(shot.graphCameraGrid?.gridSource, no);
-    noteIds(shot.graphCameraGrid?.refIds, no);
-    noteSource(shot.graphUpscale?.source, no);
-    for (const n of shot.graphVideoNodes ?? []) {
-      noteSource(n.source, no);
-      for (const id of n.refIds ?? []) if (!isVideoGenRef(id)) note(wired, id, no);
+    noteIds(doc.refIds);
+    noteIds(Object.keys(doc.refPromptOverrides ?? {}));
+    note(wiredMap, doc.graphOutputRefId, label);
+    noteSource(doc.graphCameraGrid?.source);
+    noteSource(doc.graphCameraGrid?.gridSource);
+    noteIds(doc.graphCameraGrid?.refIds);
+    noteSource(doc.graphUpscale?.source);
+    for (const n of doc.graphVideoNodes ?? []) {
+      noteSource(n.source);
+      for (const id of n.refIds ?? []) if (!isVideoGenRef(id)) note(wiredMap, id, label);
     }
-    for (const n of shot.graphEditNodes ?? []) noteSource(n.source, no);
-    for (const id of shot.graphTweenRefIds ?? []) if (!isTweenGenKeyframe(id)) note(wired, id, no);
-    for (const b of shot.graphTweenBlocks ?? []) {
-      if (!isTweenGenKeyframe(b.startRefId)) note(wired, b.startRefId, no);
-      if (!isTweenGenKeyframe(b.endRefId)) note(wired, b.endRefId, no);
+    for (const n of doc.graphEditNodes ?? []) noteSource(n.source);
+    for (const id of doc.graphTweenRefIds ?? []) if (!isTweenGenKeyframe(id)) note(wiredMap, id, label);
+    for (const b of doc.graphTweenBlocks ?? []) {
+      if (!isTweenGenKeyframe(b.startRefId)) note(wiredMap, b.startRefId, label);
+      if (!isTweenGenKeyframe(b.endRefId)) note(wiredMap, b.endRefId, label);
     }
     // Deprecated flat wiring fields: same wiring, pre-migration spelling.
-    noteIds(shot.graphVideoRefIds, no);
-    note(wired, shot.graphVideoSourceRefId, no);
-    note(wired, shot.graphEditSourceRefId, no);
-    noteIds(shot.graphEditVideoRefIds, no);
-    note(wired, shot.graphEditVideoSourceRefId, no);
+    noteIds(doc.graphVideoRefIds);
+    note(wiredMap, doc.graphVideoSourceRefId, label);
+    note(wiredMap, doc.graphEditSourceRefId, label);
+    noteIds(doc.graphEditVideoRefIds);
+    note(wiredMap, doc.graphEditVideoSourceRefId, label);
     // Stored graph edges are the wiring truth; a `ref:` edge counts when the
     // id is a live reference (seqframe/missing nodes are filtered by pool).
-    for (const e of shot.graph?.edges ?? []) {
-      if (e.from.node.startsWith("ref:")) note(wired, e.from.node.slice(4), no);
+    for (const e of doc.graph?.edges ?? []) {
+      if (e.from.node.startsWith("ref:")) note(wiredMap, e.from.node.slice(4), label);
     }
+    for (const s of parked) {
+      for (const w of s.wires ?? []) if (w.startsWith("ref:")) note(wiredMap, w.slice(4), label);
+      for (const id of s.refIds ?? []) if (!isVideoGenRef(id)) note(wiredMap, id, label);
+    }
+  };
+
+  for (const shot of shots) noteDoc(shot, tag, wired, shot.number, [prod.magicPrompts?.[shot.id]]);
+  // A shot sequence's canvas is the same document shape (`seq.graph`).
+  for (const seq of prod.shotSequences ?? []) {
+    if (seq.graph) noteDoc(seq.graph, other, other, `used in ${seq.name}`);
   }
 
   // The Step 2/3 association stored on the reference side.
@@ -155,6 +186,58 @@ export function referenceUsage(prod: Production): Map<string, ReferenceUsage> {
   for (const n of prod.moodboard?.nodes ?? []) note(other, n.refId, "placed on the moodboard");
   for (const f of prod.moodboard?.frames ?? []) {
     for (const id of f.refIds ?? []) note(other, id, "placed on the moodboard");
+  }
+
+  // A node placed on a canvas and wired to nothing is still on that canvas.
+  // A tagged or wired one is already counted for the same shot.
+  const canvasRefIds = (doc: ProductionShot): string[] =>
+    [
+      ...Object.keys(doc.graphLayout?.positions ?? {}),
+      ...(doc.graph?.nodes ?? []).map((n) => n?.id),
+      ...Object.values(doc.graphLayout?.frames ?? {}).flatMap((f) => f?.members ?? []),
+    ].flatMap((nodeId) => (typeof nodeId === "string" && nodeId.startsWith("ref:") ? [nodeId.slice(4)] : []));
+  for (const shot of shots) {
+    for (const id of canvasRefIds(shot)) {
+      if (!wired.get(id)?.has(shot.number) && !tag.get(id)?.has(shot.number)) note(other, id, `on the canvas of Shot ${shot.number}`);
+    }
+  }
+  for (const seq of prod.shotSequences ?? []) {
+    if (seq.graph) for (const id of canvasRefIds(seq.graph)) note(other, id, `used in ${seq.name}`);
+  }
+
+  // Uses that name the FILE, not the reference: a shot still playing the
+  // clip after its pipe was removed, an animatic timeline clip.
+  const idsByFile = new Map<string, string[]>();
+  for (const r of pool) {
+    for (const rel of filePaths(r)) {
+      const ids = idsByFile.get(rel);
+      if (ids) ids.push(r.id);
+      else idsByFile.set(rel, [r.id]);
+    }
+  }
+  const idsOfFile = (rel: string | undefined): string[] => (rel ? idsByFile.get(comparablePath(rel)) ?? [] : []);
+  for (const shot of shots) {
+    for (const id of idsOfFile(shot.videoPath)) {
+      if (!wired.get(id)?.has(shot.number)) note(other, id, `plays in Shot ${shot.number}`);
+    }
+  }
+  const mediaPathById = new Map((Array.isArray(prod.media) ? prod.media : []).map((e) => [e?.id, e?.path]));
+  for (const clip of prod.timeline?.clips ?? []) {
+    for (const rel of [clip?.srcRel, clip?.mediaId ? mediaPathById.get(clip.mediaId) : undefined]) {
+      for (const id of idsOfFile(rel)) note(other, id, "on the animatic timeline");
+    }
+  }
+
+  // The Story Bible binds references by plain name.
+  const noteNamed = (name: unknown, value: string) => {
+    const ref = typeof name === "string" ? byName.get(refLookupKey(name)) : undefined;
+    if (ref) note(other, ref.id, value);
+  };
+  for (const e of prod.magicBible?.entities ?? []) {
+    for (const name of [e?.refName, ...(e?.refNames ?? [])]) noteNamed(name, `bound to ${e?.name?.trim() ? `"${e.name.trim()}"` : "an entity"} in the Story Bible`);
+  }
+  for (const plan of prod.magicBible?.shotPlans ?? []) {
+    for (const name of plan?.mustCite ?? []) noteNamed(name, `the Story Bible has Shot ${plan.number} cite it`);
   }
 
   const out = new Map<string, ReferenceUsage>();
@@ -202,7 +285,46 @@ export function referenceUsage(prod: Production): Map<string, ReferenceUsage> {
       });
     }
   }
+
+  // Custom references only, and after the twin rule so a character never
+  // inherits them: a file another record points at too, and the 720p copy of
+  // a reference that is in use (video generation picks the copy up by name).
+  const addOther = (id: string, value: string) => {
+    const u = out.get(id) ?? { tagShots: [], wiredShots: [], other: [] };
+    if (!u.other.includes(value)) out.set(id, { ...u, other: [...u.other, value].sort() });
+  };
+  const holdersByFile = new Map<string, Array<{ id: string; label: string }>>();
+  const hold = (id: string, rels: string[], label: string) => {
+    for (const rel of rels) {
+      const list = holdersByFile.get(rel);
+      if (list) list.push({ id, label });
+      else holdersByFile.set(rel, [{ id, label }]);
+    }
+  };
+  for (const c of characters) hold(c.id, filePaths(c), `character "${c.name}"`);
+  for (const c of products) hold(c.id, filePaths(c), `product "${c.name}"`);
+  for (const s of prod.styles ?? []) hold(s.id, filePaths(s), `style "${s.name}"`);
+  for (const r of references) hold(r.id, filePaths(r), `reference "${r.name}"`);
+  for (const r of references) {
+    if (!poolIds.has(r.id)) continue;
+    for (const rel of filePaths(r)) {
+      for (const h of holdersByFile.get(rel) ?? []) if (h.id !== r.id) addOther(r.id, `shares its file with ${h.label}`);
+    }
+  }
+  for (const r of references) {
+    const m = /^(.*)_720p$/i.exec((r.name ?? "").trim());
+    const source = m ? byName.get(refLookupKey(m[1])) : undefined;
+    if (source && source.id !== r.id && out.has(source.id)) addOther(r.id, `the 720p copy of "${source.name}", which is in use`);
+  }
   return out;
+}
+
+/** A path as it is compared: forward slashes, no letter case. */
+export const comparablePath = (rel: string): string => rel.replace(/\\/g, "/").toLowerCase();
+
+/** The files a record points at (`imagePath`, a media reference's `mediaPath`), comparable. */
+function filePaths(record: { imagePath?: string; mediaPath?: string }): string[] {
+  return [record.imagePath, record.mediaPath].flatMap((rel) => (typeof rel === "string" && rel ? [comparablePath(rel)] : []));
 }
 
 function shotList(numbers: string[]): string {

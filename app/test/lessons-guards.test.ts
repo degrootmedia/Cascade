@@ -123,6 +123,16 @@ describe("lesson: rebaseProduction copy list (2026-09-03)", () => {
     const idx = read(path.join(APP, "src/main/index.ts"));
     const list = idx.match(/for \(const k of \[([^\]]+)\] as const\)/)?.[1] ?? "";
     const copied = new Set([...list.matchAll(/"(\w+)"/g)].map((m) => m[1]));
+    // Job-mutated, but folded in one entry at a time instead of copied whole
+    // (a whole copy would undo a delete, purge or restore made while the job
+    // ran): the field counts as handled only while that call is in rebase.
+    const mergedByEntry: Record<string, string> = {
+      references: "fresh.references = productions.applyReferenceDelta(fresh.references, before.references, after.references)",
+    };
+    for (const [key, call] of Object.entries(mergedByEntry)) {
+      expect(idx.includes(call), `rebaseProduction merges "${key}" entry by entry`).toBe(true);
+      copied.add(key);
+    }
     const undecided = keys.filter((k) => !copied.has(k) && !NOT_JOB_MUTATED.has(k));
     expect(undecided).toEqual([]);
   });

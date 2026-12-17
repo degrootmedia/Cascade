@@ -15,8 +15,9 @@
  * step 10 deletes the legacy side.
  */
 import type { Graph, GraphEdge, GraphNode, GraphNodeKind, GraphVideoNode } from "../ipc.js";
-import { TWEEN_KEY_IMGGEN, TWEEN_KEY_EDITGEN_PREFIX, VIDEOGEN_NODE_PREFIX, VIDEOPROMPT_NODE_PREFIX, EDITVIDEO_NODE_PREFIX, EDITVIDEOPROMPT_NODE_PREFIX, videoGenNodeId, videoPromptNodeId, parseVideoGenNode, parseVideoPromptNode, editVideoGenNodeId, editVideoPromptNodeId, parseEditVideoGenNode, parseEditVideoPromptNode, parseVideoClipRef, isGenjutsuMode, isVideoEditFamilyMode } from "../ipc.js";
+import { genRefLabel, TWEEN_KEY_IMGGEN, TWEEN_KEY_EDITGEN_PREFIX, VIDEOGEN_NODE_PREFIX, VIDEOPROMPT_NODE_PREFIX, EDITVIDEO_NODE_PREFIX, EDITVIDEOPROMPT_NODE_PREFIX, videoGenNodeId, videoPromptNodeId, parseVideoGenNode, parseVideoPromptNode, editVideoGenNodeId, editVideoPromptNodeId, parseEditVideoGenNode, parseEditVideoPromptNode, parseVideoClipRef, isGenjutsuMode, isVideoEditFamilyMode } from "../ipc.js";
 import { REF_SOCKET_RE, FRAME_SOCKET_RE } from "./ports.js";
+import { syncRefTags } from "../prompt-grammar.js";
 
 /** Structural canvas connection (ReactFlow Connection shape, no UI import). */
 export interface FlowConnection {
@@ -191,15 +192,17 @@ export function syncOutputEdge(graph: Graph, sourceNodeId: string | null, edgeId
   return { ...base, edges };
 }
 
-/** Count ref→prompt edges on a prompt node (append-slot index). Only the
- *  positional reference sockets (`in-ref-N`) count — a sequence prompt node
- *  also carries structural member-frame edges (`in-frame-N`) from
- *  `ref:seqframe:*` nodes to the same target, which must not inflate the
- *  append index (they once pushed the first drop onto `in-ref-2`, a socket
+/** The place a new reference wire goes when dropped on the always-open
+ *  socket: right after the last place in use (an empty place left by a
+ *  removed chip stays empty until a wire is dropped onto it). Only the
+ *  reference sockets (`in-ref-N`) count — a sequence prompt node also
+ *  carries structural member-frame edges (`in-frame-N`) from
+ *  `ref:seqframe:*` nodes to the same target, which must not move the
+ *  append place (they once pushed the first drop onto `in-ref-2`, a socket
  *  that never exists, so the wire vanished while the tag still added its
  *  socket). */
-function refEdgeCount(graph: Graph, targetNode: string): number {
-  return graph.edges.filter((e) => e.to.node === targetNode && REF_SOCKET_RE.test(e.to.port)).length;
+function nextRefPlace(graph: Graph, targetNode: string): number {
+  return promptRefSlots(graph, targetNode).length;
 }
 
 /** How a generation node's output lands on a prompt's reference socket:
@@ -250,9 +253,10 @@ export function genOutputRefRoute(args: {
 /**
  * A generation node's output wired directly into a video or edit-video
  * prompt's reference socket (no saved reference): the take resolves at
- * submit time from the video node's gen-ref sentinels. Same positional
- * scheme as ref→prompt: a numbered socket replaces its wire, the open one
- * appends. Null for any other target or handle.
+ * submit time from the video node's gen-ref sentinels. Same place scheme
+ * as ref→prompt: a numbered socket fills (or takes over) that place, the
+ * open one appends after the last place. Null for any other target or
+ * handle.
  */
 function genRefWire(graph: Graph, source: string, target: string, handle: string): ConnectionEdge | null {
   if (parseVideoPromptNode(target) === null && parseEditVideoPromptNode(target) === null) return null;
@@ -263,7 +267,7 @@ function genRefWire(graph: Graph, source: string, target: string, handle: string
     return { edge: mkEdge(`e-${source}-${target}-${idx}`, source, "out", target, `in-ref-${idx}`), dropIds: drop ? [drop.id] : [] };
   }
   if (handle !== "in-ref-open") return null;
-  const idx = refEdgeCount(graph, target);
+  const idx = nextRefPlace(graph, target);
   return { edge: mkEdge(`e-${source}-${target}-${idx}`, source, "out", target, `in-ref-${idx}`), dropIds: [] };
 }
 
@@ -415,7 +419,7 @@ export function connectionToEdge(conn: FlowConnection, graph: Graph): Connection
         const drop = graph.edges.find((e) => e.to.node === target && e.to.port === `in-ref-${idx}`);
         return { edge: mkEdge(`e-${source}-${targetLabel}-${idx}`, source, "out", target, `in-ref-${idx}`), dropIds: drop ? [drop.id] : [] };
       }
-      const idx = refEdgeCount(graph, target);
+      const idx = nextRefPlace(graph, target);
       const targetLabel = target === "composer" ? "composer" : target;
       return { edge: mkEdge(`e-${source}-${targetLabel}-${idx}`, source, "out", target, `in-ref-${idx}`), dropIds: [] };
     }
@@ -447,16 +451,16 @@ export function connectionToEdge(conn: FlowConnection, graph: Graph): Connection
 }
 
 /** Insert an edge, first dropping replaced/conflicting edges. Idempotent by edge id.
- *  A reference-wire insert re-compacts its prompt node's sockets so an append
- *  can never land on an occupied socket or past a gap. */
+ *  A reference-wire insert repairs its prompt node's places (collisions and
+ *  edge ids) without renumbering them, so no other chip moves. */
 export function applyConnection(graph: Graph, op: ConnectionEdge): Graph {
-  // An append (socket index at/past the wire count — the always-open
+  // An append (socket index at/past the last place — the always-open
   // socket) of a source already wired into this prompt is a reconnect:
-  // keep its existing slot instead of moving it to the end.
+  // keep its existing place instead of moving it to the end.
   if (REF_SOCKET_RE.test(op.edge.to.port)) {
     const idx = Number(REF_SOCKET_RE.exec(op.edge.to.port)![1]);
-    const mine = graph.edges.filter((e) => e.to.node === op.edge.to.node && REF_SOCKET_RE.test(e.to.port));
-    if (idx >= mine.length && mine.some((e) => e.from.node === op.edge.from.node)) return graph;
+    const slots = promptRefSlots(graph, op.edge.to.node);
+    if (idx >= slots.length && slots.includes(op.edge.from.node)) return graph;
   }
   const dropped = new Set(op.dropIds);
   const isRefWire = REF_SOCKET_RE.test(op.edge.to.port);
@@ -483,82 +487,199 @@ export function applyConnection(graph: Graph, op: ConnectionEdge): Graph {
     if (kind) nodes.push({ id, kind, pos: { x: 0, y: 0 } });
   }
   const next = { ...graph, nodes, edges };
-  return isRefWire ? compactPromptRefEdges(next, op.edge.to.node) : next;
+  return isRefWire ? repairPromptRefEdges(next, op.edge.to.node) : next;
 }
 
-/** Source node ids wired into one prompt node's positional reference
- *  sockets, in socket order — `ref:<id>` for references, the generation
- *  node id (`imagegen`, `editgen:<id>`) for direct video-prompt wires.
- *  This ordered list is the single value the connection/tag sync is
- *  computed from: sockets, prompt tags, and video `refIds` sentinels all
- *  derive from it, so they cannot drift apart. */
-export function promptRefWires(graph: Graph, targetNode: string): string[] {
-  const target = canonicalNodeId(targetNode);
-  return graph.edges
-    .filter((e) => e.to.node === target && REF_SOCKET_RE.test(e.to.port))
-    .sort((a, b) => Number(REF_SOCKET_RE.exec(a.to.port)![1]) - Number(REF_SOCKET_RE.exec(b.to.port)![1]))
-    .map((e) => e.from.node);
+/** A place index past this is treated as damaged and re-placed after the
+ *  last good place (a hand-edited or corrupt file must not grow thousands
+ *  of empty sockets). */
+const MAX_REF_PLACE = 63;
+
+/** One prompt place: the source wired there, null when the place is empty. */
+export type PromptRefSlot = string | null;
+
+/**
+ * Where each of one prompt node's reference wires sits. Each wire keeps the
+ * socket it was put on; a collision (two wires on one socket) or a damaged
+ * index moves the later wire after the last place, and a second wire from
+ * the same source is dropped (a source is wired at most once per prompt).
+ */
+function placeRefEdges(graph: Graph, target: string): { placed: ({ edge: GraphEdge; order: number } | null)[]; dropped: Set<number> } {
+  const mine: { edge: GraphEdge; idx: number; order: number }[] = [];
+  graph.edges.forEach((edge, order) => {
+    if (edge.to.node !== target) return;
+    const m = REF_SOCKET_RE.exec(edge.to.port);
+    if (m) mine.push({ edge, idx: Number(m[1]), order });
+  });
+  mine.sort((a, b) => a.idx - b.idx || a.order - b.order);
+  const placed: ({ edge: GraphEdge; order: number } | null)[] = [];
+  const overflow: { edge: GraphEdge; order: number }[] = [];
+  const dropped = new Set<number>();
+  const seen = new Set<string>();
+  for (const entry of mine) {
+    if (seen.has(entry.edge.from.node)) { dropped.add(entry.order); continue; }
+    seen.add(entry.edge.from.node);
+    if (entry.idx <= MAX_REF_PLACE && !placed[entry.idx]) placed[entry.idx] = { edge: entry.edge, order: entry.order };
+    else overflow.push({ edge: entry.edge, order: entry.order });
+  }
+  for (const entry of overflow) placed.push(entry);
+  return { placed: Array.from(placed, (p) => p ?? null), dropped };
 }
 
 /**
- * Rebuild one prompt node's reference-socket wires from an ordered source
- * list (positions are sockets), mirroring `applyTweenKeys`. Sources are
- * deduplicated (first occurrence wins — a source is wired at most once
- * per prompt). A `ref:` source whose node is missing from the graph gets
- * its node added, so the wire can never dangle (normalization drops
- * dangling edges on reopen, which read as the connection and its tag
- * vanishing); a missing generation source is skipped. Every other edge
- * is untouched. Returns the same graph when the wires already match, so
- * callers can skip a redundant save.
+ * One prompt node's reference places, in socket order: index N is socket
+ * `in-ref-N`, the value the source wired there (`ref:<id>` for a reference,
+ * the generation node id — `imagegen`, `editgen:<id>`, … — for a direct
+ * video-prompt wire), null for an empty place. A place belongs to its chip:
+ * removing a chip leaves its place empty, and no other chip moves into it.
+ * Empty places after the last wire are not kept (the always-open socket
+ * follows the last place). This list is the single value the
+ * connection/tag sync is computed from: sockets, prompt tags, and video
+ * `refIds` sentinels all derive from it, so they cannot drift apart.
  */
-export function withPromptRefWires(graph: Graph, targetNode: string, sources: readonly string[]): Graph {
+export function promptRefSlots(graph: Graph, targetNode: string): PromptRefSlot[] {
+  return placeRefEdges(graph, canonicalNodeId(targetNode)).placed.map((p) => p?.edge.from.node ?? null);
+}
+
+/** The sources wired into one prompt node's reference sockets, in place
+ *  order, without the empty places (`promptRefSlots` keeps those). */
+export function promptRefWires(graph: Graph, targetNode: string): string[] {
+  return promptRefSlots(graph, targetNode).filter((s): s is string => s !== null);
+}
+
+/** Drop the empty places after the last wire. */
+function trimSlots(slots: PromptRefSlot[]): PromptRefSlot[] {
+  let end = slots.length;
+  while (end > 0 && slots[end - 1] === null) end--;
+  return slots.slice(0, end);
+}
+
+/**
+ * Set one prompt node's reference wires from a place list: index N is
+ * socket `in-ref-N`, null (or "") an empty place, which stays empty — the
+ * list is never compacted, so a chip keeps its place when another one is
+ * removed. A source listed twice keeps its first place (a source is wired
+ * at most once per prompt). A `ref:` source whose node is missing from the
+ * graph gets its node added, so the wire can never dangle (normalization
+ * drops dangling edges on reopen, which read as the connection and its tag
+ * vanishing); a missing generation source leaves its place empty. Every
+ * other edge is untouched. Returns the same graph when the wires already
+ * match, so callers can skip a redundant save.
+ */
+export function withPromptRefWires(graph: Graph, targetNode: string, slots: readonly (string | null | undefined)[]): Graph {
   const target = canonicalNodeId(targetNode);
   const nodes = [...graph.nodes];
   const have = new Set(nodes.map((n) => n.id));
-  const wanted: string[] = [];
+  const wanted: PromptRefSlot[] = [];
   const seen = new Set<string>();
-  for (const raw of sources) {
-    const source = canonicalNodeId(raw);
-    if (!source || seen.has(source)) continue;
-    seen.add(source);
+  for (const raw of slots) {
+    const source = raw ? canonicalNodeId(raw) : "";
+    if (!source || seen.has(source)) { wanted.push(null); continue; }
     if (!have.has(source)) {
-      if (!source.startsWith("ref:")) continue;
+      if (!source.startsWith("ref:")) { wanted.push(null); continue; }
       have.add(source);
       nodes.push({ id: source, kind: "ref", pos: { x: 0, y: 0 } });
     }
+    seen.add(source);
     wanted.push(source);
   }
-  const current = promptRefWires(graph, target);
-  if (current.length === wanted.length && current.every((s, i) => s === wanted[i]) && nodes.length === graph.nodes.length) {
-    return graph;
-  }
+  const places = trimSlots(wanted);
+  const fresh = places.flatMap((source, i) => (source ? [mkEdge(`e-${source}-${target}-${i}`, source, "out", target, `in-ref-${i}`)] : []));
+  const current = graph.edges.filter((e) => e.to.node === target && REF_SOCKET_RE.test(e.to.port));
+  const same = current.length === fresh.length
+    && fresh.every((f) => current.some((e) => e.id === f.id && e.from.node === f.from.node && e.to.port === f.to.port));
+  if (same && nodes.length === graph.nodes.length) return graph;
   const kept = graph.edges.filter((e) => !(e.to.node === target && REF_SOCKET_RE.test(e.to.port)));
-  const fresh = wanted.map((source, i) => mkEdge(`e-${source}-${target}-${i}`, source, "out", target, `in-ref-${i}`));
   return { ...graph, nodes, edges: [...kept, ...fresh] };
 }
 
 /**
- * The wire list after a prompt reference-socket connect: the always-open
- * socket appends (an already-wired source keeps its slot — a reconnect
- * heals, never reorders); a numbered socket replaces the wire in that
- * slot, and a source already wired elsewhere moves (its old wire drops),
- * so the result cites the source exactly once. A slot past the end
- * appends. Mirrors the tag side (`syncRefTags` over the same list).
+ * The place list after a prompt reference-socket connect: the always-open
+ * socket appends after the last place (an already-wired source keeps its
+ * place — a reconnect heals, never reorders); a numbered socket puts the
+ * source on that place, filling it when empty or taking it over from the
+ * chip there, and a source already wired elsewhere moves (its old place
+ * is left empty — nothing shifts), so the result cites the source exactly
+ * once. A place past the end appends.
  */
-export function promptWiresAfterConnect(wires: readonly string[], sourceNode: string, slot: number | null): string[] {
+export function promptWiresAfterConnect(slots: readonly PromptRefSlot[], sourceNode: string, slot: number | null): PromptRefSlot[] {
   const source = canonicalNodeId(sourceNode);
-  if (slot === null) {
-    return wires.includes(source) ? [...wires] : [...wires, source];
-  }
-  // Replace the occupant at the ORIGINAL slot index, then drop the
-  // source's old wire: removing the source first would shift every later
-  // slot left and land the replacement one socket past the intended one.
-  const next = [...wires];
-  const at = Math.max(0, Math.min(slot, next.length));
-  if (at < next.length) next[at] = source;
+  const next = trimSlots([...slots]);
+  if (slot === null) return next.includes(source) ? next : [...next, source];
+  const old = next.indexOf(source);
+  if (old >= 0) next[old] = null;
+  if (slot >= 0 && slot < next.length) next[slot] = source;
   else next.push(source);
-  const placed = at < next.length ? at : next.length - 1;
-  return next.filter((w, i) => w !== source || i === placed);
+  return trimSlots(next);
+}
+
+/** What one prompt wire change does to the prompt: the graph with the new
+ *  places, the places themselves, the text edit, and (for video prompts)
+ *  the direct generation sentinels in place order. */
+export interface PromptWirePlan {
+  graph: Graph;
+  slots: PromptRefSlot[];
+  /** Brings a prompt text to the new wires: removed chips go from their own
+   *  spot, new ones append, a swapped place's chip is rewritten in place. */
+  syncText: (text: string) => string;
+  /** Direct generation sources wired into the prompt, in place order. */
+  genSources: string[];
+}
+
+/**
+ * The one plan for a prompt reference-wire change (connect, swap onto an
+ * occupied place, fill an empty place, detach, edge Delete — from
+ * references and generation nodes alike): the caller states the prompt
+ * node's new place list and gets back the graph, the chip edit for the
+ * prompt text, and the generation sentinels, all from that one list.
+ *
+ * `refs` names the references (ids → names). A direct generation wire's
+ * chip is named for its node (`genRefLabel`: `@[Image node frame]`), so a
+ * generator plugged straight into a prompt is cited like any reference.
+ */
+export function planPromptWireChange(
+  graph: Graph,
+  targetNode: string,
+  nextSlots: readonly (string | null | undefined)[],
+  refs: readonly { id: string; name: string }[]
+): PromptWirePlan {
+  const target = canonicalNodeId(targetNode);
+  const before = promptRefSlots(graph, target);
+  const nextGraph = withPromptRefWires(graph, target, nextSlots);
+  const after = promptRefSlots(nextGraph, target);
+  const byId = new Map(refs.map((r) => [r.id, r.name]));
+  const nameOf = (source: string | null): string | null => {
+    if (!source) return null;
+    if (source.startsWith("ref:")) return byId.get(source.slice(4)) ?? null;
+    return genRefLabel(source);
+  };
+  const wanted = after.flatMap((s) => { const n = nameOf(s); return n ? [n] : []; });
+  const known = [...refs.map((r) => r.name), ...[...before, ...after].flatMap((s) => (s && !s.startsWith("ref:") ? [nameOf(s)].filter((n): n is string => !!n) : []))];
+  // A place that changed hands (and whose old chip left the prompt) is a
+  // swap: the new chip is written where the old one stood.
+  const replace = new Map<string, string>();
+  after.forEach((s, i) => {
+    const old = before[i];
+    if (!s || !old || s === old || after.includes(old)) return;
+    const from = nameOf(old);
+    const to = nameOf(s);
+    if (from && to) replace.set(from, to);
+  });
+  return {
+    graph: nextGraph,
+    slots: after,
+    syncText: (text: string) => syncRefTags(text, wanted, known, replace),
+    genSources: after.filter((s): s is string => !!s && !s.startsWith("ref:")),
+  };
+}
+
+/** The direct generation wires into one prompt whose chip
+ *  (`@[Image node frame]`, …) is among `chipNames` — the ones a prompt text
+ *  still cites. Feeds `reconcilePromptRefEdges`' `genSources`, so deleting
+ *  a generator's chip from the text unwires that generator. */
+export function citedGenSources(graph: Graph, targetNode: string, chipNames: Iterable<string>): string[] {
+  const cited = new Set([...chipNames].map((n) => n.trim().toLowerCase()));
+  return promptRefWires(graph, targetNode).filter((s) => !s.startsWith("ref:") && cited.has(genRefLabel(s).toLowerCase()));
 }
 
 /** A generator's fixed prompt pipe: the prompt node it reads from and the
@@ -637,91 +758,81 @@ export function setBrandEdge(graph: Graph, target: PromptNodeTarget, attached: b
 }
 
 /**
- * Renumber one prompt node's positional reference sockets (`in-ref-N`) to a
- * compact 0..n-1 run, preserving wire order (socket index, then stored
- * order) and rewriting each edge's port + canonical id. The sockets are
- * positional — socket i IS the i-th prompt tag — so any gap or collision
- * (left by removing a middle wire, or by an append that counted edges past
- * a gap) points a wire at the wrong tag or at a socket that no longer
- * exists, which reads on canvas as other wires unplugging themselves.
- * Every ref-edge mutation funnels through here so the invariant holds by
- * construction. Returns the same graph when already compact.
+ * Repair one prompt node's reference wires in place: every wire keeps its
+ * place (socket `in-ref-N`); a collision or a damaged index moves the later
+ * wire after the last place, a second wire from the same source is dropped,
+ * and each edge id is made canonical (`e-<source>-<target>-<N>`). Places are
+ * never renumbered — an empty place left by a removed chip stays empty, so
+ * the chips after it keep their places. Every ref-edge mutation funnels
+ * through here. Returns the same graph when nothing needs repair.
  */
-export function compactPromptRefEdges(graph: Graph, targetNode: string): Graph {
+export function repairPromptRefEdges(graph: Graph, targetNode: string): Graph {
   const target = canonicalNodeId(targetNode);
-  const mine: { edge: GraphEdge; idx: number; order: number }[] = [];
-  graph.edges.forEach((edge, order) => {
-    if (edge.to.node !== target) return;
-    const m = REF_SOCKET_RE.exec(edge.to.port);
-    if (m) mine.push({ edge, idx: Number(m[1]), order });
-  });
-  if (mine.length === 0) return graph;
-  const sorted = [...mine].sort((a, b) => a.idx - b.idx || a.order - b.order);
-  const renumbered = new Map<number, GraphEdge>();
-  let changed = false;
-  sorted.forEach((entry, i) => {
+  const { placed, dropped } = placeRefEdges(graph, target);
+  const rewritten = new Map<number, GraphEdge>();
+  let changed = dropped.size > 0;
+  placed.forEach((entry, i) => {
+    if (!entry) return;
     const port = `in-ref-${i}`;
     const id = `e-${entry.edge.from.node}-${target}-${i}`;
     if (entry.edge.to.port !== port || entry.edge.id !== id) changed = true;
-    renumbered.set(entry.order, { ...entry.edge, id, to: { ...entry.edge.to, port } });
+    rewritten.set(entry.order, { ...entry.edge, id, to: { ...entry.edge.to, port } });
   });
   if (!changed) return graph;
-  return { ...graph, edges: graph.edges.map((edge, order) => renumbered.get(order) ?? edge) };
+  return {
+    ...graph,
+    edges: graph.edges.flatMap((edge, order) => (dropped.has(order) ? [] : [rewritten.get(order) ?? edge])),
+  };
 }
 
 /**
  * Tag/edge symmetry for one prompt node, text → wires: the prompt's
- * ordered `@[name]` tags (as reference ids, in document order) become the
- * node's ref-sourced positional wires — deleting a tag drops its wire,
- * typing one adds it, and reordering tags reorders wires, mirroring how
- * wire edits rewrite the tags (`syncRefTags`). Only ref-sourced
- * positional sockets on THIS prompt node are derived from the text:
- * gen-sourced wires (`imagegen`, `editgen:<id>`) carry no tag and keep
- * their slots, as do `in-frame-N` sequence sockets (not `in-ref-N`).
- * Returns the same graph when already in sync, so callers can skip a
- * redundant save.
+ * `@[name]` tags (as reference ids) decide which references are wired —
+ * deleting a chip empties its place (the chips after it keep theirs),
+ * typing a new one wires it after the last place, and moving chips around
+ * the text changes no place: a place belongs to its chip, not to the chip's
+ * position in the text. Only ref-sourced sockets on THIS prompt node are
+ * derived from the text; `in-frame-N` sequence sockets are not `in-ref-N`.
+ * Direct generation wires (`imagegen`, `editgen:<id>`, …) keep their
+ * places, unless `genSources` is given: then a generation wire not in it
+ * (its chip was deleted from the text) empties its place too. With
+ * `fillEmptyPlaces`, a newly tagged reference takes the first empty place
+ * before going after the last one (no wired chip moves either way). Returns
+ * the same graph when already in sync, so callers can skip a redundant save.
  */
-export function reconcilePromptRefEdges(graph: Graph, targetNode: string, tagRefIds: Iterable<string>): Graph {
+export function reconcilePromptRefEdges(
+  graph: Graph,
+  targetNode: string,
+  tagRefIds: Iterable<string>,
+  opts?: { genSources?: Iterable<string>; fillEmptyPlaces?: boolean }
+): Graph {
   const target = canonicalNodeId(targetNode);
-  const orderedIds = [...tagRefIds];
-  // Full ordered sync (not remove-only): the prompt's tag order is the
-  // desired ref-wire order, so a hand-typed tag wires its reference in and
-  // a chip drag reorders the wires — otherwise the rendered prompt (tags
-  // reconciled from edges) silently undid both. Gen-sourced wires
-  // (`imagegen`, `editgen:<id>`) carry no tag: they keep their slots, with
-  // the text's ref list poured into the remaining slots in order (extra
-  // refs append after the last ref slot, before any trailing gen wires).
-  const current = promptRefWires(graph, target);
   const wantedRefs: string[] = [];
-  const seenRefs = new Set<string>();
-  for (const id of orderedIds) {
+  for (const id of tagRefIds) {
     const node = `ref:${id}`;
-    if (!id || seenRefs.has(node)) continue;
-    seenRefs.add(node);
-    wantedRefs.push(node);
+    if (id && !wantedRefs.includes(node)) wantedRefs.push(node);
   }
-  const next: string[] = [];
-  let ri = 0;
-  for (const source of current) {
-    if (!source.startsWith("ref:")) { next.push(source); continue; }
-    if (ri < wantedRefs.length) next.push(wantedRefs[ri++]);
-  }
-  if (ri < wantedRefs.length) {
-    const rest = wantedRefs.slice(ri);
-    const lastRefAt = next.map((s, i) => (s.startsWith("ref:") ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
-    if (lastRefAt >= 0) next.splice(lastRefAt + 1, 0, ...rest);
-    else next.push(...rest);
+  const keepGen = opts?.genSources ? new Set([...opts.genSources].map(canonicalNodeId)) : null;
+  const next = promptRefSlots(graph, target).map((source) => {
+    if (!source) return null;
+    if (source.startsWith("ref:")) return wantedRefs.includes(source) ? source : null;
+    return keepGen && !keepGen.has(source) ? null : source;
+  });
+  for (const node of wantedRefs) {
+    if (next.includes(node)) continue;
+    const gap = opts?.fillEmptyPlaces ? next.indexOf(null) : -1;
+    if (gap >= 0) next[gap] = node;
+    else next.push(node);
   }
   return withPromptRefWires(graph, target, next);
 }
 
 /** Drop one edge by id (disconnect / Delete key). Dropping a reference wire
- *  re-compacts its prompt node's sockets so the wires after it shift onto
- *  the tags they belong to instead of pointing past the end. */
+ *  leaves its place empty; the prompt's other wires keep theirs. */
 export function removeGraphEdge(graph: Graph, edgeId: string): Graph {
   const removed = graph.edges.find((e) => e.id === edgeId);
   const next = { ...graph, edges: graph.edges.filter((e) => e.id !== edgeId) };
-  return removed && REF_SOCKET_RE.test(removed.to.port) ? compactPromptRefEdges(next, removed.to.node) : next;
+  return removed && REF_SOCKET_RE.test(removed.to.port) ? repairPromptRefEdges(next, removed.to.node) : next;
 }
 
 /** Canvas handle a drag-off disconnect starts from (onConnectEnd fromHandle). */
@@ -747,7 +858,7 @@ export function graphEdgesForDetach(
     const hit = graph.edges.some((e) => e.to.node === node && e.to.port === port);
     if (!hit) return null;
     const next = { ...graph, edges: graph.edges.filter((e) => !(e.to.node === node && e.to.port === port)) };
-    return REF_SOCKET_RE.test(port) ? compactPromptRefEdges(next, node) : next;
+    return REF_SOCKET_RE.test(port) ? repairPromptRefEdges(next, node) : next;
   };
 
   if (from.type !== "target") return null;
@@ -825,27 +936,15 @@ export function applyCameraGridRefs(graph: Graph, refIds: string[]): Graph {
  * Magic Prompt is tag-authoritative: its `@[name]` citations live in the
  * effective prompt text (`magicPrompts`), not in the stored graph's ref edges,
  * so the canvas shows the tagged ref nodes but no wires. Rebuild the
- * composer's reference-socket edges from the ordered tagged reference ids —
- * adding a ref node for each id — so the graph follows the tags. Positional
- * (socket index = tag order), mirroring `materializeGraph`; a removed tag
- * unwires. Only ref→composer edges are touched.
+ * composer's reference-socket edges from the tagged reference ids — adding a
+ * ref node for each id — so the graph follows the tags. A wired reference
+ * keeps its place and a removed tag empties its place, as on every prompt
+ * (`reconcilePromptRefEdges`); a new one takes the first empty place, since
+ * Magic rewrites its whole text and its empty places would otherwise pile up
+ * rewrite after rewrite. Only ref→composer edges are touched.
  */
 export function wireComposerRefs(graph: Graph, refIds: string[]): Graph {
-  const nodes = [...graph.nodes];
-  const have = new Set(nodes.map((n) => n.id));
-  for (const id of refIds) {
-    const nodeId = `ref:${id}`;
-    if (!have.has(nodeId)) { have.add(nodeId); nodes.push({ id: nodeId, kind: "ref", pos: { x: 0, y: 0 } }); }
-  }
-  const kept = graph.edges.filter(
-    (e) => !(e.to.node === "composer" && e.from.node.startsWith("ref:") && /^in-ref-\d+$/.test(e.to.port))
-  );
-  const fresh: GraphEdge[] = [];
-  refIds.forEach((id, i) => {
-    const nodeId = `ref:${id}`;
-    if (have.has(nodeId)) fresh.push(mkEdge(`e-${nodeId}-composer-${i}`, nodeId, "out", "composer", `in-ref-${i}`));
-  });
-  return { ...graph, nodes, edges: [...kept, ...fresh] };
+  return reconcilePromptRefEdges(graph, "composer", refIds, { fillEmptyPlaces: true });
 }
 
 /**
@@ -874,8 +973,9 @@ export function addGraphNode(graph: Graph, node: GraphNode): Graph {
   return { ...graph, nodes: [...graph.nodes, node] };
 }
 
-/** Remove a node and every incident edge (node Delete). Prompt nodes that
- *  lost a reference wire to the removal are re-compacted. */
+/** Remove a node and every incident edge (node Delete). A prompt node that
+ *  lost a reference wire to the removal keeps that place empty; its other
+ *  wires keep their places. */
 export function removeGraphNode(graph: Graph, nodeId: string): Graph {
   const affected = new Set(
     graph.edges
@@ -887,6 +987,6 @@ export function removeGraphNode(graph: Graph, nodeId: string): Graph {
     nodes: graph.nodes.filter((n) => n.id !== nodeId),
     edges: graph.edges.filter((e) => e.from.node !== nodeId && e.to.node !== nodeId),
   };
-  for (const target of affected) next = compactPromptRefEdges(next, target);
+  for (const target of affected) next = repairPromptRefEdges(next, target);
   return next;
 }

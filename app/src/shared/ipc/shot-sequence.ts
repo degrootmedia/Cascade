@@ -14,10 +14,11 @@
  * `sequenceGraphShot`, main prunes/merges sequences with it, and the animatic
  * and export read the resolved output media.
  */
-import type { GraphGenItem, GraphVideoNode, SequenceSegment } from "./graph.js";
+import type { GraphGenItem, GraphVideoNode, SequenceRun, SequenceSegment } from "./graph.js";
 import type { ProductionShot } from "./production.js";
-import { refTagNames, removeRefTag } from "../prompt-grammar.js";
+import { refTagMatches, refTagNames, removeRefTag } from "../prompt-grammar.js";
 import { resolveShotDisplay } from "../selected-output.js";
+import { sequenceModeFields } from "../sequence-magic.js";
 
 /** One shot sequence. Renderer-owned (created/edited through `saveField`) with
  *  main-owned generation history (inside `graph`), merged per entry by
@@ -172,6 +173,26 @@ export function stripSequenceFrameTags(text: string): string {
   return out;
 }
 
+/** Scene References' Visuals may cite a member frame (`@[Shot 0100]`). No
+ *  reference has that name, so the provider would send the chip as literal
+ *  text; it becomes the frame's own upload instead — "Shot 0100 (reference
+ *  image 1)", numbered as the frames upload (`imageNumberOf` gets the chip's
+ *  name) — or the plain "Shot 0100" when that frame isn't uploaded. Other
+ *  chips are left for the provider. Pure. */
+export function citeSequenceFrameTags(text: string, imageNumberOf: (frameName: string) => number | undefined): string {
+  const src = text ?? "";
+  let out = "";
+  let at = 0;
+  for (const m of refTagMatches(src)) {
+    const name = m.name.trim();
+    if (!/^Shot\s+\d+$/i.test(name)) continue;
+    const k = imageNumberOf(name);
+    out += src.slice(at, m.index) + (k !== undefined ? `${name} (reference image ${k})` : name);
+    at = m.index + m.tag.length;
+  }
+  return out + src.slice(at);
+}
+
 /** Why this span can't become a sequence right now, or null when it can. */
 export function sequenceOverlapReason(shotIds: string[], sequences: ShotSequence[]): string | null {
   const unique = [...new Set(shotIds)];
@@ -299,8 +320,9 @@ export function sequenceVideoPath(
 
 /** Store a freshly generated clip on one of the sequence's video nodes
  *  (newest first, selected), creating the node when absent. Mirrors
- *  `recordGraphVideoGen`. */
-export function recordSequenceVideoGen(seq: ShotSequence, nodeId: string, rel: string, prompt: string, model: string): void {
+ *  `recordGraphVideoGen`. `run`: which prompt mode made it, its length and
+ *  the references uploaded (shown in the take history). */
+export function recordSequenceVideoGen(seq: ShotSequence, nodeId: string, rel: string, prompt: string, model: string, run?: SequenceRun): void {
   const g = (seq.graph ??= { id: seq.id, number: seq.name, audio: "", visual: "" });
   const id = nodeId || "vid0";
   const nodes = (g.graphVideoNodes ??= []);
@@ -309,7 +331,7 @@ export function recordSequenceVideoGen(seq: ShotSequence, nodeId: string, rel: s
     node = { id, prompt: "" };
     nodes.push(node);
   }
-  const item: GraphGenItem = { path: rel, prompt, model, at: new Date().toISOString() };
+  const item: GraphGenItem = { path: rel, prompt, model, at: new Date().toISOString(), ...(run ? { sequence: run } : {}) };
   node.gens = [item, ...(node.gens ?? [])];
   node.genIndex = 0;
 }
@@ -559,10 +581,13 @@ export function normalizeShotSequences(
     const stored = g.graphSequence?.segments
       ? normalizeSequenceSegments(g.graphSequence.segments.filter((s) => liveShotIds.has(s.shotId)))
       : [];
+    // The prompt mode, its Magic length and the parked prompt ride along
+    // (well-formed only); a rebuild never drops them.
+    const modeFields = sequenceModeFields(g.graphSequence, keepInput);
     if (stored.length) {
-      g.graphSequence = { segments: stored };
+      g.graphSequence = { ...modeFields, segments: stored };
     } else {
-      g.graphSequence = { segments: seedSequenceSegments(shotIds.map((shotId) => ({ shotId }))) };
+      g.graphSequence = { ...modeFields, segments: seedSequenceSegments(shotIds.map((shotId) => ({ shotId }))) };
       if (Array.isArray(g.graphVideoNodes)) {
         g.graphVideoNodes = g.graphVideoNodes.map((n) => ({ ...n, prompt: stripSequenceFrameTags(n.prompt ?? "") }));
       }

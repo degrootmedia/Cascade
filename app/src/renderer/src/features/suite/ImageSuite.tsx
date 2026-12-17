@@ -30,6 +30,7 @@ import { isQuotableCostModel, useGenerationCost } from "../../components/product
 import { SuiteHistoryRail } from "./SuiteHistoryRail.js";
 import { confirmDestructive } from "../../components/ConfirmDialog.js";
 import { askReferenceSave } from "../../components/NamePromptDialog.js";
+import { referenceCategoryCreator } from "../../components/reference-category-create.js";
 import { nextNumberedRefName } from "../../../../shared/ref-names.js";
 import { SuiteCanvas } from "./SuiteCanvas.js";
 import { SuitePromptPanel } from "./SuitePromptPanel.js";
@@ -51,6 +52,11 @@ const SAVE_DEBOUNCE_MS = 400;
 
 /** Why no image can be a shot's frame yet, or null. */
 const NO_SHOTS = "This production has no shots yet: they come from the script.";
+
+/** An error's words alone: Electron puts "Error invoking remote method '…':" and the error's class name in front of
+ *  what main said (as `errorWords` in sequence-graph.tsx). */
+const errorWords = (e: unknown): string =>
+  (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+':\s*/, "").replace(/^(?:[A-Za-z]*Error:\s*)+/, "");
 
 /** An image's prompt, short enough for a status line. */
 function shortPrompt(prompt: string): string {
@@ -351,7 +357,7 @@ export function ImageSuite({
             : { ...s, entries: [...s.entries, entry], selectedId: entry.id, draft: replay };
         });
       } catch (e) {
-        setError(String(e).replace(/^Error:\s*/, ""));
+        setError(errorWords(e));
       }
     });
   }, [prodId, quotedCredits, models, upscaleModelIds]);
@@ -388,7 +394,7 @@ export function ImageSuite({
       else if (updated.error && !updated.outputPath) setError(updated.error);
       else setNotice(null);
     } catch (e) {
-      setError(String(e).replace(/^Error:\s*/, ""));
+      setError(errorWords(e));
     } finally {
       setRechecking(false);
     }
@@ -404,7 +410,7 @@ export function ImageSuite({
       const next = await window.cascade.deleteSuiteEntry(prodId, id);
       setSession(next);
     } catch (e) {
-      setError(String(e).replace(/^Error:\s*/, ""));
+      setError(errorWords(e));
     }
   }, [prodId]);
 
@@ -431,6 +437,7 @@ export function ImageSuite({
       initialName: pendingEntity ?? nextNumberedRefName((prod.references ?? []).map((r) => r.name), "Image Suite Gen"),
       confirmLabel: "Save reference",
       categories: prod.referenceCategories ?? [],
+      onCreateCategory: referenceCategoryCreator(prodId, onProdChange),
     });
     if (choice === null) return;
     const { name, categoryId } = choice;
@@ -454,7 +461,7 @@ export function ImageSuite({
         setCanvasStatus(`Saved as the reference @[${res.ref?.name ?? name}]: prompts can tag it.`);
       }
     } catch (e) {
-      setError(String(e).replace(/^Error:\s*/, ""));
+      setError(errorWords(e));
     }
   }, [prodId, prod, onProdChange, pendingEntity]);
 

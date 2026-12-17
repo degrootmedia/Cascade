@@ -47,7 +47,7 @@ describe("node-view completions stay local", () => {
 
   it("video: records on its node, Frame Output unchanged", () => {
     const s = shot({ graphOutputSource: "imagegen" });
-    completeVideoGeneration(s, "vid0", "v/new.mp4", "p", "m", undefined, "node");
+    completeVideoGeneration(s, "vid0", "v/new.mp4", "p", "m", "node");
     expect(s.graphVideoNodes?.[0].gens?.[0].path).toBe("v/new.mp4");
     expect(s.graphOutputSource).toBe("imagegen");
   });
@@ -134,7 +134,7 @@ describe("classic completions auto-connect", () => {
 
   it("video: binds the video node as the output", () => {
     const s = shot({ graphOutputSource: "imagegen" });
-    completeVideoGeneration(s, "vid0", "v/new.mp4", "p", "m", undefined, "classic");
+    completeVideoGeneration(s, "vid0", "v/new.mp4", "p", "m", "classic");
     expect(s.graphOutputSource).toBe("videogen");
     expect(s.graphOutputVideoNodeId).toBe("vid0");
   });

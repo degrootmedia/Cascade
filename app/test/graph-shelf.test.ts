@@ -40,7 +40,7 @@ let lastShotPatch: Record<string, unknown> = {};
 let shotPatches: Record<string, unknown>[] = [];
 let renames: Array<[string, string]> = [];
 
-function Harness({ initial, shotPatch, prodPatch, refs, layout, saveRef, upscaleUnavailable, videoEditUnavailable, draftUpgradeAvailable, imageModels, videoModels, generations, fetchRows, stopRow, ackRows }: { initial?: string; shotPatch?: Record<string, unknown>; prodPatch?: Record<string, unknown>; refs?: typeof REFS; layout?: Record<string, unknown>; saveRef?: () => { id: string; name: string; artwork: string } | null; upscaleUnavailable?: boolean; videoEditUnavailable?: boolean; draftUpgradeAvailable?: boolean; imageModels?: unknown[]; videoModels?: unknown[]; generations?: unknown; fetchRows?: (rowIds: string[]) => void | Promise<void>; stopRow?: (rowId: string) => void; ackRows?: (rowIds: string[]) => void }) {
+function Harness({ initial, shotPatch, prodPatch, refs, layout, saveRef, upscaleUnavailable, videoEditUnavailable, imageModels, videoModels, generations, fetchRows, stopRow, ackRows }: { initial?: string; shotPatch?: Record<string, unknown>; prodPatch?: Record<string, unknown>; refs?: typeof REFS; layout?: Record<string, unknown>; saveRef?: () => { id: string; name: string; artwork: string } | null; upscaleUnavailable?: boolean; videoEditUnavailable?: boolean; imageModels?: unknown[]; videoModels?: unknown[]; generations?: unknown; fetchRows?: (rowIds: string[]) => void | Promise<void>; stopRow?: (rowId: string) => void; ackRows?: (rowIds: string[]) => void }) {
   const [prompt, setPrompt] = useState(initial ?? P0);
   // References are stateful here so a "Save as reference" action can append the
   // created ref and the shelf re-render, like the real workspace's `apply()`.
@@ -82,7 +82,6 @@ function Harness({ initial, shotPatch, prodPatch, refs, layout, saveRef, upscale
     defaultImageResolution: "1k",
     upscaleUnavailable,
     videoEditUnavailable,
-    draftUpgradeAvailable,
     onRunImageGen: async () => {},
     onRunVideoGen: async () => {},
     onRunEditGen: async () => {},
@@ -114,7 +113,7 @@ function Harness({ initial, shotPatch, prodPatch, refs, layout, saveRef, upscale
   });
 }
 
-function renderModal(opts: { initial?: string; shotPatch?: Record<string, unknown>; prodPatch?: Record<string, unknown>; refs?: typeof REFS; layout?: Record<string, unknown>; saveRef?: () => { id: string; name: string; artwork: string } | null; upscaleUnavailable?: boolean; videoEditUnavailable?: boolean; draftUpgradeAvailable?: boolean; imageModels?: unknown[]; videoModels?: unknown[]; generations?: unknown; fetchRows?: (rowIds: string[]) => void | Promise<void>; stopRow?: (rowId: string) => void; ackRows?: (rowIds: string[]) => void } = {}): { root: any; host: HTMLDivElement } {
+function renderModal(opts: { initial?: string; shotPatch?: Record<string, unknown>; prodPatch?: Record<string, unknown>; refs?: typeof REFS; layout?: Record<string, unknown>; saveRef?: () => { id: string; name: string; artwork: string } | null; upscaleUnavailable?: boolean; videoEditUnavailable?: boolean; imageModels?: unknown[]; videoModels?: unknown[]; generations?: unknown; fetchRows?: (rowIds: string[]) => void | Promise<void>; stopRow?: (rowId: string) => void; ackRows?: (rowIds: string[]) => void } = {}): { root: any; host: HTMLDivElement } {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -1055,37 +1054,40 @@ describe("node-graph delete key", () => {
     const s20 = [{ id: "higgsfield-cli:seedance_2_0", displayName: "Seedance 2.0", videoInput: true }];
     const draftOnly = [{ id: "openart:seedance_2_5_draft", displayName: "Seedance 2.5 Draft", videoInput: true }];
 
-    const render = async (opts: { videoModels: unknown[]; draftUpgradeAvailable: boolean }) => {
-      const r = renderModal({ videoModels: opts.videoModels, draftUpgradeAvailable: opts.draftUpgradeAvailable });
+    const render = async (opts: { videoModels: unknown[] }) => {
+      const r = renderModal({ videoModels: opts.videoModels });
       await act(async () => { await new Promise((res) => setTimeout(res, 0)); });
       await act(async () => { dropOnCanvas(r.host, "application/x-cascade-tool", "video"); await new Promise((res) => setTimeout(res, 0)); });
       const node = r.host.querySelector(".prod-graph-node.prod-graph-videogen") as HTMLElement;
       return { ...r, node };
     };
 
-    // Higgsfield + Seedance 2.5 → still no draft checkbox (removed), and
-    // the resolution picker is not pinned to 480p.
-    const a = await render({ videoModels: s25, draftUpgradeAvailable: true });
+    const resolutionChoices = (node: HTMLElement): Array<[string, string]> =>
+      [...(node.querySelectorAll("select")[1] as HTMLSelectElement).options].map((o) => [o.value, o.textContent ?? ""]);
+
+    // Higgsfield + Seedance 2.5 → no draft checkbox: the resolution decides.
+    // The 480p choice is called "480p Draft" (it is always sent as a draft);
+    // its value, and every other choice, are the plain resolutions.
+    const a = await render({ videoModels: s25 });
     expect(a.node.querySelector(".prod-graph-gen-draft")).toBeNull();
     const resSelA = a.node.querySelectorAll("select")[1] as HTMLSelectElement;
     expect(resSelA.disabled).toBe(false);
+    expect(resolutionChoices(a.node)).toEqual([["480p", "480p Draft"], ["720p", "720p"], ["1080p", "1080p"]]);
+    // The old one-resolution upgrade button is gone (the mark on the preview opens the panel).
+    expect(a.node.querySelector(".prod-graph-gen-upgrade")).toBeNull();
     await act(async () => { a.root.unmount(); }); document.body.removeChild(a.host);
 
-    // Higgsfield + another model → no checkbox.
-    const b = await render({ videoModels: s20, draftUpgradeAvailable: true });
+    // Higgsfield + another model → no checkbox, and 480p is plain 480p.
+    const b = await render({ videoModels: s20 });
     expect(b.node.querySelector(".prod-graph-gen-draft")).toBeNull();
+    expect(resolutionChoices(b.node)).toEqual([["480p", "480p"], ["720p", "720p"], ["1080p", "1080p"]]);
     await act(async () => { b.root.unmount(); }); document.body.removeChild(b.host);
 
-    // OpenArt (no upgrade path) + Seedance 2.5 → no checkbox.
-    const c = await render({ videoModels: s25, draftUpgradeAvailable: false });
-    expect(c.node.querySelector(".prod-graph-gen-draft")).toBeNull();
-    await act(async () => { c.root.unmount(); }); document.body.removeChild(c.host);
-
-    // A distinct 480p-only "Draft" model → no checkbox, and only 480p resolution.
-    const d = await render({ videoModels: draftOnly, draftUpgradeAvailable: false });
+    // A distinct 480p-only "Draft" model of another provider → no checkbox,
+    // only 480p, and not called a draft that can be upgraded.
+    const d = await render({ videoModels: draftOnly });
     expect(d.node.querySelector(".prod-graph-gen-draft")).toBeNull();
-    const resSel = d.node.querySelectorAll("select")[1] as HTMLSelectElement;
-    expect([...resSel.options].map((o) => o.value)).toEqual(["480p"]);
+    expect(resolutionChoices(d.node)).toEqual([["480p", "480p"]]);
     await act(async () => { d.root.unmount(); }); document.body.removeChild(d.host);
   });
 

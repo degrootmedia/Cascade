@@ -5,11 +5,13 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { clipboardText } from "../clipboard.js";
-import { TWEEN_KEY_IMGGEN, TWEEN_KEY_EDITGEN, TWEEN_KEY_EDITGEN_PREFIX, isImageModel, isVideoModel, modelOnSurface, styleFrameOverride, providerSupportsUpscale, unusableRefsMessage, wiredClips, providerSupportsVideoEdit,providerSupportsGenjutsu, isVideoEditFamilyMode, providerSupportsDraftUpgrade, createShotSequence, sequenceOverlapReason, sequenceOutputMedia, sequenceSelectedTake, effectiveTimeline, reconcileTimelineShotMedia, type ProductionTimeline, type MediaProviderId, type Production, type ProductionMeta, type ProductionShot, type ShotColorTag, type OpenArtModelChoice, type SuggestedReference, type ReferenceCategory, type CustomRef, type VideoGenOptions, type RefSwap, type Retry720pAction, type VideoModelOptions, type CliModelSchema, type GenerationCostRequest, type GraphLayout, type GraphLayoutPatch, type GraphEditNode, type GraphVideoNode, type ReferenceImageGenOptions, type CharacterSheetGenOptions, type DetachedCanvasContext, type DetachedMographShow, type CanvasBusySnapshot, type CameraGridGenOptions, type CameraGridCutoutRequest, type CameraGridImportResult, type GraphSource, type ShotSequence, type HistoryCommitMeta, type ProductionHistoryState } from "../../../shared/ipc.js";
+import { TWEEN_KEY_IMGGEN, TWEEN_KEY_EDITGEN, TWEEN_KEY_EDITGEN_PREFIX, isImageModel, isVideoModel, modelOnSurface, styleFrameOverride, providerSupportsUpscale, unusableRefsMessage, wiredClips, providerSupportsVideoEdit,providerSupportsGenjutsu, isVideoEditFamilyMode, createShotSequence, sequenceOverlapReason, sequenceOutputMedia, sequenceSelectedTake, effectiveTimeline, reconcileTimelineShotMedia, type ProductionTimeline, type MediaProviderId, type Production, type ProductionMeta, type ProductionShot, type ShotColorTag, type OpenArtModelChoice, type SuggestedReference, type ReferenceCategory, type CustomRef, type VideoGenOptions, type RefSwap, type Retry720pAction, type VideoModelOptions, type CliModelSchema, type GenerationCostRequest, type GraphLayout, type GraphLayoutPatch, type GraphEditNode, type GraphVideoNode, type ReferenceImageGenOptions, type CharacterSheetGenOptions, type DetachedCanvasContext, type DetachedMographShow, type CanvasBusySnapshot, type CameraGridGenOptions, type CameraGridCutoutRequest, type CameraGridImportResult, type GraphSource, type ShotSequence, type HistoryCommitMeta, type ProductionHistoryState } from "../../../shared/ipc.js";
 import { addRefTag, composePromptBoxes, parsePromptBoxes, refTagNames } from "../../../shared/prompt-grammar.js";
 import { productionBrandOf } from "../../../shared/look.js";
 import { applySavedRevision, isForCurrentProduction, isFresh, isStaleRevisionError, revOf, sameSnapshotExceptRev } from "../../../shared/snapshot-freshness.js";
 import { findGeneration, generationInUse, generationInUseMessage } from "../../../shared/generations.js";
+import { addTakeToAnimatic, animaticTakeUse, clipTakeOf, segmentTakeLabel, shotTakes } from "../../../shared/animatic-takes.js";
+import { shotSegmentLetters } from "../../../shared/ipc/timeline.js";
 import { formatReferenceUsage, referenceUsage } from "../../../shared/reference-usage.js";
 import { ShotTable } from "./ShotTable.js";
 import { MediaLightbox } from "./common/MediaLightbox.js";
@@ -18,6 +20,7 @@ import { useCtrlWheelZoom, zoomedSliderValue } from "./common/ctrl-wheel-zoom.js
 import { confirmDestructive } from "./ConfirmDialog.js";
 import { importableImageDataUrl, beginImportableImageDataUrl } from "./production/image-downsample.js";
 import { askReferenceSave, type ReferenceSaveChoice } from "./NamePromptDialog.js";
+import { referenceCategoryCreator } from "./reference-category-create.js";
 import { nextNumberedRefName } from "../../../shared/ref-names.js";
 import { NodeGraphModal, type GraphRef } from "./NodeGraphModal.js";
 import { filterTweenModels } from "./TweenTimelineModal.js";
@@ -34,7 +37,9 @@ import { BoardCard, EditBoardModal, StoryboardPdfModal, VideoGenModal } from "./
 import { OutdatedSection } from "./production/outdated.js";
 import { pickableShots } from "./production/ShotPicker.js";
 import { SequenceBarChrome, SequenceBarLayer, SequenceCreateStrip, type SequenceBarTarget } from "./production/sequence-bar.js";
-import { SequenceGraphModal, type SequenceVideoGenOpts, type SequenceEditVideoGenOpts } from "./production/sequence-graph.js";
+import { SequenceGraphModal, errorWords, type SequenceVideoGenOpts, type SequenceEditVideoGenOpts } from "./production/sequence-graph.js";
+import { PurgePreviewDialog, ReferenceTrashDialog } from "./production/reference-trash.js";
+import type { ReferencePurgePreview, ReferencePurgeResult, ReferenceTrashListing } from "../../../shared/ipc.js";
 import { ModelOptionsForm, pruneModelOptionValues, type ModelOptionValues } from "./ModelOptionsForm.js";
 import { AssemblyPanel } from "./production/assembly.js";
 import { ExpensesPanel } from "./production/expenses.js";
@@ -50,6 +55,7 @@ import { MoodboardCanvas } from "../features/moodboard/MoodboardCanvas.js";
 import { getMediaDefault, primeMediaDefaults, rememberMediaDefault, rememberedModel } from "./production/media-defaults.js";
 import { bumpMediaRev } from "./production/media-rev.js";
 import { StyleParamsForm } from "./production/style-params.js";
+import { ImageResolutionSelect, ModelImageResolutionSelect } from "./production/ImageResolutionSelect.js";
 import { GenerationCostSuffix } from "./production/generation-cost-label.js";
 import { isQuotableCostModel } from "./production/generation-cost.js";
 import { primeModelParamDefaults, seedModelOptionValues } from "./production/model-param-defaults.js";
@@ -57,7 +63,7 @@ import { getPromptTemplate, primePromptTemplates } from "./production/prompt-tem
 import { SnippetsShelfHost } from "./snippets/SnippetsShelf.js";
 import { primePromptSnippets } from "./snippets/snippet-store.js";
 import { countByShot, genQueue, genKeys, genButtonLabel, nextRegenRound } from "./production/gen-queue.js";
-import { renderShotPrompt, renderPromptText, promptRefsFor, promptContent, wiredPromptTarget, stripSharedSections, reconcileRefTags } from "../../../shared/graph/render.js";
+import { renderShotPrompt, renderPromptText, promptRefsFor, promptContent, wiredPromptTarget, stripSharedSections, reconcileRefTags, classicVideoPromptText, classicVideoPromptPatch } from "../../../shared/graph/render.js";
 import { editVideoGenNodeId, videoGenNodeId } from "../../../shared/ipc/graph.js";
 import { setBrandEdge, setStyleEdge } from "../../../shared/graph/connect.js";
 import { resolveSelectedOutput, resolveShotDisplay } from "../../../shared/selected-output.js";
@@ -65,8 +71,12 @@ import { isContiguousSelection, nextBoardSelection, orderedSelection, type Board
 import { QueuePanel } from "./production/QueuePanel.js";
 import { useQueueButton } from "./production/useQueueButton.js";
 import { jobOpensNodeView, jobSuite, mographTab, suitesWorking } from "./production/queue-format.js";
-import { fetchableRows, jobsToCanvasBusy, type GenerationSnapshot, type JobRecord, type LostGenerationJob, type PendingImageTarget, type PendingVideoTarget } from "../../../shared/ipc.js";
+import { fetchableRows, jobsToCanvasBusy, type GenerationRow, type GenerationSnapshot, type JobRecord, type LostGenerationJob, type PendingImageTarget, type PendingVideoTarget } from "../../../shared/ipc.js";
 import { shotGenerationMarks } from "./production/generation-rows.js";
+import { DraftProvider } from "./production/draft-ui.js";
+
+/** One list for "no rows", so the drafts provider is not handed a new one each render. */
+const EMPTY_GENERATION_ROWS: GenerationRow[] = [];
 import { mergeGraphLayoutPatch } from "../../../shared/graph/layout.js";
 import { pickGraphShotPatch } from "../../../shared/graph/shot-patch.js";
 import { Cube3dIcon, EditIcon, ExpensesIcon, ImageIcon, MagicIcon, MagnifyIcon, MographIcon, MoodboardIcon, PlusIcon, RegenerateIcon, TrashIcon, XIcon } from "./icons.js";
@@ -182,10 +192,12 @@ function DesignSection({ title, prodId, help, children }: {
 }
 
 /** The step-level error line: the last failed action's message with a dismiss
- *  button so a stale error doesn't linger at the top of a step. */
-function ErrorNotice({ message, onClear }: { message: string; onClear: () => void }) {
+ *  button so a stale error doesn't linger at the top of a step. `overCanvas`:
+ *  a node canvas covers the step, so the line floats above it instead (a
+ *  Generate refused there would otherwise fail out of sight). */
+function ErrorNotice({ message, onClear, overCanvas = false }: { message: string; onClear: () => void; overCanvas?: boolean }) {
   return (
-    <div className="prod-error" role="alert">
+    <div className={"prod-error" + (overCanvas ? " over-canvas" : "")} role="alert">
       <span className="error-text">{message}</span>
       <button className="prod-error-clear" onClick={onClear} title="Dismiss error" aria-label="Dismiss error">
         Clear
@@ -445,6 +457,32 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   /** Reference ids with a delete in flight — guards double-clicks while the
    *  atomic main-side delete runs. */
   const [removingRefIds, setRemovingRefIds] = useState<Set<string>>(new Set());
+  /** The project Trash as main last read it from disk (count and size for
+   *  the panel's Trash button, the items for its dialog). */
+  const [refTrash, setRefTrash] = useState<ReferenceTrashListing | null>(null);
+  const [refTrashOpen, setRefTrashOpen] = useState(false);
+  const [refTrashBusy, setRefTrashBusy] = useState<string | null>(null);
+  const [refTrashErr, setRefTrashErr] = useState<string | null>(null);
+  /** The "Purge unused references" dialog: null = closed. `prodId` is the
+   *  project the preview was worked out for. */
+  const [refPurge, setRefPurge] = useState<{ prodId: string; preview: ReferencePurgePreview | null; busy: boolean; error: string | null; result: Pick<ReferencePurgeResult, "purged" | "skipped"> | null } | null>(null);
+  /** A purge, restore or Empty Trash is under way (a ref, not state: the
+   *  second click of a double-click lands before any re-render). */
+  const refTrashWorking = useRef(false);
+  /** References whose delete is still asking (the usage check, then the
+   *  question): a second click on the same one does nothing meanwhile. */
+  const refDeleteAsking = useRef(new Set<string>());
+  /** Reference cards with a picture import in flight (a ref, not state: the
+   *  second click of a double-click lands before any re-render). */
+  const refImportsRef = useRef(new Set<string>());
+  /** Why the last picture import into a reference card failed. Shown beside
+   *  the cards (References section, Moodboard), not at the top of the Design
+   *  page where it would be scrolled out of sight. */
+  const [refImportErr, setRefImportErr] = useState<string | null>(null);
+  const refImportErrRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (refImportErr) refImportErrRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [refImportErr]);
   const [mediaOk, setMediaOk] = useState<boolean | null>(null);
   const [mediaModels, setMediaModels] = useState<OpenArtModelChoice[]>([]);
   /** The dropdowns' remembered last choices are async-loaded once — the
@@ -911,7 +949,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     if (prod.openArt?.model && (prod.openArt.model.startsWith("higgsfield-cli:") || prod.openArt.model.startsWith("higgsfield:"))) return;
     const model = rememberedModel("image", ids, prod.openArt?.model ?? "") || ids[0];
     if (model === prod.openArt?.model) return;
-    saveField({ openArt: { model, resolution: (prod.openArt?.resolution ?? getMediaDefault("image")?.resolution ?? "1k") as "1k" | "2k" | "4k", ...(prod.openArt?.quality ? { quality: prod.openArt.quality } : {}), ...(prod.openArt?.params ? { params: prod.openArt.params } : {}) } });
+    saveField({ openArt: { model, resolution: prod.openArt?.resolution ?? getMediaDefault("image")?.resolution ?? "1k", ...(prod.openArt?.quality ? { quality: prod.openArt.quality } : {}), ...(prod.openArt?.params ? { params: prod.openArt.params } : {}) } });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prod?.meta.id, imageModelIdsKey, mediaDefaultsReady]);
 
@@ -1789,14 +1827,40 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
    *  stale callback can't resurrect a deleted entry (zombie broken tile). */
   async function removeRef(id: string) {
     const current = prodRef.current;
-    if (!current || removingRefIds.has(id)) return;
-    // Guard the accident the in-use badge warns about: deleting a cited or
-    // wired reference takes its prompts/nodes down with it, so name them.
-    const usage = referenceUsage(current).get(id);
-    if (usage) {
-      const ref = (current.references ?? []).find((r) => r.id === id);
-      if (!(await confirmDestructive({ title: `Delete ${ref?.name ?? "this reference"}?`, body: `It's in use — ${formatReferenceUsage(usage)}. Deleting it can't be undone.`, confirmLabel: "Delete anyway" }))) return;
+    if (!current || removingRefIds.has(id) || refDeleteAsking.current.has(id)) return;
+    // Guard the accident the in-use badge warns about: deleting a reference
+    // something uses takes it out of those places, or leaves them without
+    // their file, so name them. Main answers with the accounting purge uses
+    // (the whole project document, the suites, the job queue), so a delete
+    // never passes silently over a use purge would have kept the reference
+    // for. If that check can't be made, the icon's verdict is what is known,
+    // and the question says the check failed: unknown counts as used.
+    refDeleteAsking.current.add(id);
+    try {
+      let reasons: string[];
+      let unchecked = "";
+      try {
+        reasons = await window.cascade.referenceDeleteReasons(current.meta.id, id);
+      } catch (e) {
+        const usage = referenceUsage(current).get(id);
+        reasons = usage ? [formatReferenceUsage(usage)] : [];
+        unchecked = errorWords(e);
+      }
+      if (prodRef.current?.meta.id !== current.meta.id) return;
+      if (reasons.length || unchecked) {
+        const ref = (current.references ?? []).find((r) => r.id === id);
+        const shown = reasons.slice(0, 4).join(" · ") + (reasons.length > 4 ? ` · and ${reasons.length - 4} more` : "");
+        const body = [
+          reasons.length ? `It's in use — ${shown}. Deleting it removes it from those places, or leaves them without it.` : "",
+          unchecked ? `Cascade couldn't check every place it might be used (${unchecked}).` : "",
+          "The reference moves to the Trash, with its file unless something else in the project shares that file, and can be restored from there. Restoring does not put it back where it was used.",
+        ].filter(Boolean).join(" ");
+        if (!(await confirmDestructive({ title: `Delete ${ref?.name ?? "this reference"}?`, body, confirmLabel: "Delete anyway" }))) return;
+      }
+    } finally {
+      refDeleteAsking.current.delete(id);
     }
+    if (prodRef.current?.meta.id !== current.meta.id) return;
     setRemovingRefIds((prev) => new Set(prev).add(id));
     setErr(null);
     try {
@@ -1812,6 +1876,111 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
         n.delete(id);
         return n;
       });
+    }
+  }
+  /** Read the project Trash from disk (main). A project that just closed, or
+   *  a failed read, changes nothing shown. */
+  const refreshRefTrash = useCallback((prodId: string) => {
+    void Promise.resolve()
+      .then(() => window.cascade.listReferenceTrash(prodId))
+      .then((listing) => { if (prodRef.current?.meta.id === prodId) setRefTrash(listing); })
+      .catch(() => { /* the button keeps its last count */ });
+  }, []);
+  // The Trash changes whenever a reference leaves or returns — a delete, a
+  // purge, a restore, an undo or redo — or a card's picture is replaced, so
+  // it is re-read when the set of references or one's file changes (and when
+  // another project opens).
+  const refTrashKey = prod ? `${prod.meta.id}|${(prod.references ?? []).map((r) => `${r.id}:${r.imagePath ?? ""}:${r.mediaPath ?? ""}`).join(",")}` : "";
+  useEffect(() => {
+    const prodId = prodRef.current?.meta.id;
+    if (!refTrashKey || !prodId) { setRefTrash(null); return; }
+    refreshRefTrash(prodId);
+  }, [refTrashKey, refreshRefTrash]);
+  // Both dialogs speak about one project: another one opening closes them.
+  const refTrashProdId = prod?.meta.id ?? "";
+  useEffect(() => {
+    setRefPurge(null);
+    setRefTrashOpen(false);
+    setRefTrashErr(null);
+  }, [refTrashProdId]);
+
+  /** "Purge unused references": ask main what nothing uses. Nothing moves here. */
+  async function openRefPurge() {
+    const current = prodRef.current;
+    if (!current) return;
+    const prodId = current.meta.id;
+    const mine = <T extends { prodId: string } | null>(s: T): boolean => !!s && s.prodId === prodId && prodRef.current?.meta.id === prodId;
+    setRefPurge({ prodId, preview: null, busy: false, error: null, result: null });
+    try {
+      const preview = await window.cascade.referencePurgePreview(prodId);
+      setRefPurge((s) => (mine(s) ? { ...s!, preview } : s));
+    } catch (e) {
+      setRefPurge((s) => (mine(s) ? { ...s!, error: `Couldn't work out which references are unused: ${errorWords(e)}` } : s));
+    }
+  }
+  /** The preview's Confirm: purge exactly the references it listed (main
+   *  checks each again and skips any that came into use since). */
+  async function confirmRefPurge() {
+    const current = prodRef.current;
+    const purge = refPurge;
+    // The preview is for one project: it is only ever confirmed for that one.
+    if (!current || !purge?.preview || purge.prodId !== current.meta.id || refTrashWorking.current) return;
+    const preview = purge.preview;
+    refTrashWorking.current = true;
+    setRefPurge((s) => (s ? { ...s, busy: true, error: null } : s));
+    try {
+      const res = await window.cascade.purgeReferences(current.meta.id, preview.items.map((i) => i.id));
+      if (prodRef.current?.meta.id !== current.meta.id) return;
+      applySnapshot(res.production);
+      bustAll();
+      void refreshList();
+      setRefTrash(res.trash);
+      setRefPurge(res.skipped.length ? { prodId: current.meta.id, preview, busy: false, error: null, result: { purged: res.purged, skipped: res.skipped } } : null);
+    } catch (e) {
+      setRefPurge((s) => (s ? { ...s, busy: false, error: `Nothing was purged: ${errorWords(e)}` } : s));
+    } finally {
+      refTrashWorking.current = false;
+    }
+  }
+  async function restoreRefFromTrash(itemId: string) {
+    const current = prodRef.current;
+    if (!current || refTrashWorking.current) return;
+    refTrashWorking.current = true;
+    setRefTrashBusy(itemId);
+    setRefTrashErr(null);
+    try {
+      const res = await window.cascade.restoreReferenceFromTrash(current.meta.id, itemId);
+      if (prodRef.current?.meta.id !== current.meta.id) return;
+      applySnapshot(res.production);
+      bustAll();
+      void refreshList();
+      setRefTrash(res.trash);
+    } catch (e) {
+      setRefTrashErr(`Couldn't restore it: ${errorWords(e)}`);
+      refreshRefTrash(current.meta.id);
+    } finally {
+      refTrashWorking.current = false;
+      setRefTrashBusy(null);
+    }
+  }
+  /** Empty Trash: permanently delete the items the confirmation counted. */
+  async function emptyRefTrash(itemIds: string[]) {
+    const current = prodRef.current;
+    if (!current || refTrashWorking.current) return;
+    refTrashWorking.current = true;
+    setRefTrashBusy("empty");
+    setRefTrashErr(null);
+    try {
+      const res = await window.cascade.emptyReferenceTrash(current.meta.id, itemIds);
+      if (prodRef.current?.meta.id !== current.meta.id) return;
+      setRefTrash(res.trash);
+      if (res.failed.length) setRefTrashErr(`Couldn't delete ${res.failed.join(", ")}: a file may be open in another program. The rest is gone.`);
+    } catch (e) {
+      setRefTrashErr(`Couldn't empty the Trash: ${errorWords(e)}`);
+      refreshRefTrash(current.meta.id);
+    } finally {
+      refTrashWorking.current = false;
+      setRefTrashBusy(null);
     }
   }
   /** Rename a custom reference in place. Main rewrites the reference's
@@ -1855,16 +2024,31 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     if (!refs.some((r) => r.id === id && r.waveformColor !== colorId)) return;
     saveField({ references: refs.map((r) => (r.id === id ? { ...r, waveformColor: colorId } : r)) });
   }
+  /** Put a picked picture on an EXISTING reference card: the empty card's
+   *  import and the populated card's replace. One atomic main-side op whose
+   *  snapshot is authoritative, so the card keeps its id, place and fields.
+   *  Cancel changes nothing and says nothing; any failure (unreadable, not a
+   *  picture, can't be written or saved) is shown and leaves the card as it
+   *  was — it used to be logged to the console only, or saved as a broken
+   *  picture. One import per card at a time. */
   async function attachRefArtwork(id: string) {
-    const dataUrl = await window.cascade.pickReferenceImage();
-    if (!dataUrl) return;
     const current = prodRef.current;
-    if (!current) return;
-    const ref = (current.references ?? []).find((r) => r.id === id);
-    const imagePath = await persistRefImage(dataUrl, ref?.name ?? "reference");
-    const latest = prodRef.current;
-    if (!latest) return;
-    saveField({ references: (latest.references ?? []).map((r) => (r.id === id ? { ...r, imagePath, artwork: undefined } : r)) });
+    if (!current || refImportsRef.current.has(id)) return;
+    refImportsRef.current.add(id);
+    try {
+      const dataUrl = await window.cascade.pickReferenceImage();
+      if (!dataUrl || prodRef.current?.meta.id !== current.meta.id) return;
+      setRefImportErr(null);
+      const next = await window.cascade.setReferenceImage(current.meta.id, id, dataUrl);
+      applySnapshot(next);
+      void refreshList();
+    } catch (e) {
+      const name = (prodRef.current?.references ?? []).find((r) => r.id === id)?.name;
+      const why = String(e instanceof Error ? e.message : e).replace(/^Error invoking remote method '[^']+':\s*/, "").replace(/^Error:\s*/, "");
+      setRefImportErr(`Couldn't import the picture${name ? ` into "${name}"` : ""}: ${why}`);
+    } finally {
+      refImportsRef.current.delete(id);
+    }
   }
   function removeRefArtwork(id: string) {
     const current = prodRef.current;
@@ -1920,9 +2104,14 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     saveField({ referenceCategories: [...(prod.referenceCategories ?? []), { id: uid("cat"), name: name.trim() }] });
   }
 
+  /** Reads prodRef, as the size slider below does: a category panel that did
+   *  not repaint keeps this callback from an older render, and the list it was
+   *  drawn with can be missing a category made since (the save popup's New
+   *  category) — writing that list back would delete it. */
   function renameCategory(id: string, name: string) {
-    if (!prod || !name.trim()) return;
-    saveField({ referenceCategories: (prod.referenceCategories ?? []).map((c) => c.id === id ? { ...c, name: name.trim() } : c) });
+    const current = prodRef.current;
+    if (!current || !name.trim()) return;
+    saveField({ referenceCategories: (current.referenceCategories ?? []).map((c) => c.id === id ? { ...c, name: name.trim() } : c) });
   }
 
   /** Persist a category's "Reference size" slider value (same saveField path
@@ -1941,9 +2130,13 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     saveField({ referenceCategories: applyCategoryTileSize(current.referenceCategories ?? [], id, size) }, { coalesceKey: `tilesize:${id}`, coalesceMs: 800 });
   }
 
+  /** Reads prodRef, not the render-scope prod: a tile the last change never
+   *  redrew still holds the callback it was drawn with, and must not write
+   *  the list as it was then (a reference deleted since would come back). */
   function setRefPurpose(id: string, purpose: CustomRef["purpose"]) {
-    if (!prod) return;
-    saveField({ references: (prod.references ?? []).map((r) => (r.id === id ? { ...r, purpose, styleOnly: purpose === "style" ? true : undefined } : r)) });
+    const current = prodRef.current;
+    if (!current) return;
+    saveField({ references: (current.references ?? []).map((r) => (r.id === id ? { ...r, purpose, styleOnly: purpose === "style" ? true : undefined } : r)) });
   }
 
   /** Edit a reference's one-line "what this shows" card (Magic binding aid).
@@ -1976,9 +2169,10 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   }
 
   function moveReference(ids: string[], categoryId?: string) {
-    if (!prod || !ids.length) return;
+    const current = prodRef.current;
+    if (!current || !ids.length) return;
     const set = new Set(ids);
-    saveField({ references: (prod.references ?? []).map((r) => set.has(r.id) ? { ...r, categoryId } : r) });
+    saveField({ references: (current.references ?? []).map((r) => set.has(r.id) ? { ...r, categoryId } : r) });
   }
 
   /** Drag one reference tile — or the whole multi-selection — onto another to
@@ -2029,7 +2223,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   }
 
   /** Step 2: edit one style's field (persisted immediately). */
-  function setStyle(idx: number, patch: Partial<{ name: string; prompt: string; index: number; imagePath?: string; frameSource?: "upload" | "generated" | "reference" | "anchor"; model?: string; resolution?: "1k" | "2k" | "4k"; params?: Record<string, string | number | boolean | string[]> }>) {
+  function setStyle(idx: number, patch: Partial<{ name: string; prompt: string; index: number; imagePath?: string; frameSource?: "upload" | "generated" | "reference" | "anchor"; model?: string; resolution?: string; params?: Record<string, string | number | boolean | string[]> }>) {
     if (!prod) return;
     saveField({
       styles: (prod.styles ?? []).map((s, i) => (i === idx ? { ...s, ...patch } : s)),
@@ -2242,7 +2436,23 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
       defaultCategoryId: opts?.defaultCategoryId,
       onConfirm: opts?.onConfirm,
       busyLabel: opts?.busyLabel,
+      onCreateCategory: createCategoryForSave(current.meta.id),
     });
+  }
+
+  /** The popup's "New category…": main adds (or finds) the category and this
+   *  workspace takes the saved production before the popup lets Save through,
+   *  so the reference's own save — a whole-document save on several paths —
+   *  carries the category instead of writing the list back without it. */
+  function createCategoryForSave(prodId: string) {
+    const create = referenceCategoryCreator(prodId, (next) => { applySnapshot(next); });
+    return async (name: string) => {
+      const made = await create(name);
+      if (!(prodRef.current?.referenceCategories ?? []).some((c) => c.id === made.id)) {
+        throw new Error("the project changed while the category was being made");
+      }
+      return made;
+    };
   }
 
   /** Shared: read a File as a data URL. */
@@ -3417,11 +3627,13 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     }).catch((e) => setErr(String(e).replace(/^Error:\s*/, ""))).finally(() => setCastBusy(null));
   }
 
-  /** Regenerate all Magic content prompts (stays enabled). Both views refresh. */
+  /** Cast & Sets' Write: regenerate all Magic content prompts (stays enabled),
+   *  entries left with no reference saved as text only, as the button says.
+   *  Both views refresh. */
   function regenMagic() {
     if (!prod || magicBusy) return;
     setMagicBusy(true); setErr(null);
-    void window.cascade.generateMagicPrompts(prod.meta.id).then((next) => {
+    void window.cascade.generateMagicPrompts(prod.meta.id, { unmappedTextOnly: true }).then((next) => {
       applySnapshot(next); void refreshList();
       void refreshPromptAfterMagic(next);
     }).catch((e) => setErr(String(e).replace(/^Error:\s*/, ""))).finally(() => setMagicBusy(false));
@@ -3502,6 +3714,22 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   /** Patch one video node's fields on the shot's list (immutably). */
   function patchVideoNodeList(shot: ProductionShot, nodeId: string, patch: Partial<GraphVideoNode>): GraphVideoNode[] {
     return (shot.graphVideoNodes ?? []).map((n) => (n.id === nodeId ? { ...n, ...patch } : n));
+  }
+
+  /** The storyboard's Generate video dialog edits vid0's prompt, the one the
+   *  node graph shows (`classicVideoPromptText`); an empty one starts from
+   *  the motion template. */
+  function classicVideoPrompt(shot: ProductionShot): string {
+    const text = classicVideoPromptText(shot);
+    return text.trim() ? text : getPromptTemplate("videoMotion");
+  }
+
+  /** Save the classic dialog's prompt onto vid0 (`classicVideoPromptPatch`),
+   *  built from the freshest snapshot so fast typing never patches a stale
+   *  node. */
+  function saveClassicVideoPrompt(shotId: string, text: string) {
+    const shot = prodRef.current?.scenes.flatMap((sc) => sc.shots).find((s) => s.id === shotId);
+    if (shot) saveGraphShotFields(shotId, classicVideoPromptPatch(shot, text));
   }
 
   /** Step 3 node graph: pipe the image node's output into a video node's
@@ -3847,18 +4075,6 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
         return n;
       });
     }
-  }
-
-  /** Step 3 node graph: finalize a Seedance 2.5 draft take (480p) at 1080p,
-   *  replacing it in place. */
-  async function upgradeDraftVideo(shotId: string, nodeId: string, rel: string) {
-    if (!prod) return;
-    setErr(null);
-    try {
-      const next = await window.cascade.upgradeDraftVideo(prod.meta.id, shotId, nodeId, rel);
-      applySnapshot(next);
-      bustOne(shotId);
-    } catch (e) { setErr(String(e).replace(/^Error:\s*/, "")); }
   }
 
   /** Step 3 node graph: run one edit-video node (mandatory source clip +
@@ -4448,7 +4664,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     setSeqBusyIds((prev) => new Set(prev).add(key));
     window.cascade.generateSequenceVideo(current.meta.id, sequenceId, opts)
       .then((next) => { applySnapshot(next); void refreshList(); })
-      .catch((e) => setErr(String(e).replace(/^Error:\s*/, "")))
+      .catch((e) => setErr(errorWords(e)))
       .finally(() => {
         setSeqBusyIds((prev) => {
           const n = new Set(prev);
@@ -4466,7 +4682,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     setSeqBusyIds((prev) => new Set(prev).add(key));
     window.cascade.generateSequenceEditVideo(current.meta.id, sequenceId, opts)
       .then((next) => { applySnapshot(next); void refreshList(); })
-      .catch((e) => setErr(String(e).replace(/^Error:\s*/, "")))
+      .catch((e) => setErr(errorWords(e)))
       .finally(() => {
         setSeqBusyIds((prev) => {
           const n = new Set(prev);
@@ -4486,10 +4702,29 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     if (!shot) return;
     const gen = findGeneration(shot, rel);
     if (!gen) { const msg = "That frame isn't a stored generation - nothing to delete."; setErr(msg); return msg; }
-    const reason = generationInUse(shot, gen);
+    const reason = generationInUse(shot, gen) ?? animaticTakeUse(current, shot, [rel]);
     if (reason) { const msg = generationInUseMessage(reason); setErr(msg); return msg; }
     if (!(await confirmDestructive({ title: "Delete generation?", body: DELETE_GENERATION_WARNING, confirmLabel: "Delete" }))) return;
     return apply(window.cascade.deleteGeneration(current.meta.id, shotId, rel));
+  }
+
+  /** Step 4: cut a video take into the animatic as a new segment, right after
+   *  the shot's last one (right-click → Add to animatic on a node-graph take,
+   *  its preview, or its history). Pinned, so it keeps playing this take; one
+   *  save, so one undo. An unedited animatic is materialized by this first
+   *  edit. Returns the words the node graph shows. */
+  function addTakeToAnimaticFromGraph(shotId: string, rel: string): string {
+    const current = prodRef.current;
+    if (!current) return "";
+    const shot = current.scenes.flatMap((sc) => sc.shots).find((s) => s.id === shotId);
+    if (!shot) return "";
+    const take = shotTakes(shot, current.media).find((x) => x.path === rel);
+    if (!take) return "That clip isn't one of this shot's video takes, so it can't be cut into the animatic.";
+    const r = addTakeToAnimatic(effectiveTimeline(current), shot, clipTakeOf(take), uid);
+    if (!r) return "The animatic has no unlocked video track to add this take to.";
+    saveField({ timeline: r.timeline });
+    const added = r.timeline.clips.find((c) => c.id === r.clipId)!;
+    return `Added to the animatic as ${segmentTakeLabel(shot, added, shotSegmentLetters(r.timeline), take)} — undo with Ctrl+Z.`;
   }
 
   /** The next "Saved Ref_001"-style default for the save popup, mirroring
@@ -4722,9 +4957,6 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   const videoEditUnavailable = !providerSupportsVideoEdit(mediaProviderId);
   const genjutsuUnavailable = !providerSupportsGenjutsu(mediaProviderId);
 
-  /** The Seedance 2.5 draft → 1080p finalize is Higgsfield-CLI only. */
-  const draftUpgradeAvailable = providerSupportsDraftUpgrade(mediaProviderId);
-
   if (!prod) {
     // Detached canvas: never show the picker — a missing production reads as a
     // clear "no longer available" state instead of a create form.
@@ -4808,6 +5040,9 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   })();
 
   return (
+    // Drafts: which takes are drafts, which upgrades are running, and the
+    // Upgrade panel, for every surface below (production/draft-ui.tsx).
+    <DraftProvider prod={prod} rows={generations?.rows ?? EMPTY_GENERATION_ROWS} onProduction={applySnapshot}>
     <div className={"prod-workspace" + (detached ? " prod-workspace--detached" : "")}>
       <SnippetsShelfHost />
       <header className="prod-header">
@@ -4913,6 +5148,11 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
       <div className={"prod-body" + (panel === "mograph" || panel === "model3d" ? " prod-body--suite" : "")}>
         {panel === "moodboard" ? (
           <>
+            {refImportErr && (
+              <div className="prod-ref-import-error prod-moodboard-error" ref={refImportErrRef}>
+                <ErrorNotice message={refImportErr} onClear={() => setRefImportErr(null)} />
+              </div>
+            )}
             {!detached && (
               <button
                 className="prod-moodboard-popout"
@@ -5119,18 +5359,14 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                             </select>
                           </label>
                           <label className="prod-openart-label">Resolution
-                            <select
-                              className="prod-openart-select"
-                              value={s.resolution ?? "auto"}
+                            <ModelImageResolutionSelect
+                              modelId={s.model && s.model !== "auto" && imageMasterModels.some((m) => m.id === s.model) ? s.model : (prod.openArt?.model ?? "auto")}
+                              value={s.resolution}
+                              inherit={{ label: `Auto (${prod.openArt?.resolution ?? "1k"})` }}
                               disabled={styleFrameBusy !== null}
-                              onChange={(e) => setStyle(i, { resolution: e.target.value === "auto" ? undefined : (e.target.value as "1k" | "2k" | "4k") })}
+                              onChange={(r) => setStyle(i, { resolution: r })}
                               title="Resolution for this style's frame — Auto inherits the production default"
-                            >
-                              <option value="auto">Auto ({prod.openArt?.resolution ?? "1k"})</option>
-                              <option value="1k">1k</option>
-                              <option value="2k">2k</option>
-                              <option value="4k">4k</option>
-                            </select>
+                            />
                           </label>
                         </div>
                         <StyleParamsForm
@@ -5246,6 +5482,11 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
             </DesignSection>
 
             <DesignSection title="References" prodId={prod.meta.id} help="Create categories for your references, then drag images between them. Paste an image (Ctrl+V) to create a reference — drag a reference onto From image to generate a style. Click to select, Ctrl/Cmd-click to add, Shift-click for a range, then drag the selection to reorder or move it.">
+              {refImportErr && (
+                <div className="prod-ref-import-error" ref={refImportErrRef}>
+                  <ErrorNotice message={refImportErr} onClear={() => setRefImportErr(null)} />
+                </div>
+              )}
               {(prod.suggestedReferences ?? []).length > 0 && (
                 <section className="prod-suggestions">
                   <label className="prod-label">Suggested references<HelpTip text="Characters and props found in the script. Add them manually and place them in any category." label="Suggested references" /></label>
@@ -5285,7 +5526,31 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                 onDescribe={describeRef}
                 describingRefId={describingRefId}
                 onVideoStillSaved={(next) => { applySnapshot(next); void refreshList(); }}
+                onPurge={() => void openRefPurge()}
+                trash={refTrash ? { count: refTrash.items.length, bytes: refTrash.totalBytes } : null}
+                onOpenTrash={() => { setRefTrashErr(null); setRefTrashOpen(true); refreshRefTrash(prod.meta.id); }}
               />
+              {refPurge && (
+                <PurgePreviewDialog
+                  preview={refPurge.preview}
+                  busy={refPurge.busy}
+                  error={refPurge.error}
+                  result={refPurge.result}
+                  onConfirm={() => void confirmRefPurge()}
+                  onClose={() => setRefPurge(null)}
+                />
+              )}
+              {refTrashOpen && (
+                <ReferenceTrashDialog
+                  prodId={prod.meta.id}
+                  listing={refTrash}
+                  busyId={refTrashBusy}
+                  error={refTrashErr}
+                  onRestore={(itemId) => void restoreRefFromTrash(itemId)}
+                  onEmpty={(itemIds) => void emptyRefTrash(itemIds)}
+                  onClose={() => setRefTrashOpen(false)}
+                />
+              )}
             </DesignSection>
 
             {refGen && (
@@ -5386,19 +5651,16 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                     </select>
                   </label>
                   <label className="prod-openart-label">Resolution
-                    <select
-                      className="prod-openart-select"
+                    <ImageResolutionSelect
+                      schema={boardSchema}
                       value={prod.openArt?.resolution ?? "1k"}
-                      onChange={(e) => {
-                        saveField({ openArt: { model: boardModelValue, resolution: e.target.value as "1k" | "2k" | "4k", ...(prod.openArt?.quality ? { quality: prod.openArt.quality } : {}), ...(prod.openArt?.params ? { params: prod.openArt.params } : {}) } });
-                        rememberMediaDefault("image", { resolution: e.target.value });
+                      onChange={(r) => {
+                        if (!r) return;
+                        saveField({ openArt: { model: boardModelValue, resolution: r, ...(prod.openArt?.quality ? { quality: prod.openArt.quality } : {}), ...(prod.openArt?.params ? { params: prod.openArt.params } : {}) } });
+                        rememberMediaDefault("image", { resolution: r });
                       }}
                       title="Output resolution for image generation"
-                    >
-                      <option value="1k">1k</option>
-                      <option value="2k">2k</option>
-                      <option value="4k">4k</option>
-                    </select>
+                    />
                   </label>
                   {boardQualities !== null && boardQualities.length > 0 && (
                     <label className="prod-openart-label">Quality
@@ -5467,7 +5729,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                 <span className="hint">{boardsDone}/{shotCount} shots have frames</span>
               </div>
             </div>
-            {err && <ErrorNotice message={err} onClear={() => setErr(null)} />}
+            {err && <ErrorNotice message={err} onClear={() => setErr(null)} overCanvas={!!(graphShotId || seqCanvasId)} />}
             {refWarning && <div className="hint" role="status">⚠ {refWarning}</div>}
             {shotCount > 0 && (
               <div ref={frameZoomPanelRef} className="prod-storyboard-layout" style={{ "--frame-min-width": `${frameZoom}px` } as React.CSSProperties}>
@@ -5652,12 +5914,10 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                   endFrameModelIds={endFrameModelIds}
                   upscaleUnavailable={upscaleUnavailable}
                   videoEditUnavailable={videoEditUnavailable} genjutsuUnavailable={genjutsuUnavailable}
-                  draftUpgradeAvailable={draftUpgradeAvailable}
                   defaultImageModel={prod.openArt?.model ?? imageModels[0]?.id ?? ""}
                   defaultImageResolution={prod.openArt?.resolution ?? "1k"}
                   onRunImageGen={(model, resolution, params) => graphShotId ? runImageGenNode(graphShotId, model, resolution, params) : Promise.resolve()}
                   onRunVideoGen={(nodeId, model, resolution, durationSec, params) => graphShotId ? runVideoGenNode(graphShotId, nodeId, model, resolution, durationSec, params) : Promise.resolve()}
-                  onUpgradeDraft={(nodeId, rel) => graphShotId ? upgradeDraftVideo(graphShotId, nodeId, rel) : Promise.resolve()}
                   onRunEditGen={(nodeId, model, resolution, params) => graphShotId ? runEditGenNode(graphShotId, nodeId, model, resolution, params) : Promise.resolve()}
                   onRunEditVideo={(nodeId, model, resolution, durationSec, editPrompt, params) => graphShotId ? runEditVideoNode(graphShotId, nodeId, model, resolution, durationSec, editPrompt, params) : Promise.resolve()}
                   onRunCameraGrid={(opts) => graphShotId ? runCameraGridGen(graphShotId, opts) : Promise.resolve()}
@@ -5684,6 +5944,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                   onSelectGraphGen={(kind, index, nodeId) => { if (graphShotId) selectGraphGen(graphShotId, kind, index, nodeId); }}
                   onCycleGraphGen={(kind, dir, nodeId) => { if (graphShotId) cycleGraphGen(graphShotId, kind, dir, nodeId); }}
           onDeleteGeneration={(rel) => (graphShotId ? deleteGeneration(graphShotId, rel) : undefined)}
+                  onAddToAnimatic={(rel) => (graphShotId ? addTakeToAnimaticFromGraph(graphShotId, rel) : undefined)}
                   onSaveAsReference={(rel) => { if (graphShotId) saveAsReference(graphShotId, rel); }}
                   onSaveGenerationAsReference={(rel, name) => graphShotId ? saveGenerationAsReferenceRef(graphShotId, rel, name) : Promise.resolve(null)}
                   onVideoStillSaved={(next) => { applySnapshot(next); void refreshList(); }}
@@ -5790,9 +6051,9 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                   shot={vs}
                   prod={prod}
                   models={videoModalModels}
-                  prompt={vs.graphVideoPrompt ?? getPromptTemplate("videoMotion")}
+                  prompt={classicVideoPrompt(vs)}
                   onShotField={(patch) => saveGraphShotFields(vs.id, patch)}
-                  onPromptChange={(text) => saveGraphShotFields(vs.id, { graphVideoPrompt: text })}
+                  onPromptChange={(text) => saveClassicVideoPrompt(vs.id, text)}
                   onClose={() => setVideoShotId(null)}
                   onSubmit={(opts) => {
                     const id = videoShotId;
@@ -5924,6 +6185,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
         </div>
       )}
     </div>
+    </DraftProvider>
   );
 }
 

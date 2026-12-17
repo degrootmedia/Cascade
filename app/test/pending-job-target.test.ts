@@ -473,7 +473,7 @@ describe("a fetched clip lands where its receipt says (landPendingVideo)", () =>
     expect(selected(node)).toBe("boards/0100/video/n2.mp4");
   });
 
-  it("a fetched draft finalize replaces its draft take in place, as the live finalize does", () => {
+  it("a fetched upgrade takes its draft's place, as the live upgrade does, and the draft is kept under it", () => {
     const shot = freshShot({
       graphVideoNodes: [{
         id: "vid0", prompt: "", genIndex: 0,
@@ -484,16 +484,22 @@ describe("a fetched clip lands where its receipt says (landPendingVideo)", () =>
       }],
     });
     const p = production(shot);
-    const finalize = videoRec("h-final", { prompt: "", target: { kind: "videoNode", nodeId: "vid0", replacesTake: "boards/0100/video/draft.mp4" } });
+    const finalize = videoRec("h-final", { prompt: "", resolution: "1080p", target: { kind: "videoNode", nodeId: "vid0", replacesTake: "boards/0100/video/draft.mp4" } });
     // In place whether or not something newer was asked: it is one take.
     const out = landPendingVideo(p, shot, "boards/0100/video/final.mp4", finalize, { jobId: "h-final", select: false });
-    expect(out).toEqual({ rel: "boards/0100/video/final.mp4", displaced: "boards/0100/video/draft.mp4" });
+    // The draft's file is kept: nothing is handed back to be trashed.
+    expect(out).toEqual({ rel: "boards/0100/video/final.mp4", displaced: null });
     expect(shot.graphVideoNodes![0].gens?.map((g) => [g.path, g.prompt, g.draftJobId, g.jobId])).toEqual([
       ["boards/0100/video/final.mp4", "a slow pan", undefined, "h-final"],
       ["boards/0100/video/other.mp4", "other", undefined, undefined],
     ]);
     expect(shot.graphVideoNodes![0].genIndex).toBe(0);
-    // The draft take is gone meanwhile: the clip lands as a new take.
+    const final = shot.graphVideoNodes![0].gens![0];
+    expect(final.fromDraft).toMatchObject({ jobId: "d1", path: "boards/0100/video/draft.mp4", resolution: "1080p" });
+    expect(final.versions?.map((v) => [v.path, v.draft?.jobId, v.draft?.replacedBy?.path])).toEqual([
+      ["boards/0100/video/draft.mp4", "d1", "boards/0100/video/final.mp4"],
+    ]);
+    // The draft is no take of its own any more: a second clip for it lands as a new take.
     const second = landPendingVideo(p, shot, "boards/0100/video/final2.mp4", finalize, { jobId: "h-final-2", select: true });
     expect(second).toEqual({ rel: "boards/0100/video/final2.mp4", displaced: null });
     expect(shot.graphVideoNodes![0].gens?.[0]).toMatchObject({ path: "boards/0100/video/final2.mp4", jobId: "h-final-2" });
@@ -776,7 +782,7 @@ describe("main: every job that can leave a receipt sends it through the generati
     {
       marker: 'handle("production:generateVideo"',
       receipts: 'const classicReceipts = generations.videoReceipts(id, shotId, { kind: "videoPath" });',
-      run: "await classicReceipts.run((onPending) => classicProvider.generateVideoClip(p, shot, { ...clean, onPending }, emit))",
+      run: "await classicReceipts.run((onPending) => classicProvider.generateVideoClip(p, shot, { ...clean, onPending }, emit, undefined, classicGens.refs))",
       take: "setTakeJob(shot, rel, classicReceipts.jobId());",
     },
     {
@@ -798,23 +804,19 @@ describe("main: every job that can leave a receipt sends it through the generati
       take: "setTakeJob(shot, rel, tweenReceipts.jobId());",
     },
     {
-      marker: 'handle("production:upgradeDraftVideo"',
-      receipts: 'const finalReceipts = generations.videoReceipts(id, shotId, { kind: "videoNode", nodeId: nodeId || "vid0", replacesTake: rel });',
-      run: "await finalReceipts.run((onPending) => mediaFor(clean.model).generateVideoClip(p, shot, { ...clean, onPending }, emit))",
-      take: "setTakeJob(shot, nextRel, finalReceipts.jobId());",
-    },
-    {
       marker: 'handle("production:generateSequenceVideo"',
-      // Kept under the anchor member shot; the receipt names the sequence node.
-      receipts: 'const seqReceipts = generations.videoReceipts(id, anchor.id, { kind: "sequence", sequenceId: seq.id, nodeId });',
+      // Kept under the anchor member shot; the receipt names the sequence node
+      // and what the run sent (its prompt mode, length and references), so a
+      // late clip is recorded like one that landed in time.
+      receipts: 'const seqReceipts = generations.videoReceipts(id, anchor.id, { kind: "sequence", sequenceId: seq.id, nodeId, run });',
       run: "await seqReceipts.run((onPending) => mediaFor(clean.model).generateVideoClip(p, anchor, { ...clean, onPending }, emit, sourcePath, extraRefs))",
-      take: "if (seq.graph) setTakeJob(seq.graph, rel, seqReceipts.jobId());",
+      take: "setTakeJob(seq.graph, rel, seqReceipts.jobId());",
     },
     {
       marker: 'handle("production:generateSequenceEditVideo"',
       receipts: 'const seqReceipts = generations.videoReceipts(id, anchor.id, { kind: "sequence", sequenceId: seq.id, nodeId });',
       run: "await seqReceipts.run((onPending) => generateVideoEdit(p, anchor, { ...clean, onPending }, emit, sourcePath, extraRefs))",
-      take: "if (seq.graph) setTakeJob(seq.graph, rel, seqReceipts.jobId());",
+      take: "setTakeJob(seq.graph, rel, seqReceipts.jobId());",
     },
   ];
 
@@ -836,11 +838,17 @@ describe("main: every job that can leave a receipt sends it through the generati
       expect(line).toMatch(/Receipts\.run\(\(onPending\) => /);
       expect(line).toContain("{ ...clean, onPending }");
     }
-    // The four shot image jobs and the seven video jobs, and nothing else,
-    // hand a provider an `onPending`: each is the sink of a `.run`.
-    expect(src.match(/\.run\(\(onPending\) =>/g)).toHaveLength(3 + videoSites.length);
-    expect(src.match(/[rR]eceipts\.run\(\(onPending\) =>/g)).toHaveLength(3 + videoSites.length);
-    expect(src.match(/\bonPending\b/g)).toHaveLength(2 * (3 + videoSites.length));
+    // A job made from a draft (its upgrade, or a new take of its request) is
+    // the one other provider call that can leave a receipt.
+    const fromDraft = lines.filter((l) => /\bgenerateFromDraft\(/.test(l));
+    expect(fromDraft).toHaveLength(1);
+    expect(fromDraft[0]).toMatch(/receipts\.run\(\(onPending\) => generateFromDraft\(p, anchor, \{ \.\.\.from, onPending \}, emit\)\)/);
+    // The three shot image jobs, the six video jobs and the draft job, and
+    // nothing else, hand a provider an `onPending`: each is the sink of a `.run`.
+    const jobs = 3 + videoSites.length + 1;
+    expect(src.match(/\.run\(\(onPending\) =>/g)).toHaveLength(jobs);
+    expect(src.match(/[rR]eceipts\.run\(\(onPending\) =>/g)).toHaveLength(jobs);
+    expect(src.match(/\bonPending\b/g)).toHaveLength(2 * jobs);
   });
 
   it("the 720p retry offer and the wired-clip hint stay silent while the failed job's own row is still rendering", () => {
@@ -865,9 +873,31 @@ describe("main: every job that can leave a receipt sends it through the generati
     expect(src.match(/\} catch \(e\) \{\n\s+await emit720pRetryOffer\(/g)).toHaveLength(3);
   });
 
-  it("a draft finalize whose wait ran out rethrows the provider's own message (its row is kept for a fetch)", () => {
-    const code = block(mainSource(), 'handle("production:upgradeDraftVideo"');
-    expect(code).toMatch(/\} catch \(e\) \{[^}]*if \(finalReceipts\.rendering\(\)\) throw e;[^}]*throw new Error\(`\$\{friendlyApiError\(e\)\} The draft may be past its 7-day vendor upgrade window/);
+  it("an upgrade fetches a job already sent for its draft instead of sending one, tags its receipts with the draft's take, and lands on the saved document", () => {
+    const code = block(mainSource(), 'handle("production:upgradeDraft"');
+    inOrder(code, [
+      'const sent = generations.rendering(id, undefined, "video").find((r) => r.media === "video" && r.receipt.finalizesDraft === hit.draft.jobId);',
+      "await generations.check(id, sent.id)",
+      "return;",
+      "const jobTarget: PendingVideoTarget = finalize ? { ...target, replacesTake: rel } : target;",
+      "const receipts = generations.videoReceipts(id, anchor.id, jobTarget);",
+      "await receipts.run((onPending) => generateFromDraft(p, anchor, { ...from, onPending }, emit))",
+      "await enqueueProduction(id, async (): Promise<boolean> => {",
+      "findTakeByJob(fresh, res.jobId)",
+      "landPendingVideo(fresh, freshAnchor, res.rel, receipt,",
+      "saveJobResult(fresh);",
+      // What it tells the user is what happened: in the draft's place or not.
+      "return !!findTakeByJob(fresh, res.jobId)?.fromDraft;",
+    ], "upgradeDraft");
+    // A request that names neither kind is refused before anything is asked of the provider.
+    inOrder(code, [
+      'if (req.mode !== "finalize" && req.mode !== "regenerate") throw new Error(',
+      "const { hit, anchor, target } = draftJobTarget(p, rel);",
+    ], "upgradeDraft mode");
+    expect(code.match(/generations\.videoReceipts\(/g)).toHaveLength(1);
+    // What is sent comes from the draft and its take, never from the node.
+    expect(code).toContain("const from = { draft: hit.draft, model: hit.item.model, resolution, finalize, prompt: hit.item.prompt };");
+    expect(code).not.toMatch(/graphVideoNodes|\.durationSec|modelOrDefault\(/);
   });
 
   it("a Fetch asks the log for the shot's rendering rows and lands each through the service", () => {

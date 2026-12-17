@@ -751,9 +751,10 @@ export class OpenArtCliProvider implements MediaProvider {
   /**
    * Generate one video clip for a shot: text2video, or single-start-frame
    * image2video via `--image`. The CLI exposes no end-frame slot and no
-   * reference arrays, so tween end frames, extra image references, and video
-   * references fail loudly with an MCP redirect instead of burning credits
-   * on reference-less output.
+   * reference arrays, so tween end frames, extra image references, video
+   * references, and references with no source frame (`withoutSource`) fail
+   * loudly with an MCP redirect instead of burning credits on
+   * reference-less output.
    */
   async generateVideoClip(
     p: Production,
@@ -770,6 +771,15 @@ export class OpenArtCliProvider implements MediaProvider {
     if (frameRefs?.end) {
       throw new Error(
         "The OpenArt CLI can't send an end frame — in-betweening needs the OpenArt MCP transport (or Higgsfield). Switch the media provider and retry."
+      );
+    }
+    // No source frame: the references are the whole input, and the CLI's
+    // only media slot is one `--image` start frame. Sending a reference
+    // there would make it stand in for a source, so this transport refuses
+    // (by name), whatever the model.
+    if (!frameRefs && opts.withoutSource === true) {
+      throw new Error(
+        "The OpenArt CLI only sends a start frame for video (it has no reference input), so it can't make a video from the prompt's references alone — wire a frame into the video node's Source (or give the shot a frame), or switch the media provider to the OpenArt MCP transport or Higgsfield. Nothing was submitted."
       );
     }
 
@@ -789,7 +799,7 @@ export class OpenArtCliProvider implements MediaProvider {
       refs.push(OpenArtCliProvider.fileDataUrl(p, sourceRel, `Shot ${shot.number} frame`));
     }
     refs.push(...(extraRefs ?? []));
-    const { resolved, extras } = resolvePromptRefs(p, opts.prompt, refs.length, true);
+    const { resolved, extras } = resolvePromptRefs(p, opts.prompt, refs.length, true, refs);
     refs.push(...extras);
     const videoRefs = refs.filter((r) => /^data:video\//i.test(r.dataUrl));
     if (videoRefs.length) {

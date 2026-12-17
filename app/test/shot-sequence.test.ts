@@ -19,6 +19,7 @@ import {
   sequenceSegmentLine,
   sequenceTotalDuration,
   stripSequenceFrameTags,
+  citeSequenceFrameTags,
   parseSequenceTimelineId,
   recordSequenceVideoGen,
   sequenceAccentHex,
@@ -395,6 +396,21 @@ describe("sequence timeline (segments)", () => {
     expect(sequenceSegmentLine({ shotId: "a", durationSec: 3, prompt: "" }, 1, 3))
       .toBe("Hard Cut to Shot 1. 3 Seconds. Framing Reference <<<image_3>>>");
     expect(stripSequenceFrameTags("wide @[Shot 0100] then @[Anna]")).toBe("wide  then @[Anna]");
+  });
+});
+
+describe("citeSequenceFrameTags (Scene References' Visuals)", () => {
+  const image = new Map([["shot 0100", 1], ["shot 0300", 2]]);
+  const imageOf = (name: string) => image.get(name.toLowerCase());
+  it("a member frame chip names its own upload; other chips are left alone", () => {
+    expect(citeSequenceFrameTags("Fog, @[Shot 0300] then @[Dock] and @[shot 0100].", imageOf))
+      .toBe("Fog, Shot 0300 (reference image 2) then @[Dock] and shot 0100 (reference image 1).");
+  });
+  it("a frame that isn't uploaded (no frame, or not in the sequence) becomes its plain name", () => {
+    expect(citeSequenceFrameTags("@[Shot 0200] and @[Shot 9999]", imageOf)).toBe("Shot 0200 and Shot 9999");
+  });
+  it("text with no frame chip comes back unchanged", () => {
+    expect(citeSequenceFrameTags("Dawn, @[Dock]. @[Shot] stays", imageOf)).toBe("Dawn, @[Dock]. @[Shot] stays");
   });
 });
 

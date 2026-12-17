@@ -87,14 +87,19 @@ describe("the ids a direct wire is stored under", () => {
 
   it("is called what its node is called on the canvas", () => {
     expect(genRefLabel("imagegen")).toBe("Image node frame");
-    expect(genRefLabel("editgen:edit1")).toBe("Edit node frame");
+    // Numbered like the edit node's canvas title, so two edit nodes wired
+    // into one prompt never share a chip (bug #46).
+    expect(genRefLabel("editgen:edit1")).toBe("Edit node #2 frame");
+    expect(genRefLabel("editgen")).toBe("Edit node #1 frame");
     expect(genRefLabel("videogen")).toBe("Video node #1 clip");
     expect(genRefLabel("videogen:vid0")).toBe("Video node #1 clip");
     expect(genRefLabel("videogen:vid2")).toBe("Video node #3 clip");
     expect(genRefLabel("editvideo")).toBe("Edit video node #1 clip");
     expect(genRefLabel("editvideo:ev1")).toBe("Edit video node #2 clip");
-    expect(genRefLabel("editvideo:gm0")).toBe("Genjutsu node #1 clip");
-    expect(genRefLabel("editvideo:gs1")).toBe("Genjutsu node #2 clip");
+    // The two Genjutsu kinds by their canvas titles, so their chips never
+    // collide ("Genjutsu Motion Transfer #1", "Genjutsu Object Swap #2").
+    expect(genRefLabel("editvideo:gm0")).toBe("Genjutsu Motion Transfer node #1 clip");
+    expect(genRefLabel("editvideo:gs1")).toBe("Genjutsu Object Swap node #2 clip");
   });
 });
 

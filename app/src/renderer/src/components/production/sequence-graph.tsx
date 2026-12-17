@@ -12,20 +12,24 @@
  * patches onto `seq.graph`. Generators a sequence has no home for yet are
  * disabled with a hint.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { mergeGraphLayoutPatch } from "../../../../shared/graph/layout.js";
-import type { GenParams, GenerationRow, GenerationSnapshot, GraphLayout, GraphLayoutPatch, GraphVideoNode, OpenArtModelChoice, Production, ProductionShot, SequenceSegment, ShotSequence } from "../../../../shared/ipc.js";
-import { normalizeSequenceSegments, sequenceSelectedTake, sequenceSegmentLine, sequenceTotalDuration } from "../../../../shared/ipc.js";
+import type { GenParams, GenerationRow, GenerationSnapshot, GraphLayout, GraphLayoutPatch, GraphVideoNode, OpenArtModelChoice, Production, ProductionShot, SequencePromptMode, SequenceSegment, ShotSequence } from "../../../../shared/ipc.js";
+import { citeSequenceFrameTags, isVideoGenRef, modelOnSurface, normalizeSequenceSegments, sequenceSelectedTake, sequenceSegmentLine, sequenceTotalDuration } from "../../../../shared/ipc.js";
 import { resolveShotDisplay } from "../../../../shared/selected-output.js";
 import {
   removeRefTag,
   refTagNames,
 } from "../../../../shared/prompt-grammar.js";
-import { promptRefsFor, renderPromptText, stripSharedSections } from "../../../../shared/graph/render.js";
-import { styleFrameForShot } from "../../../../shared/look.js";
+import { promptRefsFor, reconcileRefTags, renderPromptText, stripSharedSections } from "../../../../shared/graph/render.js";
 import { setBrandEdge, setStyleEdge } from "../../../../shared/graph/connect.js";
 import { applySequenceFrames } from "../../../../shared/graph/connect.js";
-import { NodeGraphModal, type GraphRef } from "../NodeGraphModal.js";
+import { applySequenceMagicResult, sequenceMagicSlot, switchSequencePromptMode } from "../../../../shared/graph/sequence-mode.js";
+import { modelMaxDurationSec, sequencePromptMode } from "../../../../shared/sequence-magic.js";
+import { NodeGraphModal, type GraphRef, type SequenceMagicHost } from "../NodeGraphModal.js";
+import { SequenceLengthDialog } from "./sequence-length-dialog.js";
+import { runSequenceMagicWrite, sequenceMagicWrite, sequenceMagicWriteKey, useSequenceMagicWrite } from "./sequence-magic-writes.js";
+import { getMediaDefault } from "./media-defaults.js";
 import { promptRefsForShot } from "./references.js";
 import { cascadeMedia } from "./animatic.js";
 import { getPromptTemplate } from "./prompt-templates.js";
@@ -92,7 +96,15 @@ export interface SequenceVideoGenOpts {
   durationSec: number;
   refIds: string[];
   params?: Record<string, string>;
+  /** "magic": the Magic Sequence Prompt and its references alone (no frames). */
+  mode?: SequencePromptMode;
+  /** Magic: the length its timecodes were written for. */
+  targetSec?: number;
 }
+
+/** An error's words alone (Electron prefixes an invoke failure). */
+export const errorWords = (e: unknown): string =>
+  (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+':\s*/, "").replace(/^(?:[A-Za-z]*Error:\s*)+/, "");
 
 /** What the host submits to edit one of the sequence's edit-video nodes. */
 export interface SequenceEditVideoGenOpts {
@@ -189,7 +201,8 @@ export function SequenceGraphModal({ prod, seq, imageModels, videoModels, endFra
    *  edges in step). */
   const setSegments = useCallback((segments: SequenceSegment[]) => {
     onGraphField((g) => ({
-      graphSequence: { segments },
+      // Only the timeline changes: the prompt mode and its parked prompt stay.
+      graphSequence: { ...g.graphSequence, segments },
       ...(g.graph ? { graph: applySequenceFrames(g.graph, segments) } : {}),
     }));
   }, [onGraphField]);
@@ -199,6 +212,101 @@ export function SequenceGraphModal({ prod, seq, imageModels, videoModels, endFra
     setSegments(normalizeSequenceSegments(gshot.graphSequence?.segments).map((s) => (s.shotId === shotId ? { ...s, prompt: "" } : s)));
     void loadFramePrompt(shotId);
   }, [setSegments, loadFramePrompt, gshot.graphSequence]);
+
+  // ---- Magic Sequence Prompt / Scene References ---------------------------
+  // The toggle parks one mode's prompt and puts the other back in one graph
+  // update (`switchSequencePromptMode`). Choosing Magic with no Magic prompt
+  // yet asks for the length first; Cancel changes nothing. Confirm shows
+  // Magic at once and writes; a written prompt replaces Magic's only on
+  // success, and a failure keeps the previous prompt and length with the
+  // error and Try again. Regenerate asks again, prefilled. A write's state
+  // lives outside this canvas (`sequence-magic-writes`): the write outlives a
+  // canvas closed mid-write, and the reopened one must see it.
+  const seqRef = useRef(seq);
+  seqRef.current = seq;
+  const [lengthAsk, setLengthAsk] = useState<null | "enter" | "regenerate">(null);
+  const writeKey = sequenceMagicWriteKey(prod.meta.id, seq.id);
+  const magicWrite = useSequenceMagicWrite(writeKey);
+
+  /** Magic's general references (its wires, member frames left out). */
+  const magicRefIds = (g: ProductionShot): string[] =>
+    (sequenceMagicSlot(g)?.wires ?? []).filter((w) => w.startsWith("ref:") && !w.startsWith("ref:seqframe:")).map((w) => w.slice(4));
+
+  const writeMagic = useCallback((targetSec: number, referenceIds: string[]) => runSequenceMagicWrite(
+    writeKey,
+    targetSec,
+    async () => {
+      const res = await window.cascade.writeSequenceMagicPrompt(prod.meta.id, seq.id, { targetSec, referenceIds });
+      onGraphField((g) => applySequenceMagicResult(g, res));
+    },
+    (e) => errorWords(e) || "The Magic Sequence Prompt couldn't be written.",
+  ), [writeKey, prod.meta.id, seq.id, onGraphField]);
+
+  const onMagicMode = useCallback((mode: SequencePromptMode) => {
+    const g = seqRef.current.graph;
+    if (!g) return;
+    if (mode === "scenes") {
+      onGraphField((cur) => switchSequencePromptMode(cur, "scenes"));
+      return;
+    }
+    // A Magic prompt already there (or being written) just shows again.
+    if (sequenceMagicWrite(writeKey).writing || (sequenceMagicSlot(g)?.prompt ?? "").trim()) {
+      onGraphField((cur) => switchSequencePromptMode(cur, "magic"));
+      return;
+    }
+    setLengthAsk("enter");
+  }, [onGraphField, writeKey]);
+
+  const confirmLength = useCallback((sec: number) => {
+    const purpose = lengthAsk;
+    setLengthAsk(null);
+    const g = seqRef.current.graph;
+    if (!g) return;
+    if (purpose === "enter") {
+      const shown = { ...g, ...switchSequencePromptMode(g, "magic") };
+      onGraphField((cur) => switchSequencePromptMode(cur, "magic"));
+      void writeMagic(sec, magicRefIds(shown));
+      return;
+    }
+    void writeMagic(sec, magicRefIds(g));
+  }, [lengthAsk, onGraphField, writeMagic]);
+
+  const onMagicRetry = useCallback(() => {
+    const g = seqRef.current.graph;
+    const sec = sequenceMagicWrite(writeKey).targetSec ?? g?.graphSequence?.magic?.targetSec;
+    if (!g || !sec) { setLengthAsk("regenerate"); return; }
+    void writeMagic(sec, magicRefIds(g));
+  }, [writeMagic, writeKey]);
+  const onMagicRegenerate = useCallback(() => setLengthAsk("regenerate"), []);
+
+  // The Sequence node's model (as that node resolves it) and its longest
+  // clip, for the length warnings.
+  const vid0 = (seq.graph?.graphVideoNodes ?? []).find((n) => n.id === "vid0");
+  const genModels = useMemo(() => videoModels.filter((m) => modelOnSurface(m, "video:generate")), [videoModels]);
+  const picked = vid0?.model ?? getMediaDefault("video")?.model;
+  const seqModel = genModels.find((m) => m.id === picked) ?? genModels[0];
+  const [modelLimit, setModelLimit] = useState<{ model: string; maxSec: number } | null>(null);
+  useEffect(() => {
+    let live = true;
+    setModelLimit(null);
+    if (!seqModel) return;
+    void Promise.resolve(window.cascade.videoModelOptions(seqModel.id, true)).then((o) => {
+      const max = modelMaxDurationSec(o);
+      if (live) setModelLimit(max !== null ? { model: seqModel.displayName || seqModel.id, maxSec: max } : null);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [seqModel?.id, seqModel?.displayName]);
+
+  const sequenceMagic = useMemo<SequenceMagicHost>(() => ({
+    writing: magicWrite.writing,
+    error: magicWrite.error,
+    pendingSec: magicWrite.targetSec,
+    modelLimit,
+    onMode: onMagicMode,
+    onRegenerate: onMagicRegenerate,
+    onRetry: onMagicRetry,
+  }), [magicWrite, modelLimit, onMagicMode, onMagicRegenerate, onMagicRetry]);
+  const lengthPrefill = gshot.graphSequence?.magic?.targetSec ?? magicWrite.targetSec ?? (sequenceTotalDuration(normalizeSequenceSegments(gshot.graphSequence?.segments)) || undefined);
 
   /** Patch one video node's fields in the freshest graph. */
   const patchVideoNode = useCallback((nodeId: string, p: Partial<GraphVideoNode>) => {
@@ -224,22 +332,56 @@ export function SequenceGraphModal({ prod, seq, imageModels, videoModels, endFra
     // seconds line per member shot, with every member frame uploaded in order.
     if (gshot.graphSequence) {
       const segments = normalizeSequenceSegments(gshot.graphSequence.segments);
-      // The sequence prompt has no brand section: render Style + Visuals only.
+      // The sequence prompt has no brand section: render Style + its text only.
       const renderRefs = promptRefsFor(prod, gshot, { videoprompt: nodeId });
-      const visuals = renderPromptText(node?.prompt ?? "", { ...renderRefs, brandAttached: false, brand: "" });
-      const { ids } = sequenceVideoInputIds(prod, seq, nodeId);
-      // The frame token's number is its position in the submitted reference
-      // list: the style frame (when the shot resolves to one) and the Visuals
-      // references occupy the low numbers, then the member frames.
-      const shotIdSet = new Set(seq.shotIds);
-      const visualCount = ids.filter((id) => !shotIdSet.has(id)).length;
-      const imageOffset = (styleFrameForShot(prod, gshot) ? 1 : 0) + visualCount;
-      const lines = segments.map((s, i) => sequenceSegmentLine(
-        { ...s, prompt: s.prompt.trim() || (framePrompts[s.shotId] ?? "") },
-        i + 1,
-        imageOffset + i + 1,
-      ));
+      const withParams = params && Object.keys(params).length ? { params } : {};
+      // Magic Sequence Prompt: the written prompt alone, its chips (as wired)
+      // the references, and no member frame and no per-scene line. Main sends
+      // it references-only; the provider labels each chip by what it uploads.
+      if (nodeId === "vid0" && sequencePromptMode(gshot.graphSequence) === "magic") {
+        const targetSec = gshot.graphSequence.magic?.targetSec;
+        const prompt = reconcileRefTags(prod, gshot, { videoprompt: nodeId }, renderPromptText(node?.prompt ?? "", { ...renderRefs, brandAttached: false, brand: "" }));
+        onGenerate({
+          nodeId,
+          prompt,
+          model,
+          resolution,
+          durationSec: durationSec || targetSec || sequenceTotalDuration(segments),
+          refIds: [],
+          mode: "magic",
+          ...(targetSec ? { targetSec } : {}),
+          ...withParams,
+        });
+        return;
+      }
+      // Scene References: the rendered Visuals body followed by one numbered
+      // seconds line per member shot, with every member frame uploaded in
+      // order. The Visuals chips upload after the frames, from the prompt
+      // text itself (the provider resolves them), so they are not listed as
+      // inputs too — listed, a reference uploaded twice.
+      // The frame token's number is the frame's position in the upload: the
+      // frames go first, in timeline order, and a member with no frame yet
+      // uploads nothing (so it gets no framing reference).
+      const frameRefs = sequenceFrameRefs(prod, seq);
+      const framed = new Set(frameRefs.filter((f) => f.artwork).map((f) => f.id.slice("seqframe:".length)));
+      const imageByFrameName = new Map<string, number>();
+      let imageNumber = 0;
+      const lines = segments.map((s, i) => {
+        const k = framed.has(s.shotId) ? ++imageNumber : undefined;
+        const name = frameRefs.find((f) => f.id === `seqframe:${s.shotId}`)?.name;
+        if (k !== undefined && name) imageByFrameName.set(name.toLowerCase(), k);
+        return sequenceSegmentLine({ ...s, prompt: s.prompt.trim() || (framePrompts[s.shotId] ?? "") }, i + 1, k);
+      });
+      // A member frame cited in the Visuals (`@[Shot 0100]`) names its own
+      // upload, numbered as above; it is not a reference the provider knows.
+      const visuals = citeSequenceFrameTags(
+        renderPromptText(node?.prompt ?? "", { ...renderRefs, brandAttached: false, brand: "" }),
+        (name) => imageByFrameName.get(name.toLowerCase()),
+      );
       const body = [visuals, ...lines].filter((t) => t && t.trim()).join("\n\n");
+      // Legacy plain reference ids stored on the node still ride as inputs
+      // (after the frames).
+      const legacy = (node?.refIds ?? []).filter((id) => !isVideoGenRef(id));
       onGenerate({
         nodeId,
         prompt: body,
@@ -248,8 +390,8 @@ export function SequenceGraphModal({ prod, seq, imageModels, videoModels, endFra
         // The selector (seeded to the timeline total) wins; fall back to the
         // total when it is somehow unset.
         durationSec: durationSec || sequenceTotalDuration(segments),
-        refIds: [...new Set([...segments.map((s) => s.shotId), ...ids])],
-        ...(params && Object.keys(params).length ? { params } : {}),
+        refIds: [...new Set([...segments.map((s) => s.shotId), ...legacy])],
+        ...withParams,
       });
       return;
     }
@@ -344,6 +486,17 @@ export function SequenceGraphModal({ prod, seq, imageModels, videoModels, endFra
   );
 
   return (
+    <>
+    {lengthAsk && (
+      <SequenceLengthDialog
+        title={lengthAsk === "enter" ? "Magic Sequence Prompt" : "Regenerate the Magic Sequence Prompt"}
+        initialSec={lengthPrefill}
+        modelLimit={modelLimit}
+        confirmLabel={lengthAsk === "enter" ? "Write prompt" : "Regenerate"}
+        onConfirm={confirmLength}
+        onCancel={() => setLengthAsk(null)}
+      />
+    )}
     <NodeGraphModal
       prod={prod}
       shot={gshot}
@@ -392,6 +545,7 @@ export function SequenceGraphModal({ prod, seq, imageModels, videoModels, endFra
       canRedo={canRedo}
       historyRestoreTick={historyRestoreTick}
       sequenceFramePrompts={framePrompts}
+      sequenceMagic={sequenceMagic}
       onSequenceSegments={setSegments}
       onRevertFramePrompt={revertFramePrompt}
       onSaveLayout={(layout: GraphLayoutPatch, meta) => onGraphField((g) => ({ graphLayout: mergeGraphLayoutPatch(g.graphLayout, layout) }), meta)}
@@ -434,5 +588,6 @@ export function SequenceGraphModal({ prod, seq, imageModels, videoModels, endFra
       }))}
       onDetach={onDetach}
     />
+    </>
   );
 }

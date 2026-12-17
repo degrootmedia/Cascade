@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { referenceNameError } from "../../../shared/ref-names.js";
+import { REFERENCE_CATEGORY_NAME_MAX, cleanReferenceCategoryName, findReferenceCategoryByName, referenceCategoryNameError } from "../../../shared/ref-categories.js";
 
 /**
  * The one name-entry prompt for the renderer, mirroring ConfirmDialog: call
@@ -16,6 +17,13 @@ import { referenceNameError } from "../../../shared/ref-names.js";
  * retry, and it resolves + closes only once the commit reports success.
  * While busy, cancel/backdrop/Escape/double-submit are all inert — a
  * commit in flight is never silently dismissed or run twice.
+ *
+ * With `onCreateCategory`, the category dropdown carries a pinned
+ * "New category…" entry: choosing it swaps the dropdown for a name field
+ * (Enter/Create confirms, Escape/Cancel goes back to the dropdown as it
+ * was). The created category — or the existing one of that name — is
+ * selected for the reference being saved; a failure stays in the field
+ * with an inline message and the rest of the dialog untouched.
  */
 export interface AskNameOptions {
   title: string;
@@ -46,7 +54,24 @@ export interface AskReferenceSaveOptions {
   onConfirm?: (choice: ReferenceSaveChoice) => Promise<string | null>;
   /** Save button label while `onConfirm` runs. Defaults to "Saving…". */
   busyLabel?: string;
+  /**
+   * Offers "New category…" in the dropdown. Called with the trimmed name;
+   * resolves once the category is saved in the production (`existed` when
+   * one of that name was already there and nothing was added). A rejection
+   * keeps the name field open with the reason. Callers pass
+   * `referenceCategoryCreator` (reference-category-create.ts).
+   */
+  onCreateCategory?: (name: string) => Promise<CreatedReferenceCategory>;
 }
+
+export interface CreatedReferenceCategory {
+  id: string;
+  name: string;
+  existed?: boolean;
+}
+
+/** The dropdown entry that opens the new-category name field (never a category id). */
+export const NEW_CATEGORY_OPTION = "__new-category__";
 
 export interface ReferenceSaveChoice {
   name: string;
@@ -84,8 +109,17 @@ export function NamePromptHost() {
   const [value, setValue] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  // What is in flight: the reference commit, or a new category being made.
+  const [busy, setBusy] = useState<"save" | "category" | null>(null);
+  // The new-category name field: null while the dropdown shows.
+  const [newCategory, setNewCategory] = useState<string | null>(null);
+  const [categoryError, setCategoryError] = useState<string | null>(null);
+  const [categoryNote, setCategoryNote] = useState<string | null>(null);
+  // Categories made from this dialog (its `categories` were read when it opened).
+  const [madeCategories, setMadeCategories] = useState<{ id: string; name: string }[]>([]);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const selectRef = useRef<HTMLSelectElement | null>(null);
+  const newCategoryRef = useRef<HTMLInputElement | null>(null);
   // Synchronous mirrors for the settle guards: state alone can't stop a
   // double-submit dispatched before the busy render lands.
   const busyRef = useRef(false);
@@ -109,18 +143,92 @@ export function NamePromptHost() {
           : "",
       );
       setError(null);
-      setBusy(false);
+      setBusy(null);
+      setNewCategory(null);
+      setCategoryError(null);
+      setCategoryNote(null);
+      setMadeCategories([]);
       busyRef.current = false;
       if (settledRef.current !== current) settledRef.current = null;
       // Focus + select the suggestion so typing replaces it wholesale.
       requestAnimationFrame(() => {
+        // A frame can come late (a busy or covered window). If the New
+        // category field is already open by then, focus stays where it is.
+        if (newCategoryRef.current) return;
         inputRef.current?.focus();
         inputRef.current?.select();
       });
     }
   }, [current]);
 
+  // The name field takes focus when it opens (and again once a failed create
+  // re-enables it); the dropdown takes it back when the field closes.
+  const entering = newCategory !== null;
+  const wasEnteringRef = useRef(false);
+  useEffect(() => {
+    if (entering && !busy) newCategoryRef.current?.focus();
+    else if (!entering && wasEnteringRef.current) selectRef.current?.focus();
+    wasEnteringRef.current = entering;
+  }, [entering, busy]);
+
   if (!current) return null;
+
+  const categories = current.kind === "referenceSave"
+    ? [...current.categories, ...madeCategories.filter((m) => !current.categories.some((c) => c.id === m.id))]
+    : [];
+  const openNewCategory = () => {
+    setNewCategory("");
+    setCategoryError(null);
+    setCategoryNote(null);
+  };
+  /** Back to the dropdown as it was: nothing made, the selection unchanged. */
+  const closeNewCategory = () => {
+    if (busyRef.current) return;
+    setNewCategory(null);
+    setCategoryError(null);
+  };
+  const createCategory = () => {
+    if (current.kind !== "referenceSave" || !current.onCreateCategory || newCategory === null) return;
+    if (busyRef.current || settledRef.current === current) return;
+    const invalid = referenceCategoryNameError(newCategory);
+    if (invalid) { setCategoryError(invalid); return; }
+    const select = (c: { id: string; name: string }, existed: boolean) => {
+      setMadeCategories((made) => (made.some((m) => m.id === c.id) ? made : [...made, { id: c.id, name: c.name }]));
+      setCategoryId(c.id);
+      setCategoryNote(existed ? `A category named “${c.name}” already exists, so it is selected instead of making a second one.` : `Category “${c.name}” created and selected.`);
+      setCategoryError(null);
+      setNewCategory(null);
+    };
+    const known = findReferenceCategoryByName(categories, newCategory);
+    if (known) { select(known, true); return; }
+    const pending = current;
+    const create = current.onCreateCategory;
+    busyRef.current = true;
+    setBusy("category");
+    setCategoryError(null);
+    void (async () => {
+      let made: CreatedReferenceCategory | null = null;
+      let reason = "";
+      try {
+        made = await create(cleanReferenceCategoryName(newCategory));
+      } catch (createErr) {
+        // The error's words alone: Electron puts "Error invoking remote method '…':" and the error's class in front.
+        reason = (createErr instanceof Error ? createErr.message : String(createErr))
+          .replace(/^Error:\s*/, "")
+          .replace(/^Error invoking remote method '[^']+':\s*/, "")
+          .replace(/^(?:[A-Za-z]*Error:\s*)+/, "")
+          .replace(/[.\s]+$/, "");
+      }
+      if (settledRef.current === pending) return;
+      busyRef.current = false;
+      setBusy(null);
+      if (!made) {
+        setCategoryError(`Couldn't create the category${reason ? `: ${reason}` : ""}. Nothing else was changed — try again, or cancel and pick an existing category.`);
+        return;
+      }
+      select(made, made.existed === true);
+    })();
+  };
 
   /** Resolve `pending` exactly once and advance to the next queued dialog. */
   const settle = (pending: Pending, result: string | ReferenceSaveChoice | null) => {
@@ -129,7 +237,7 @@ export function NamePromptHost() {
     if (pending.kind === "name") pending.resolve(result as string | null);
     else pending.resolve(result as ReferenceSaveChoice | null);
     busyRef.current = false;
-    setBusy(false);
+    setBusy(null);
     setCurrent(hostQueue.shift() ?? null);
   };
   const settleNull = () => {
@@ -145,6 +253,12 @@ export function NamePromptHost() {
       settle(current, value);
       return;
     }
+    // An open name field is an unfinished choice: never save past it.
+    if (newCategory !== null) {
+      setCategoryError("Create the new category, or cancel it to pick an existing one.");
+      newCategoryRef.current?.focus();
+      return;
+    }
     const err = referenceNameError(value);
     if (err) { setError(err); return; }
     const choice: ReferenceSaveChoice = { name: value.trim(), categoryId: categoryId || undefined };
@@ -157,7 +271,7 @@ export function NamePromptHost() {
     const pending = current;
     const commit = current.onConfirm;
     busyRef.current = true;
-    setBusy(true);
+    setBusy("save");
     setError(null);
     void (async () => {
       let failure: string | null;
@@ -168,7 +282,7 @@ export function NamePromptHost() {
       }
       if (failure) {
         busyRef.current = false;
-        setBusy(false);
+        setBusy(null);
         setError(failure);
         return;
       }
@@ -183,7 +297,7 @@ export function NamePromptHost() {
         if (e.target === e.currentTarget) settleNull();
       }}
     >
-      <form className="modal" role="dialog" aria-modal="true" aria-label={current.title} aria-busy={busy} onSubmit={submit}>
+      <form className="modal" role="dialog" aria-modal="true" aria-label={current.title} aria-busy={busy !== null} onSubmit={submit}>
         <h3>{current.title}</h3>
         {current.label && <p>{current.label}</p>}
         <input
@@ -191,37 +305,81 @@ export function NamePromptHost() {
           className="name-prompt-input"
           type="text"
           value={value}
-          disabled={busy}
+          disabled={busy !== null}
           onChange={(e) => { setValue(e.target.value); if (error) setError(null); }}
           onKeyDown={(e) => { if (e.key === "Escape") settleNull(); }}
           aria-label={current.title}
         />
         {current.kind === "referenceSave" && (
           <>
-            <label className="name-prompt-label" htmlFor="name-prompt-category">Category</label>
-            <select
-              id="name-prompt-category"
-              className="name-prompt-input name-prompt-select"
-              value={categoryId}
-              disabled={busy}
-              onChange={(e) => setCategoryId(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Escape") settleNull(); }}
-              aria-label="Reference category"
-            >
-              <option value="">Uncategorized</option>
-              {current.categories.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-            </select>
+            <label className="name-prompt-label" htmlFor={entering ? "name-prompt-new-category" : "name-prompt-category"}>
+              {entering ? "New category" : "Category"}
+            </label>
+            {entering ? (
+              <div className="name-prompt-new-category">
+                <input
+                  ref={newCategoryRef}
+                  id="name-prompt-new-category"
+                  className="name-prompt-input"
+                  type="text"
+                  value={newCategory}
+                  maxLength={REFERENCE_CATEGORY_NAME_MAX}
+                  placeholder="Category name"
+                  disabled={busy !== null}
+                  onChange={(e) => { setNewCategory(e.target.value); if (categoryError) setCategoryError(null); }}
+                  onKeyDown={(e) => {
+                    // Both keys act on the field alone: Enter must not save
+                    // the reference, Escape must not cancel the whole dialog.
+                    if (e.key === "Enter") { e.preventDefault(); createCategory(); }
+                    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeNewCategory(); }
+                  }}
+                  aria-label="New category name"
+                />
+                <button type="button" className="primary" disabled={busy !== null} onClick={createCategory}>
+                  {busy === "category" ? "Creating…" : "Create"}
+                </button>
+                <button type="button" disabled={busy !== null} onClick={closeNewCategory} title="Back to the category list (Esc)">
+                  Back
+                </button>
+              </div>
+            ) : (
+              <select
+                ref={selectRef}
+                id="name-prompt-category"
+                className="name-prompt-input name-prompt-select"
+                value={categoryId}
+                disabled={busy !== null}
+                onChange={(e) => {
+                  if (e.target.value === NEW_CATEGORY_OPTION) { openNewCategory(); return; }
+                  setCategoryId(e.target.value);
+                  setCategoryNote(null);
+                }}
+                onKeyDown={(e) => { if (e.key === "Escape") settleNull(); }}
+                aria-label="Reference category"
+              >
+                {current.onCreateCategory && (
+                  <>
+                    <option value={NEW_CATEGORY_OPTION} className="name-prompt-new-option">＋ New category…</option>
+                    <option disabled className="name-prompt-option-rule">────────────</option>
+                  </>
+                )}
+                <option value="">Uncategorized</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            )}
+            {categoryError && <p className="name-prompt-error" role="alert">{categoryError}</p>}
+            {categoryNote && !entering && <p className="name-prompt-note" role="status">{categoryNote}</p>}
           </>
         )}
         {error && <p className="name-prompt-error" role="alert">{error}</p>}
         <div className="modal-actions">
-          <button type="button" disabled={busy} onClick={settleNull}>
+          <button type="button" disabled={busy !== null} onClick={settleNull}>
             {current.cancelLabel ?? "Cancel"}
           </button>
-          <button type="submit" className="primary" disabled={busy}>
-            {busy ? (current.kind === "referenceSave" ? current.busyLabel ?? "Saving…" : "Saving…") : current.confirmLabel ?? "Save"}
+          <button type="submit" className="primary" disabled={busy !== null || entering} title={entering ? "Create the new category, or go back to the list, first" : undefined}>
+            {busy === "save" ? (current.kind === "referenceSave" ? current.busyLabel ?? "Saving…" : "Saving…") : current.confirmLabel ?? "Save"}
           </button>
         </div>
       </form>

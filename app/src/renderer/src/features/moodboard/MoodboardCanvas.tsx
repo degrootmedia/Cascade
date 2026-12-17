@@ -186,7 +186,7 @@ export function MoodboardCanvas({
   const usage = useMemo(
     () => referenceUsage(prod),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [prod.characters, prod.products, prod.references, prod.scenes, prod.outdatedShots, prod.magicPrompts, prod.styles, prod.magicRefDecisions, prod.referenceCategories, placementSig],
+    [prod.characters, prod.products, prod.references, prod.scenes, prod.outdatedShots, prod.magicPrompts, prod.styles, prod.magicRefDecisions, prod.referenceCategories, prod.shotSequences, prod.timeline, prod.media, prod.magicBible, placementSig],
   );
 
   const [layout, setLayoutState] = useState<MoodboardLayout>(() =>

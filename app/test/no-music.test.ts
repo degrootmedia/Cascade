@@ -85,11 +85,13 @@ describe("no-music wiring (submit-time only, video only)", () => {
     // classic, video node, sequence, sequence edit, edit-video node, tween.
     const applications = src.match(/clean\.prompt = withNoMusicInstruction\(clean\.prompt\)/g) ?? [];
     expect(applications).toHaveLength(6);
-    // The draft-finalize submit sends no prompt (the vendor reuses the
-    // draft job's inputs) — it must not gain one from this feature.
-    const draft = src.slice(src.indexOf("production:upgradeDraftVideo"), src.indexOf("production:generateSequenceVideo"));
+    // A draft's upgrade sends again what the draft was sent with (the saved
+    // request already holds the instruction): it must not be added twice.
+    const start = src.indexOf('handle("production:upgradeDraft"');
+    expect(start).toBeGreaterThan(0);
+    const draft = src.slice(start, src.indexOf('handle("production:generateSequenceVideo"', start));
+    expect(draft).toContain("generateFromDraft(");
     expect(draft).not.toContain("withNoMusicInstruction");
-    expect(draft).toContain('prompt: ""');
   });
 
   it("no image submit path references the helper", () => {

@@ -104,8 +104,17 @@ export interface PromptSocket {
   id: string;
   kind: "ref" | "style" | "brand";
   open: boolean;
+  /** An empty reference place: a removed chip's place, kept so the chips
+   *  after it keep theirs, until a connection is dropped onto it. */
+  empty?: boolean;
   label: string;
   top: number;
+}
+
+/** Hover text for a prompt socket. */
+export function promptSocketTitle(s: PromptSocket): string {
+  if (s.empty) return "Empty reference place — drop a connection here to fill it";
+  return s.open ? "Reference input — always open, drop a connection here" : `${s.label} input`;
 }
 
 /** Socket class from the port table: style-gated text → style, brand-gated
@@ -118,16 +127,20 @@ function socketKind(portId: string): PromptSocket["kind"] {
 }
 
 /**
- * The one prompt-socket list: style socket, one socket per connected
- * reference, the always-open append socket, brand socket. Geometry matches
- * the legacy builders exactly.
+ * The one prompt-socket list: style socket, one socket per reference place
+ * (an empty place — a removed chip's — shows as an open "Empty" socket so
+ * the chips after it keep their places), the always-open append socket,
+ * brand socket. Geometry matches the legacy builders exactly.
  */
-export function promptSockets(refHandles: string[], openHandleId: string): PromptSocket[] {
+export function promptSockets(refHandles: string[], openHandleId: string, emptyRefHandles: readonly string[] = []): PromptSocket[] {
   const n = refHandles.length + 1;
   const total = n + 2;
+  const empty = new Set(emptyRefHandles);
   return [
     { id: "in-style", kind: socketKind("in-style"), open: false, label: "Style", top: (1 / (total + 1)) * 100 },
-    ...refHandles.map((id, i) => ({ id, kind: socketKind(id), open: false as const, label: "Reference", top: ((i + 2) / (total + 1)) * 100 })),
+    ...refHandles.map((id, i) => (empty.has(id)
+      ? { id, kind: socketKind(id), open: true, empty: true, label: "Empty", top: ((i + 2) / (total + 1)) * 100 }
+      : { id, kind: socketKind(id), open: false, label: "Reference", top: ((i + 2) / (total + 1)) * 100 })),
     { id: openHandleId, kind: socketKind("in-ref-open"), open: true as const, label: "Reference", top: ((n + 1) / (total + 1)) * 100 },
     { id: "in-brand", kind: socketKind("in-brand"), open: false, label: "Brand", top: (total / (total + 1)) * 100 },
   ];

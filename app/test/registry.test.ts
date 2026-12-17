@@ -11,7 +11,8 @@ import { describe, it, expect, vi } from "vitest";
 // reason openart.test.ts mocks it). The helper under test never touches it.
 vi.mock("../src/main/scripting.js", () => ({}));
 
-import { applyKindOverrides, getMediaCredits, mediaForModel, providerOfModelId } from "../src/main/providers/registry.js";
+import { applyKindOverrides, bundledHiggsfield, getMediaCredits, mediaForModel, providerOfModelId } from "../src/main/providers/registry.js";
+import { bundledTool, exeName } from "../src/main/bundled.js";
 import type { OpenArtModelChoice } from "../src/shared/ipc.js";
 
 const choice = (over: Partial<OpenArtModelChoice> = {}): OpenArtModelChoice => ({
@@ -99,5 +100,21 @@ describe("getMediaCredits", () => {
     await expect(
       getMediaCredits({ openart: stub(7), "higgsfield-cli": stub(new Error("no binary")), "openart-cli": stub(null) })
     ).resolves.toEqual({ openart: 7, "higgsfield-cli": null, "openart-cli": null });
+  });
+});
+
+describe("bundledHiggsfield (the only CLI a draft upgrade may fall back to)", () => {
+  it("is the copy that came with Cascade when nothing else is named", () => {
+    expect(bundledHiggsfield({})).toBe(bundledTool("higgsfield", exeName("hf")));
+  });
+
+  it("CASCADE_HIGGSFIELD_BUNDLED=none means there is none, so a check run from the repo cannot reach the real one", () => {
+    expect(bundledHiggsfield({ CASCADE_HIGGSFIELD_BUNDLED: "none" })).toBeNull();
+    expect(bundledHiggsfield({ CASCADE_HIGGSFIELD_BUNDLED: "" })).toBeNull();
+  });
+
+  it("a named file is used when it exists, and a missing one is not replaced by the real copy", () => {
+    expect(bundledHiggsfield({ CASCADE_HIGGSFIELD_BUNDLED: process.execPath })).toBe(process.execPath);
+    expect(bundledHiggsfield({ CASCADE_HIGGSFIELD_BUNDLED: `${process.execPath}.not-here` })).toBeNull();
   });
 });

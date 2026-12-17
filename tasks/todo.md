@@ -1,5 +1,673 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# Undo of a replaced reference picture: piped storyboard frames follow (2026-12-17)
+
+Asked: fix the leftover from the follow-ups. Replacing a reference's picture re-makes the board copy of every shot piped from it; undo (and redo) changed the card but left that copy showing the other picture.
+
+- [x] Reproduce in the built app first: pipe a reference into a shot, replace, undo → the frame's copy is still the replacing picture
+- [x] After an undo or redo, re-make the board copy of each shot piped from a custom reference whose picture is another file than before (`pipedReferencePictureChanges` + the existing `handleExternalRefChanges`); no "External edit applied" line for it; the watcher follows the restored files
+- [x] Unit test; built-app check extended (frame original byte-for-byte after replace, undo, redo), both scales; full suite
+
+## Review (2026-12-17)
+
+- Reproduced before the fix: `FAIL (6) Undo puts the earlier picture back on the piped storyboard frame too — {"originalIsNew":true,"jpegUnchanged":true}` (63 of 64).
+- Fix: the undo and redo handlers note each custom reference's picture before the step, and afterwards re-make the frame of every shot piped from one whose picture is another file (`pipeline.pipedReferencePictureChanges`, then the same refresh an external edit gets, without its log line). The watcher is re-primed on the restored document.
+- Scope: custom references only. Characters and products are left as they were: nothing re-makes their piped frames when their picture moves to a new file going forward, so doing it only on undo would change what a redo shows.
+- After the fix: built-app check 64 of 64 at `--scale 1` and `--scale 1.5`; `npm test` 413 files passed, 2 skipped; 5578 tests passed, 15 skipped; exit 0.
+- Checked on disk (the frame's original byte for byte, the served JPEG changing and returning). The on-screen refresh rides the existing `references:externalUpdate` message; it was not looked at separately.
+- Not committed.
+
+# Design references: follow-ups 1–3 (2026-12-17)
+
+Asked: implement the three "change" recommendations.
+
+- [x] 1 A picture that leaves a reference card goes to the project Trash. Found while reading: "Remove reference image" is dead code (`CustomRefSection`, `removeRefArtwork` have no caller). The live path with the same loss is **Replace this reference image**: the replaced picture goes to the session undo trash and is deleted for good at the next session. So: replaced picture → project Trash item ("picture"), Restore, undo/redo.
+- [x] 2a Delete question asks main for the purge accounting (`referenceDeleteReasons`), names where; a failed check still asks.
+- [x] 2b Icon (`referenceUsage`) also counts the definite uses: canvas placement, a shot still playing the clip, animatic timeline clips, a shared file, Story Bible bindings, the 720p copy of a used reference. Stale text, unknown fields and outside stores stay purge-only.
+- [x] 3 Purge leaves cards with no picture alone (preview says how many); a reference whose file is missing is still purged.
+- [x] Tests for each; fixtures table updated (icon column)
+- [x] Independent review of the diff; its confirmed defects fixed, each with a test that fails without the fix
+- [x] Built-app check extended, both scales; full suite
+
+## Review (2026-12-17)
+
+**Correction to the request as I wrote it.** Recommendation 1 named "Remove reference image". That button is dead code (`CustomRefSection`, `removeRefArtwork` have no caller). The loss I described is real on **Replace this reference image**, so that is where 1 was built. The dead code is left in place.
+
+**Built**
+- 1: a replaced picture becomes a Trash item of its own (`reason: "picture"`, `trashReplacedPicture`). Restore puts it back on the card when the card has no working picture, else brings it back as `<name>_dup`. Undo takes it out of the Trash, redo puts it back (`reconcileReferenceTrash`). A new picture never takes a file name the Trash holds (`reservedReferencePaths`).
+- 2a: the delete question asks main (`production:referenceDeleteReasons`) and names up to four places; if the check fails it still asks and says it could not check.
+- 2b: the icon also counts canvas placement, a shot playing the clip, animatic timeline clips, a file shared with a character, product, style or other reference, Story Bible bindings, and the 720p copy of a used reference. Purge-only stays: old stashed prompt text, deprecated prompt fields, legacy style text, moodboard notes, unknown fields, stores outside the project.
+- 3: purge skips unused cards with no picture and says how many; a reference whose file is missing is still purged.
+
+**Found by the independent review and fixed (each has a test that fails without the fix)**
+- Empty Trash could delete `item.json` and leave a file that could not be deleted, unlisted. Files go first now, the document last.
+- A step of the history that still named a path another file had taken could put that other file on the card (and, for a deleted reference, leave its real file without a record). Files that come back under another name are remembered for the session and every step is read through that.
+- Replace, Restore, undo twice, redo twice left `<name>_dup` pointing at a missing file. A returning reference now takes its file from whichever item holds it.
+- A card whose stored file was missing, given a picture under the same name in other letter case, had the new picture sent to the Trash as "the one it replaced". Only a file on disk before the write counts as replaced.
+- The moodboard's in-use badge did not follow the new sources; replace did not tell other windows; the shared-file check compared paths exactly where the icon ignores case.
+
+**Left, not introduced here**
+- Undoing a replace does not put the earlier picture back on storyboard frames piped from that reference (replace refreshes them; undo never did the reverse).
+- Undoing a replace leaves the replacing picture in `references/` without a record until redo; "Rescan folder" would adopt it as a new card.
+- A picture that only an Image Suite session or a queued job still names is moved to the Trash on replace (it used to be deleted at the next session).
+- Imports of new references do not avoid file names the Trash holds; the rename map covers the wrong-file case that caused.
+
+**Checks**
+- `npm test`: 413 files passed, 2 skipped; 5576 tests passed, 15 skipped; exit 0.
+- `node scripts/ref-trash-verify.mjs --app _verify-build --scale 1` and `--scale 1.5`: 60 of 60 each. Screenshots in `tasks/screenshots/2026-12-17T07-58-40-404Z-ref-trash-1` and `…T07-59-19-281Z-ref-trash-1.5`.
+- Not committed.
+
+# Design references: filters, purge unused, project Trash (2026-12-16)
+
+- [x] Item 2 Usage accounting for purge (`shared/reference-purge.ts`): the icon's verdict, plus a sweep of the whole project document (ids, canvas placement, tags, file paths, media ids), the Story Bible, 720p copies, and stores outside the document (Image Suite, 3D Suite, every job the queue holds). Anything found counts as used.
+- [x] Item 2 Tests: one fixture per usage source
+- [x] Item 4 Project Trash (`main/reference-trash.ts`): `trash/references/<item>/` with the record and its files; delete moves there; list, restore (safe rename), empty; missing file deletes cleanly; a failed save rolls the move back
+- [x] Item 4 Undo/redo keeps the document and the Trash agreeing
+- [x] Item 3 Purge: preview (count, size, list) from main, confirm purges only what was previewed and is still unused, one undo step
+- [x] IPC channels, schemas, handlers
+- [x] Item 1 Filters on the reference panel: media type and usage, composed; Unused is exactly "no in-use icon"
+- [x] Items 3/4 Panel UI: Purge preview dialog, Trash button (count, size), Trash dialog (Restore, Empty Trash with confirmation)
+- [x] Tests: purge and restore round trips, trash edge cases, filters, dialogs
+- [x] Built-app check (`scripts/ref-trash-verify.mjs`) at `--scale 1` and `--scale 1.5`, screenshots; full suite
+- [x] Independent review (subagent): findings fixed with tests, the rest reported
+
+## Review (2026-12-16)
+
+- **Filters.** Media type (All / Images / Videos) and Usage (All / Used / Unused) on the reference panel, composed. Used is read from the same call that draws a tile's in-use icon, so the two cannot disagree. View only: nothing is saved. The panel has no search to compose with.
+- **Purge accounting** (`shared/reference-purge.ts`). A reference is unused only when none of these finds it:
+  - the icon's own verdict (tags, attachments, node wiring, sequences, moodboard nodes and frames, style tagging, Magic's cast);
+  - a sweep of every string and key in the project document: its id, `ref:<id>` on a canvas, `@[Name]` or an alias, its file's path (any case, inside a longer string, percent-encoded, or the bare filename), its file's media id;
+  - the Story Bible's by-name bindings; a `_720p` copy of a reference in use;
+  - outside the document: the Image Suite's session file, the 3D Suite's file, every job the queue still holds.
+  - A store that can't be read stops the purge. One that can't be parsed is swept as text.
+- **Trash.** `<project>/trash/references/<item>/` holds `item.json` (the record, when, why, where each file came from) and the files. On disk only: not in the project document, so a whole-document save can't drop it and Empty Trash is not an undo step.
+- **Delete and purge** move files first, then scrub the document as delete always did, then save. A failed save moves the files back. Purge re-checks every id in main at the moment of purging and takes only ids the preview showed.
+- **Restore.** File back to its old path, or `name (2).ext` when that is taken. Name made unique, missing category becomes Uncategorized. Connections and tags the delete removed are not put back.
+- **Undo/redo.** An undo that brings a reference back takes its file out of the Trash; a redo puts it back in (a purge stays labelled a purge).
+- **Review fixes** (all with tests):
+  - Restore on an item whose record was live and had a file deleted the Trash copy. Now a Trash item is only cleared once none of its files is left in it; the picture returns as a reference of its own.
+  - A rollback whose move back failed removed the item folder with the file in it. The item now stays listed and the error says so.
+  - Undo of a delete after another file took the old name left the record on the wrong picture. The file now returns under a free name and the record follows.
+  - An undo whose save fails puts the files back in the Trash.
+  - Empty Trash, then Undo: the reference returns as a card with no file path.
+  - The Image Suite's session was read through a loader that answers "empty" for a damaged file. It is now read raw, like the 3D Suite's.
+  - Finished jobs can be retried with their references: all jobs are swept, not only running ones.
+  - Path matching missed another letter case, paths inside longer strings, URLs, bare filenames.
+  - Two references sharing one file, a Trash item id collision, a crafted `item.json` file name.
+  - `setRefPurpose` and `moveReference` wrote the reference list their tile was drawn with: after a delete, an edit on an untouched tile wrote the deleted reference back. Both now read the current project.
+  - A job finishing after a purge or restore copied its whole reference list over the current one. `rebaseProduction` now applies only the references the job added or changed (`applyReferenceDelta`).
+  - Every Trash change is broadcast (`production:changed`) so a second window does not save the older list back.
+- **Reported, not changed.**
+  - The delete confirmation still warns from the icon only. A reference used only on the animatic timeline deletes without a question (recoverable from the Trash).
+  - A citation in a stored take's prompt keeps a reference from purge after it is untagged in the live prompt.
+  - An empty card (no picture) counts as unused and is purged.
+  - Undo stays available after Empty Trash; it brings back the record, never the file.
+  - "Remove reference image" (the picture off a card) still uses the session undo trash.
+  - Not counted as uses: Mograph's and the refine loop's own copies, the generation log, chat history, exported XML.
+- **Proposed.** Fold the document-level sources into `referenceUsage`, so icon, filter, delete warning and purge agree for everything in the project file. Only the stores outside the document would stay purge-only.
+- **Evidence.** `npm test`: type-check clean, 413 files passed, 2 skipped (5544 tests). The two feature files: 164 passed. Built app: 48 of 48 at `--scale 1` and `--scale 1.5` (`tasks/screenshots/2026-12-17T03-19-17-087Z-ref-trash-1`, `…T03-19-49-710Z-ref-trash-1.5`).
+
+# Save-as-reference: New category (#76), arrow keys through Design references (#77) (2026-12-16)
+
+- [x] #76 Shared name rules (`shared/ref-categories.ts`), main `createReferenceCategory` (find-or-create, saved, broadcast), IPC channel + schema
+- [x] #76 Save dialog: pinned "New category…" option, inline name entry (Enter/Create, Esc/Back), duplicate selects the existing one, failure keeps the dialog
+- [x] #76 Every save-as-reference caller passes the creator (workspace flows, video still, Image Suite, 3D, Mograph)
+- [x] #76 Tests: name rules, main find-or-create, dialog flows, end to end through the workspace
+- [x] #77 Design references: Left/Right step through the references in display order (shared lightbox `onNavigate`, as the storyboard)
+- [x] #77 Tests: order, collapsed category, video, text fields, storyboard unchanged
+- [x] Built-app check (`scripts/ref-category-nav-verify.mjs`) at `--scale 1` and `--scale 1.5`, screenshots; full suite
+- [x] Independent review (subagent): two findings fixed, the rest reported
+
+## Review (2026-12-16)
+
+- **#76 where the category is made.** Main finds or makes it (`createReferenceCategory`), saves and broadcasts, and answers with the saved project. Every save popup gets it: Design paste, storyboard and node view "Save as reference", a video's "Save this frame", Image Suite, 3D, Mograph.
+- **#76 the workspace's own save.** The workspace saves whole documents, and its category list replaces the stored one. It takes the answered project before the popup allows Save, so the reference's save carries the new category.
+- **#76 the popup.** "＋ New category…" is the first option of the dropdown, above a rule line. Choosing it swaps the dropdown for a name field with Create and Back. Enter creates, Esc or Back returns with the earlier pick. Save is off while the field is open.
+- **#76 names.** Trimmed; empty or whitespace-only is refused; at most 80 characters. A name that exists in any letter case selects that category and says so.
+- **#76 failure.** The error shows in the popup in its own words (Electron's "Error invoking remote method" wrapping removed). The typed names stay, and the save is still open.
+- **#77.** The enlarged reference is held by the References section, not the tile. Order is read from the tiles on the page, so it is the display order and passes over a collapsed category, audio and cards with no picture. It stops at both ends, as the storyboard does.
+- **Review fixes.**
+  - Renaming a category wrote the list its panel was drawn with. A category made since (from the popup, or the page's own Add category) was deleted by it. `renameCategory` now reads the current project.
+  - After stepping, Enter or Space went to the magnifier still focused behind the view and pulled the view back to the first reference. A tile's request to open is ignored while another reference is enlarged.
+- **Found by the built-app check.** The popup focuses the name one frame after it opens. A late frame pulled focus out of the New category field. It now leaves focus alone when that field is open.
+- **Changed next to the items.** `MediaLightbox` no longer acts on keys typed in a dialog over it, or in a dropdown. Before, Escape in the save popup over an enlarged video closed the video behind it.
+- **Reported, not changed.**
+  - The Design page's own "Add category" form still accepts a duplicate name.
+  - Dropping a file straight onto a category panel has no popup, so no New category there.
+  - The Design page has no filter or search; a collapsed category is the only "not shown" case.
+  - Character-sheet and style-frame previews on the Design page do not step.
+  - The storyboard's enlarged frame has the same Enter/Space quirk as the one fixed for references.
+- **Evidence.** `npm test`: 411 files passed, 2 skipped; 5380 tests passed, 15 skipped. Built app: 43 of 43 at `--scale 1` and at `--scale 1.5`; screenshots in `tasks/screenshots/2026-12-17T01-52-19-197Z-ref-category-nav-1` and `…T01-53-32-460Z-ref-category-nav-1.5`.
+
+# Node view: media colors (#35), resizable prompt nodes (#71), Frame output magnifier (#72) (2026-12-16)
+
+- [x] #35 One palette for nodes and wires (`shared/graph/edge-style.ts`), the node rule (`shared/graph/node-media.ts`), `data-media` on every node view, CSS
+- [x] #35 Tests: rule per kind, nodes and wires agree, rendered attribute follows the output type
+- [x] #71 Prompt nodes take a saved size (`GraphLayout.sizes`), NodeResizer, text box fills and scrolls, one undo step per drag
+- [x] #71 Tests: persistence, wrapping styles, resize interaction state
+- [x] #72 Frame output: the shared magnifier button, opens the same large preview
+- [x] #72 Tests: presence, click, empty state
+- [x] Built-app check (`scripts/node-view-verify.mjs`) at `--scale 1` and `--scale 1.5`, screenshots; full suite
+- [x] Independent review (subagent; `npm run review` has no API key here): two findings fixed, the rest reported
+
+## Review (2026-12-16)
+
+- **#35 rule.** A node wears the color of what it outputs: image blue `#3b82c4`, video purple `#a855f7`, anything else stays as it was.
+  - Blue: Image, Edit image, Upscale, Camera grid, picture references.
+  - Purple: Video, Edit video (Genjutsu included), In-betweener, video references.
+  - Neutral: every prompt node, Style, Brand, audio references, an empty Frame output.
+  - Frame output follows what is piped in. A generation node wears its type's color before its first take.
+- **#35 wires.** Wires were blue and fuchsia `#d946ef`. Both now read one palette (`MEDIA_COLORS`), so the video wire is the node purple.
+- **#71 storage.** `graphLayout.sizes[nodeId]`, the layout record Frame output and reference tiles already use. Only a size the user chose is saved, never a measured one.
+- **#71 limits.** Minimum 300 wide and 240 tall (or the node's fixed parts plus a 64px text box, when that is more); maximum 1600 by 1600.
+- **#71 undo.** Nothing is saved while the pointer is down; the release saves once with `forceStep`.
+- **#72.** `NodeZoomButton` replaces six hand-written copies of the button and is what Frame output uses. No magnifier while nothing is piped in.
+- **Review fixes.** The upper-right resize corner is not offered where a node's delete × sits on it. Frame output's data now counts as changed when only `previewRel` differs.
+- **Reported, not changed.**
+  - The first resize of any edge fixes both width and height (React Flow sets both), so the node stops growing with its text.
+  - A saved height is not re-checked when a node's fixed parts grow later (a Style attached): the node body grows past its frame until the next resize.
+  - Frame output's magnifier steps below a Draft bar; the video nodes' own magnifier does not.
+- **Evidence.** `npm test`: 409 files, 5341 passed. Built app: 85/85 at `--scale 1` and `--scale 1.5`; screenshots in `tasks/screenshots/2026-12-17T00-53-06-238Z-node-view-1/` and `...00-54-58-619Z-node-view-1.5/`.
+
+# Image Suite: Nano Banana 3 at 4K fails, 8K missing from the dropdown (2026-12-16)
+
+- [x] Investigate the failed 4K job (8c8bc1ca) against Higgsfield's own records
+- [x] Paid probe, approved by Chuck (up to 6 credits; 2 spent): the exact failed request sent again
+- [x] 8K: the shared image form reads the resolution list from the model's schema
+- [x] Tests (form, suite end to end, provider with the live schema); full suite
+- [x] Follow-up, asked by Chuck: the other four image pickers read the model's tiers too
+- [x] Follow-up, asked by Chuck: a failed job with no reason says so and suggests sending it again
+- [x] Built-app check (`scripts/image-resolution-verify.mjs`, stand-in Higgsfield, no credits), at 100% and 150%
+
+## Review (2026-12-16)
+
+- **4K: not caused by Cascade's request.** Two suite jobs (72a69b95, 8c8bc1ca) failed 19 s and 9 s after they were
+  made, same image (1344x756 PNG), same prompt, 4K. Higgsfield's record gives no reason. The same image and prompt
+  completed at 2K a minute later, and a different 4K job completed six minutes later. The probe (6a4a3663) sent the
+  failed request again, byte for byte the same image and the same parameters in Higgsfield's record: completed,
+  5440x3060, 39 s. So the two failures were on Higgsfield's side at that moment. Why is not known.
+- **8K: a fixed list.** `ImageGenForm` (Image Suite and the reference popup) offered 1k/2k/4k whatever the model
+  listed. Higgsfield lists 1k/2k/4k/8k for Nano Banana 3, and the node graph already read that list. The form now
+  reads it through the same helper (`imageResOptions`, moved to `components/resolution.ts`). A pick the newly chosen
+  model does not offer moves to its closest tier once the model's options are known; main already clamps the same way.
+- **One box for every image picker** (follow-up). `ImageResolutionSelect` (`components/production/`) is now the
+  Resolution box of the image form (Image Suite, reference popup), the storyboard's production-wide picker, a style's
+  frame (`ModelImageResolutionSelect`, which reads its own model's options and keeps the Auto option), the frame-edit
+  popup and the character builder. `OpenArtBoardConfig.resolution` and a style's `resolution` are `string` now.
+- **The box never changes the saved pick.** It shows the tier a pick is sent as (main puts a pick the model does not
+  list on its closest tier, with the same `closestResolution`), so 8k on a model without it shows 4k and is 8k again
+  back on Nano Banana 3. My first version wrote the closest tier back into the draft; I took that out before it
+  shipped: the form is handed a schema without knowing which model it is for, and for one render after a model or
+  session change it is the previous model's (see lessons).
+- **Failure message** (follow-up). `jobFailureMessage` (every Higgsfield failure path) ends a failed job that has no
+  reason with "Higgsfield gave no reason. Sending it again can go through." A cancelled job gets no such advice. The
+  job's record is no longer pasted in as the reason; what the CLI printed beside it (stderr) still is. The Image
+  Suite also showed Electron's "Error invoking remote method 'suite:generate': GenerationFailedError:" in front of
+  every failure (seen in the built app); its four error sites now show the words alone.
+- **Tests.** `suite-b4-ui` +6, `higgsfield-cli` +5 (the live `model get nano_banana_3` shape; the record of job
+  8c8bc1ca), new `image-resolution-select` (10, with a guard that no renderer file lists image tiers of its own:
+  12 such options before, 0 now). The first 8k tests were run once with the schema read taken out: 3 red.
+  `npm test`: typecheck clean, 5305 passed, 0 failed, 15 skipped.
+- **Built app** (`_verify-build`, throwaway profile, node.exe standing in for the Higgsfield CLI):
+  `scripts/image-resolution-verify.mjs` passes 10/10 at `--scale 1` and at `--scale 1.5`. It reads each of the five
+  boxes in the real UI, saves 8k on Storyboard, switches to a model without 8k and back, sends an 8k Generate from
+  the suite (`generate create nano_banana_3 … --resolution 8k` in the stand-in's log) and fails a job with no reason.
+- **Not done.** Nothing was sent to the real Higgsfield at 8k from these pickers (the node graph's 8k jobs of
+  2026-12-16 show the vendor takes it). Chat's own picture tool (`main/image-maker.ts`) still knows only 1k and 2k.
+  The node graph's image nodes show the closest stock tier, not the saved pick, while a model's options load.
+
+# Animatic: several clips (takes) from one shot (2026-12-15; research first, build after approval)
+
+Research, comparison, recommendation, data model and open decisions: `tasks/animatic-multi-take-spec.md`.
+Recommended: "take segments" (ordinary clips with `shotId` + optional `pinned`), entry points on the clip
+toolbar (Takes, T) and node/history take menus ("Add to animatic…"). Approved with every recommendation
+(D1a, D2a, D3a, D4a, D5a).
+
+- [x] Research: codebase surfaces + outside models; spec written
+- [x] Approval + decisions D1–D5 (all recommended options)
+- [x] P0 Export correctness for several sources per shot (naming, tween range, asset durations, warnings)
+- [x] P1 Pinned clips (field, upkeep skip, media refs, renumber re-point, deletion guard); stable take numbers
+- [x] P2 Take picker + Cut at playhead / Insert after / Swap / Pin; labels; "Add to animatic"; built-app check
+- [x] P3 Refresh from Storyboard (Feature #21), segment-aware, preview + one undo step; built-app check
+- [x] Independent review, full suite, Review section
+
+## Review (2026-12-15)
+
+- **Tests.**
+  - New files: `animatic-multi-take-export` (14), `animatic-pinned-takes` (12), `take-numbers` (8),
+    `animatic-take-ops` (15), `animatic-takes-ui` (6), `storyboard-refresh` (30), `storyboard-refresh-ui` (3).
+  - P0, P1 and each review finding were red first. The refresh tests were written before the module existed.
+    Taking out the intercut merge or the overlap hold-back fails 4 of them.
+- **Updated tests.** A shot's segments are lettered once it has two. Strip tooltips gained take facts. The toolbar
+  gained the Takes group and the Refresh button. The cycle readout shows T numbers. `takeNo` appears in deep
+  equality checks.
+- **Gates.** `npm test`: typecheck clean, 5244 passed, 0 failed, 15 skipped. One earlier full run had a load-flaky
+  `generation-log` test, from the other workstream's commit f51ae69. It passes alone and did not recur.
+- **Built app** (`_verify-build`, throwaway profile): `scripts/animatic-takes-verify.mjs` passes 22/22 with no
+  renderer errors. Screenshots are in `tasks/screenshots/2026-12-16T03-14-04-221Z-animatic-takes/`. The checks cover:
+  - take tiles and adding a take from the node graph
+  - the picker, cut, roll, dissolve, delete and undo
+  - the delete guard
+  - the export (one file per take, EDL)
+  - restart
+  - Refresh from Storyboard after a reorder, a delete (archived board) and a new shot: preview, keep loose,
+    apply, one undo/redo, "Up to date" again, and the package order
+- **Independent review** (subagent; GAB_API_KEY absent). It found 5 planner bugs: removal through links, J-cut
+  clamped to 0, linked pairs splitting, a re-add after removing a shot's last segment, and loose clips drifting
+  apart. All 5 are fixed, with a test each. Its fuzz of 4,000 reorders went from 317 silent desyncs and 14 refused
+  refreshes to 0 and 0. The seed refactor's output is byte-identical to HEAD.
+- **Trade-offs**, see spec section 12:
+  - No schema bump: take numbers are read-repaired, and a deleted newest take's number can be reused.
+  - The picker lists video takes only.
+  - A missing pinned take set to Keep stays listed on every refresh.
+  - A rider that can't move stays where it is, and is listed.
+- Not run: `npm run build` into `app/out`, which the running dev app uses.
+
+# The five issues left from the Magic Sequence Prompt work (2026-12-15; "Please fix the remaining issues you found")
+
+Found (code read):
+
+- R1 References: `referenceUsage` walks shots only, so a reference used only in a sequence has no in-use badge and
+  deletes without a warning. Same gap in main: `deleteReference` and `mapPromptStores` (rename, alias, dismiss)
+  never touch sequence graphs, so a rename leaves `@[Old]` in sequence prompts and a delete leaves its chips and
+  wires (a parked wire would even re-create the node on a switch).
+- R2 `@[Shot NNNN]` typed into Scene References' Visuals reaches the vendor as literal text (no reference has
+  that name; the provider leaves unknown chips alone).
+- R3 A member frame whose file can't be read is skipped in main, but the renderer already numbered
+  `<<<image_K>>>` with it, so every later framing number names the wrong image.
+- R4 The Sequence node in Scene References runs the single-shot source line ("No source frame…"), since a
+  sequence's graph has no shot frame.
+- R5 `migrateBoardArtworkToJpeg` converts a PNG frame and moves it to `originals/` but repoints only
+  `shot.artwork`; the image node's takes (`graphImageGens`, copied there earlier by `migrateGraphGenerations`), the
+  history and the media registry keep the moved path, and the output pipe then puts the stale path back.
+
+## Plan
+
+- [x] R1 `referenceUsage` walks each sequence's graph doc (same rules as a shot, plus segment and parked prompts,
+  wires and ids), reported as "used in <Sequence>"; `deleteReference` and `mapPromptStores` cover sequence
+  graphs the same way (parked prompts, wires, ids too). Tests in reference-usage / ref-delete / ref-rename.
+- [x] R2 In Scene References a member-frame chip in Visuals cites its upload, "Shot 0100 (reference image 1)",
+  numbered as the frames upload; a member with no frame is its plain name. Pure helper + UI submission test.
+- [x] R3 Main refuses a Scene submission when a member frame's file can't be read, naming the shots; nothing sent.
+- [x] R4 Scene-mode Sequence node line: "Made from N scene frames and M references" (warn when there is nothing to
+  animate), from a shared `sequenceSourceLine`.
+- [x] R5 The PNG migration remaps every path in the shot that named the converted file, and the media registry;
+  artwork and history in one pass (the history loop in productions.ts goes).
+- [x] Full suite; side build; built-app check extended (source line, frame chip, missing frame, PNG frames after
+  two loads) at 1 and 1.5; Review section.
+- [x] R6 (found by the built-app check) The R3 refusal reached the workspace's error line, which sits behind an open
+  canvas, and kept Electron's "Error invoking remote method …: Error: Error:" prefix: the person saw Generate do
+  nothing. The step's error line now floats over an open canvas; the sequence Generate errors are cleaned.
+
+## Review
+
+- R1 `shared/reference-usage.ts`: each sequence's graph is walked like a shot (`noteDoc`), plus its segment and
+  parked prompts, parked wires and ids; reported as "used in <Sequence>". `main/pipeline.ts`: `deleteReference`
+  and `mapPromptStores` go over `promptHolders(p)` (shots + sequence graphs); `mapSequencePrompts` rewrites
+  segment and parked prompts and, on delete, drops parked `ref:<id>` wires and ids.
+- R2 `shared/ipc/shot-sequence.ts` `citeSequenceFrameTags`: in Scene References a `@[Shot NNNN]` chip in the
+  Visuals becomes "Shot NNNN (reference image K)", K = that frame's upload position; a member with no frame is its
+  plain name. The @ menu does not offer frames (they come in through their sockets), so such chips come from
+  typing the bracket form, pasting, or a sequence seeded with them.
+- R3 `main/sequence-magic.ts` `unreadableFramesRefusal`: main refuses a Scene submission when a member frame's
+  file can't be read, naming the shots and files; nothing is sent.
+- R4 `shared/video-inputs.ts` `sequenceSourceLine` + `NodeGraphModal` `sequenceSceneSourceLine`: "Made from N
+  scene frames and M references", "No scene frames yet: made from …", or a warning when there is nothing to animate.
+- R5 `main/pipeline.ts`: `migrateBoardArtworkToJpeg` converts the frame and every history PNG in one pass (each
+  file once), archives each PNG in `originals/` under its JPEG's tag, and repoints everything in the shot that
+  named it (`remapShotPaths`: takes on any node, the stored graph) and the media registry. `relocateBoardLayout`
+  uses the same remap (an edit node's take of a moved flat frame went stale the same way). The history loop in
+  `productions.ts` is gone. Real case: a project saved by an older version with its frame already in the image
+  node; the one-time upgrade converted the frame, the take kept the moved PNG, and the output pipe put that dead
+  path back on the frame.
+- R6 `ProductionWorkspace.tsx`: `ErrorNotice overCanvas` (step 3's line, while a shot or sequence canvas is open)
+  floats bottom centre over the canvas (`.prod-error.over-canvas`, z 95: over the canvas at 90, under the video
+  dialog at 100); `runSequenceVideoGen` / `runSequenceEditVideoGen` use `errorWords` (now exported from
+  `sequence-graph.tsx`).
+- Tests (each failed with its fix taken out): `reference-usage.test.ts`, `ref-delete.test.ts`,
+  `ref-rename.test.ts` (R1); `shot-sequence.test.ts` + `sequence-magic-ui.test.ts` (R2); `sequence-magic-writer.test.ts`
+  (R3); `video-inputs.test.ts` + `sequence-magic-ui.test.ts` (R4); new `board-frame-migration.test.ts` through
+  `loadProduction` (R5, 3 tests); `shot-sequence-ui.test.ts` renders the workspace, opens the sequence and presses
+  Generate against a refusing main (R6; fails on placement and, separately, on the text).
+- Built app: `scripts/sequence-magic-verify.mjs` now seeds shot 0100's frame as a PNG from an older version and
+  checks the conversion (frame, take and registry on one JPEG; PNG in `originals/` under its tag), Dock and Gull
+  marked in use in the canvas's References shelf, the source line, a typed `@[Shot 0200]` going out as "Shot 0200
+  (reference image 2)", and a missing frame refused over the canvas with nothing sent.
+- Evidence: see progress.md, "The five issues left from the Magic Sequence Prompt work".
+
+
+# Magic Sequence Prompt / Scene References toggle on the sequence prompt node (2026-12-15; asked with a written spec, "Implement"; done, not committed)
+
+Asked: a two-option toggle at the top of the sequence prompt node. Scene References = today's node, unchanged.
+Magic Sequence Prompt = one written prompt for the whole sequence, scenes separated by timecodes, plus general
+references (character sheets, places, props, style) and no per-scene frames. Choosing Magic asks how long the
+sequence is; Regenerate asks again (prefilled). Switching never destroys the other mode's data; cancel and
+failure never lose anything; over a model's known maximum length is warned, never shortened. Each mode submits
+only its own prompt and references, with labels matching the upload order; history records the mode, length,
+prompt and references.
+
+Found (code read, 2026-12-15):
+
+- The node is canvas type `sequenceprompt` over `vid0` of `seq.graph` (`NodeGraphModal.tsx` SequencePromptNodeView);
+  its text is `vid0.prompt` with `@[Name]` chips whose wires (`in-ref-N` edges) are the attachment authority;
+  scenes are `graphSequence.segments`, member frames are locked refs `seqframe:<shotId>` wired `in-frame-i`.
+- `graphSequence` is rebuilt as `{ segments }` in three places (`normalizeShotSequences`,
+  `removeShotsFromSequences`, `setSegments`), which would drop any new field.
+- Submission (`sequence-graph.tsx runVideoGen` → `production:generateSequenceVideo`) sends refIds = member shots +
+  `sequenceVideoInputIds` (which include the Visuals chips' ids) and the provider ALSO uploads the chips from the
+  prompt text, so a Visuals chip is uploaded twice; the "Framing Reference <<<image_K>>>" K counts the chips
+  first although frames upload first. Both are pre-existing defects in Scene mode's labels (fixed here, red/green).
+- Main falls back to `seq.shotIds` when refIds is empty: a Magic run must never take that fallback.
+- Magic Prompt writing exists for shots (`pipeline.ts generateMagicPrompts`, ChatClient.completeOnce); nothing
+  writes a whole-sequence prompt. Model length limits are known per video model (`videoModelOptions`).
+
+Decisions:
+
+- D1 Storage: `graphSequence.mode` ("scenes" when absent), `graphSequence.magic` { targetSec, writtenAt, model },
+  `graphSequence.parked` { scenes?, magic? } = the inactive mode's prompt text + its reference wires. The active
+  mode's content is always vid0's prompt + wires, so chips, sockets and the @ menu are the existing machinery.
+  A switch is one atomic graph update (park live, restore other); segments, frame wires and the generator →
+  Frame Output wiring are untouched.
+- D2 First entry into Magic starts its references from Scene mode's Visuals chips (copied, frames excluded).
+- D3 Popup: Cancel changes nothing. Confirm shows Magic at once with "Writing…"; success replaces prompt + length;
+  failure keeps the previous prompt and length and shows the error with "Try again". A switch with a prompt
+  already written never asks. Regenerate opens the popup prefilled with the current length.
+- D4 Length: "45", "45s", "1:30", "2m", "1m30s"; whole seconds; 1 s to 10:00.
+- D5 Writer (main, injected completion): lines `[m:ss–m:ss]` from 0:00, contiguous, ending at the exact target;
+  checked by a pure parser; one retry quoting the problems, else an error (nothing replaced). Chips limited to
+  the wired general references.
+- D6 The node shows a live timecode check, so a hand edit that breaks the timing is visible.
+- D7 Over the selected video model's known maximum: warned in the popup and on the Sequence node, never shortened.
+- D8 Magic submits the prompt and its chips only (references-only, no frames, no fallback); Scene mode submits as
+  today minus the double upload, with K = the frame's real upload position. Run record { mode, targetSec,
+  references } on the take and on the pending receipt.
+
+## Plan
+
+- [x] S1 `shared/sequence-magic.ts` (pure, tests first): length parse/format, timecode parse/check, mode switch
+  (park/restore, first-entry copy), result apply (active or parked), Magic upload-order labels.
+- [x] S2 Types + persistence: `SequenceGraphData` fields; keep them in normalize, remove-shots, setSegments;
+  reconcile equality for the node and the Sequence generator.
+- [x] S3 Main writer `main/sequence-magic.ts` + `production:writeSequenceMagicPrompt` (tests with a fake model).
+- [x] S4 Main submission: Magic = references-only, no frame fallback, member-frame chips refused; Scene K fix and
+  no double upload; run record on the take and the receipt (late landing too).
+- [x] S5 Renderer: toggle header, Magic area (prompt, general references with upload labels, length, Regenerate,
+  timecode check, writing/error state), length popup, Magic-mode canvas (no frame sockets/edges), Sequence
+  node length + model-limit warnings, history caption.
+- [x] S6 UI harness tests (default mode, popup, cancel, success, failure, regenerate, switch intact, payloads).
+- [x] S7 Full suite; built-app check at 1 and 1.5 times with a stand-in model and Higgsfield CLI; reviewer;
+  CONTEXT.md; Review section.
+
+## Review (2026-12-15)
+
+- Stored: the showing mode's prompt is the node itself (vid0's text + its `in-ref-N` wires); the other waits in
+  `graphSequence.parked[mode]`; `graphSequence.mode` (absent = scenes) and `graphSequence.magic` { targetSec,
+  writtenAt }. A switch is one patch; segments, frame wires (kept, only not drawn), the generator and its Frame
+  Output wire are never touched. Each take records `sequence: { mode, targetSec?, references }` (late landings too),
+  shown under its tile in the take history.
+- Found by the built-app check (jsdom passed): after the length popup closed, the content box's rebuild put the
+  caret back with `addRange` while nobody was in it; Chromium focused the box, which then held back the written
+  prompt (stale text shown, and a blur would have written it back over the Magic prompt). Fixed at the root in
+  `PromptContentEditor` (caret only into a box that holds focus) and in the node (`contentKey` takes the new text
+  whole on a switch or a new write; `flushVideoDraft` commits unsaved typing before a switch or Regenerate).
+  Tests: 3 in `sequence-magic-ui.test.ts` with focus inside the node, 1 in `prompt-content-editor.test.ts`; each
+  failed with its fix taken out. Lesson added.
+- Also changed: the timecode check reads the box's own text, so it follows typing before the box is left;
+  the take-history caption wraps to two lines (the length was cut off at one).
+- Scene References fixes (pre-existing, needed for "labels match upload order"): Visuals chips no longer uploaded
+  twice; a frame's `<<<image_K>>>` is its real upload position; a member with no frame gets no framing reference.
+  Latent fix: the videogen node's equality now compares its source line, sequence total and Magic flag.
+- Seeding note (built-app script): PNG frames in `boards/` (or anywhere outside `boards/<shot>/`) are taken in on
+  load (an `originals/` copy plus a JPEG) and the shot's `artwork`/take path is left pointing at the moved file.
+  Real frames are already JPEGs in `boards/<shot>/`, so the script seeds that. (Fixed since: R5 in the entry above.)
+- Evidence (final code, after the review fixes): `npm test` typecheck clean, 393 files, 5132 passed, 15 skipped;
+  `scripts/sequence-magic-verify.mjs --app _verify-build` 63/63 at `--scale 1` and `--scale 1.5`, no renderer
+  errors (folders since replaced by the follow-up run, see the entry above;
+  `03a` is mid-write, `07` a failed Regenerate).
+- Not run: the project reviewer (`npm run review` needs GAB_API_KEY/CASCADE_API_KEY, not set here); an
+  independent subagent read the code instead. Its six findings, all fixed with tests (each new test failed with
+  its fix taken out):
+  1. Scene References refused a sequence whose only inputs were Visuals chips (no member frame yet), which sent
+     before the toggle. `sceneSubmissionPlan`: frames, else the chips alone with no source frame, else refuse.
+  2. A canvas closed and reopened mid-write lost the write: no "Writing…", a second write possible (the later one
+     won), a failure dropped. The state now lives outside the canvas (`production/sequence-magic-writes.ts`,
+     keyed by production and sequence), and main allows one write per sequence at a time
+     (`claimSequenceMagicWrite`), which also covers a detached canvas window.
+  3. Extra video nodes on a sequence canvas took Magic's length and flag; now only vid0 does.
+  4. A sequence take upgraded from a draft lost its run record (`landDraftFinal`, `draftJobTarget`); it carries now.
+  5. The chosen length showed only after a successful write. The node now says "Length 0:45 (being written)" /
+     "(not written)", or "Length 0:20 · 0:15 being written / not written" beside a written one, and
+     "Writing a 0:45 sequence prompt…". The Sequence node's clip length follows the written length, else the one
+     being written or that failed, else the timeline total with no Magic warning (seen in the built app: mid-write
+     it warned "Clip length 10 s; the Magic Sequence Prompt is timed for 0:07", the timeline total).
+  6. A landing prompt rebuilt the reference wires from its own chips, unwiring one wired in during the write, and
+     dropped vid0's plain `refIds`. Now its chips wire in text order, any other reference wired meanwhile stays
+     (its chip shows at the end, as for any uncited wired reference), and `refIds` are kept, showing or parked.
+- Found while proving 2 in the built app: the Anthropic stub's `delayMs` is per streamed event (7 per reply),
+  not per reply; the script's slow writer uses 1 s (about 7 s in all).
+
+# Generate Video from prompt references alone, with no source frame (2026-12-15; asked with a written spec, "Implement"; built, tested, proved in the built app at 1 and 1.5 times; not committed)
+
+Asked: Generate Video must not need a separate source image when references are plugged into the prompt. References
+go out in chip order and the prompt's labels match the upload order; nothing is promoted into a hidden source; a
+model that truly needs a start frame is named before anything is sent; no source and no reference keeps today's
+behaviour; a missing or broken reference never counts; classic (storyboard dialog) and node view agree.
+
+Found (code read, 2026-12-15):
+
+- The requirement lives in the providers, not the model: `generateVideoClip` in all three
+  (`higgsfield-cli.ts:2862`, `openart.ts:1676`, `openart-cli.ts:788`) takes the wired source, else the shot's
+  `artwork`, else throws "No source frame". Classic adds its own (`index.ts:5291` "Generate or import a frame for
+  this shot first") and the board card's video button is off without a frame (`boards.tsx:647`).
+- An unwired Source already means "the shot's frame" in node view (the node says "Source: shot frame"); that
+  fallback is visible, so it stays. The new case is: nothing wired and no shot frame.
+- References: node = `refIds` (gen-wire clips, legacy plain ids) then the prompt's `@[name]` chips;
+  classic = the chips. `citePrompt` numbers labels from what was actually uploaded, so with no source the first
+  reference is "reference image 1" by itself. The pinned `@[source]` tag would be mapped to "reference image 1"
+  (`citeSourceTag`) and so name the first reference: it must be refused when there is no source.
+- Real model limits: Higgsfield models with no image-reference array (Kling 3.0 start/end only, Veo 3 single
+  `image`) would get the first reference in the start slot; OpenArt MCP forms with no reference array would bind
+  it to `startFrame`; the OpenArt CLI only has one `--image` start frame. Each must refuse, naming itself.
+- No provider path does text-to-video today (`todo-2026` / CONTEXT: "none makes video from text alone"), so "no
+  source, no reference" keeps its existing refusal.
+- Drift found on the way: the classic dialog reads and writes `shot.graphVideoPrompt`, which main strips once
+  `graphVideoNodes` exists, so classic does not see vid0's prompt (or its reference chips) at all.
+
+## Plan
+
+- [x] S1 `shared/video-inputs.ts` (pure, tests first): the one rule both views use - source / references only /
+  refusal (wired-but-empty Source, unsent wires, `@[source]` with nothing behind it, nothing to send) - and the
+  node's source line.
+- [x] S2 `providers/refs.ts`: `resolvePromptRefs` also names chips whose reference has no readable media;
+  `assertReferenceInputs` refuses a references-only job with any of those, with none left, or with `@[source]`.
+- [x] S3 `VideoGenOptions.withoutSource`; the three providers skip the source (never the shot's frame), then
+  refuse model-by-model where a start frame is truly needed (Higgsfield: no image array or a required start
+  slot; OpenArt MCP: chosen form has no reference array; OpenArt CLI: always). Tests per provider.
+- [x] S4 Main: node and classic handlers ask S1, set `withoutSource`, keep the pinned receipt/run lines.
+  `resolveGenRefIds` also names saved references that have no media. Source guards.
+- [x] S5 Renderer: the node's source line; the board's video button works without a frame; the classic dialog
+  reads/writes vid0's prompt, says when there is no frame, and holds Generate until a reference chip is in.
+- [x] S6 Verify: typecheck, the touched suites, the full app suite, a built-app look at both views.
+
+## Review (2026-12-15)
+
+- Built as planned, plus one move: the classic dialog's prompt read/write is `classicVideoPromptText` /
+  `classicVideoPromptPatch` in `shared/graph/render.ts` (pure), so the save → reopen path is unit-tested.
+- Tests: `test/video-references-only.test.ts` (23: per provider - chip order and labels, the frame never sent,
+  Seedance 2.5 reference mode, Kling 3.0 / Veo 3 / required start slot refused by name with no vendor call,
+  `@[source]`, missing file, style-only, a reference the model can't take, an unchanged with-source run; the main
+  handlers' order as text; save → reopen), `test/video-references-only-ui.test.ts` (7: dialog and board button),
+  `test/video-inputs.test.ts` (8). With the providers' new path switched off, 15 of the 16 provider tests fail
+  (the 16th is the with-source guard). `npm test`: typecheck clean, 390 files / 5062 tests pass.
+- Built app (`scripts/refs-only-video-verify.mjs`, stand-in Higgsfield CLI, no credits): 35/35 at 1x and at 1.5x,
+  no renderer errors. Screenshots: `tasks/screenshots/2026-12-15T21-59-18-928Z-refs-only-video-1`, `...-1.5`.
+- Left as found (not in scope): a sequence still promotes its first image input to the source and falls back to
+  the anchor shot's frame; classic ignores vid0's wired Source and gen-wire clips; a wired-but-empty Source on a
+  shot that has a frame still uses the shot's frame; the classic dialog checks the display still while the provider
+  reads `shot.artwork`; a chip naming nothing goes out as plain text when there is a source; the storyboard's error
+  banner keeps Electron's "Error invoking remote method ..." prefix (every error there does); the dialog cannot
+  tell a start-frame-only model before Generate is pressed (main refuses it then, before anything is sent).
+
+# Seedance 2.5 at 480p is a draft: marked wherever it is seen, upgraded in place (2026-12-11; approved with "Proceed" the same day, decisions as written; built, proved in the built app at 1 and 1.5 times and once for real; not committed)
+
+Asked: whenever Seedance 2.5 is generated through Higgsfield at 480p, Cascade sends it as a draft (no switch). The
+draft is marked "480p Draft" with the days left wherever the take is seen, and "Upgrade" opens a panel with the
+live prices: finalize the same take at 1080p (4K only if proven), or make a new take at another resolution. The
+final takes the draft's place everywhere by itself; the draft stays in the take's history. No upgrade is ever paid
+twice. Export warns about drafts.
+
+Found (code read; free checks on the bundled Higgsfield program 1.2.3, 2026-12-11; nothing paid, nothing changed):
+
+- Cascade holds an older, switched-off version of this. Nothing sends a draft today (`main/index.ts:5385` strips
+  it). Its finalize sends only the model and `--draft-job-id`; 1.2.3 answers `Error: Missing required params:
+  prompt`. Its replace (`replaceVideoGenTake`, `main/pipeline.ts:2718`) drops the take's select tag, media id and
+  job id and puts the 480p file in the undo trash, which is emptied at the next start. Timeline clips are re-pointed
+  only by the renderer, on steps 4 and 5. No check of the program's version. Not offered on sequence canvases.
+- `generate get <draft> --json` has no expiry. It has `created_at`, and `params` with `draft`, `draft_job_id`,
+  `width`, `height`, `resolution` and `medias[] = {role, data:{id, type, url}}` (the upload ids).
+- A final's record has `params.draft_job_id`, in `generate list --video --json` too: Higgsfield itself says whether
+  a draft has been sent for finalizing.
+- The media flags take those upload ids (the cost check accepted them, with and without `--draft_job_id`).
+- Prices, 5 s: draft 15 (30 for 10 s); finalize 1080p 80, 4K 140, 720p 80, 480p 80; plain 4K 140, 1080p 80, 720p
+  35, 480p 15. The cost check does not look at the draft: a made-up id is priced at 80 as well. With the real id it
+  takes the draft's own length whatever `--duration` says.
+- `--draft true` with `--draft_job_id`: `Error: draft and draft_job_id are mutually exclusive`.
+- `account transactions --json` rows: `created_at`, `credits`, `display_name`; no job id.
+
+## Decisions (approved 2026-12-11)
+
+- D1 The rule is in the provider, not in each screen: a Higgsfield CLI video whose model is Seedance 2.5 and whose
+  resolution comes out as 480p is sent with `--draft true`. Classic, node, sequence, in-betweener and edit video
+  are covered at once. The price shown uses the same rule.
+- D2 What stays true goes on the take, in the production's file. What is under way (an upgrade being rendered) is
+  read from the generation log (`receipt.target.replacesTake`) and the job ledger, as decided on 2026-12-10.
+- D3 The final keeps the draft's identity: its place in the list, its select tag and its media id (the registry
+  entry is pointed at the new file). The draft's file is kept, gets an id of its own and hangs under the final as
+  a version.
+- D4 The finalize request is built from a copy, made when the draft was sent, of the flags Cascade sent, with the
+  upload ids Higgsfield recorded for that job. Nothing is read from the node's settings of the moment. A take that
+  only has the old `draftJobId` is rebuilt from Higgsfield's record of the job.
+- D5 Against paying twice: the button (its state comes from main), one upgrade per draft at a time in main, and
+  before every paid finalize a look at Higgsfield's job list for a job made from this draft. A job found there is
+  taken over and collected, never sent again.
+- D6 Finalizing runs only on a Higgsfield program that says 1.2.3 or newer: the one in use when it does, else the
+  one that comes with Cascade. Else Upgrade is off, with the reason. Never an older one from PATH.
+- D7 The end of the window is Higgsfield's `created_at` plus 7 days (one constant). An expiry in Higgsfield's reply
+  is used when one ever comes. Higgsfield's refusal at finalize time is the last word.
+- D8 4K: proven first (answered). The resolutions a draft can be finalized at are a short proven list, each still
+  checked per draft against the live options and a price. 4K joins only when the paid probe gives a real
+  3840x2160 file; else 4K is under "Other resolutions" as a new take.
+- D9 The old channel `upgradeDraftVideo`, the "Finalize 1080p" button and the "1080p" chip go.
+- Paid, approved: about 155 credits for the 4K probe and about 95 for one draft with a reference picture upgraded
+  to 1080p in the built app.
+
+## Plan
+
+- [x] S1 4K probe (paid, in two parts that can be picked up again): one 5 s draft from text, finalized at 4K, the
+  file measured. The job list is read before anything is sent again.
+- [x] S2 Shared types and `shared/draft.ts`, tests first: the countdown, the request builder, the index of drafts,
+  versions under a take.
+- [x] S3 Provider, tests first: draft at 480p by itself, none at 720p, the copy of what was sent, the finalize
+  request with media, the version check, the look at the job list, the prices.
+- [x] S4 Main: the channels, landing the final in the draft's place, lineage both ways, restore, one at a time,
+  the node named in the job ledger.
+- [x] S5 Screens: "480p Draft" in the four resolution lists and the price; the mark on every surface; the panel;
+  versions in the take history.
+- [x] S6 Export: the warning with "Upgrade all"; the same list in the plan, the manifest and the agent's tool.
+- [x] S7 Proof: `npm test` in app, core checks, `scripts/draft-upgrade-verify.mjs` on a side build at 1 and 1.5
+  times with screenshots, the paid live check, the fresh-eyes review, `CONTEXT.md`, Review here, `progress.md`.
+
+## Review (2026-12-11)
+
+What is built
+- The rule (D1): `applyDraftRule` in `providers/higgsfield-cli.ts`. Seedance 2.5 at 480p is sent with `--draft
+  true` from every surface; a `draft` or `draft_job_id` the caller passes is dropped; the price asked uses the same
+  rule. The option form never lists the two fields (`ModelOptionsForm.tsx`). The four resolution lists read "480p
+  Draft" (`resolutionLabel`).
+- On the take (`shared/ipc/graph.ts`, `GraphGenItem`): `draft` (`TakeDraft`: provider, job id, `createdAt`,
+  `completedAt`, `expiresAt`, `submitted` = model, the flags as sent, the media flags with Higgsfield's upload ids,
+  `credits` estimated and actual, `replacedBy`), `fromDraft` on a final, `size`, `versions`. No schema version
+  raised: all optional.
+- Pure rules in `shared/draft.ts` (countdown, expiry, request builder, the index of drafts, what an export carries).
+- Provider: `generateFromDraft`, `draftUpgradeOptions`, `findUpgradeJob`, `upgradeRunner` (the CLI gate).
+- Main: `production:draftUpgradeOptions`, `production:upgradeDraft`, `production:restoreTakeVersion`;
+  `pipeline.landDraftFinal`, `swapTakeVersion`, `draftByJob`. The old `upgradeDraftVideo`, "Finalize 1080p" and the
+  "1080p" chip are gone (D9).
+- Screens: `production/draft-ui.tsx` (provider, mark, panel, "Original 480p draft" line, Upgrade all), placed on the
+  storyboard card, video, edit-video and output nodes, take strip, take history, large preview, in-betweener,
+  timeline strips, animatic monitor; the export dialog in `production/assembly.tsx`.
+
+The request that finalizes (proven live)
+- `generate create seedance_2_5 <the draft's own flags, --draft removed, --resolution <final>> --draft_job_id
+  <draft job> <the draft's media flags with upload ids>`, then `generate wait <job>`. As sent in the live check:
+  `--prompt … --mode omni_reference --duration 5 --resolution 1080p --aspect_ratio 16:9 --draft_job_id 28d06dde-…
+  --image-references bc4fc458-…`.
+
+4K (D8): proven, so it is offered as an upgrade
+- Paid probe: draft `af5b88bf-4bba-4756-99ab-934536c924b8` finalized at 4k as `2a280123-a967-4ec5-849d-14a164f4cc24`:
+  3840x2160 by ffprobe, 140 credits (`tasks/screenshots/2026-12-11-draft-4k-probe/draft-vs-4k.png`). Still offered
+  per draft only when the live options list 4k and the vendor prices it.
+
+Expiry (D7)
+- Higgsfield returns no expiry (`generate get`, read 2026-12-11). `expiresAt` = its `created_at` + 7 days
+  (`DRAFT_UPGRADE_WINDOW_MS`); an expiry field is used if one ever comes. An end that cannot be read counts as
+  ended, in main and on screen alike (`draftExpired`).
+
+Evidence
+- `npm test` in app (typecheck, then the whole suite), final code: 4999 passed, 15 skipped, 383 files, none failed.
+  After it one guard was added in the provider (`isDraftCapableModel` in `recheckPendingVideo`): typecheck exit 0,
+  `higgsfield-cli.test.ts` 128 passed.
+- Core: `npm run check:fast` 0 errors (8 warnings, none new); `npm test` 330 passed.
+- Built app, stand-in vendor, no credits, `node scripts/draft-upgrade-verify.mjs --app _verify-build`: 83 of 83
+  at `--scale 1` (`tasks/screenshots/2026-12-12T01-52-47-671Z-draft-upgrade-1`) and 83 of 83 at `--scale 1.5`
+  (`tasks/screenshots/2026-12-12T01-56-58-830Z-draft-upgrade-1.5`), both on the final build, "No renderer errors
+  logged." Run without `--app` it starts the older build in `app/out` and every mark check fails (it now warns). It
+  walks: the marks and the three forms of the countdown, changing with the app left open; "Checking cost…" with
+  the button off; the classic dialog's "480p Draft", its price and `--draft true` in what was sent; timeline chips
+  and the monitor; the export dialog (3 open, 2 expired, "Upgrade all to 1080p · 240 credits"), the manifest's
+  warning, the exported clip byte for byte; the panel's lines and prices; two clicks, one job; the request built
+  from the kept copy; a restart while it renders; the final in the same slot with select tag, output wire, timeline
+  clip and trims; "Original 480p draft" with View and Restore, and back for free; marks in the node graph; a lost
+  answer found in the vendor's list and collected (4K); an expired draft gives only a new take; CLI 1.1.25 refused
+  with the reason.
+- Paid, real account, built app (`scripts/draft-upgrade-live.mjs`, 95 credits: 1597.5 -> 1582.5 -> 1502.5): draft
+  `28d06dde-8466-428b-adcb-8770bd1266f1` with one reference picture, 854x480, 15 credits quoted and taken; final
+  `eb24defc-0e7c-4cdc-8302-9fac35913900`, 1920x1080, 80 quoted and taken; lineage both ways in the saved file; the
+  final kept the draft's media id; Higgsfield holds one upgrade job; the panel's live lines read 1080p 80, 4K 140,
+  720p new take 35; frames at 0.5, 2.5 and 4.5 s are the same shot
+  (`tasks/screenshots/2026-12-12T00-54-55-873Z-draft-live/`, `compare-draft-left-final-right.png`). The script
+  printed one FAIL: its own check read `videoPath`, which a classic generation does not keep; the check now reads
+  the output node's selected take. Not run again (it would start the real account's app for nothing new).
+
+Fresh-eyes review (independent read-only agent; the reviewer CLI has no `GAB_API_KEY` here) and what came of it
+- Fixed, each with a test: "Fetch generations" took the kept draft's file for an unrecorded clip and added it as
+  a take (`refreshShotVideos`); deleting an upgraded take left the kept draft's file behind; a final did not take
+  its draft's place when the shot's files had been renamed meanwhile (a reorder), or when the upgrade was added
+  from Higgsfield's list (now found by job, `draftByJob`; the record's `params.draft` / `params.draft_job_id`
+  say what a found job is); the message said "took the draft's place" whatever happened; a take recorded under
+  "auto" could not be upgraded (the kept request's model comes first); the export warning missed in-between
+  blocks' drafts and counted selects the export does not carry; `production:upgradeDraft` took any mode and any
+  resolution (now only what the panel offers; nothing is rounded to the nearest); the look in the job list, the
+  wait and the job's record went through the CLI in use, not the gated one; an unreadable end read "not expired"
+  in main and "expired" on screen; a draft whose record could not be read counted its days from the landing, not
+  from when it was sent; "DraftUpgradeBlockedError:" showed in front of a message; stale comments.
+- Of these tests, the first four were seen to fail before the fix. The others were written before their fix but
+  run only after it.
+
+Limits, and not done
+- What Higgsfield answers for an expired draft cannot be seen before 2026-12-18. Until then expiry is Cascade's own
+  count; a refusal at finalize time is shown word for word and the draft is left as it is, but it does not yet
+  set the take to "expired" (matching unknown words risks taking "session expired" for it).
+- A draft made with start and end frames or as a video edit has not been finalized for real (the live check used
+  one reference picture, the probe text only).
+- A stitched in-betweener clip is a copy made from the block takes: after a block's upgrade it shows the draft
+  until stitched again (the message says so; exports use the blocks' own clips). It carries no mark.
+- No mark on a reference made from a draft ("Save as reference" copies the file; the copy is not a take). The take
+  strip's mark is a small "D" dot; a timeline strip under 72 px wide shows none.
+- "Upgrade all" upgrades to 1080p only.
+- The classic video dialog lists 480p, 720p and 1080p although Higgsfield lists 4k (as before this work).
+- The installed app was not tried, only the side build. Cascade in development must be restarted. Not committed.
+
 # A generation that outlives its wait can always be fetched; Refresh stops moving pictures between nodes (2026-12-10; approved with "Proceed" the same day, decisions as written; Steps 1 to 4 built and proved in the built app at 1 and 1.5 times; Step 5 and the paid live check not done; not committed)
 
 Asked: long generations on Higgsfield or OpenArt are finicky. More generations were queued rather than waited for,

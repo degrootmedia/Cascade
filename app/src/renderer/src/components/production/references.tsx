@@ -18,9 +18,11 @@ import { formatReferenceUsage, type ReferenceUsage } from "../../../../shared/re
 import { useImageContextMenu } from "../image-context-menu.js";
 import { usePersistedCollapsed } from "./persisted-state.js";
 import { refThumbUrl } from "./thumb-url.js";
+import { formatBytes } from "./reference-trash.js";
 import { AudioRefTile } from "../graph/audio-ref-tile.js";
 import { ModelOptionsForm, pruneModelOptionValues, type ModelOptionValues } from "../ModelOptionsForm.js";
 import { ImageGenForm } from "./ImageGenForm.js";
+import { ImageResolutionSelect } from "./ImageResolutionSelect.js";
 import { OpenInSuiteButton } from "../common/OpenInSuiteButton.js";
 import { MediaLightbox } from "../common/MediaLightbox.js";
 import { useCtrlWheelZoom, zoomedSliderValue } from "../common/ctrl-wheel-zoom.js";
@@ -318,7 +320,7 @@ function CustomRefSection({ items, onAdd, onAttach, onRemoveImage, onRemove, onU
   );
 }
 
-export function ReferenceCategorySection({ prodId, categories, items, usage, describingRefId, uncategorizedTileSize, onAddCategory, onSetCategoryTileSize, onRenameCategory, onAddReference, onAddMediaFile, onAttach, onRemove, onRename, onMove, onReorder, onGenerate, onEditRef, onRescan, onVideoStillSaved, onSetPurpose, onDescribe }: {
+export function ReferenceCategorySection({ prodId, categories, items, usage, describingRefId, uncategorizedTileSize, onAddCategory, onSetCategoryTileSize, onRenameCategory, onAddReference, onAddMediaFile, onAttach, onRemove, onRename, onMove, onReorder, onGenerate, onEditRef, onRescan, onVideoStillSaved, onSetPurpose, onDescribe, onPurge, trash, onOpenTrash }: {
   prodId: string;
   categories: ReferenceCategory[];
   items: CustomRef[];
@@ -356,11 +358,25 @@ export function ReferenceCategorySection({ prodId, categories, items, usage, des
   onRescan: () => Promise<void> | void;
   /** A video lightbox's saved still comes back here (the workspace applies it). */
   onVideoStillSaved?: (next: Production) => void;
+  /** Open the "Purge unused references" preview (nothing is removed before its confirm). */
+  onPurge?: () => void;
+  /** What the project Trash holds, for the Trash button; null while unknown. */
+  trash?: { count: number; bytes: number } | null;
+  onOpenTrash?: () => void;
 }) {
   const [categoryName, setCategoryName] = useState("");
   const [name, setName] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [rescanning, setRescanning] = useState(false);
+  // Which references the panel shows. View state only: never saved, and it
+  // changes nothing about the references themselves.
+  const [mediaFilter, setMediaFilter] = useState<RefMediaFilter>("all");
+  const [usageFilter, setUsageFilter] = useState<RefUsageFilter>("all");
+  const filtering = mediaFilter !== "all" || usageFilter !== "all";
+  const shown = useMemo(
+    () => (filtering ? items.filter((r) => referenceMatchesFilters(r, usage, mediaFilter, usageFilter)) : items),
+    [filtering, items, usage, mediaFilter, usageFilter],
+  );
   // Which tiles are multi-selected. Selection is UI-only (never persisted) and
   // scoped to this section: click selects one, Ctrl/Cmd toggles, Shift extends
   // from the last click. The anchor is the last plainly-clicked tile so a
@@ -391,17 +407,38 @@ export function ReferenceCategorySection({ prodId, categories, items, usage, des
     });
   }, []);
   const clearSelection = useCallback(() => { anchorRef.current = null; setSelectedIds((prev) => (prev.size ? new Set() : prev)); }, []);
-  // Drop ids whose reference disappeared (deleted, or adopted elsewhere) so a
-  // stale id can never be dragged into a move/reorder.
+  // Which reference is enlarged. Held here (not in the tile) so Left/Right in
+  // the enlarged view can hand it to a neighbour, the way the storyboard
+  // steps between shots. It never touches the selection above.
+  const [zoomId, setZoomId] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const zoomNavigate = useCallback((id: string, dir: -1 | 1) => {
+    const next = adjacentZoomableRef(listRef.current, id, dir);
+    if (next) setZoomId(next);
+  }, []);
+  // A tile asks to open or close the view. The pointer cannot reach a tile
+  // while a reference is enlarged, so a request to open another one then is
+  // Enter/Space landing on the magnifier that still has focus behind the view
+  // (the one first clicked): it must not pull the view back from where the
+  // arrows took it.
+  const zoomChange = useCallback((id: string | null) => {
+    setZoomId((cur) => (id && cur && cur !== id ? cur : id));
+  }, []);
+  useEffect(() => {
+    setZoomId((z) => (z && !shown.some((r) => r.id === z) ? null : z));
+  }, [shown]);
+  // Drop ids whose reference disappeared (deleted, adopted elsewhere, or
+  // filtered out of view) so a stale or unseen id can never be dragged into
+  // a move/reorder.
   useEffect(() => {
     setSelectedIds((prev) => {
       if (!prev.size) return prev;
-      const live = new Set(items.map((r) => r.id));
+      const live = new Set(shown.map((r) => r.id));
       const next = new Set<string>();
       for (const id of prev) if (live.has(id)) next.add(id);
       return next.size === prev.size ? prev : next;
     });
-  }, [items]);
+  }, [shown]);
   // Escape clears the selection from anywhere in the page.
   useEffect(() => {
     if (!selectedIds.size) return;
@@ -421,13 +458,18 @@ export function ReferenceCategorySection({ prodId, categories, items, usage, des
   const itemsByCategory = useMemo(() => {
     const map = new Map<string, CustomRef[]>();
     for (const g of groups) map.set(g.id, []);
-    for (const r of items) {
+    for (const r of shown) {
       const key = r.categoryId ?? "";
       const list = map.get(key) ?? map.get("")!;
       list.push(r);
     }
     return map;
-  }, [groups, items]);
+  }, [groups, shown]);
+  // While a filter is on, a category with nothing to show steps aside.
+  const shownGroups = useMemo(
+    () => (filtering ? groups.filter((g) => (itemsByCategory.get(g.id)?.length ?? 0) > 0) : groups),
+    [filtering, groups, itemsByCategory],
+  );
   return (
     <div className="prod-refs">
       <label className="prod-label">Reference images</label>
@@ -437,10 +479,41 @@ export function ReferenceCategorySection({ prodId, categories, items, usage, des
         <button className="prod-btn ghost" disabled={rescanning} onClick={() => void rescan()} title="Rescan the production's references folder and adopt images added outside the app">
           <RegenerateIcon size={14} /> {rescanning ? "Scanning…" : "Rescan folder"}
         </button>
+        {(onPurge || onOpenTrash) && <span className="prod-ref-tools-gap" />}
+        {onPurge && (
+          <button className="prod-btn ghost prod-ref-purge-btn" onClick={onPurge} title="Find the references nothing in this project uses and move them to the Trash. You see the list and confirm first.">
+            <TrashIcon size={14} /> Purge unused references…
+          </button>
+        )}
+        {onOpenTrash && (
+          <button className="prod-btn ghost prod-ref-trash-btn" onClick={onOpenTrash} title="Deleted and purged references, kept in the project's Trash folder until you empty it">
+            <TrashIcon size={14} /> Trash{trash ? ` (${trash.count}${trash.count ? ` · ${formatBytes(trash.bytes)}` : ""})` : ""}
+          </button>
+        )}
       </div>
-<div className="prod-category-list">
-        {groups.map((category) => (
-          <CategoryPanel key={category.id || "uncategorized"} prodId={prodId} category={category} items={itemsByCategory.get(category.id) ?? []} usage={usage} describingRefId={describingRefId} selectedIds={selectedIds} onSelect={select} onSetCategoryTileSize={onSetCategoryTileSize} onAddReference={onAddReference} onAddMediaFile={onAddMediaFile} onAttach={onAttach} onRemove={onRemove} onRename={onRename} onRenameCategory={onRenameCategory} onMove={onMove} onReorder={onReorder} onGenerate={onGenerate} onEditRef={onEditRef} onVideoStillSaved={onVideoStillSaved} onSetPurpose={onSetPurpose} onDescribe={onDescribe} />
+      <div className="prod-ref-filters" role="group" aria-label="Filter references">
+        <span className="prod-ref-filter-label">Show</span>
+        <div className="prod-ref-seg" role="radiogroup" aria-label="Media type">
+          {REF_MEDIA_FILTERS.map((f) => (
+            <button key={f.id} type="button" role="radio" aria-checked={mediaFilter === f.id} className={mediaFilter === f.id ? "active" : ""} title={f.title} onClick={() => setMediaFilter(f.id)}>{f.label}</button>
+          ))}
+        </div>
+        <div className="prod-ref-seg" role="radiogroup" aria-label="Usage">
+          {REF_USAGE_FILTERS.map((f) => (
+            <button key={f.id} type="button" role="radio" aria-checked={usageFilter === f.id} className={usageFilter === f.id ? "active" : ""} title={f.title} onClick={() => setUsageFilter(f.id)}>{f.label}</button>
+          ))}
+        </div>
+        {filtering && (
+          <>
+            <span className="prod-ref-filter-count" role="status">{shown.length} of {items.length} shown</span>
+            <button type="button" className="prod-btn ghost" onClick={() => { setMediaFilter("all"); setUsageFilter("all"); }}>Clear filters</button>
+          </>
+        )}
+      </div>
+      {filtering && shown.length === 0 && <p className="hint prod-ref-filter-empty">No references match these filters.</p>}
+      <div className="prod-category-list" ref={listRef}>
+        {shownGroups.map((category) => (
+          <CategoryPanel key={category.id || "uncategorized"} prodId={prodId} category={category} items={itemsByCategory.get(category.id) ?? []} usage={usage} describingRefId={describingRefId} selectedIds={selectedIds} onSelect={select} zoomId={zoomId && (itemsByCategory.get(category.id) ?? []).some((r) => r.id === zoomId) ? zoomId : null} onZoomChange={zoomChange} onZoomNavigate={zoomNavigate} onSetCategoryTileSize={onSetCategoryTileSize} onAddReference={onAddReference} onAddMediaFile={onAddMediaFile} onAttach={onAttach} onRemove={onRemove} onRename={onRename} onRenameCategory={onRenameCategory} onMove={onMove} onReorder={onReorder} onGenerate={onGenerate} onEditRef={onEditRef} onVideoStillSaved={onVideoStillSaved} onSetPurpose={onSetPurpose} onDescribe={onDescribe} />
         ))}
       </div>
       {selectedIds.size > 0 && (
@@ -459,13 +532,27 @@ export function ReferenceCategorySection({ prodId, categories, items, usage, des
 }
 
 
+/** The enlargeable reference shown before (`dir` -1) or after (+1) `id` on
+ *  the Design page, or null at either end (no wraparound: the storyboard's
+ *  shot stepping stops at its ends too). The order is the page's own — the
+ *  tiles as they are rendered inside `list` — so it follows every category
+ *  top to bottom and each grid left to right, and leaves out what the page
+ *  is not showing (a collapsed category) or cannot enlarge (audio, a card
+ *  with no picture). */
+export function adjacentZoomableRef(list: ParentNode | null, id: string, dir: -1 | 1): string | null {
+  const ids = Array.from(list?.querySelectorAll<HTMLElement>("[data-ref-zoom]") ?? []).map((el) => el.dataset.refZoom ?? "");
+  const at = ids.indexOf(id);
+  if (at < 0) return null;
+  return ids[at + dir] || null;
+}
+
 /** One collapsible category panel in the reference grid. Drop targets accept
  *  existing references (move) or pasted/dropped image files (create).
  *
  *  Perf 1.5: memoized with a data-only comparator — the parent passes fresh
  *  inline callbacks every render, so function identity is ignored and only
  *  prodId + category fields + per-item data decide re-render. */
-const CategoryPanel = memo(function CategoryPanel({ prodId, category, items, usage, describingRefId, selectedIds, onSelect, onSetCategoryTileSize, onAddReference, onAddMediaFile, onAttach, onRemove, onRename, onRenameCategory, onMove, onReorder, onGenerate, onEditRef, onVideoStillSaved, onSetPurpose, onDescribe }: {
+const CategoryPanel = memo(function CategoryPanel({ prodId, category, items, usage, describingRefId, selectedIds, onSelect, zoomId, onZoomChange, onZoomNavigate, onSetCategoryTileSize, onAddReference, onAddMediaFile, onAttach, onRemove, onRename, onRenameCategory, onMove, onReorder, onGenerate, onEditRef, onVideoStillSaved, onSetPurpose, onDescribe }: {
   prodId: string;
   category: ReferenceCategory;
   items: CustomRef[];
@@ -474,6 +561,11 @@ const CategoryPanel = memo(function CategoryPanel({ prodId, category, items, usa
   describingRefId?: string | null;
   selectedIds: Set<string>;
   onSelect: (id: string, mode: "single" | "toggle" | "range", order: string[]) => void;
+  /** The enlarged reference when it is one of this panel's, else null. */
+  zoomId: string | null;
+  /** Both must be identity-stable: the comparator below ignores functions. */
+  onZoomChange: (id: string | null) => void;
+  onZoomNavigate: (id: string, dir: -1 | 1) => void;
   /** Persist this category's header-slider tile size (`tileSize`, px). */
   onSetCategoryTileSize?: (id: string, size: number) => void;
   onAddReference: (name: string, categoryId?: string, artwork?: string) => void;
@@ -542,7 +634,7 @@ const CategoryPanel = memo(function CategoryPanel({ prodId, category, items, usa
       {open && (
         <div className="prod-ref-grid" style={{ "--ref-tile-min": `${tileSize}px` } as CSSProperties}>
           {items.map((r) => (
-            <RefFigure key={r.id} prodId={prodId} refItem={r} describing={describingRefId === r.id} inUseTitle={inUseTitleFor(usage, r.id)} categoryName={category.name} categoryKind={category.kind} selected={selectedIds.has(r.id)} selectedIds={selectedIds} onSelect={handleSelect} onAttach={onAttach} onRemove={onRemove} onRename={onRename} onReorder={onReorder} onEditRef={onEditRef} onVideoStillSaved={onVideoStillSaved} onSetPurpose={onSetPurpose} onDescribe={onDescribe} />
+            <RefFigure key={r.id} prodId={prodId} refItem={r} describing={describingRefId === r.id} inUseTitle={inUseTitleFor(usage, r.id)} categoryName={category.name} categoryKind={category.kind} selected={selectedIds.has(r.id)} selectedIds={selectedIds} onSelect={handleSelect} zoomed={zoomId === r.id} onZoomChange={onZoomChange} onZoomNavigate={onZoomNavigate} onAttach={onAttach} onRemove={onRemove} onRename={onRename} onReorder={onReorder} onEditRef={onEditRef} onVideoStillSaved={onVideoStillSaved} onSetPurpose={onSetPurpose} onDescribe={onDescribe} />
           ))}
           {!items.length && <span className="hint">Drop references here.</span>}
         </div>
@@ -554,10 +646,12 @@ const CategoryPanel = memo(function CategoryPanel({ prodId, category, items, usa
 /** Data-only equality for a category panel: function identities are ignored
  *  (the parent recreates them per render); only visible data matters. */
 function areCategoryPanelsEqual(
-  prev: { prodId: string; category: ReferenceCategory; items: CustomRef[]; usage?: Map<string, ReferenceUsage>; describingRefId?: string | null; selectedIds: Set<string> },
-  next: { prodId: string; category: ReferenceCategory; items: CustomRef[]; usage?: Map<string, ReferenceUsage>; describingRefId?: string | null; selectedIds: Set<string> },
+  prev: { prodId: string; category: ReferenceCategory; items: CustomRef[]; usage?: Map<string, ReferenceUsage>; describingRefId?: string | null; selectedIds: Set<string>; zoomId: string | null },
+  next: { prodId: string; category: ReferenceCategory; items: CustomRef[]; usage?: Map<string, ReferenceUsage>; describingRefId?: string | null; selectedIds: Set<string>; zoomId: string | null },
 ): boolean {
   if (prev.prodId !== next.prodId) return false;
+  // Only the panels the enlarged view enters or leaves repaint.
+  if (prev.zoomId !== next.zoomId) return false;
   if (prev.category.id !== next.category.id || prev.category.name !== next.category.name) return false;
   // The size slider + grid track repaint live while the slider moves.
   if (refTileSize(prev.category) !== refTileSize(next.category)) return false;
@@ -611,6 +705,30 @@ export function inUseTitleFor(usage: Map<string, ReferenceUsage> | undefined, id
   return u ? `In use — ${formatReferenceUsage(u)}` : undefined;
 }
 
+/** The panel's filters. View state: they hide tiles, nothing else. */
+export type RefMediaFilter = "all" | "image" | "video";
+export type RefUsageFilter = "all" | "used" | "unused";
+const REF_MEDIA_FILTERS: ReadonlyArray<{ id: RefMediaFilter; label: string; title: string }> = [
+  { id: "all", label: "All", title: "Every reference: pictures, videos, audio" },
+  { id: "image", label: "Images", title: "Picture references (and cards still waiting for a picture)" },
+  { id: "video", label: "Videos", title: "Video references" },
+];
+const REF_USAGE_FILTERS: ReadonlyArray<{ id: RefUsageFilter; label: string; title: string }> = [
+  { id: "all", label: "All", title: "Used and unused references" },
+  { id: "used", label: "Used", title: "References carrying the in-use icon" },
+  { id: "unused", label: "Unused", title: "References with no in-use icon" },
+];
+
+/** Does a reference pass both filters? "Used" is read from the very verdict
+ *  that draws a tile's in-use icon (`inUseTitleFor`), so a reference showing
+ *  the icon can never appear under Unused, nor one without it under Used. */
+export function referenceMatchesFilters(r: CustomRef, usage: Map<string, ReferenceUsage> | undefined, media: RefMediaFilter, use: RefUsageFilter): boolean {
+  if (media === "image" && r.media) return false;
+  if (media === "video" && r.media !== "video") return false;
+  if (use !== "all" && (inUseTitleFor(usage, r.id) !== undefined) !== (use === "used")) return false;
+  return true;
+}
+
 /** Which half of a tile a drag is over: the left half inserts before it, the
  *  right half after. Grid is a horizontal wrap flow, so X is the axis. */
 function dropSideFor(e: DragEvent<HTMLElement>): "before" | "after" {
@@ -624,7 +742,7 @@ function dropSideFor(e: DragEvent<HTMLElement>): "before" | "after" {
  *  bounds off-screen layout cost without a virtualization dependency, and
  *  video refs lazy-mount (poster glyph until hover/expand) so N videos don't
  *  open N media elements + metadata loads. */
-export const RefFigure = memo(function RefFigure({ prodId, refItem, describing = false, categoryName, categoryKind, selected = false, selectedIds, onSelect, onAttach, onRemove, onRename, onReorder, onEditRef, onVideoStillSaved, onSetPurpose, onDescribe, variant = "row", thumbEdge, inUseTitle }: {
+export const RefFigure = memo(function RefFigure({ prodId, refItem, describing = false, categoryName, categoryKind, selected = false, selectedIds, onSelect, zoomed = false, onZoomChange, onZoomNavigate, onAttach, onRemove, onRename, onReorder, onEditRef, onVideoStillSaved, onSetPurpose, onDescribe, variant = "row", thumbEdge, inUseTitle }: {
   prodId: string;
   refItem: CustomRef;
   /** The vision card draft is in flight for this tile: the card button shows
@@ -640,6 +758,14 @@ export const RefFigure = memo(function RefFigure({ prodId, refItem, describing =
   selectedIds?: Set<string>;
   /** Report a click's selection intent. Row variant only. */
   onSelect?: (id: string, mode: "single" | "toggle" | "range") => void;
+  /** With `onZoomChange`, the enlarged view is the parent's (the Design
+   *  page, which steps it between tiles with Left/Right): `zoomed` says
+   *  whether this tile is the one enlarged. Without it the tile opens and
+   *  closes its own, as the moodboard's does. */
+  zoomed?: boolean;
+  onZoomChange?: (id: string | null) => void;
+  /** Left/Right in the enlarged view: hand it to the neighbouring tile. */
+  onZoomNavigate?: (id: string, dir: -1 | 1) => void;
   onAttach: (id: string) => void;
   onRemove: (id: string) => void;
   onRename: (id: string, name: string) => void;
@@ -712,11 +838,18 @@ export const RefFigure = memo(function RefFigure({ prodId, refItem, describing =
     relPath: r.imagePath ?? undefined,
     dataUrl: r.imagePath ? undefined : (r.artwork ?? undefined),
   });
+  const zoomUrl = isVideo ? videoUrl : imgUrl;
   const handleZoom = useCallback(() => {
-    const url = isVideo ? videoUrl : imgUrl;
-    if (url) setZoom({ name: r.name, url, video: isVideo, rel: isVideo ? videoPath : undefined });
-  }, [r.name, videoPath, imgUrl, isVideo, videoUrl]);
-  const handleCloseZoom = useCallback(() => setZoom(null), []);
+    if (!zoomUrl) return;
+    if (onZoomChange) onZoomChange(r.id);
+    else setZoom({ name: r.name, url: zoomUrl, video: isVideo, rel: isVideo ? videoPath : undefined });
+  }, [r.id, r.name, videoPath, zoomUrl, isVideo, onZoomChange]);
+  const handleCloseZoom = useCallback(() => { if (onZoomChange) onZoomChange(null); else setZoom(null); }, [onZoomChange]);
+  const handleZoomNavigate = useCallback((dir: -1 | 1) => onZoomNavigate?.(r.id, dir), [onZoomNavigate, r.id]);
+  // The enlarged view: the parent's when it holds it (see `zoomed`), else this tile's own.
+  const zoomView = onZoomChange
+    ? (zoomed && zoomUrl ? { name: r.name, url: zoomUrl, video: isVideo, rel: isVideo ? videoPath : undefined } : null)
+    : zoom;
 
   const handleAttach = useCallback(() => void onAttach(r.id), [onAttach, r.id]);
   const handleRemove = useCallback(() => onRemove(r.id), [onRemove, r.id]);
@@ -798,6 +931,7 @@ export const RefFigure = memo(function RefFigure({ prodId, refItem, describing =
       className={"prod-ref" + (isNode ? " prod-ref-node" : "") + (selected && !isNode ? " selected" : "") + (dropSide ? ` drop-${dropSide}` : "")}
       style={isNode ? undefined : { contentVisibility: "auto", containIntrinsicSize: "220px 240px" }}
       aria-selected={isNode ? undefined : selected}
+      data-ref-zoom={!isNode && (hasImage || isVideo) ? r.id : undefined}
       onClick={isNode ? undefined : handleSelectClick}
       onDragOver={isNode ? undefined : handleTileDragOver}
       onDragLeave={isNode ? undefined : handleTileDragLeave}
@@ -835,6 +969,8 @@ export const RefFigure = memo(function RefFigure({ prodId, refItem, describing =
       <div className="prod-ref-actions">
         {(hasImage || isVideo) && <button className="prod-ref-zoom" title={isVideo ? "Play this reference full size" : "Enlarge this reference"} onClick={handleZoom}><MagnifyIcon size={12} /></button>}
         {!imgUrl && !isVideo && !isAudio && <button className="prod-ref-addimg" title="Import a reference image" onClick={handleAttach}><ImportIcon size={12} /></button>}
+        {/* A card with a picture (a broken one too) can take a new one: same import, same card. */}
+        {hasImage && !isAudio && <button className="prod-ref-replace" title="Replace this reference image (the card keeps its name, card text and links)" onClick={handleAttach}><ImportIcon size={12} /></button>}
         {hasImage && onEditRef && <button className="prod-ref-edit-ai" title="Edit this reference image with AI" onClick={handleEditRef}><EditIcon size={12} /></button>}
         {hasImage && <OpenInSuiteButton productionId={prodId} seed={{ mode: "edit", sourceRefId: r.id }} className="prod-ref-suite" label="◨" title="Open this reference in the Image Suite" />}
         <button className="prod-ref-del" title={isNode ? "Remove from board (the reference still exists)" : "Delete this reference"} onClick={handleRemove}>{isNode ? <XIcon size={12} /> : <TrashIcon size={12} />}</button>
@@ -858,15 +994,17 @@ export const RefFigure = memo(function RefFigure({ prodId, refItem, describing =
           {onDescribe && <button className="prod-ref-describe" disabled={describing} aria-busy={describing || undefined} title={describing ? "Drafting the card from the image…" : r.visualSummary ? `Shows: ${r.visualSummary} — click to edit` : "Add a one-line 'what this shows' card (helps Magic cast it correctly)"} onClick={() => onDescribe(r)}>{describing ? "Drafting…" : r.visualSummary ? "✎ card" : "+ card"}</button>}
         </div>
       )}
-      {zoom && (
+      {zoomView && (
         <MediaLightbox
-          name={zoom.name}
-          src={zoom.url}
-          kind={zoom.video ? "video" : "image"}
-          rel={zoom.rel}
+          name={zoomView.name}
+          src={zoomView.url}
+          kind={zoomView.video ? "video" : "image"}
+          rel={zoomView.rel}
           productionId={prodId}
-          loop={zoom.video}
+          loop={zoomView.video}
+          hint={onZoomNavigate ? "use ← → to move between references" : undefined}
           onClose={handleCloseZoom}
+          onNavigate={onZoomNavigate ? handleZoomNavigate : undefined}
           onVideoStillSaved={onVideoStillSaved}
         />
       )}
@@ -875,6 +1013,9 @@ export const RefFigure = memo(function RefFigure({ prodId, refItem, describing =
 }, (prev, next) =>
   prev.prodId === next.prodId &&
   areRefItemsEqual(prev.refItem, next.refItem) &&
+  !!prev.zoomed === !!next.zoomed &&
+  prev.onZoomChange === next.onZoomChange &&
+  prev.onZoomNavigate === next.onZoomNavigate &&
   prev.variant === next.variant &&
   prev.thumbEdge === next.thumbEdge &&
   prev.inUseTitle === next.inUseTitle &&
@@ -1151,11 +1292,7 @@ export function CharacterBuilderSection({ prodId, characters, usage, models, ref
             </select>
           </label>
           <label className="prod-label">Resolution
-            <select className="prod-openart-select" value={resolution} onChange={(e) => { setResolution(e.target.value); rememberMediaDefault("character", { resolution: e.target.value }); }}>
-              <option value="1k">1k</option>
-              <option value="2k">2k</option>
-              <option value="4k">4k</option>
-            </select>
+            <ImageResolutionSelect schema={charSchema} value={resolution} onChange={(r) => { if (!r) return; setResolution(r); rememberMediaDefault("character", { resolution: r }); }} />
           </label>
         </div>
         <ModelOptionsForm

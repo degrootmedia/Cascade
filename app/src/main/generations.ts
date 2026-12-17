@@ -31,6 +31,7 @@ import type {
   ProductionEvent,
   ProductionShot,
   ReceiptSink,
+  TakeDraft,
 } from "../shared/ipc.js";
 import { CAMERA_GRID_COLS, CAMERA_GRID_ROWS, generationProviderName, generationRowNode, normalizeCameraGridData } from "../shared/ipc.js";
 import { videoNodesFor } from "../shared/graph/materialize.js";
@@ -54,7 +55,7 @@ import {
 /** What a check needs of a provider (every media provider has these). */
 export interface GenerationRecheck {
   recheckPendingImage(rec: PendingImageGen): Promise<Buffer | null>;
-  recheckPendingVideo(rec: PendingVideoGen): Promise<{ buf: Buffer; ext: string } | null>;
+  recheckPendingVideo(rec: PendingVideoGen): Promise<{ buf: Buffer; ext: string; draft?: TakeDraft; finalizesDraft?: string } | null>;
 }
 
 export interface GenerationServiceDeps {
@@ -77,6 +78,8 @@ export interface GenerationServiceDeps {
   imageRefHashes?(p: Production, shot: ProductionShot): string[];
   /** A row's result reached the production by a fetch. */
   onLanded?(productionId: string, row: GenerationRow): void;
+  /** A clip's measured picture size (written on drafts and on finals). */
+  videoSize?(p: Production, rel: string): Promise<{ width: number; height: number } | undefined>;
   emit(productionId: string, text: string, level?: ProductionEvent["level"]): void;
   now?(): number;
 }
@@ -401,7 +404,7 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
     if (!opts.quiet) deps.emit(productionId, `Shot ${shot.number}: checking the ${what} still rendering at ${generationProviderName(row.receipt.model)}…`, "info");
     const checks = (row.checks ?? 0) + 1;
     let image: Buffer | null = null;
-    let clip: { buf: Buffer; ext: string } | null = null;
+    let clip: { buf: Buffer; ext: string; draft?: TakeDraft; finalizesDraft?: string } | null = null;
     try {
       if (row.media === "image") image = await deps.provider(row.receipt.model).recheckPendingImage(row.receipt);
       else clip = await deps.provider(row.receipt.model).recheckPendingVideo(row.receipt);
@@ -445,7 +448,20 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
         }
       } else {
         const written = writeShotVideo(fresh, freshShot, clip!.buf, clip!.ext);
-        const out = landPendingVideo(fresh, freshShot, written, target.receipt, { jobId, select });
+        // A draft and the final of a draft say how large they are.
+        // The provider's record says which draft a job finalized when the
+        // receipt does not (a job added from the provider's list).
+        const receipt: PendingVideoGen = clip!.finalizesDraft && !target.receipt.finalizesDraft
+          ? { ...target.receipt, finalizesDraft: clip!.finalizesDraft }
+          : target.receipt;
+        const sized = clip!.draft || receipt.finalizesDraft
+          ? await deps.videoSize?.(fresh, written).catch(() => undefined)
+          : undefined;
+        const out = landPendingVideo(fresh, freshShot, written, receipt, {
+          jobId, select,
+          ...(clip!.draft ? { draft: clip!.draft } : {}),
+          ...(sized ? { size: sized } : {}),
+        });
         if (out.displaced) mediaFiles.trashFile(fresh, out.displaced, undoTrashDir(fresh));
         rel = out.rel;
       }

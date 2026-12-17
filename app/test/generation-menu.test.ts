@@ -179,3 +179,36 @@ describe("GenerationMenu native media actions", () => {
     expect(labels().some((l) => l.startsWith("Refresh"))).toBe(false);
   });
 });
+
+describe("GenerationMenu: Add to animatic", () => {
+  it("offers it first for a video take when the host can act on it, and passes the take", async () => {
+    const added: string[] = [];
+    let closed = 0;
+    await renderMenu({
+      menu: { x: 1, y: 1, rel: "boards/0300/video/b.mp4", src: "cascade-media://p1/boards%2F0300%2Fvideo%2Fb.mp4", media: "video" },
+      onClose: () => { closed++; },
+      onAddToAnimatic: (rel) => added.push(rel),
+      selectTag: { selected: false, onToggle: () => {} },
+    });
+    expect(labels()[0]).toBe("Add to animatic");
+    await click("Add to animatic");
+    expect(added).toEqual(["boards/0300/video/b.mp4"]);
+    expect(closed).toBe(1);
+  });
+
+  it("is not offered for an image take, or without a handler", async () => {
+    await renderMenu({
+      menu: { x: 1, y: 1, rel: "boards/0300/frame.png", src: "cascade-media://p1/boards%2F0300%2Fframe.png", media: "image" },
+      onClose: () => {},
+      onAddToAnimatic: () => {},
+    });
+    expect(labels()).not.toContain("Add to animatic");
+    await act(async () => { root!.unmount(); });
+    root = null;
+    await renderMenu({
+      menu: { x: 1, y: 1, rel: "boards/0300/video/b.mp4", src: "cascade-media://p1/boards%2F0300%2Fvideo%2Fb.mp4", media: "video" },
+      onClose: () => {},
+    });
+    expect(labels()).not.toContain("Add to animatic");
+  });
+});

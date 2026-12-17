@@ -20,6 +20,7 @@ import type {
 } from "../../../../shared/ipc.js";
 import { DEFAULT_ASPECT_RATIO, isImageModel, offeredAspectRatios } from "../../../../shared/ipc.js";
 import { ModelOptionsForm, type ModelOptionValues } from "../ModelOptionsForm.js";
+import { ImageResolutionSelect } from "./ImageResolutionSelect.js";
 import { ReferencePromptEditor } from "./prompt-panel.js";
 import type { PromptReference } from "./references.js";
 
@@ -60,7 +61,8 @@ export interface ImageGenFormProps {
   styleReadOnly?: boolean;
   /** Persist a dropdown choice to the caller's remembered default. */
   onRemember?: (patch: MediaDefaultChoice) => void;
-  /** Resolution buckets offered (default 1k/2k/4k). */
+  /** Resolution buckets offered while the model lists none of its own
+   *  (default 1k/2k/4k). A model that lists its tiers is offered those. */
   resolutions?: string[];
   /** Render everything (default), or only one half — the suite splits the
    *  controls and the prompt into different panes. */
@@ -94,7 +96,7 @@ export function ImageGenForm({
   styleControl,
   styleReadOnly,
   onRemember,
-  resolutions = ["1k", "2k", "4k"],
+  resolutions,
   render = "all",
   children,
 }: ImageGenFormProps) {
@@ -136,16 +138,16 @@ export function ImageGenForm({
 
           <div className="prod-video-row">
             <label className="prod-label">Resolution
-              <select
-                className="prod-openart-select"
+              <ImageResolutionSelect
+                schema={schema}
                 value={resolution}
-                onChange={(e) => {
-                  onResolutionChange(e.target.value);
-                  onRemember?.({ resolution: e.target.value });
+                fallback={resolutions}
+                onChange={(r) => {
+                  if (!r) return;
+                  onResolutionChange(r);
+                  onRemember?.({ resolution: r });
                 }}
-              >
-                {resolutions.map((r) => <option key={r} value={r}>{r}</option>)}
-              </select>
+              />
             </label>
             <label className="prod-label">Aspect ratio
               <select

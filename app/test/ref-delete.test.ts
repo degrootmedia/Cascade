@@ -166,6 +166,51 @@ describe("deleteReference", () => {
     }
   });
 
+  it("reaches a shot sequence's canvas: both prompt modes, the timeline rows, wires and plain ids", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cascade-ref-delete-"));
+    try {
+      writeFile(root, "references/hero.png", "img");
+      const p = makeProduction(root, [makeShot("0100")]);
+      p.references = [
+        { id: "r1", name: "Hero", imagePath: "references/hero.png", shotIds: [] },
+        { id: "r2", name: "Dock", imagePath: "references/dock.png", shotIds: [] },
+      ];
+      p.shotSequences = [{
+        id: "sq1", name: "Sequence 01", shotIds: ["shot-0100"], enabled: true, accent: "blue",
+        graph: {
+          id: "sq1", number: "Sequence 01", audio: "", visual: "",
+          graphVideoNodes: [{ id: "vid0", prompt: "[0:00–0:05] @[Hero] on @[Dock].", refIds: ["r1", "r2"] }],
+          graphOutputSource: "ref", graphOutputRefId: "r1",
+          graphSequence: {
+            mode: "magic",
+            segments: [{ shotId: "shot-0100", durationSec: 5, prompt: "@[Hero] waves" }],
+            parked: { scenes: { prompt: "Dawn, @[Hero] and @[Dock].", wires: ["ref:r1", "ref:r2"], refIds: ["r1"] } },
+          },
+        },
+      }];
+
+      deleteReference(p, "r1", noop);
+
+      const g = p.shotSequences[0].graph!;
+      expect(g.graphVideoNodes![0].prompt).not.toContain("@[Hero]");
+      expect(g.graphVideoNodes![0].prompt).toContain("@[Dock]");
+      expect(g.graphVideoNodes![0].refIds).toEqual(["r2"]);
+      expect(g.graphOutputSource).toBeUndefined();
+      expect(g.graphOutputRefId).toBeUndefined();
+      expect(g.graphSequence!.segments![0].prompt).not.toContain("@[Hero]");
+      expect(g.graphSequence!.parked!.scenes!.prompt).not.toContain("@[Hero]");
+      expect(g.graphSequence!.parked!.scenes!.prompt).toContain("@[Dock]");
+      // The deleted reference's place is left empty; Dock keeps place 2.
+      expect(g.graphSequence!.parked!.scenes!.wires).toEqual(["", "ref:r2"]);
+      expect(g.graphSequence!.parked!.scenes!.refIds).toBeUndefined();
+      // The mode and the timeline stay as they were.
+      expect(g.graphSequence!.mode).toBe("magic");
+      expect(g.graphSequence!.segments![0]).toMatchObject({ shotId: "shot-0100", durationSec: 5 });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("throws for an unknown id and leaves state untouched", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "cascade-ref-delete-"));
     try {

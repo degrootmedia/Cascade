@@ -24,8 +24,11 @@ import type { HistoryCommitMeta } from "../shared/production-history.js";
 import { nextNumberedRefName, sanitizeReferenceName, suggestSuiteRefName } from "../shared/ref-names.js";
 import { parseStylePreset, STYLE_PRESET_SEEDS, type StylePreset } from "../shared/style-presets.js";
 import * as shotter from "./shotter.js";
-import { ingestScript, refineStylePrompt, refineCharacterDescription, generateStyleSet, stylePromptFromImage, assetPath, scriptMarkdown, generateBoards, planAnimatic, exportBoardPrompts, importBoards, importBoardDataUrl, importBoardVideo, pipeVideoFileToShot, pipeImageFileToShot, deleteReference, renameReference, assignReferenceAlias, dismissCitedRefName, describeReference, applyMagicRefDecision, deleteGeneration, saveGenerationAsReference, saveVideoStillAsReference, validReferenceCategoryId, newRefId, uniqueReferenceName, scanBoardImportFolder, effectivePrompt, shotReferences, refArtworkDataUrl, refMediaDataUrl, recordBoardArtwork, recordGraphImageGen, recordGraphVideoGen, completeImageGeneration, setTakeJob, takeAtPath, ensureEditNode, newClassicEditNode, applyJobShotChanges, completeVideoGeneration, completeEditGeneration, completeUpscaleGeneration, replaceVideoGenTake, recordGraphEditGen, hookImageGenToOutput, hookVideoGenToOutput, writeBoardFrame, writeStyleFrame, brandPrompt, archiveAsset, generateMagicPrompts, composeVideoPrompt, stripMagicLeakage, originalForJpegRel, regenerateBoardJpeg, relocateBoardsForRenumber, refreshBoardLinks, boardRefreshLines, refreshShotVideos, restoreOutdatedShot, removeOutdatedShot, deleteShotBoards, scanBoardRelinks, applyBoardRelinks, rehomeJobFilesAfterRenumber, characterSheetPrompt, upsertCharacterSheetRef, recordTweenBlockGen, tweenSelectedClips, tweenClampGap, syncTweenBlocks, buildTweenConcatList, unstitchTween, removeShotSequence, removeShotsFromSequences, relocateClipToSequence, deleteSequenceTake, effectiveShotStyle, styleFrameDataUrl } from "./pipeline.js";
-import { create720pReference, undoTrashDir } from "./pipeline.js";
+import { ingestScript, refineStylePrompt, refineCharacterDescription, generateStyleSet, stylePromptFromImage, assetPath, scriptMarkdown, generateBoards, planAnimatic, exportBoardPrompts, importBoards, importBoardDataUrl, importBoardVideo, pipeVideoFileToShot, pipeImageFileToShot,renameReference, assignReferenceAlias, dismissCitedRefName, describeReference, applyMagicRefDecision, deleteGeneration, saveGenerationAsReference, saveVideoStillAsReference, createReferenceCategory, validReferenceCategoryId, newRefId, uniqueReferenceName, scanBoardImportFolder, effectivePrompt, shotReferences, refArtworkDataUrl, refMediaDataUrl, recordBoardArtwork, recordGraphImageGen, recordGraphVideoGen, completeImageGeneration, setTakeJob, takeAtPath, ensureEditNode, newClassicEditNode, applyJobShotChanges, completeVideoGeneration, completeEditGeneration, completeUpscaleGeneration, swapTakeVersion, setTakeDraft, findTakeByJob, landPendingVideo, recordGraphEditGen, hookImageGenToOutput, hookVideoGenToOutput, writeBoardFrame, writeStyleFrame, brandPrompt, archiveAsset, generateMagicPrompts, composeVideoPrompt, stripMagicLeakage, originalForJpegRel, regenerateBoardJpeg, relocateBoardsForRenumber, refreshBoardLinks, boardRefreshLines, refreshShotVideos, restoreOutdatedShot, removeOutdatedShot, deleteShotBoards, scanBoardRelinks, applyBoardRelinks, rehomeJobFilesAfterRenumber, characterSheetPrompt, upsertCharacterSheetRef, recordTweenBlockGen, tweenSelectedClips, tweenClampGap, syncTweenBlocks, buildTweenConcatList, unstitchTween, removeShotSequence, removeShotsFromSequences, relocateClipToSequence, deleteSequenceTake, effectiveShotStyle, styleFrameDataUrl } from "./pipeline.js";
+import { create720pReference, pipedReferencePictureChanges, referencePictures, setReferenceImage, undoTrashDir } from "./pipeline.js";
+import { collectExternalUsage, dropTrashItem, emptyReferenceTrash, listReferenceTrash, planReferencePurge, purgeReferences, reservedReferencePaths, restoreReferenceFromTrash, saveOrRollBack, trashReferences, trashReplacedPicture } from "./reference-trash.js";
+import { referenceDeleteReasons, type ExternalUsageSource } from "../shared/reference-purge.js";
+import type { ReferencePurgePreview, ReferencePurgeResult, ReferenceRestoreResult, ReferenceTrashEmptied, ReferenceTrashListing } from "../shared/ipc.js";
 import { createGenerationLog } from "./generation-log.js";
 import { createGenerationService } from "./generations.js";
 import { createLostThumbs, findLostGenerations, trackFoundJob } from "./lost-generations.js";
@@ -34,6 +37,10 @@ import { resolvePromptTemplate, renderPromptTemplate, cameraGridPromptVars } fro
 import { McpManager } from "./mcp.js";
 import { lazyGroupNotes, splitMcpTools } from "./mcp-tools.js";
 import { assetPathInFolder } from "./pipeline.js";
+import { effectivePromptContent } from "./pipeline.js";
+import { claimSequenceMagicWrite, magicSubmissionRefusal, sceneSubmissionPlan, sequenceMagicContext, SequenceMagicError, unreadableFramesRefusal, validSequenceTarget, writeSequenceMagicPrompt } from "./sequence-magic.js";
+import { formatSequenceLength } from "../shared/sequence-magic.js";
+import type { SequenceRun } from "../shared/ipc.js";
 import { resolveProductionFile, classifyCopyImageSource, mediaMenuTargets, type CopyImageTarget } from "./media-menu.js";import { recordBoardEdit, selectBoardFrame, rebaseGenIndex, mergeJobShotNodes, buildEditGenPrompt, getEditNode, editNodeSelection, recordGraphUpscaleGen, shotVideoDir, shotVideoRelPath, writeShotVideo, resolveOutputRef, applyRefToOutput, refreshRefCopyFromFile, setShotSelectedOutput, syncShotGraphOutput, getVideoNode, mediaFiles } from "./pipeline.js";
 import { findGeneration } from "../shared/generations.js";
 import { createJobLedger, currentJobControls, recordProviderTask, resumeRecoveredJobs, runWithJobLedger } from "./jobs.js";
@@ -47,7 +54,7 @@ import { createProviders, listAllModelLadders, applyKindOverrides, resolveProvid
 import { getHiggsfieldCliStatus, resolveHiggsfieldCliBinary, setHiggsfieldCliWorkspace, getOpenArtCliStatus, resolveOpenArtCliBinary, applyOptionExposure, startCliSignIn, defaultCliRun } from "./providers/api.js";
 import { createAccounts, accountJobProvider, type Accounts } from "./accounts.js";
 import { accountOfMcpServer, type AccountSignInSpec } from "../shared/accounts.js";
-import { resolvePromptRefs } from "./providers/refs.js";
+import { citeWiredGenRefs, resolvePromptRefs } from "./providers/refs.js";
 import { styleTaggedRefIds } from "../shared/magic-refs.js";
 import { applyRefSwapsToIds, applyRefSwapsToPrompt, mergeRefSwaps, proactive720pSwaps, probeVideoInputs, resolveRefSwaps, retry720pOffer, unionVideoInputs, videoRefForEditSource, videoRefsForIds, videoRefsForPromptTags, type ResolvedRefSwap, type VideoInputRef } from "./video-retry.js";
 import type { MediaProvider, MediaProviderId } from "./providers/types.js";
@@ -85,7 +92,7 @@ import { makeOpenArtUploadTool } from "./openart-upload.js";
 import { PIPELINE_OFF, gateProductionTools, makeProductionAgentTools, type ProductionOp } from "./production-tools.js";
 import { createChatImages, type ChatImages } from "./chat-images.js";
 import type { ArtHost } from "./image-maker.js";
-import { ipcContract, generationProviderName, TWEEN_KEY_IMGGEN, isVideoGenRef, genRefLabel, genRefTakePath, wiredClips, type WiredClip, parseEditNodeKeyframe, sanitizeGenParams, sortByModelOrder,
+import { ipcContract, generationProviderName, TWEEN_KEY_IMGGEN, isVideoGenRef, isGenRefChipName, genRefLabel, genRefTakePath, wiredClips, type WiredClip, parseEditNodeKeyframe, sanitizeGenParams, sortByModelOrder,
 styleFrameOverride, normalizeCanvasBusy, nextPageZoomLevel, normalizeCameraGridData, recordSequenceVideoGen, sequenceSelectedTake, CAMERA_GRID_CATEGORY_ID, CAMERA_GRID_CATEGORY_NAME, 
 CAMERA_GRID_COLS, CAMERA_GRID_ROWS, type DisplayItem, type GraphSource, type ChatAttachment } from "../shared/ipc.js";
 import { validateIpcArgs } from "../shared/ipc-schemas.js";
@@ -104,11 +111,14 @@ import { cutoutCameraGrid } from "./camera-grid.js";
 import { shrinkImageToJpeg, imageDataUrlToBuffer } from "./image-downsample.js";
 import { IMAGE_IMPORT_LIMIT_BYTES, OVERSIZE_IMAGE_MESSAGE, OVERSIZE_IMAGE_CONVERT_LABEL } from "../shared/image-import.js";
 import { emptySuiteSession, imageAspectRatio, normalizeSuiteSession, suiteSourceParentId, type SuiteSession, type SuiteGenerateRequest, type SuiteEntry, type SuiteExportTarget, type SuiteExportResult, type SuiteFrameResult } from "../shared/ipc.js";
-import type { AgentEventIpc, ApprovalDecisionIpc, VerificationDecisionIpc, VerifyCommandIpc, SandboxModeIpc, Production, ProductionEvent, ReferencesExternalUpdate, ProductionShot, ShotSequence, VideoGenOptions, VideoModelOptions, ImageModelOptions, GenerationCostRequest, GenParams, CliModelSchema, ModelParamExposure, ModelParamDefaultValue, ModelProbeResult, HiggsfieldCliStatus, OpenArtCliStatus, ReferenceImageGenOptions, CustomRef, ReferenceSaveOptions, CharacterSheetGenOptions, CharacterSheetView, CharacterSheetBuilder, LedgerView, ExpensePriceRule, MediaModelLadder, CanvasBusySnapshot, DetachedCanvasContext, CameraGridCutoutRequest, CameraGridCutoutResult, CameraGridGenOptions, CameraGridImportResult, ImageGenAspectRatio, WorkspaceState, ActiveProductionInfo, GraphGenItem, GraphLayoutPatch, JobSnapshot, PendingImageGen, PendingImageTarget, PendingVideoGen, PendingVideoTarget } from "../shared/ipc.js";
+import type { AgentEventIpc, ApprovalDecisionIpc, VerificationDecisionIpc, VerifyCommandIpc, SandboxModeIpc, Production, ProductionEvent, ReferencesExternalUpdate, ProductionShot, ShotSequence, VideoGenOptions, VideoModelOptions, ImageModelOptions, GenerationCostRequest, GenParams, CliModelSchema, ModelParamExposure, ModelParamDefaultValue, ModelProbeResult, HiggsfieldCliStatus, OpenArtCliStatus, ReferenceImageGenOptions, CustomRef, ReferenceSaveOptions, ReferenceCategoryCreated, CharacterSheetGenOptions, CharacterSheetView, CharacterSheetBuilder, LedgerView, ExpensePriceRule, MediaModelLadder, CanvasBusySnapshot, DetachedCanvasContext, CameraGridCutoutRequest, CameraGridCutoutResult, CameraGridGenOptions, CameraGridImportResult, ImageGenAspectRatio, WorkspaceState, ActiveProductionInfo, GraphGenItem, GraphLayoutPatch, JobSnapshot, PendingImageGen, PendingImageTarget, PendingVideoGen, PendingVideoTarget } from "../shared/ipc.js";
 import type { SelectGraphTakeRequest } from "../shared/selected-output.js";
 import type { McpStatusIpc } from "../shared/ipc.js";
 import { resolveShotDisplay, shotStillRel } from "../shared/selected-output.js";
 import { effectiveTimeline, isActiveJobState, jobForChannel, jobLabel } from "../shared/ipc.js";
+import { draftTakeIndex, exportDraftWarning, finalOfDraft, resolutionName, type DraftTakeHit } from "../shared/draft.js";
+import { planVideoInputs } from "../shared/video-inputs.js";
+import type { DraftUpgradeOptions, DraftUpgradeRequest, TakeDraft } from "../shared/ipc.js";
 import { defaultGenjutsuModelId, genjutsuModeForModelId, isGenjutsuMode } from "../shared/ipc.js";
 
 let win: BrowserWindow | null = null;
@@ -541,8 +551,9 @@ function referenceAssetPaths(p: Production): Array<{ id: string; rel: string }> 
 /** An external save landed on a reference file: re-apply it wherever it is
  *  piped to a shot's frame output, then tell the renderer to reload the
  *  reference pixels (and those board copies) — no whole-document reload, so
- *  unsaved renderer edits can't be clobbered. */
-function handleExternalRefChanges(productionId: string, changes: RefChange[]): void {
+ *  unsaved renderer edits can't be clobbered. `quiet`: the change is the
+ *  app's own (an undo or redo), so the log does not call it an external edit. */
+function handleExternalRefChanges(productionId: string, changes: RefChange[], quiet = false): void {
   const p = productions.loadProduction(productionId);
   if (!p) return;
   const shots = p.scenes.flatMap((s) => s.shots);
@@ -562,7 +573,7 @@ function handleExternalRefChanges(productionId: string, changes: RefChange[]): v
       shotIds,
     } satisfies ReferencesExternalUpdate);
   }
-  if (touched) {
+  if (touched && !quiet) {
     safeSend("production:event", {
       id: productionId,
       message: `External edit applied — refreshed the storyboard frame for reference ${changes.map((c) => c.rel).join(", ")}`,
@@ -2902,11 +2913,28 @@ function registerIpc() {
   // per-production queue like every structural write, so a restore can
   // never interleave with a prompt save or a generation commit. Null =
   // nothing to undo/redo (the renderer keeps its current snapshot).
+  //
+  // A step that changes which picture a reference shows (the undo of a
+  // replace) also re-makes the frame of every shot piped from it: that frame
+  // is a copy in the boards folder, the same file before and after, so the
+  // restored document alone would leave it showing the other picture.
+  const restoreStep = (id: string, step: (id: string) => productions.ProductionFile | null): productions.ProductionFile | null => {
+    const current = productions.loadProduction(id);
+    const picturesBefore = current ? referencePictures(current) : null;
+    const restored = step(id);
+    if (restored && picturesBefore) {
+      // The files behind the references are other files now: follow those.
+      refWatcher.watch(id, restored);
+      const changes = pipedReferencePictureChanges(picturesBefore, restored);
+      if (changes.length) handleExternalRefChanges(id, changes, true);
+    }
+    return restored;
+  };
   handle("production:undo", (_e, id: string) =>
-    enqueueProduction(id, async () => undoProduction(id))
+    enqueueProduction(id, async () => restoreStep(id, undoProduction))
   );
   handle("production:redo", (_e, id: string) =>
-    enqueueProduction(id, async () => redoProduction(id))
+    enqueueProduction(id, async () => restoreStep(id, redoProduction))
   );
   handle("production:historyState", (_e, id: string) => historyState(id));
 
@@ -3462,9 +3490,13 @@ function registerIpc() {
    *  otherwise keep showing the frame as it was before the job. */
   function saveJobResult(p: Production): void {
     productions.saveProduction(p);
+    announceProductionChanged(p.meta.id);
+  }
+  /** Tell every window a production changed on disk, so each reloads it. */
+  function announceProductionChanged(id: string): void {
     for (const w of BrowserWindow.getAllWindows()) {
       try {
-        if (!w.isDestroyed()) w.webContents.send("production:changed", p.meta.id);
+        if (!w.isDestroyed()) w.webContents.send("production:changed", id);
       } catch { /* a destroyed window must not break the broadcast */ }
     }
   }
@@ -3487,10 +3519,17 @@ function registerIpc() {
     // builder) persist their new/updated entries — without them those changes
     // were silently dropped on save. `styles` is included so the style-frame
     // generator's written frame + pending-job record persist the same way.
-    for (const k of ["status", "currentStep", "magicEnabled", "magicBible", "magicRefDecisions", "assembly", "characters", "references", "referenceCategories", "styles"] as const) {
+    for (const k of ["status", "currentStep", "magicEnabled", "magicBible", "magicRefDecisions", "assembly", "characters", "referenceCategories", "styles"] as const) {
       if (JSON.stringify(before[k]) !== JSON.stringify(after[k])) {
         (fresh as unknown as Record<string, unknown>)[k] = after[k];
       }
+    }
+    // `references` is edited one reference at a time while a job runs (a
+    // delete or purge to the Trash, a restore, an import): copy ONLY the
+    // entries this job added or changed. Copying its whole list would bring
+    // back references trashed meanwhile and drop ones restored meanwhile.
+    if (JSON.stringify(before.references) !== JSON.stringify(after.references)) {
+      fresh.references = productions.applyReferenceDelta(fresh.references, before.references, after.references);
     }
     // magicPrompts is keyed by shot id and written one entry at a time (bulk
     // generation, per-shot regeneration, and the prompt drawer's
@@ -3659,6 +3698,7 @@ function registerIpc() {
     // running (synchronously, still inside that job's async context).
     onAccepted: (jobId, model) => recordProviderTask(jobId, providerFromModel(model), model),
     bill: billFetchedGeneration,
+    videoSize: (p, rel) => clipSize(p, rel),
     // A receipt that kept no hashes of what was uploaded: work them out from
     // the shot's style frame and references, so a fetch can still tell an
     // echoed input (usually the style frame) from the finished picture.
@@ -4533,7 +4573,8 @@ function registerIpc() {
   });
 
   // Step 3: Magic Prompt — generate content-only prompts for the full storyboard (enables magic toggle).
-  handle("production:generateMagicPrompts", async (_e, id: string) => {
+  // `unmappedTextOnly`: Cast & Sets' Write — entries left with no reference are saved as text only, in the same run.
+  handle("production:generateMagicPrompts", async (_e, id: string, opts?: { unmappedTextOnly?: boolean }) => {
     const p = productions.loadProduction(id);
     if (!p) throw new Error("Production not found.");
     if (!p.scenes.some((s) => s.shots.length)) throw new Error("No shots yet — ingest a script on the Script page first.");
@@ -4547,7 +4588,7 @@ function registerIpc() {
         const pq = productions.loadProduction(id);
         if (!pq) throw new Error("Production not found.");
         const before = structuredClone(pq);
-        await generateMagicPrompts(pq, apiKey, settings.getModel(), (m, l) => productionEmit(id, m, l), settings.getBaseUrl());
+        await generateMagicPrompts(pq, apiKey, settings.getModel(), (m, l) => productionEmit(id, m, l), settings.getBaseUrl(), undefined, { unmappedTextOnly: opts?.unmappedTextOnly === true });
         await enqueueProduction(id, async () => {
           saveJobResult(rebaseProduction(before, pq));
         });
@@ -5221,6 +5262,18 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     return { reference, production: p };
   });
 
+  // The save-reference popup's "New category": find-or-create by name, saved
+  // before the reply so the reference being saved can go straight into it.
+  // Broadcast, because the popup opens from surfaces (suites, a video
+  // lightbox) that don't hold the production the workspace renders.
+  handle("production:createReferenceCategory", (_e, id: string, name: string): ReferenceCategoryCreated => {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    const { category, existed } = createReferenceCategory(p, name);
+    if (!existed) saveJobResult(p);
+    return { category, existed, production: p };
+  });
+
   handle("production:useFileAsFrame", (_e, id: string, rel: string, shotId: string): { shotNumber: string; production: Production } => {
     const p = productions.loadProduction(id);
     if (!p) throw new Error("Production not found.");
@@ -5282,10 +5335,11 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     runVideoJob(id, `Generating a video for a shot`, async (p, emit) => {
       const shot = p.scenes.flatMap((s) => s.shots).find((s) => s.id === shotId);
       if (!shot) throw new Error("Shot not found.");
-      // The video animates the shot's current frame (the pipe when bound).
+      // The video animates the shot's current frame (the pipe when bound);
+      // with no frame, the prompt's references alone (decided below, once
+      // the prompt is final).
       const frame = resolveShotDisplay(shot);
       const frameRel = frame.media === "still" ? frame.path : frame.stillPath;
-      if (!frameRel) throw new Error("Generate or import a frame for this shot first — the frame is the video's source.");
       const clean: VideoGenOptions = {
         model: await modelOrDefault("video", opts?.model),
         resolution: typeof opts?.resolution === "string" && opts.resolution.trim() ? opts.resolution.trim() : "1080p",
@@ -5308,13 +5362,35 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       const classicSwaps = resolveRefSwaps(p, opts?.refSwaps);
       if (classicSwaps.length) clean.prompt = applyRefSwapsToPrompt(clean.prompt, classicSwaps);
       clean.prompt = withNoMusicInstruction(clean.prompt);
+      // Generators wired straight into the shot's video prompt (no saved
+      // reference) are cited by their chip (`@[Image node frame]`) in the
+      // text both views share: send each one's selected take as the node
+      // view does, cited as the image it uploads as - never the bare tag.
+      const classicNode = (shot.graphVideoNodes ?? []).find((n) => n.id === "vid0");
+      const classicGenIds = (classicNode?.refIds ?? []).filter(isVideoGenRef);
+      const classicClipFiles = classicNode?.downsampleVideoRefs ? await buildWiredClip720p(p, wiredClips(shot, classicGenIds)) : new Map<string, string>();
+      const classicGens = resolveGenRefIds(p, shot, classicGenIds, classicClipFiles);
+      clean.prompt = citeWiredGenRefs(clean.prompt, classicGens.refs.map((r) => r.name), classicGens.unsent);
+      if (classicGens.unsent.length) emit(`Shot ${shot.number}: ${unsentWiresLine(classicGens.unsent)}`);
+      // What the clip is made from - the rule the video node shares
+      // (`planVideoInputs`): the shot's frame, else the prompt's references
+      // alone. Refused here, before anything is sent, when neither exists.
+      const classicPlan = planVideoInputs({ surface: "classic", hasSource: !!frameRel, prompt: clean.prompt, wiredReferences: classicGens.refs.length, unsentReferences: classicGens.unsent });
+      if (classicPlan.mode === "refused") throw new Error(classicPlan.message);
+      if (classicPlan.mode === "references") {
+        clean.withoutSource = true;
+        emit(`Shot ${shot.number}: no frame yet — making the video from the prompt's references alone.`);
+      }
       const classicVideoInputs = videoRefsForPromptTags(p, clean.prompt);
       // A job that outlives its wait is tagged so a later fetch applies the
       // clip as the shot's video (the classic flow).
       const classicReceipts = generations.videoReceipts(id, shotId, { kind: "videoPath" });
       let rel: string;
+      let classicDraft: TakeDraft | undefined;
       try {
-        rel = (await classicReceipts.run((onPending) => classicProvider.generateVideoClip(p, shot, { ...clean, onPending }, emit))).rel;
+        const res = await classicReceipts.run((onPending) => classicProvider.generateVideoClip(p, shot, { ...clean, onPending }, emit, undefined, classicGens.refs));
+        rel = res.rel;
+        classicDraft = res.draft;
       } catch (e) {
         await emit720pRetryOffer(id, p, shot, { inputs: classicVideoInputs, providerId: classicProvider.id, surface: "classic", mayHaveBilled: classicReceipts.submitted(), leftPending: classicReceipts.rendering() });
         throw e;
@@ -5325,8 +5401,9 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       if (showing.media === "clip" && showing.path && showing.path !== rel) {
         mediaFiles.trashFile(p, showing.path, undoTrashDir(p));
       }
-      completeVideoGeneration(shot, "vid0", rel, clean.prompt, clean.model, undefined, "classic");
+      completeVideoGeneration(shot, "vid0", rel, clean.prompt, clean.model, "classic");
       setTakeJob(shot, rel, classicReceipts.jobId());
+      await markDraftTake(p, shot, rel, classicDraft);
       emit(`Shot ${shot.number}: video ready — it will play for the shot's ${shot.durationSec ?? 3}s window in the animatic.`, "done");
     })
   );
@@ -5382,15 +5459,10 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       if (!shot) throw new Error("Shot not found.");
       const nodeId = typeof opts?.nodeId === "string" && opts.nodeId ? opts.nodeId : "vid0";
       const modelChoice = await modelOrDefault("video", opts?.model);
-      // The video node has no draft toggle: a stale persisted `draft` param
-      // (from before its removal) is stripped so it can never submit a
-      // draft — or ride the schema extras as `--draft` — again.
+      // Whether the job is a draft is the provider's rule (Seedance 2.5 at
+      // 480p, see `applyDraftRule`): a `draft` left in saved options is
+      // taken out there, for every surface at once.
       const paramBag = opts?.params && typeof opts.params === "object" ? { ...opts.params } : undefined;
-      if (paramBag) {
-        delete (paramBag as Record<string, unknown>).draft;
-        delete (paramBag as Record<string, unknown>).draft_job_id;
-        delete (paramBag as Record<string, unknown>).draftJobId;
-      }
       const clean: VideoGenOptions = {
         model: modelChoice,
         resolution: typeof opts?.resolution === "string" && opts.resolution.trim() ? opts.resolution.trim() : "1080p",
@@ -5428,22 +5500,42 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       if (nodeSwaps.length) clean.prompt = applyRefSwapsToPrompt(clean.prompt, nodeSwaps);
       clean.prompt = withNoMusicInstruction(clean.prompt);
       const effectiveRefIds = applyRefSwapsToIds(opts?.refIds, nodeSwaps);
-      const { refs: extraRefs, unsent: nodeUnsent } = resolveGenRefIds(p, shot, effectiveRefIds, nodeClipFiles);
-      if (nodeUnsent.length) emit(`Shot ${shot.number}: ${unsentWiresLine(nodeUnsent)}`);
+      const { refs: extraRefs, unsent: nodeUnsent, missing: nodeMissing } = resolveGenRefIds(p, shot, effectiveRefIds, nodeClipFiles);
+      // Each wired generator is cited by its chip (`@[Image node frame]`),
+      // numbered by the provider as the image its take uploads as.
+      clean.prompt = citeWiredGenRefs(clean.prompt, extraRefs.filter((r) => isGenRefChipName(r.name)).map((r) => r.name), nodeUnsent);
       const sourcePath = typeof opts?.sourcePath === "string" && opts.sourcePath.trim() ? opts.sourcePath.trim() : undefined;
+      // What the clip is made from - the rule the classic dialog shares
+      // (`planVideoInputs`): the wired source, else the shot's frame (the
+      // provider's fallback, shown as "Source: shot frame"), else the
+      // prompt's references alone. Refused here, before anything is sent,
+      // when none of those has something to send.
+      const nodePlan = planVideoInputs({
+        surface: "node",
+        hasSource: !!sourcePath || !!shot.artwork?.trim(),
+        sourceWired: !!genNode?.source,
+        prompt: clean.prompt,
+        wiredReferences: extraRefs.length,
+        unsentReferences: [...nodeUnsent, ...nodeMissing],
+      });
+      if (nodePlan.mode === "refused") throw new Error(nodePlan.message);
+      if (nodePlan.mode === "references") clean.withoutSource = true;
+      if (nodeUnsent.length) emit(`Shot ${shot.number}: ${unsentWiresLine(nodeUnsent)}`);
       const nodeProvider = mediaFor(clean.model);
       const nodeVideoInputs = unionVideoInputs(
         videoRefsForIds(p, effectiveRefIds),
         videoRefsForPromptTags(p, clean.prompt)
       );
-      emit(`Shot ${shot.number}: generating a ${clean.durationSec}s video${clean.model !== "auto" ? ` via ${clean.model}` : ""}${extraRefs.length ? ` (${extraRefs.length} reference${extraRefs.length === 1 ? "" : "s"})` : ""}…`);
+      emit(`Shot ${shot.number}: generating a ${clean.durationSec}s video${clean.model !== "auto" ? ` via ${clean.model}` : ""}${extraRefs.length ? ` (${extraRefs.length} reference${extraRefs.length === 1 ? "" : "s"})` : ""}${clean.withoutSource ? " from the prompt's references alone (no source frame)" : ""}…`);
       // A job that outlives its wait is tagged so a later fetch stores the
       // clip on the video generation node (and the output when it feeds it).
       const nodeReceipts = generations.videoReceipts(id, shotId, { kind: "videoNode", ...(sourcePath ? { sourcePath } : {}), nodeId });
       let rel: string;
+      let nodeDraft: TakeDraft | undefined;
       try {
         const res = await nodeReceipts.run((onPending) => nodeProvider.generateVideoClip(p, shot, { ...clean, onPending }, emit, sourcePath, extraRefs));
         rel = res.rel;
+        nodeDraft = res.draft;
       } catch (e) {
         await emit720pRetryOffer(id, p, shot, { inputs: nodeVideoInputs, providerId: nodeProvider.id, surface: "videoNode", nodeId, mayHaveBilled: nodeReceipts.submitted(), leftPending: nodeReceipts.rendering() });
         await emitWiredClipSizeHint(id, p, shot, { clips: genNode?.downsampleVideoRefs ? [] : nodeWiredClips, providerId: nodeProvider.id, leftPending: nodeReceipts.rendering() });
@@ -5451,64 +5543,163 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       }
       // Node-view generation: record on the node only — Frame Output
       // never changes until the user wires this node explicitly.
-      completeVideoGeneration(shot, nodeId, rel, clean.prompt, clean.model, undefined, "node");
+      completeVideoGeneration(shot, nodeId, rel, clean.prompt, clean.model, "node");
       setTakeJob(shot, rel, nodeReceipts.jobId());
+      await markDraftTake(p, shot, rel, nodeDraft);
       emit(`Shot ${shot.number}: node video ready.`, "done");
     })
   );
 
-  // Finalize a Seedance 2.5 draft take at 1080p. The vendor reuses the draft
-  // job's inputs within its upgrade window; the full-res clip REPLACES the
-  // draft take in place (its 480p file is removed) so the node keeps one clean
-  // take, and the ledger bills the finalize as a second generation.
-  handle("production:upgradeDraftVideo", (_e, id: string, shotId: string, nodeId: string, rel: string) =>
-    runVideoJob(id, "finalizing a draft video at 1080p", async (p, emit) => {
-      const shot = p.scenes.flatMap((s) => s.shots).find((s) => s.id === shotId);
-      if (!shot) throw new Error("Shot not found.");
-      const node = (shot.graphVideoNodes ?? []).find((n) => n.id === (nodeId || "vid0"));
-      const item = node?.gens?.find((g) => g.path === rel);
-      if (!item) throw new Error("That draft take is no longer in this node's history.");
-      if (!item.draftJobId) throw new Error("That take isn't an upgradeable Seedance draft.");
-      const clean: VideoGenOptions = {
-        model: item.model,
-        resolution: "1080p",
-        durationSec: Number(node?.durationSec) > 0 ? Number(node!.durationSec) : 0,
-        prompt: "",
-        draftJobId: item.draftJobId,
-      };
-      // The finalize is a paid job of its own: its receipt is stored at submit
-      // and, when the wait runs out, kept on this node for Fetch (the clip
-      // then replaces the draft take, as below).
-      const finalReceipts = generations.videoReceipts(id, shotId, { kind: "videoNode", nodeId: nodeId || "vid0", replacesTake: rel });
-      emit(`Shot ${shot.number}: finalizing the draft at 1080p…`);
-      let nextRel: string;
-      try {
-        nextRel = (await finalReceipts.run((onPending) => mediaFor(clean.model).generateVideoClip(p, shot, { ...clean, onPending }, emit))).rel;
-      } catch (e) {
-        // A submitted finalize may still be rendering: its row is kept for
-        // Fetch, and the vendor's own message says why it stopped.
-        if (finalReceipts.rendering()) throw e;
-        // Surface the vendor reason with a hint about the upgrade window, since
-        // an expired draft is the common cause.
-        throw new Error(`${friendlyApiError(e)} The draft may be past its 7-day vendor upgrade window (or already finalized).`);
+  // ---- drafts (Seedance 2.5 at 480p; see shared/draft.ts) ---------------------
+
+  /** A draft take named by its file, with what a job made from it needs: the
+   *  shot the provider call runs against (a sequence borrows its first member
+   *  shot, as its generations do) and where the result belongs. */
+  function draftJobTarget(p: Production, rel: string): { hit: DraftTakeHit; anchor: ProductionShot; target: Extract<PendingVideoTarget, { kind: "videoNode" | "tween" | "sequence" }> } {
+    const hit = draftTakeIndex(p).get(rel);
+    if (!hit) throw new Error("That take is not a draft any more, so there is nothing to upgrade.");
+    const { ref } = hit;
+    const allShots = [...p.scenes.flatMap((s) => s.shots), ...(p.outdatedShots ?? [])];
+    if (ref.sequenceId) {
+      const seq = (p.shotSequences ?? []).find((s) => s.id === ref.sequenceId);
+      const anchor = seq && allShots.find((s) => seq.shotIds.includes(s.id));
+      if (!seq || !anchor) throw new Error("This sequence has no member shots left to generate against.");
+      // The final is made from the draft's own request: it keeps the draft's
+      // run record (mode, Magic length, references), also if it lands late.
+      const run = (seq.graph?.graphVideoNodes ?? []).flatMap((n) => n.gens ?? []).find((g) => g.path === rel)?.sequence;
+      return { hit, anchor, target: { kind: "sequence", sequenceId: seq.id, nodeId: ref.nodeId ?? "vid0", ...(run ? { run } : {}) } };
+    }
+    const anchor = allShots.find((s) => s.id === ref.shotId);
+    if (!anchor) throw new Error("Shot not found.");
+    return { hit, anchor, target: ref.blockId ? { kind: "tween", blockId: ref.blockId } : { kind: "videoNode", nodeId: ref.nodeId ?? "vid0" } };
+  }
+
+  /** Put a version of the take at `rel` in its place, on the saved document
+   *  (`swapTakeVersion`). */
+  function swapVersionOnSaved(id: string, rel: string, versionRel: string): Promise<Production> {
+    return enqueueProduction(id, async () => {
+      const p = productions.loadProduction(id);
+      if (!p) throw new Error("Production not found.");
+      const holders = [...p.scenes.flatMap((s) => s.shots), ...(p.shotSequences ?? []).flatMap((s) => (s.graph ? [s.graph] : []))];
+      if (!holders.some((h) => swapTakeVersion(p, h, rel, versionRel))) throw new Error("That version is no longer kept with this take.");
+      saveJobResult(p);
+      return p;
+    });
+  }
+
+  // What the Upgrade panel shows for one draft: what it can become, each with
+  // the provider's live price. Asked each time the panel opens; spends nothing.
+  handle("production:draftUpgradeOptions", async (_e, id: string, rel: string): Promise<DraftUpgradeOptions> => {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    const { hit } = draftJobTarget(p, rel);
+    const provider = providers[hit.draft.provider];
+    if (!provider.draftUpgradeOptions) throw new Error(`${provider.displayName} has no draft upgrade.`);
+    return provider.draftUpgradeOptions(hit.draft, hit.item.model);
+  });
+
+  // Upgrade a draft (`finalize`: the same take at a higher resolution, which
+  // takes the draft's place) or generate a new take from the draft's own
+  // request at another resolution (`regenerate`: a take of its own, which may
+  // differ). Everything sent comes from what was kept with the draft, never
+  // from the node as it is now.
+  //
+  // An upgrade is paid once: a job already sent for this draft is fetched,
+  // not sent again (here, by its row in the generation log; in the provider,
+  // by its lock and by the vendor's own job list).
+  handle("production:upgradeDraft", (_e, id: string, req: DraftUpgradeRequest) =>
+    runVideoJob(id, req?.mode === "regenerate" ? "generating a new take from a draft" : "upgrading a draft", async (p, emit) => {
+      const rel = typeof req?.rel === "string" ? req.rel : "";
+      const resolution = typeof req?.resolution === "string" ? req.resolution.trim() : "";
+      if (!rel || !resolution) throw new Error("Pick a resolution first. Nothing was sent.");
+      // A request that does not say which of the two it is spends nothing.
+      if (req.mode !== "finalize" && req.mode !== "regenerate") throw new Error("That is neither an upgrade nor a new take. Nothing was sent.");
+      const finalize = req.mode === "finalize";
+      const { hit, anchor, target } = draftJobTarget(p, rel);
+      const provider = providers[hit.draft.provider];
+      if (!provider.generateFromDraft) throw new Error(`${provider.displayName} has no draft upgrade.`);
+      const generateFromDraft = provider.generateFromDraft.bind(provider);
+      if (finalize) {
+        // A draft that was put back in place of its final still has that
+        // final: it goes back in its place. An upgrade is never bought twice.
+        const kept = finalOfDraft(hit.item);
+        if (kept) {
+          await swapVersionOnSaved(id, rel, kept.path);
+          emit(`${hit.where}: this draft was already upgraded${hit.draft.replacedBy?.resolution ? ` to ${resolutionName(hit.draft.replacedBy.resolution)}` : ""}. The upgraded take is back in its place; nothing was sent or paid.`, "done");
+          return;
+        }
+        const sent = generations.rendering(id, undefined, "video").find((r) => r.media === "video" && r.receipt.finalizesDraft === hit.draft.jobId);
+        if (sent) {
+          emit(`${hit.where}: an upgrade of this draft was already sent. Fetching it; nothing is sent again.`, "info");
+          if ((await generations.check(id, sent.id)) === "rendering") {
+            emit(`${hit.where}: the upgrade is still rendering at Higgsfield. It takes the draft's place on its own when it is done.`, "info");
+          }
+          return;
+        }
       }
-      // Replace the take in place — same slot/selection, no dangling 480p file.
-      const superseded = replaceVideoGenTake(shot, nodeId, rel, nextRel);
-      if (superseded && superseded !== nextRel) mediaFiles.trashFile(p, superseded, undoTrashDir(p));
-      setTakeJob(shot, nextRel, finalReceipts.jobId());
-      emit(`Shot ${shot.number}: draft finalized at 1080p.`, "done");
+      const jobTarget: PendingVideoTarget = finalize ? { ...target, replacesTake: rel } : target;
+      const receipts = generations.videoReceipts(id, anchor.id, jobTarget);
+      const from = { draft: hit.draft, model: hit.item.model, resolution, finalize, prompt: hit.item.prompt };
+      const res = await receipts.run((onPending) => generateFromDraft(p, anchor, { ...from, onPending }, emit));
+      const size = await clipSize(p, res.rel);
+      // Landed on the document as it is now, not on this job's copy: the final
+      // takes over the draft's registry entry and timeline clips, which only
+      // the saved document holds. The same landing a late fetch uses.
+      const inPlace = await enqueueProduction(id, async (): Promise<boolean> => {
+        const fresh = productions.loadProduction(id);
+        const freshAnchor = fresh && [...fresh.scenes.flatMap((s) => s.shots), ...(fresh.outdatedShots ?? [])].find((s) => s.id === anchor.id);
+        if (!fresh || !freshAnchor) return false;
+        // A fetch that landed this job's result meanwhile leaves nothing to do.
+        const already = findTakeByJob(fresh, res.jobId);
+        if (already) return !!already.fromDraft;
+        const receipt: PendingVideoGen = {
+          historyId: res.jobId, prompt: hit.item.prompt, model: hit.item.model, resolution: res.resolution,
+          at: new Date().toISOString(), target: jobTarget,
+          ...(finalize ? { finalizesDraft: hit.draft.jobId } : {}),
+        };
+        const credits = res.estimated !== undefined || res.actual !== undefined
+          ? { ...(res.estimated !== undefined ? { estimated: res.estimated } : {}), ...(res.actual !== undefined ? { actual: res.actual } : {}) }
+          : undefined;
+        landPendingVideo(fresh, freshAnchor, res.rel, receipt, { jobId: res.jobId, select: true, ...(size ? { size } : {}), ...(credits ? { credits } : {}) });
+        saveJobResult(fresh);
+        return !!findTakeByJob(fresh, res.jobId)?.fromDraft;
+      });
+      // Said as it happened: a draft deleted while its upgrade rendered leaves
+      // the paid clip as a take of its own. A stitched in-betweener clip is a
+      // copy made from the block's takes as they were: it is stitched again
+      // by hand, as after any change of a block's take (exports use the
+      // blocks' own clips, so they carry the upgrade either way).
+      const restitch = finalize && inPlace && target.kind === "tween" && anchor.graphTweenOutput
+        ? " The stitched clip was made from the draft: stitch the in-betweener again to see the upgrade there. Exports use the blocks' own clips and already carry it."
+        : "";
+      emit(
+        !finalize
+          ? `${hit.where}: new ${resolutionName(res.resolution)} take ready.`
+          : inPlace
+            ? `${hit.where}: upgraded to ${resolutionName(res.resolution)}. It took the draft's place; the 480p draft is kept in the take's history.${restitch}`
+            : `${hit.where}: the ${resolutionName(res.resolution)} upgrade is in, as a take of its own: the draft it was made from is no longer there to replace.`,
+        "done"
+      );
     })
   );
 
-  // Shot sequence canvas: generate a clip for one of its video nodes. The
-  // wired inputs (member frames + references, in socket order) ride as visual
-  // references ONLY — no start/end frame slot. The member frames are peer
+  // Put another version of a take in its place: the original draft back in
+  // place of its final, or the final back. Free, and nothing is deleted: the
+  // version that leaves the place is kept under the one that takes it.
+  handle("production:restoreTakeVersion", (_e, id: string, rel: string, versionRel: string) => swapVersionOnSaved(id, rel, versionRel));
+
+  // Shot sequence canvas: generate a clip for one of its video nodes. In
+  // Scene References (the default) the wired inputs (member frames +
+  // references, in socket order) ride as visual references ONLY — no
+  // start/end frame slot. In Magic Sequence Prompt (`opts.mode === "magic"`)
+  // the written prompt and its reference chips are the whole input; no member
+  // frame is sent. The member frames are peer
   // references for a multi-shot timeline, not one animated still, and some
   // Higgsfield models reject mixing reference media with frame slots. The
   // finished clip is relocated into the sequence's own folder so a board
   // renumber can never orphan it. Stored on the video node's take history;
   // the frame output node decides what actually feeds the animatic.
-  handle("production:generateSequenceVideo", (_e, id: string, sequenceId: string, opts: { nodeId?: string; prompt?: string; model?: string; resolution?: string; durationSec?: number; refIds?: string[]; params?: Record<string, string | number | boolean | string[]> }) =>
+  handle("production:generateSequenceVideo", (_e, id: string, sequenceId: string, opts: { nodeId?: string; prompt?: string; model?: string; resolution?: string; durationSec?: number; refIds?: string[]; params?: Record<string, string | number | boolean | string[]>; mode?: string; targetSec?: unknown }) =>
     runVideoJob(id, "generating a shot sequence video", async (p, emit) => {
       const seq = (p.shotSequences ?? []).find((s) => s.id === sequenceId);
       if (!seq) throw new Error("Shot sequence not found.");
@@ -5523,15 +5714,35 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
         refsOnly: true,
       };
       if (!clean.prompt) throw new Error("Describe the motion first (e.g. \"camera pans left, leaves drift\").");
-      // Wired inputs in socket order (falls back to the span): member frames
-      // resolve to their shot's current artwork, everything else to the
-      // reference it names. Only inputs with uploadable media count — a blank
-      // panel has nothing to animate; when none do, say so instead of
-      // submitting an empty job.
       const shots = [...p.scenes.flatMap((s) => s.shots), ...(p.outdatedShots ?? [])];
+      // Magic Sequence Prompt: the written prompt and its general references
+      // are the whole input. No member frame, no source frame, and no
+      // fallback to the span: the chips upload in their order and the
+      // provider labels them from what it sent (`withoutSource`).
+      if (opts?.mode === "magic") {
+        clean.withoutSource = true;
+        const { extras, unsendable } = resolvePromptRefs(p, clean.prompt, 0, true);
+        const refusal = magicSubmissionRefusal({
+          prompt: clean.prompt,
+          memberFrameNames: shots.filter((s) => seq.shotIds.includes(s.id)).map((s) => `Shot ${s.number}`),
+          sendable: extras.map((r) => r.name),
+          unsendable,
+        });
+        if (refusal) throw new Error(refusal);
+        const targetSec = validSequenceTarget(opts.targetSec);
+        const run: SequenceRun = { mode: "magic", ...(targetSec !== null ? { targetSec } : {}), references: extras.map((r) => r.name) };
+        await runSequenceClip(p, seq, nodeId, clean, emit, undefined, [], run, `from the Magic Sequence Prompt (${extras.length} reference${extras.length === 1 ? "" : "s"})`);
+        return;
+      }
+      // Scene References: wired inputs in socket order (falls back to the
+      // span): member frames resolve to their shot's current artwork,
+      // everything else to the reference it names. Only inputs with
+      // uploadable media count — a blank panel has nothing to animate; when
+      // none do, say so instead of submitting an empty job.
       const node = (seq.graph?.graphVideoNodes ?? []).find((n) => n.id === nodeId) ?? (seq.graph?.graphVideoNodes ?? [])[0];
       const inputIds = Array.isArray(opts?.refIds) && opts.refIds.length ? opts.refIds : (node?.refIds ?? seq.shotIds);
       const inputs: { name: string; dataUrl: string; imageRel?: string }[] = [];
+      const unreadable: { shot: string; rel: string }[] = [];
       for (const iid of inputIds) {
         const shot = shots.find((s) => s.id === iid);
         // Member frames resolve through the shared display (the pipe when
@@ -5541,6 +5752,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
         if (frameRel) {
           const data = refArtworkDataUrl(p, { imagePath: frameRel });
           if (data) inputs.push({ name: `Shot ${shot!.number}`, dataUrl: data, imageRel: frameRel });
+          else unreadable.push({ shot: shot!.number, rel: frameRel });
           continue;
         }
         const ref = (p.references ?? []).find((r) => r.id === iid);
@@ -5549,7 +5761,17 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
           if (data) inputs.push({ name: ref.name, dataUrl: data, ...(!ref.media && ref.imagePath ? { imageRel: ref.imagePath } : {}) });
         }
       }
-      if (!inputs.length) throw new Error("Nothing to animate yet — generate the member frames first (or wire references in).");
+      // The Visuals' reference chips upload after the inputs (the provider
+      // resolves them from the text). With no member frame yet they are the
+      // whole input, sent with no source frame.
+      // The canvas numbered the frames as they upload: one that can't be read
+      // would shift every later number, so stop before anything is sent.
+      const unreadableRefusal = unreadableFramesRefusal(unreadable);
+      if (unreadableRefusal) throw new Error(unreadableRefusal);
+      const chipRefs = resolvePromptRefs(p, clean.prompt, inputs.length, true).extras;
+      const plan = sceneSubmissionPlan(inputs.length, chipRefs.length);
+      if (plan.refusal) throw new Error(plan.refusal);
+      if (plan.withoutSource) clean.withoutSource = true;
       // Every input rides as a visual reference (refsOnly) — there is no
       // animated source frame. Image member frames upload from disk via
       // sourcePath only when a provider needs a file path; the data URLs
@@ -5557,29 +5779,104 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       const firstImage = inputs.find((r) => r.imageRel);
       const sourcePath = firstImage?.imageRel;
       const extraRefs = inputs.filter((r) => r !== firstImage).map((r) => ({ name: r.name, dataUrl: r.dataUrl }));
-      // Providers are shot-parameterized (they write into a board folder), so
-      // borrow the first member shot for the vendor call and detach the result
-      // from it afterwards.
-      const anchor = shots.find((s) => seq.shotIds.includes(s.id));
-      if (!anchor) throw new Error("This sequence has no member shots left to generate against.");
-      emit(`${seq.name}: generating a ${clean.durationSec}s video${clean.model !== "auto" ? ` via ${clean.model}` : ""} from ${inputs.length} input${inputs.length === 1 ? "" : "s"}…`);
-      clean.prompt = withNoMusicInstruction(clean.prompt);
-      // A job that outlives its wait is logged under the anchor shot and
-      // names this sequence node, so a fetch lands the clip here, not on the
-      // anchor.
-      const seqReceipts = generations.videoReceipts(id, anchor.id, { kind: "sequence", sequenceId: seq.id, nodeId });
-      const res = await seqReceipts.run((onPending) => mediaFor(clean.model).generateVideoClip(p, anchor, { ...clean, onPending }, emit, sourcePath, extraRefs));
-      const rel = relocateClipToSequence(p, seq, res.rel);
-      recordSequenceVideoGen(seq, nodeId, rel, clean.prompt, clean.model);
-      if (seq.graph) setTakeJob(seq.graph, rel, seqReceipts.jobId());
-      emit(`${seq.name}: sequence video ready.`, "done");
+      // What uploads, in order (the provider's assembly): the inputs, then the
+      // prompt's own reference chips.
+      const run: SequenceRun = { mode: "scenes", references: [...inputs.map((r) => r.name), ...chipRefs.map((r) => r.name)] };
+      await runSequenceClip(p, seq, nodeId, clean, emit, sourcePath, extraRefs, run, `from ${inputs.length} input${inputs.length === 1 ? "" : "s"}`);
     })
   );
+
+  /** Submit one sequence clip and store it on the sequence's video node. */
+  async function runSequenceClip(
+    p: Production,
+    seq: ShotSequence,
+    nodeId: string,
+    clean: VideoGenOptions,
+    emit: (message: string, level?: ProductionEvent["level"]) => void,
+    sourcePath: string | undefined,
+    extraRefs: { name: string; dataUrl: string }[],
+    run: SequenceRun,
+    madeFrom: string,
+  ): Promise<void> {
+    const id = p.meta.id;
+    const shots = [...p.scenes.flatMap((s) => s.shots), ...(p.outdatedShots ?? [])];
+    // Providers are shot-parameterized (they write into a board folder), so
+    // borrow the first member shot for the vendor call and detach the result
+    // from it afterwards.
+    const anchor = shots.find((s) => seq.shotIds.includes(s.id));
+    if (!anchor) throw new Error("This sequence has no member shots left to generate against.");
+    emit(`${seq.name}: generating a ${clean.durationSec}s video${clean.model !== "auto" ? ` via ${clean.model}` : ""} ${madeFrom}…`);
+    clean.prompt = withNoMusicInstruction(clean.prompt);
+    // A job that outlives its wait is logged under the anchor shot and
+    // names this sequence node (and what the run sent), so a fetch lands the
+    // clip here, not on the anchor.
+    const seqReceipts = generations.videoReceipts(id, anchor.id, { kind: "sequence", sequenceId: seq.id, nodeId, run });
+    const res = await seqReceipts.run((onPending) => mediaFor(clean.model).generateVideoClip(p, anchor, { ...clean, onPending }, emit, sourcePath, extraRefs));
+    const rel = relocateClipToSequence(p, seq, res.rel);
+    recordSequenceVideoGen(seq, nodeId, rel, clean.prompt, clean.model, run);
+    if (seq.graph) {
+      setTakeJob(seq.graph, rel, seqReceipts.jobId());
+      await markDraftTake(p, seq.graph, rel, res.draft);
+    }
+    emit(`${seq.name}: sequence video ready.`, "done");
+  }
+
+  // Magic Sequence Prompt: write one prompt for the whole sequence, its scenes
+  // separated by timecodes from 0:00 to the chosen length, citing only the
+  // general references wired in. Nothing is saved here: the canvas owns the
+  // sequence's graph and applies the result, so a failure (or a reply that
+  // misses the length twice) replaces nothing.
+  handle("production:writeSequenceMagicPrompt", async (_e, id: string, sequenceId: string, opts: { targetSec?: unknown; referenceIds?: unknown }) => {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    const seq = (p.shotSequences ?? []).find((s) => s.id === sequenceId);
+    if (!seq) throw new Error("Shot sequence not found.");
+    const targetSec = validSequenceTarget(opts?.targetSec);
+    if (targetSec === null) throw new Error("Choose a length from 0:01 to 10:00 for the sequence.");
+    const apiKey = settings.getApiKey();
+    if (!apiKey) throw new Error(apiKeyRequired());
+    const referenceIds = Array.isArray(opts?.referenceIds) ? opts.referenceIds.filter((r): r is string => typeof r === "string") : [];
+    const ctx = sequenceMagicContext(p, seq, referenceIds, targetSec, (shot) => effectivePromptContent(p, shot));
+    const model = settings.getModel();
+    // One write per sequence at a time, whichever window asks.
+    const release = claimSequenceMagicWrite(id, sequenceId);
+    if (!release) throw new Error(`A Magic Sequence Prompt for ${seq.name} is already being written. Wait for it to come back.`);
+    productionEmit(id, `${seq.name}: writing a ${formatSequenceLength(targetSec)} Magic Sequence Prompt…`);
+    try {
+      const client = new ChatClient(apiKey, settings.getBaseUrl());
+      const out = await writeSequenceMagicPrompt(ctx, async (messages, maxTokens) => (await client.completeOnce(model, messages, maxTokens)).text);
+      productionEmit(id, `${seq.name}: Magic Sequence Prompt written for ${formatSequenceLength(targetSec)}.`, "done");
+      return { prompt: out.prompt, referenceIds: out.referenceIds, targetSec, writtenAt: new Date().toISOString() };
+    } catch (e) {
+      const message = e instanceof SequenceMagicError ? e.message : friendlyApiError(e);
+      productionEmit(id, `${seq.name}: ${message}`, "error");
+      throw new Error(message);
+    } finally {
+      release();
+    }
+  });
 
   /** A clip's length in seconds as ffmpeg reads it, or null (no ffmpeg, no
    *  such file, unreadable). Edit-video's Auto length asks the model for the
    *  source clip's length and its quote prices that length: both measure
    *  here, so they agree. */
+  /** A clip's picture size as ffmpeg reads it, or undefined (no ffmpeg, no
+   *  such file, unreadable). */
+  async function clipSize(p: Production, rel: string): Promise<{ width: number; height: number } | undefined> {
+    try {
+      const bin = await resolveFfmpeg();
+      return bin ? (await probeVideoSize(bin, assetPath(p, rel))) ?? undefined : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Mark a clip that was just recorded as the draft it is (see
+   *  `shared/draft.ts`), with its measured size. A no-op for any other clip. */
+  async function markDraftTake(p: Production, holder: ProductionShot, rel: string, draft: TakeDraft | undefined): Promise<void> {
+    if (draft) setTakeDraft(holder, rel, draft, await clipSize(p, rel));
+  }
+
   async function clipLengthSec(p: Production, rel: string): Promise<number | null> {
     try {
       const bin = await resolveFfmpeg();
@@ -5648,7 +5945,10 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       const res = await seqReceipts.run((onPending) => generateVideoEdit(p, anchor, { ...clean, onPending }, emit, sourcePath, extraRefs));
       const rel = relocateClipToSequence(p, seq, res.rel);
       recordSequenceVideoGen(seq, nodeId, rel, clean.prompt, clean.model);
-      if (seq.graph) setTakeJob(seq.graph, rel, seqReceipts.jobId());
+      if (seq.graph) {
+        setTakeJob(seq.graph, rel, seqReceipts.jobId());
+        await markDraftTake(p, seq.graph, rel, res.draft);
+      }
       emit(`${seq.name}: sequence edit ready.`, "done");
     })
   );
@@ -5756,6 +6056,8 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       // the same pass-through the video-generate submit uses).
       const editEffectiveRefIds = applyRefSwapsToIds(opts?.refIds, editSwaps);
       const { refs: extraRefs, unsent: editUnsent } = resolveGenRefIds(p, shot, editEffectiveRefIds, editClipFiles);
+      // Each wired generator is cited by its chip, like the video node's.
+      clean.prompt = citeWiredGenRefs(clean.prompt, extraRefs.filter((r) => isGenRefChipName(r.name)).map((r) => r.name), editUnsent);
       if (editUnsent.length) emit(`Shot ${shot.number}: ${unsentWiresLine(editUnsent)}`);
       const editVideoInputs = unionVideoInputs(
         videoRefForEditSource(p, { sourceRefId, sourcePath }),
@@ -5791,9 +6093,12 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       // uses the video-node target, so it lands like any video node's clip.
       const editReceipts = generations.videoReceipts(id, shotId, { kind: "videoNode", ...(sourcePath ? { sourcePath } : {}), nodeId });
       let rel: string;
+      let editDraft: TakeDraft | undefined;
       try {
         const generateVideoEdit = provider.generateVideoEdit.bind(provider);
-        rel = (await editReceipts.run((onPending) => generateVideoEdit(p, shot, { ...clean, onPending }, emit, sourcePath, extraRefs))).rel;
+        const res = await editReceipts.run((onPending) => generateVideoEdit(p, shot, { ...clean, onPending }, emit, sourcePath, extraRefs));
+        rel = res.rel;
+        editDraft = res.draft;
       } catch (e) {
         await emit720pRetryOffer(id, p, shot, { inputs: editVideoInputs, providerId: provider.id, surface: "editVideoNode", nodeId, mayHaveBilled: editReceipts.submitted(), leftPending: editReceipts.rendering() });
         await emitWiredClipSizeHint(id, p, shot, { clips: editDownsample || genjutsuMode ? [] : editWiredClips, providerId: provider.id, leftPending: editReceipts.rendering() });
@@ -5801,8 +6106,9 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       }
       // Node-view generation: record on the node only — Frame Output
       // never changes until the user wires this node explicitly.
-      completeVideoGeneration(shot, nodeId, rel, clean.prompt, clean.model, undefined, "node");
+      completeVideoGeneration(shot, nodeId, rel, clean.prompt, clean.model, "node");
       setTakeJob(shot, rel, editReceipts.jobId());
+      await markDraftTake(p, shot, rel, editDraft);
       emit(`Shot ${shot.number}: edited video ready.`, "done");
     })
   );
@@ -5841,17 +6147,20 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
    *  per take path, a file to upload in that take's place (a wired clip's
    *  720p working copy). `unsent` lists the direct wires that sent nothing
    *  (the node is gone, holds no take, or its file cannot be read), for the
-   *  caller's activity line. Shared by the video-generate and video-edit
+   *  caller's activity line. `missing` names the saved references wired by
+   *  id whose media can't be read (a video with no source frame refuses on
+   *  them, `planVideoInputs`). Shared by the video-generate and video-edit
    *  submits. */
   function resolveGenRefIds(
     p: Production,
     shot: Parameters<typeof genRefTakePath>[0],
     refIds: unknown,
     clipFiles?: ReadonlyMap<string, string>
-  ): { refs: { name: string; dataUrl: string }[]; unsent: string[] } {
+  ): { refs: { name: string; dataUrl: string }[]; unsent: string[]; missing: string[] } {
     const extraRefs: { name: string; dataUrl: string }[] = [];
     const unsent: string[] = [];
-    if (!Array.isArray(refIds)) return { refs: extraRefs, unsent };
+    const missing: string[] = [];
+    if (!Array.isArray(refIds)) return { refs: extraRefs, unsent, missing };
     // Style-tagged references never upload, even when wired by id.
     const styleTagged = styleTaggedRefIds(p);
     const pool = [
@@ -5878,9 +6187,14 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       }
       if (typeof rid === "string" && styleTagged.has(rid)) continue;
       const ref = pool.find((r) => r.id === rid && r.data);
-      if (ref?.data) extraRefs.push({ name: ref.name, dataUrl: ref.data });
+      if (ref?.data) {
+        extraRefs.push({ name: ref.name, dataUrl: ref.data });
+      } else {
+        const known = pool.find((r) => r.id === rid);
+        if (known && !missing.includes(known.name)) missing.push(known.name);
+      }
     }
-    return { refs: extraRefs, unsent };
+    return { refs: extraRefs, unsent, missing };
   }
 
   /** The activity line for direct wires that sent nothing, or "" when every
@@ -6028,9 +6342,11 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       // A job that outlives its wait is tagged so a later fetch stores the
       // clip back on its action block.
       const tweenReceipts = generations.videoReceipts(id, shotId, { kind: "tween", blockId });
-      const rel = (await tweenReceipts.run((onPending) => mediaFor(clean.model).generateVideoClip(p, shot, { ...clean, onPending }, emit, undefined, [], { start, end }))).rel;
+      const tweenRes = await tweenReceipts.run((onPending) => mediaFor(clean.model).generateVideoClip(p, shot, { ...clean, onPending }, emit, undefined, [], { start, end }));
+      const rel = tweenRes.rel;
       recordTweenBlockGen(block, rel, prompt, clean.model);
       setTakeJob(shot, rel, tweenReceipts.jobId());
+      await markDraftTake(p, shot, rel, tweenRes.draft);
       emit(`Shot ${shot.number}: in-between ready — pick it in the block's dropdown to preview.`, "done");
     })
   );
@@ -6709,6 +7025,44 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     return { path: rel };
   });
 
+  // Step 2: a picked picture onto an EXISTING reference card (the empty
+  // card's import, the populated card's replace). One atomic op, so the card
+  // keeps its id, place and fields, and a failure at any point (not a
+  // picture, damaged, can't be written or saved) leaves it as it was.
+  handle("production:setReferenceImage", (_e, id: string, refId: string, dataUrl: string): Production => {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    const bytes = imageDataUrlToBuffer(dataUrl);
+    const before = structuredClone((p.references ?? []).find((r) => r.id === refId));
+    const { rel, replaced } = setReferenceImage(p, refId, bytes, (b) => nativeImage.createFromBuffer(b), reservedReferencePaths(p));
+    try {
+      productions.saveProduction(p);
+    } catch (e) {
+      try { fs.unlinkSync(assetPath(p, rel)); } catch { /* nothing to take back */ }
+      throw new Error(`Couldn't save the production: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    // The picture it replaced goes to the project Trash, never away for good:
+    // Undo brings it back onto the card, and it can be restored from the Trash
+    // in any later session. If it can't be moved it simply stays in the folder.
+    if (replaced && before) {
+      try {
+        trashReplacedPicture(p, before);
+      } catch (e) {
+        productionEmit(id, `The picture it replaced stays in the references folder: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    refWatcher.watch(p.meta.id, p);
+    // Every window hears of it: one still holding the card with its earlier
+    // picture (the detached canvas) would write that path back with its next
+    // save, and the file is in the Trash now.
+    announceProductionChanged(p.meta.id);
+    // Frames piped from this reference follow its new picture, as they do an external edit.
+    handleExternalRefChanges(id, [{ id: refId, rel }]);
+    const name = (p.references ?? []).find((r) => r.id === refId)?.name ?? "reference";
+    productionEmit(id, `${replaced ? "Replaced the picture on" : "Added a picture to"} reference "${name}" → ${rel}.`, "done");
+    return p;
+  });
+
   // Step 3: a completed frame dragged onto another frame becomes a reference.
   // Copy the source frame's ORIGINAL file into this production's referencesDir
   // — byte-identical to the board frame, never the 640px data-URL thumbnail
@@ -6738,13 +7092,85 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
 
   // Step 2 Design-page delete: remove the reference entry + files and scrub
   // every node/connection it had across all shots. Thin wiring — the scrub
-  // lives in pipeline.deleteReference.
+  // lives in pipeline.deleteReference (called by `trashReferences`).
+  // Its files are not deleted: they move, with the record, into the project
+  // Trash (`reference-trash.ts`). A save that fails puts them back.
   handle("production:deleteReference", (_e, id: string, refId: string) => {
     const p = productions.loadProduction(id);
     if (!p) throw new Error("Production not found.");
-    deleteReference(p, refId, (m, l) => productionEmit(id, m, l));
-    productions.saveProduction(p);
+    const done = trashReferences(p, [refId], (m, l) => productionEmit(id, m, l));
+    saveReferenceChange(p, done.rollback);
     return p;
+  });
+
+  /** Save a change that moved reference files (into or out of the Trash). A
+   *  save that fails undoes the moves (`saveOrRollBack`). Once saved, the
+   *  watcher follows the files and every window hears of it: a window still
+   *  holding the list as it was (the detached canvas) would otherwise write
+   *  that older list back with its next save. */
+  function saveReferenceChange(p: Production, rollback: () => string[]): void {
+    saveOrRollBack(() => productions.saveProduction(p), rollback);
+    refWatcher.watch(p.meta.id, p);
+    announceProductionChanged(p.meta.id);
+  }
+
+  /** What stores outside the project document hold for this production: the
+   *  purge accounting sweeps them too (`shared/reference-purge.ts`). */
+  function externalReferenceUsage(id: string): ExternalUsageSource[] {
+    const userData = app.getPath("userData");
+    return collectExternalUsage({
+      suiteFile: path.join(userData, "suites", `${id}.json`),
+      model3dFile: path.join(userData, "model3d", `${id}.json`),
+      jobs: jobLedger.snapshot(id).jobs,
+    });
+  }
+
+  // What a delete names before it asks: the same accounting purge uses.
+  handle("production:referenceDeleteReasons", (_e, id: string, refId: string): string[] => {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    return referenceDeleteReasons(p, externalReferenceUsage(id), refId);
+  });
+
+  handle("production:referencePurgePreview", (_e, id: string): ReferencePurgePreview => {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    return planReferencePurge(p, externalReferenceUsage(id));
+  });
+
+  // Purge: only the previewed references, and only those still unused when
+  // checked again here. One save, so one Undo brings them all back.
+  handle("production:purgeReferences", (_e, id: string, refIds: string[]): ReferencePurgeResult => {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    const done = purgeReferences(p, refIds, externalReferenceUsage(id), (m, l) => productionEmit(id, m, l));
+    if (done.purged.length) saveReferenceChange(p, done.rollback);
+    return { production: p, purged: done.purged, skipped: done.skipped, trash: listReferenceTrash(p) };
+  });
+
+  handle("production:listReferenceTrash", (_e, id: string): ReferenceTrashListing => {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    return listReferenceTrash(p);
+  });
+
+  handle("production:restoreReferenceFromTrash", (_e, id: string, itemId: string): ReferenceRestoreResult => {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    const done = restoreReferenceFromTrash(p, itemId, (m, l) => productionEmit(id, m, l));
+    saveReferenceChange(p, done.rollback);
+    dropTrashItem(p, itemId);
+    return { production: p, refId: done.ref.id, name: done.ref.name, trash: listReferenceTrash(p) };
+  });
+
+  // Empty Trash: the only permanent delete. The renderer names the items its
+  // confirmation counted; anything trashed since stays.
+  handle("production:emptyReferenceTrash", (_e, id: string, itemIds: string[]): ReferenceTrashEmptied => {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    const done = emptyReferenceTrash(p, itemIds);
+    if (done.removed) productionEmit(id, `Emptied the Trash: ${done.removed} reference${done.removed === 1 ? "" : "s"} permanently deleted.`, "done");
+    return { ...done, trash: listReferenceTrash(p) };
   });
 
   // Step 2 Design-page rename: change the reference's name and rewrite its
@@ -7398,6 +7824,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
         stills: plan.events.filter((e) => e.kind === "still").map((e) => e.number),
         blanks: plan.blanks,
         suspiciousStills: plan.suspiciousStills,
+        drafts: exportDraftWarning(p, Date.now()),
       };
     },
   });

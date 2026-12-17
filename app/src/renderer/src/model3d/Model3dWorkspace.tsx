@@ -14,6 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AssistantComposer } from "../components/AssistantComposer.js";
 import { confirmDestructive } from "../components/ConfirmDialog.js";
 import { askName, askReferenceSave } from "../components/NamePromptDialog.js";
+import { referenceCategoryCreator } from "../components/reference-category-create.js";
 import { Transcript } from "../components/Transcript.js";
 import { XIcon } from "../components/icons.js";
 import type { PromptContentHandle } from "../components/PromptContentEditor.js";
@@ -451,6 +452,7 @@ function ModelDetail({
       initialName: names.some((n) => n.toLowerCase() === base.toLowerCase()) ? nextNumberedRefName(names, base) : base,
       confirmLabel: "Save reference",
       categories,
+      onCreateCategory: referenceCategoryCreator(productionId),
       onConfirm: async (c) => {
         try {
           saved = (await window.cascade.saveModel3dAsReference(productionId, model.stem, c.name, c.categoryId)).name;

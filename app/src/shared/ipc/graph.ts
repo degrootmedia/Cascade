@@ -326,6 +326,52 @@ export interface SequenceSegment {
 export interface SequenceGraphData {
   /** One segment per member shot, in reading order. */
   segments?: SequenceSegment[];
+  /** Which prompt the sequence prompt node shows and submits. Absent =
+   *  "scenes" (every sequence made before the toggle). */
+  mode?: SequencePromptMode;
+  /** The Magic Sequence Prompt's chosen length and when it was last written.
+   *  Kept while Scene References shows. */
+  magic?: SequenceMagicInfo;
+  /** The mode NOT showing: its prompt text and reference wires, put aside by
+   *  the toggle and put back when it shows again. The showing mode's content
+   *  is always the prompt node itself (vid0's prompt + its `in-ref-N` wires),
+   *  so chips, sockets and the @ menu are the ordinary ones. */
+  parked?: { scenes?: SequencePromptSlot; magic?: SequencePromptSlot };
+}
+
+/** "scenes" = Scene References (the per-scene timeline, one framing image and
+ *  prompt per member shot); "magic" = Magic Sequence Prompt (one written prompt
+ *  for the whole sequence, scenes separated by timecodes, general references). */
+export type SequencePromptMode = "scenes" | "magic";
+
+/** One mode's prompt-node content while the other mode shows. */
+export interface SequencePromptSlot {
+  /** The prompt node's text (content only, `@[Name]` chips). */
+  prompt: string;
+  /** Its reference-socket wires by place (index N = socket `in-ref-N`,
+   *  `ref:<id>` source nodes); "" is an empty place, kept so the chips
+   *  after it keep their places. */
+  wires: string[];
+  /** The video node's legacy plain reference ids (Scene References only). */
+  refIds?: string[];
+}
+
+/** The Magic Sequence Prompt's settings. */
+export interface SequenceMagicInfo {
+  /** The length the prompt was written for, whole seconds. */
+  targetSec?: number;
+  /** ISO time the prompt was last written. */
+  writtenAt?: string;
+}
+
+/** What one sequence video run submitted (on its take, and on the receipt of
+ *  a job that lands late), so the history says which mode made it. */
+export interface SequenceRun {
+  mode: SequencePromptMode;
+  /** Magic only: the length the prompt was written for. */
+  targetSec?: number;
+  /** The references uploaded, by name, in upload order. */
+  references: string[];
 }
 
 /** Canvas node-id prefixes for the per-video-node pair. The first node keeps
@@ -482,17 +528,40 @@ export function sameGenRef(a: string, b: string): boolean {
   return ea !== null && isTweenGenKeyframe(b) && ea === parseEditNodeKeyframe(b);
 }
 
-/** What a direct generation reference is called, in the log and as the name
- *  the provider gets: "Image node frame", "Edit node frame", "Video node #2
- *  clip", "Edit video node #1 clip", "Genjutsu node #1 clip" (numbered as the
- *  node's title on the canvas). */
+/** What a direct generation reference is called, in the log, as the name
+ *  the provider gets, and as its chip in the prompt it is wired into
+ *  (`@[Image node frame]`): "Image node frame", "Edit node #2 frame",
+ *  "Video node #2 clip", "Edit video node #1 clip", "Genjutsu Motion Transfer
+ *  node #1 clip", "Genjutsu Object Swap node #1 clip" (named and numbered as
+ *  the node's title on the canvas, so two nodes never share a chip). */
 export function genRefLabel(id: string): string {
   if (id === TWEEN_KEY_IMGGEN) return "Image node frame";
   const clipId = parseVideoClipRef(id);
-  if (clipId === null) return "Edit node frame";
+  if (clipId === null) {
+    const editId = parseEditNodeKeyframe(id);
+    const e = editId ? /(\d+)$/.exec(editId) : null;
+    return `Edit node${e ? ` #${Number(e[1]) + 1}` : ""} frame`;
+  }
   const n = /(\d+)$/.exec(clipId);
-  const kind = parseVideoGenNode(id) !== null ? "Video" : /^g[ms]\d+$/.test(clipId) ? "Genjutsu" : "Edit video";
+  const kind = parseVideoGenNode(id) !== null ? "Video"
+    : /^gm\d+$/.test(clipId) ? "Genjutsu Motion Transfer"
+    : /^gs\d+$/.test(clipId) ? "Genjutsu Object Swap"
+    : "Edit video";
   return `${kind} node${n ? ` #${Number(n[1]) + 1}` : ""} clip`;
+}
+
+/** True for a chip naming a direct generation wire (one of `genRefLabel`'s
+ *  names): it stands for the wired node's selected take, never for a saved
+ *  reference, so it is never a missing reference. */
+export function isGenRefChipName(name: string): boolean {
+  return /^(?:image node frame|edit node(?: #\d+)? frame|(?:video|edit video|genjutsu motion transfer|genjutsu object swap) node(?: #\d+)? clip)$/i.test(name.trim());
+}
+
+/** The chips of the generators wired straight into a video node's prompt
+ *  (its `refIds` sentinels), in wire order: what the storyboard's Generate
+ *  video dialog counts as references beside the saved ones. */
+export function wiredGenChipNames(refIds: readonly string[] | undefined): string[] {
+  return (refIds ?? []).filter(isVideoGenRef).map(genRefLabel);
 }
 
 /** The take a direct generation reference sends: the selected take of the
@@ -566,6 +635,66 @@ export function dropGenRefsOfRemovedNodes(
   });
 }
 
+/** One reference Cascade attached to a draft job: the CLI flag it rode
+ *  (`--image-references`, `--start-image`, ...) and, once the provider's
+ *  record of the job has been read, the provider's id of that upload. */
+export interface DraftMediaInput {
+  flag: string;
+  uploadId?: string;
+}
+
+/** What Cascade sent when a draft was made, kept as sent. A later upgrade is
+ *  built from this copy and from nothing else, so an edit to the node, the
+ *  frame or the settings after the draft cannot reach the upgrade. */
+export interface DraftSubmission {
+  /** The provider's own model id (`seedance_2_5`). */
+  model: string;
+  /** Every flag that is not a reference, in the order sent, values included
+   *  (`--prompt`, the text, `--mode`, `omni_reference`, ...). */
+  args: string[];
+  /** The references, in the order sent. */
+  media: DraftMediaInput[];
+}
+
+/** Credits of one job: what the provider quoted before it ran, and what its
+ *  account history says was taken, when that could be read. */
+export interface TakeCredits {
+  estimated?: number;
+  actual?: number;
+}
+
+/** A take that is a draft: a cheap low-resolution clip the provider can
+ *  finalize as the same shot at a higher resolution, for a limited time. */
+export interface TakeDraft {
+  provider: "higgsfield-cli";
+  /** The provider's id of the draft job: what an upgrade names. */
+  jobId: string;
+  /** ISO time the provider made the job. The upgrade window counts from it. */
+  createdAt: string;
+  /** ISO time the clip was in Cascade. */
+  completedAt?: string;
+  /** ISO time after which the provider no longer finalizes the draft. */
+  expiresAt: string;
+  /** Absent on a draft recorded before 2026-12-11: its upgrade is built
+   *  from the provider's own record of the job. */
+  submitted?: DraftSubmission;
+  credits?: TakeCredits;
+  /** The final that took this draft's place, once it was upgraded. Present
+   *  on the draft kept in the final's `versions`, and on a draft the user
+   *  put back. */
+  replacedBy?: { path: string; jobId?: string; resolution: string; at: string };
+}
+
+/** On a final: the draft it was made from. */
+export interface TakeDraftSource {
+  jobId: string;
+  /** The draft's file, kept in this take's `versions`. */
+  path: string;
+  /** The resolution the final was asked for. */
+  resolution: string;
+  credits?: TakeCredits;
+}
+
 /** One stored output of a node-graph generation node. */
 export interface GraphGenItem {
   /** Workspace-relative path (boards JPEG for frames, videos file for clips). */
@@ -580,18 +709,35 @@ export interface GraphGenItem {
    *  load from the registry entry for `path`). The path stays as
    *  compatibility data; a file move re-points the entry, never the id. */
   mediaId?: string;
-  /** Present when this clip is a Seedance 2.5 **draft** (480p): the vendor job
-   *  id needed to finalize it at 1080p within the vendor's window. Absent for
-   *  ordinary takes and for an already-finalized draft. */
+  /** Before 2026-12-11 a draft was marked by its job id alone. Read through
+   *  `takeDraft` (`shared/draft.ts`), which also understands `draft`. */
   draftJobId?: string;
+  /** Present while this take is a draft (Seedance 2.5 at 480p on the
+   *  Higgsfield CLI). Absent on ordinary takes and on a final. */
+  draft?: TakeDraft;
+  /** Present on a final made from a draft. */
+  fromDraft?: TakeDraftSource;
+  /** The clip's measured picture size, written for drafts and finals. */
+  size?: { width: number; height: number };
+  /** Other versions of this same take, which share its place in the list:
+   *  under a final, the draft it was made from ("Original 480p draft");
+   *  under a draft that was put back, its final. Never takes of their own. */
+  versions?: GraphGenItem[];
   /** Tagged as a "select": exported with the assembly even when it is not the
    *  shot's active clip. */
   select?: boolean;
+  /** Stable take number within its list (T1 = the oldest), given once by
+   *  `numberTakeList` and kept when newer takes arrive. Video takes only;
+   *  a version kept under a take has none (it shares the take's place). */
+  takeNo?: number;
   /** The provider's id of the job that made this take, when it reported one.
    *  It says which of the provider's jobs are in Cascade already, and lets a
    *  take be downloaded again when its file is gone. Absent on imports and on
    *  takes made before 2026-12-10. */
   jobId?: string;
+  /** On a shot sequence's take: which prompt mode made it, its length and the
+   *  references uploaded. Absent on shots' takes and on older sequence takes. */
+  sequence?: SequenceRun;
 }
 
 /** One action block on the in-betweener timeline: a start keyframe, an end
@@ -662,11 +808,11 @@ export type PendingVideoTarget =
    *  take in place, as the live finalize does. */
   | { kind: "videoNode"; sourcePath?: string; nodeId?: string; replacesTake?: string }
   | { kind: "editVideoNode"; sourcePath?: string }
-  | { kind: "tween"; blockId: string }
+  | { kind: "tween"; blockId: string; replacesTake?: string }
   /** A shot sequence's video node. The job ran against the sequence's anchor
    *  member shot (providers are shot-parameterized), so its receipt sits in
    *  that shot's slot; the clip belongs to the sequence. */
-  | { kind: "sequence"; sequenceId: string; nodeId: string };
+  | { kind: "sequence"; sequenceId: string; nodeId: string; replacesTake?: string; run?: SequenceRun };
 
 /** An async vendor video job that outlived the generating call — the wait
  *  timed out or the finished clip couldn't be downloaded, but the job keeps
@@ -693,6 +839,14 @@ export interface PendingVideoGen {
   /** Set when the orphaned job was a Seedance draft: its vendor job id, so a
    *  reclaimed clip is recorded as an upgradeable draft take. */
   draftJobId?: string;
+  /** On a draft's receipt: what was sent, so a draft that lands late is
+   *  recorded like one that landed inside its wait. */
+  draftSubmitted?: DraftSubmission;
+  /** On an upgrade's receipt: the draft job this job finalizes. The clip
+   *  takes that draft's place wherever the draft is by then. */
+  finalizesDraft?: string;
+  /** The provider's quote for this job when it was sent, when there was one. */
+  quotedCredits?: number;
   /** SHA-1 hashes of the submitted reference bytes (source frame + image,
    *  video and audio references). Kept so a recheck excludes an echoed input
    *  the way the submit-time wait did — a video reference comes back in the

@@ -407,6 +407,80 @@ export interface ReferenceSaveOptions {
   categoryId?: string;
 }
 
+/** The save-reference popup's "New category" answer: the category to save
+ *  into, whether it was already there (same name, any letter case — nothing
+ *  was added then), and the production as it now stands. */
+export interface ReferenceCategoryCreated {
+  category: ReferenceCategory;
+  existed: boolean;
+  production: Production;
+}
+
+/** One reference in the project Trash (`<project>/trash/references`). */
+export interface ReferenceTrashItem {
+  /** The Trash item's id (its folder name) — not the reference's id. */
+  id: string;
+  refId: string;
+  name: string;
+  kind: "image" | "video" | "audio" | "none";
+  /** ISO time it was trashed. */
+  deletedAt: string;
+  /** "picture": the reference is still in the panel; this is a picture it
+   *  showed before another one replaced it. */
+  reason: "delete" | "purge" | "picture";
+  /** Bytes its files take in the Trash (0 when it had no file on disk). */
+  sizeBytes: number;
+  /** Project-relative path of its picture inside the Trash, for a thumbnail. */
+  picturePath?: string;
+}
+
+export interface ReferenceTrashListing {
+  /** The Trash folder, relative to the project folder. */
+  dir: string;
+  /** Newest first. */
+  items: ReferenceTrashItem[];
+  totalBytes: number;
+}
+
+/** What "Purge unused references" would take, shown before anything moves. */
+export interface ReferencePurgePreview {
+  /** The references with no use anywhere, in panel order. */
+  items: Array<{ id: string; name: string; kind: ReferenceTrashItem["kind"]; category: string; sizeBytes: number }>;
+  totalBytes: number;
+  /** How many references are kept because something uses them. */
+  usedCount: number;
+  /** Kept references that carry no in-use icon: the wider check found a use
+   *  the icon does not track. Named with the reason, so the panel's Unused
+   *  filter and this list never disagree silently. */
+  keptWithoutIcon: Array<{ id: string; name: string; reasons: string[] }>;
+  /** Unused cards with no picture or media: left alone, since purging them
+   *  frees nothing. */
+  emptyCards: Array<{ id: string; name: string }>;
+}
+
+export interface ReferencePurgeResult {
+  production: Production;
+  purged: Array<{ id: string; name: string }>;
+  /** Previewed references left alone: in use since the preview, or a file that would not move. */
+  skipped: Array<{ id: string; name: string; reason: string }>;
+  trash: ReferenceTrashListing;
+}
+
+export interface ReferenceRestoreResult {
+  production: Production;
+  /** The restored reference's id and its name now (renamed if the old name was taken). */
+  refId: string;
+  name: string;
+  trash: ReferenceTrashListing;
+}
+
+export interface ReferenceTrashEmptied {
+  removed: number;
+  /** Names of items that could not be removed (a file held open). */
+  failed: string[];
+  trash: ReferenceTrashListing;
+}
+
 /** A character or prop found during ingest, awaiting explicit user approval. */
 export interface SuggestedReference {
   id: string;
@@ -419,8 +493,10 @@ export interface SuggestedReference {
 export interface OpenArtBoardConfig {
   /** OpenArt model id, or "auto" for Cascade to pick per run. */
   model: string;
-  /** Output resolution bucket fed to the generate tool's sizing param. */
-  resolution: "1k" | "2k" | "4k";
+  /** Output resolution bucket fed to the generate tool's sizing param: a tier
+   *  the model lists ("1k", "2k", "4k", "8k" on Nano Banana 3). The provider
+   *  sends a pick the model does not list as its closest tier. */
+  resolution: string;
   /** Quality tier fed to the generate tool's quality param (Higgsfield models
    *  that declare one, e.g. Seedream basic/high). Omitted when the model
    *  declares no quality options — the vendor default then applies. */
@@ -460,7 +536,7 @@ export interface ProductionStyle {
   model?: string;
   /** Per-style resolution override for style-frame generation. Absent =
    *  inherit the production default. */
-  resolution?: "1k" | "2k" | "4k";
+  resolution?: string;
   /** Per-style schema-driven model options (variant, seed, …) for
    *  style-frame generation. Absent/empty = vendor defaults. */
   params?: Record<string, string | number | boolean | string[]>;

@@ -18,8 +18,8 @@
  * in the render layer (`segmentFrames` in main/assembly.ts), never here.
  */
 import type { Production, ProductionShot } from "./production.js";
-import { applyShotSequences, sanitizeVideoOffset } from "./shot-sequence.js";
-import { mediaEntryForPath } from "../media-registry.js";
+import { applyShotSequences, sanitizeVideoOffset, type SequenceTimelineItem } from "./shot-sequence.js";
+import { mediaEntryForPath, mediaPathForId } from "../media-registry.js";
 import { resolveShotDisplay } from "../selected-output.js";
 
 export type TimelineTrackKind = "video" | "audio";
@@ -79,6 +79,11 @@ export interface TimelineClip {
    *  whose media seeded this clip. Identity is still the media ref — this
    *  only records where the seed came from. */
   shotId?: string;
+  /** The clip plays its own take (`mediaId`/`srcRel`) instead of following
+   *  its shot's Frame Output: an extra take cut into the animatic. Absent =
+   *  the clip follows the Frame Output (every clip made before takes could
+   *  be pinned). Only meaningful on a picture clip tied to a shot. */
+  pinned?: true;
   /** Provenance: the shot sequence whose output seeded this clip. */
   sequenceId?: string;
   /** For a sequence clip: the member shots it stands in for. */
@@ -549,6 +554,7 @@ export function normalizeTimeline(raw: unknown): ProductionTimeline | undefined 
     if (vol != null) clip.volume = Math.max(0, Math.min(1, vol));
     if (str(e.name)) clip.name = str(e.name);
     if (str(e.shotId)) clip.shotId = str(e.shotId);
+    if (e.pinned === true && clip.shotId && (sourceKind === "video" || sourceKind === "still")) clip.pinned = true;
     if (str(e.sequenceId)) clip.sequenceId = str(e.sequenceId);
     if (Array.isArray(e.memberShotIds)) {
       const members = e.memberShotIds.filter((x): x is string => typeof x === "string" && !!x);
@@ -1895,6 +1901,60 @@ export function setClipSpeedCurve(
 const clampVolume = (v: number | undefined, fallback: number): number =>
   Math.max(0, Math.min(1, typeof v === "number" && Number.isFinite(v) ? v : fallback));
 
+/** How long a storyboard item lasts in a freshly seeded animatic. */
+export function seedLengthSec(item: Pick<SequenceTimelineItem, "durationSec">): number {
+  return Math.max(0.1, item.durationSec);
+}
+
+/**
+ * The clip the storyboard seeds for one item (a shot or a shot sequence):
+ * its Frame Output as a video (from its slip offset), a held still, or a
+ * blank slate, `seedLengthSec` long, at `startSec` on `trackId`. Shared by
+ * the first seed and Refresh from Storyboard's "new shot", so both place a
+ * shot the same way.
+ */
+export function seedClipForItem(
+  p: Pick<Production, "media">,
+  item: SequenceTimelineItem,
+  shot: ProductionShot | undefined,
+  trackId: string,
+  startSec: number,
+  id: string
+): TimelineClip {
+  const mediaIdFor = (rel: string | undefined): string | undefined =>
+    rel ? mediaEntryForPath(p.media, rel)?.id : undefined;
+  const dur = seedLengthSec(item);
+  const base: TimelineClip = { id, trackId, sourceKind: "blank", timelineStartSec: startSec };
+  const video = (rel: string): void => {
+    const inSec = sanitizeVideoOffset(item.videoOffsetSec) ?? 0;
+    Object.assign(base, {
+      sourceKind: "video" as const,
+      srcRel: rel,
+      mediaId: mediaIdFor(rel),
+      sourceInSec: inSec,
+      sourceOutSec: inSec + dur,
+      ...(item.muted ? { muted: true } : {}),
+    });
+  };
+  const still = (rel: string): void => {
+    Object.assign(base, { sourceKind: "still" as const, srcRel: rel, mediaId: mediaIdFor(rel), holdSec: dur });
+  };
+  if (item.kind === "sequence") {
+    base.sequenceId = item.sequenceId;
+    base.memberShotIds = [...item.shotIds];
+    if (item.videoPath) video(item.videoPath);
+    else if (item.artwork) still(item.artwork);
+    else base.holdSec = dur;
+    return base;
+  }
+  base.shotId = item.id;
+  const display = shot ? resolveShotDisplay(shot) : { media: "none" as const, path: undefined };
+  if (display.media === "clip" && display.path) video(display.path);
+  else if (display.media === "still" && display.path) still(display.path);
+  else base.holdSec = dur;
+  return base;
+}
+
 /**
  * Migrate a production's single-track animatic (shots + sequences + the VO
  * and music beds) into the multi-track model, unchanged: the projected
@@ -1925,63 +1985,8 @@ export function seedTimelineFromProduction(
   let t = 0;
 
   for (const item of items) {
-    const dur = Math.max(0.1, item.durationSec);
-    const base: TimelineClip = {
-      id: newId("clp"),
-      trackId: vTrack.id,
-      sourceKind: "blank",
-      timelineStartSec: t,
-    };
-    if (item.kind === "sequence") {
-      base.sequenceId = item.sequenceId;
-      base.memberShotIds = [...item.shotIds];
-      if (item.videoPath) {
-        const inSec = sanitizeVideoOffset(item.videoOffsetSec) ?? 0;
-        Object.assign(base, {
-          sourceKind: "video" as const,
-          srcRel: item.videoPath,
-          mediaId: mediaIdFor(item.videoPath),
-          sourceInSec: inSec,
-          sourceOutSec: inSec + dur,
-          ...(item.muted ? { muted: true } : {}),
-        });
-      } else if (item.artwork) {
-        Object.assign(base, {
-          sourceKind: "still" as const,
-          srcRel: item.artwork,
-          mediaId: mediaIdFor(item.artwork),
-          holdSec: dur,
-        });
-      } else {
-        base.holdSec = dur;
-      }
-    } else {
-      const shot = shotById.get(item.id);
-      base.shotId = item.id;
-      const display = shot ? resolveShotDisplay(shot) : { media: "none" as const };
-      if (display.media === "clip" && display.path) {
-        const inSec = sanitizeVideoOffset(item.videoOffsetSec) ?? 0;
-        Object.assign(base, {
-          sourceKind: "video" as const,
-          srcRel: display.path,
-          mediaId: mediaIdFor(display.path),
-          sourceInSec: inSec,
-          sourceOutSec: inSec + dur,
-          ...(item.muted ? { muted: true } : {}),
-        });
-      } else if (display.media === "still" && display.path) {
-        Object.assign(base, {
-          sourceKind: "still" as const,
-          srcRel: display.path,
-          mediaId: mediaIdFor(display.path),
-          holdSec: dur,
-        });
-      } else {
-        base.holdSec = dur;
-      }
-    }
-    clips.push(base);
-    t += dur;
+    clips.push(seedClipForItem(p, item, shotById.get(item.id), vTrack.id, t, newId("clp")));
+    t += seedLengthSec(item);
   }
 
   const bed = (
@@ -2080,6 +2085,48 @@ export function timelineStripNames(p: Pick<Production, "scenes" | "shotSequences
   return { shotNumbers, sequenceNames };
 }
 
+/** A, B, … Z, AA, AB, … for a 0-based segment index. */
+export function segmentLetter(index: number): string {
+  let n = Math.max(0, Math.floor(index));
+  let s = "";
+  do {
+    s = String.fromCharCode(65 + (n % 26)) + s;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return s;
+}
+
+/**
+ * Segment letters for shots cut into more than one clip. Every picture clip
+ * tied to a shot (video, still or blank with a `shotId`) gets A, B, C… in
+ * timeline order: start time, then track order top to bottom, then id. A
+ * shot with a single clip gets no letter, so it reads and exports exactly as
+ * before. The strip labels and every exporter read this one function, so the
+ * editor and the export folder always agree on "0300B".
+ */
+export function shotSegmentLetters(t: Pick<ProductionTimeline, "tracks" | "clips">): Map<string, string> {
+  const trackOrder = new Map(t.tracks.map((x, i) => [x.id, i]));
+  const byShot = new Map<string, TimelineClip[]>();
+  for (const c of t.clips) {
+    if (!c.shotId || c.sourceKind === "audio") continue;
+    const list = byShot.get(c.shotId) ?? [];
+    list.push(c);
+    byShot.set(c.shotId, list);
+  }
+  const out = new Map<string, string>();
+  for (const list of byShot.values()) {
+    if (list.length < 2) continue;
+    list.sort(
+      (a, b) =>
+        a.timelineStartSec - b.timelineStartSec ||
+        (trackOrder.get(a.trackId) ?? 0) - (trackOrder.get(b.trackId) ?? 0) ||
+        a.id.localeCompare(b.id)
+    );
+    list.forEach((c, i) => out.set(c.id, segmentLetter(i)));
+  }
+  return out;
+}
+
 /** The clip's media file name (the last part of its path), if it has one. */
 export function clipFileName(clip: TimelineClip): string | undefined {
   return clip.srcRel?.split("/").pop() || undefined;
@@ -2110,6 +2157,9 @@ export function clipStripLabel(clip: TimelineClip, names: TimelineStripNames): s
  *  Another take of the same kind keeps the clip's trims, timing, and retime.
  *  A change of kind (a still that became a video, a frame that now shows
  *  nothing) keeps the clip's place and length and starts the new media fresh.
+ *  A PINNED clip (an extra take cut in on purpose) keeps its own take; it
+ *  only follows that take's file when the file moved (renumber, archive),
+ *  through the take's registry id.
  *  Which frames have clips, and where, is the edit's own business and is never
  *  changed here. Returns the SAME object when nothing changed, so callers can
  *  skip the save. */
@@ -2130,6 +2180,19 @@ export function reconcileTimelineShotMedia(
   let changed = false;
   const clips = t.clips.map((c) => {
     if (c.sourceKind === "audio") return c;
+    if (c.pinned) {
+      const movedTo = mediaPathForId(p.media, c.mediaId);
+      if (movedTo && movedTo !== c.srcRel) {
+        changed = true;
+        return { ...c, srcRel: movedTo };
+      }
+      const idForPath = !c.mediaId && c.srcRel ? mediaIdFor(c.srcRel) : undefined;
+      if (idForPath) {
+        changed = true;
+        return { ...c, mediaId: idForPath };
+      }
+      return c;
+    }
     const shot = c.shotId ? shotById.get(c.shotId) : undefined;
     const seqItem = !shot && c.sequenceId ? seqItems.get(c.sequenceId) : undefined;
     const source = shot ?? seqItem;
@@ -2152,6 +2215,158 @@ export function reconcileTimelineShotMedia(
   });
   if (!changed) return t;
   return normalizeTimeline({ ...t, clips }) ?? { ...t, clips };
+}
+
+// ---- takes: several clips of one shot -------------------------------------------
+
+/** One take of a shot, as a clip would play it. */
+export interface ClipTake {
+  srcRel: string;
+  mediaId?: string;
+  kind: "video" | "still";
+  /** The take's real length when known: source windows are fitted inside it. */
+  durationSec?: number;
+}
+
+/** A clip a take can be cut into: a picture clip tied to a shot. */
+function takesApply(t: ProductionTimeline, c: TimelineClip | undefined): c is TimelineClip {
+  return !!c && !!c.shotId && c.sourceKind !== "audio" && !clipLocked(t, c);
+}
+
+/** Fit a video clip's source window inside a take `durationSec` long: move
+ *  it back when it runs past the end, and shorten it only when the whole take
+ *  is shorter than the window. */
+function fitWindowInPlace(c: TimelineClip, durationSec: number | undefined): void {
+  if (c.sourceKind !== "video" || !(durationSec !== undefined && durationSec > 0)) return;
+  const inSec = c.sourceInSec ?? 0;
+  const outSec = c.sourceOutSec ?? inSec;
+  if (Math.max(inSec, outSec) <= durationSec + EPS) return;
+  const len = Math.abs(outSec - inSec);
+  const nextIn = Math.max(0, durationSec - len);
+  c.sourceInSec = nextIn;
+  c.sourceOutSec = Math.min(durationSec, nextIn + len);
+  fitCurveToClipDuration(c);
+}
+
+/** Make `c` play `take`, pinned, in its own place. The same kind of media
+ *  keeps the clip's trims, retime and gain (the window moves back if the take
+ *  is shorter); another kind starts the new media fresh at the clip's length. */
+function playTakeInPlace(c: TimelineClip, take: ClipTake): void {
+  const dur = clipDurationSec(c);
+  const sameKind = c.sourceKind === take.kind;
+  c.srcRel = take.srcRel;
+  if (take.mediaId) c.mediaId = take.mediaId;
+  else delete c.mediaId;
+  c.pinned = true;
+  if (sameKind) {
+    fitWindowInPlace(c, take.durationSec);
+    return;
+  }
+  for (const key of MEDIA_EDIT_FIELDS) delete c[key];
+  c.sourceKind = take.kind;
+  if (take.kind === "still") {
+    c.holdSec = dur;
+    return;
+  }
+  c.sourceInSec = 0;
+  c.sourceOutSec = take.durationSec !== undefined && take.durationSec > 0 ? Math.min(dur, take.durationSec) : dur;
+}
+
+/** Swap: the clip plays `take` instead, pinned, with its place, length and
+ *  edits kept (see `playTakeInPlace`). Null when nothing would change or the
+ *  clip is not a shot's picture clip on an unlocked track. */
+export function swapClipTake(t: ProductionTimeline, clipId: string, take: ClipTake): ProductionTimeline | null {
+  const c0 = t.clips.find((c) => c.id === clipId);
+  if (!takesApply(t, c0)) return null;
+  if (c0.pinned && c0.srcRel === take.srcRel && c0.sourceKind === take.kind) return null;
+  const next = structuredClone(t);
+  playTakeInPlace(next.clips.find((c) => c.id === clipId)!, take);
+  sortTimelineClipsInPlace(next);
+  return next;
+}
+
+/** Cut to another take at `atSec`, like switching angles: the shot's clip is
+ *  split there and the part after the cut plays `take` (pinned) from the same
+ *  source time, so the action stays in sync. Linked audio keeps playing
+ *  across the cut. Null when `atSec` is not strictly inside the clip. */
+export function cutToTakeAt(
+  t: ProductionTimeline,
+  clipId: string,
+  atSec: number,
+  take: ClipTake,
+  newId: (prefix: string) => string
+): { timeline: ProductionTimeline; clipId: string } | null {
+  if (!takesApply(t, t.clips.find((c) => c.id === clipId))) return null;
+  let rightId: string | undefined;
+  const split = splitClipAt(t, clipId, atSec, (prefix) => {
+    const id = newId(prefix);
+    if (prefix === "clp") rightId = id;
+    return id;
+  }, { includeLinked: false });
+  const right = split && rightId ? split.clips.find((c) => c.id === rightId) : undefined;
+  if (!split || !right) return null;
+  playTakeInPlace(right, take);
+  sortTimelineClipsInPlace(split);
+  return { timeline: split, clipId: right.id };
+}
+
+/** Insert `take` as a new pinned segment of the anchor clip's shot, right
+ *  after the anchor on its track, as long as the anchor (or the take, when
+ *  shorter). Later clips on that track move along to make room — on every
+ *  track when `ripple` is "all", so picture and sound stay in sync. A dissolve
+ *  out of the anchor now leaves the new segment (the clip it touches). */
+export function insertTakeAfter(
+  t: ProductionTimeline,
+  anchorClipId: string,
+  take: ClipTake,
+  newId: (prefix: string) => string,
+  opts: { ripple?: "all" | "track" } = {}
+): { timeline: ProductionTimeline; clipId: string } | null {
+  const anchor = t.clips.find((c) => c.id === anchorClipId);
+  if (!takesApply(t, anchor)) return null;
+  const known = take.durationSec !== undefined && take.durationSec > 0 ? take.durationSec : undefined;
+  const len = take.kind === "video" && known !== undefined ? Math.min(clipDurationSec(anchor), known) : clipDurationSec(anchor);
+  if (!(len > 0)) return null;
+  const at = clipEndSec(anchor);
+  const next = structuredClone(t);
+  const scope = opts.ripple === "all" ? new Set(next.tracks.map((x) => x.id)) : new Set([anchor.trackId]);
+  shiftSuffixInPlace(next, at, len, scope, new Set([anchor.id]));
+  const clip: TimelineClip = {
+    id: newId("clp"),
+    trackId: anchor.trackId,
+    sourceKind: take.kind,
+    srcRel: take.srcRel,
+    ...(take.mediaId ? { mediaId: take.mediaId } : {}),
+    ...(take.kind === "video" ? { sourceInSec: 0, sourceOutSec: len } : { holdSec: len }),
+    timelineStartSec: at,
+    shotId: anchor.shotId,
+    pinned: true,
+    ...(take.kind === "video" && anchor.sourceKind === "video" && anchor.muted ? { muted: true } : {}),
+  };
+  for (const tr of next.transitions ?? []) {
+    if (tr.outgoingClipId === anchor.id) tr.outgoingClipId = clip.id;
+  }
+  next.clips.push(clip);
+  sortTimelineClipsInPlace(next);
+  return { timeline: next, clipId: clip.id };
+}
+
+/** Pin (play the take they show now, whatever the Frame Output becomes) or
+ *  follow (play the shot's Frame Output again) the shot picture clips among
+ *  `clipIds`. Following only drops the pin: run `reconcileTimelineShotMedia`
+ *  on the result to show the Frame Output in the same step. Null when no
+ *  clip changes. */
+export function setClipsPinned(t: ProductionTimeline, clipIds: readonly string[], pinned: boolean): ProductionTimeline | null {
+  const ids = new Set(clipIds);
+  const targets = t.clips.filter((c) => ids.has(c.id) && takesApply(t, c) && c.sourceKind !== "blank" && !!c.pinned !== pinned);
+  if (!targets.length) return null;
+  const next = structuredClone(t);
+  for (const c of next.clips) {
+    if (!targets.some((x) => x.id === c.id)) continue;
+    if (pinned) c.pinned = true;
+    else delete c.pinned;
+  }
+  return next;
 }
 
 /** Keep the timeline's VO/music bed clips in step with the production's

@@ -67,7 +67,21 @@ import {
   VIDEO_URL_RX,
 } from "../../shared/prompt-grammar.js";
 import {
-  DRAFT_RESOLUTION,
+  DRAFT_FINALIZE_MIN_CLI,
+  buildFromDraftArgs,
+  cliVersionAtLeast,
+  draftExpired,
+  draftExpiresAt,
+  draftSubmissionFromArgs,
+  draftSubmissionFromRecord,
+  finalizeResolutions,
+  isDraftCapableModel,
+  matchDraftUploads,
+  regenerateResolutions,
+  resolutionName,
+  submitsAsDraft,
+} from "../../shared/draft.js";
+import {
   genjutsuModeForModelId,
   resolveAspectRatio,
   type CliModelSchema,
@@ -83,6 +97,10 @@ import {
   type PendingVideoGen,
   type ProviderJobListing,
   type ReceiptSink,
+  type DraftSubmission,
+  type DraftUpgradeChoice,
+  type DraftUpgradeOptions,
+  type TakeDraft,
   type Production,
   type ProductionShot,
   type VideoGenOptions,
@@ -94,7 +112,7 @@ import {
   type PendingWorkflowGen,
 } from "../../shared/ipc.js";
 import type { GenerationRecorder, MediaProvider, ProviderEmit, WorkflowFetchResult } from "./types.js";
-import { citePrompt, citeSourceTag, resolvePromptRefs, styleRefNames } from "./refs.js";
+import { assertReferenceInputs, citePrompt, citeSourceTag, resolvePromptRefs, styleRefNames } from "./refs.js";
 import { buildModelSchema, OWNED_FLAGS, type RawModelParam } from "./model-schema.js";
 import { imagePixelSize } from "./image-size.js";
 import { accountFromJson } from "../../shared/accounts.js";
@@ -120,6 +138,14 @@ function rawJobType(modelId: string): string {
   if (t.startsWith(HIGGSFIELD_CLI_ID_PREFIX)) return t.slice(HIGGSFIELD_CLI_ID_PREFIX.length);
   if (t.startsWith("higgsfield:")) return t.slice("higgsfield:".length);
   return t;
+}
+
+/** The model a draft is sent again with: the one kept with the draft (what
+ *  was really sent), and only without it the one its take names. A take can
+ *  name "auto" or a model picked since; the draft's own request cannot. */
+function draftModelId(draft: TakeDraft, takeModel: string): string {
+  const named = rawJobType(takeModel);
+  return draft.submitted?.model || (named && named !== "auto" ? named : "");
 }
 
 /** Prefix marking workflow ids (`higgsfield-cli:workflow:<name>`). It
@@ -897,7 +923,8 @@ function withDurationArg(args: string[], sec: number | null): string[] {
 function extractCliJobId(stdout: string): string | null {
   const text = stdout.trim();
   if (!text) return null;
-  const arr = parseJsonLooseArray(text);
+  // `jobReplyJson`: an object's inner list is never read as the reply.
+  const { arr, obj } = jobReplyJson(text);
   if (arr && arr.length) {
     const first = arr[0];
     if (typeof first === "string" && first.trim()) return first.trim();
@@ -906,7 +933,6 @@ function extractCliJobId(stdout: string): string | null {
       if (id) return id;
     }
   }
-  const obj = parseJsonLooseObject(text);
   if (obj) {
     const id = strField(obj as CliListItem, "job_id", "jobId", "id", "job");
     if (id) return id;
@@ -928,7 +954,12 @@ function extractCliJobId(stdout: string): string | null {
 
 /** Terminal-state words for a CLI job object. Anything unrecognized keeps
  *  polling (the wait timeout, not a guess, ends the loop). */
-const JOB_FAILED_RX = /fail|cancel|error/i;
+/** `nsfw` is the vendor's word for a job its content filter stopped (seen
+ *  live 2026-12-11 on a harmless prompt; the credits came back by
+ *  themselves). It is terminal: read as "still rendering" it kept a job
+ *  being checked for a week. */
+const JOB_FAILED_RX = /fail|cancel|error|nsfw|moderat|blocked|reject/i;
+const JOB_BLOCKED_RX = /nsfw|moderat|blocked/i;
 const JOB_DONE_RX = /complet|success|done|finish|ready/i;
 
 /** Read `{status, failed, reason}` out of a `generate wait/get --json` reply.
@@ -974,22 +1005,110 @@ function cliJobStatus(stdout: string): { status: string; failed: boolean; reason
     if (!status && !reasonOf(o)) return null;
     return { status, failed: JOB_FAILED_RX.test(status), reason: reasonOf(o) };
   };
-  const arr = parseJsonLooseArray(stdout);
+  const { arr, obj } = jobReplyJson(stdout);
   const first = arr && arr.length && arr[0] && typeof arr[0] === "object" ? (arr[0] as Record<string, unknown>) : null;
   const fromArr = first ? read(first) : null;
   if (fromArr) return fromArr;
-  const obj = parseJsonLooseObject(stdout);
-  const fromObj = obj ? read(obj as Record<string, unknown>) : null;
+  const fromObj = obj ? read(obj) : null;
   if (fromObj) return fromObj;
   return { status: "", failed: false, reason: "" };
+}
+
+/**
+ * A job reply as the JSON it is: a list of jobs, or one job. A reply that is
+ * JSON from end to end is taken as what it is. Only a reply with other text
+ * around its JSON is searched, and then for whichever opens first.
+ *
+ * Searching for a list first (as every reader here once did) read one job's
+ * inner list as the whole reply: `params.medias`, the references the job was
+ * sent with. The job's status was then missed and a video reference's address
+ * was taken for its result.
+ */
+function jobReplyJson(stdout: string): { arr: unknown[] | null; obj: Record<string, unknown> | null } {
+  const text = stdout.trim();
+  try {
+    const whole: unknown = JSON.parse(text);
+    if (Array.isArray(whole)) return { arr: whole, obj: null };
+    if (whole && typeof whole === "object") return { arr: null, obj: whole as Record<string, unknown> };
+    return { arr: null, obj: null };
+  } catch { /* text around the JSON: search for it */ }
+  const brace = text.indexOf("{");
+  const bracket = text.indexOf("[");
+  if (brace >= 0 && (bracket < 0 || brace < bracket)) {
+    const obj = parseJsonLooseObject(text);
+    if (obj) return { arr: null, obj };
+  }
+  const arr = parseJsonLooseArray(text);
+  return arr ? { arr, obj: null } : { arr: null, obj: parseJsonLooseObject(text) };
+}
+
+/** The one job a `generate get` reply describes (an object, or a list of
+ *  one), or null when the reply is no job. */
+function jobRecord(stdout: string): CliListItem | null {
+  const { arr, obj } = jobReplyJson(stdout);
+  const first = arr && arr.length && arr[0] && typeof arr[0] === "object" ? (arr[0] as CliListItem) : null;
+  return first ?? (obj as CliListItem | null);
+}
+
+/** Whether a CLI reply is JSON (asked for with `--json`) rather than text. */
+function isJsonReply(stdout: string): boolean {
+  const { arr, obj } = jobReplyJson(stdout);
+  return arr !== null || obj !== null;
+}
+
+/** How far back the vendor's job list is read when looking for a job made
+ *  from a draft (`findUpgradeJob`). */
+const UPGRADE_LIST_SIZE = 100;
+
+/** An upgrade that cannot be sent from this computer as it is set up (the
+ *  CLI is too old). Nothing was sent and the draft is unchanged. */
+export class DraftUpgradeBlockedError extends Error {
+  // No `name` of its own: Electron puts an error's name in front of its
+  // words on the way to the page ("DraftUpgradeBlockedError: Upgrading…").
+  constructor(message: string) {
+    super(message);
+  }
+}
+
+/**
+ * The draft rule, applied to the arguments of a video job just before it is
+ * sent or priced: Seedance 2.5 at 480p goes as a draft (`--draft true`), and
+ * nothing else does. A `draft` or `draft_job_id` that reached the arguments
+ * another way (an old saved option) is taken out first, so the resolution
+ * alone decides. Returns whether the job is a draft.
+ *
+ * Why there is no plain 480p: the vendor can finalize a draft at full
+ * resolution later, and cannot do that for a 480p clip made without the flag.
+ */
+export function applyDraftRule(modelId: string, args: string[]): boolean {
+  for (let i = args.length - 2; i >= 1; i--) {
+    const param = args[i].replace(/^--/, "").replace(/-/g, "_").toLowerCase();
+    if (args[i].startsWith("--") && (param === "draft" || param === "draft_job_id")) args.splice(i, 2);
+  }
+  const at = args.indexOf("--resolution");
+  const draft = at >= 0 && submitsAsDraft(`${HIGGSFIELD_CLI_ID_PREFIX}${modelId}`, args[at + 1]);
+  if (draft) args.push("--draft", "true");
+  return draft;
 }
 
 /** Human-readable terminal job failure, including the vendor's reason when the
  *  CLI surfaces one. */
 function jobFailureMessage(jobId: string, status: string, reason: string): string {
+  if (JOB_BLOCKED_RX.test(status)) {
+    const told = reason ? ` ${reason.slice(0, 800)}` : "";
+    return `Higgsfield's content filter stopped this generation (job ${jobId.slice(0, 8)}…, status "${status.toLowerCase()}"). Higgsfield gives the credits back for a job it stops this way. The filter is not always right: sending it again can go through.${told}`;
+  }
   const head = `Higgsfield generation ${(status || "failed").toLowerCase()} (job ${jobId.slice(0, 8)}…).`;
-  return reason ? `${head} ${reason.slice(0, 800)}` : head;
+  if (reason) return `${head} ${reason.slice(0, 800)}`;
+  // A cancelled job needs no explaining. A failed one with no reason is what
+  // Higgsfield's record of it holds: the request, and the word "failed". The
+  // same request sent again has completed (job 8c8bc1ca, then 6a4a3663,
+  // 2026-12-16), so that is what the message suggests.
+  return /cancel/i.test(status) ? head : `${head} ${NO_REASON_GIVEN}`;
 }
+
+/** What a failed job's message says when Higgsfield's record gives no reason. */
+export const NO_REASON_GIVEN = "Higgsfield gave no reason. Sending it again can go through.";
 
 /** Most jobs one `generate list` call asks for (its `--size`; the CLI's own
  *  default is 20 and it offers no further pages). */
@@ -1090,8 +1209,15 @@ export function parseHiggsfieldJobList(stdout: string, media: "image" | "video")
 }
 
 /** Collect http(s) media URLs out of a job reply, preferred-field first,
- *  then any URL with a matching extension anywhere in the payload. */
-function cliResultUrls(stdout: string, video: boolean): string[] {
+ *  then any URL with a matching extension anywhere in the payload.
+ *
+ *  `strict` is for a reply asked for as JSON (`generate get --json`). That
+ *  reply is the whole job, inputs included: `params.medias[].data.url` holds
+ *  every uploaded reference, a video reference as an .mp4. So when the reply
+ *  parses as JSON, only the job's own result fields are read and nothing is
+ *  searched for: a job with no result yet must read as "no result", never as
+ *  its own input. */
+function cliResultUrls(stdout: string, video: boolean, strict = false): string[] {
   const extRx = video ? /\.(mp4|webm|mov|m4v)(\?|$)/i : /\.(png|jpe?g|webp|gif)(\?|$)/i;
   const urlRx = /https?:\/\/[^\s"'\\]+/g;
   const out: string[] = [];
@@ -1115,19 +1241,18 @@ function cliResultUrls(stdout: string, video: boolean): string[] {
       if (o[key] !== undefined) fromValue(o[key]);
     }
   };
-  const arr = parseJsonLooseArray(stdout);
+  const { arr, obj } = jobReplyJson(stdout);
   if (arr) {
     for (const e of arr) {
       if (e && typeof e === "object") preferred(e as Record<string, unknown>);
     }
-    if (out.length) return out;
+    if (out.length || strict) return out;
     for (const e of arr) fromValue(e);
     if (out.length) return out;
   }
-  const obj = parseJsonLooseObject(stdout);
   if (obj) {
-    preferred(obj as Record<string, unknown>);
-    if (out.length) return out;
+    preferred(obj);
+    if (out.length || strict) return out;
     fromValue(obj);
     if (out.length) return out;
   }
@@ -1323,8 +1448,20 @@ export class HiggsfieldCliProvider implements MediaProvider {
       binary: () => string | null;
       run?: CliRun;
       recorder?: GenerationRecorder;
+      /** The copy of the CLI that comes with Cascade, when there is one.
+       *  Upgrading a draft falls back to it when the CLI in use is too old
+       *  (`upgradeRunner`); nothing else uses it. */
+      bundledBinary?: () => string | null;
+      /** The runner for a given binary (tests). Default: spawn it. */
+      runFor?: (binary: string) => CliRun;
     }
   ) {}
+
+  /** The CLI's `version` line per binary, kept for ten minutes. */
+  private versionCache = new Map<string, { at: number; line: string | null }>();
+  /** Drafts with an upgrade being sent right now, by draft job id: the same
+   *  draft is never sent for finalizing twice at once. */
+  private upgrading = new Set<string>();
 
   /** True when a `higgsfield` binary resolves (PATH or Settings override).
    *  Auth is NOT checked here — a signed-out CLI fails loudly with a
@@ -1346,14 +1483,14 @@ export class HiggsfieldCliProvider implements MediaProvider {
   }
 
   /** Run the CLI, throwing a readable error (stderr + auth hint) on failure. */
-  private async cli(args: string[], timeoutMs: number): Promise<string> {
+  private async cli(args: string[], timeoutMs: number, runWith?: CliRun): Promise<string> {
     const binary = this.opts.binary();
-    if (!binary) {
+    if (!binary && !runWith) {
       throw new Error(
         "The Higgsfield CLI isn't installed (no spawnable `higgsfield` binary on PATH and no custom path in Settings → Media generation) — install it (`npm i -g @higgsfield/cli`, or the official installer for a real binary) or pick another media provider."
       );
     }
-    const run = this.opts.run ?? defaultCliRun(binary);
+    const run = runWith ?? this.opts.run ?? defaultCliRun(binary!);
     const res = await run(literalCliArgs(args), { timeoutMs });
     if (res.code !== 0) {
       const err = `${res.stderr.trim() || res.stdout.trim() || `exit code ${res.code}`}`.slice(0, 600);
@@ -1367,8 +1504,8 @@ export class HiggsfieldCliProvider implements MediaProvider {
     return res.stdout;
   }
 
-  private json(args: string[], timeoutMs = 60_000): Promise<string> {
-    return this.cli([...args, "--json", "--no-color"], timeoutMs);
+  private json(args: string[], timeoutMs = 60_000, runWith?: CliRun): Promise<string> {
+    return this.cli([...args, "--json", "--no-color"], timeoutMs, runWith);
   }
 
   /** Run the CLI without throwing, returning the raw result (used for
@@ -1387,7 +1524,7 @@ export class HiggsfieldCliProvider implements MediaProvider {
 
   /** The error for a `generate wait` that exited non-zero, from one `generate
    *  get`. Only a job the vendor reports FAILED/CANCELLED is dead: that is a
-   *  GenerationFailedError carrying the vendor's reason (or its raw reply).
+   *  GenerationFailedError carrying the vendor's reason (or saying it gave none).
    *  Anything else (the probe errors too, or the job reads as queued/running)
    *  means the wait process or the network failed, not the job: the original
    *  error, with the job's status or reason when the probe read one, so the
@@ -1398,10 +1535,10 @@ export class HiggsfieldCliProvider implements MediaProvider {
     if (!res) return new Error(causeMsg);
     const { status, failed, reason } = cliJobStatus(`${res.stdout}\n${res.stderr}`);
     if (failed) {
-      // No recognizable reason field: surface the raw job reply so the cause
-      // is visible instead of a bare "failed".
-      const raw = (res.stdout.trim() || res.stderr.trim()).slice(0, 800);
-      return new GenerationFailedError(jobFailureMessage(jobId, status, reason || raw));
+      // No reason field: what the CLI said beside the record (stderr) is the
+      // vendor's own words and is shown. The record itself is not: with no
+      // reason in it, it is the request sent back, and reads as an error dump.
+      return new GenerationFailedError(jobFailureMessage(jobId, status, reason || res.stderr.trim()));
     }
     const read = [status ? `job status "${status}"` : "", reason].filter(Boolean).join(": ");
     return new Error(read ? `${causeMsg} (${read})` : causeMsg);
@@ -1549,6 +1686,8 @@ export class HiggsfieldCliProvider implements MediaProvider {
       if (detail && req.params) {
         emitExtraParams(normalizeCliModelDetail(detail, null, raw, null), req.params, args);
       }
+      // Price what the submit sends: Seedance 2.5 at 480p goes as a draft.
+      if (req.kind === "video") applyDraftRule(raw, args);
       let stdout: string;
       try {
         stdout = await this.costProbe(args, detail, req.kind);
@@ -2256,6 +2395,24 @@ export class HiggsfieldCliProvider implements MediaProvider {
         `The Higgsfield CLI returned no job id (${createOut.slice(0, 200) || "empty reply"}) — the submission may not have gone through and no credits should have been spent.`
       );
     }
+    const { urls, status } = await this.waitForJobUrls(jobId, video, timeoutMs, onStatus);
+    return { jobId, urls, status };
+  }
+
+  /**
+   * Rejoin a job the vendor already holds (`generate wait`) and return its
+   * result URLs. The second half of `submitAndWaitUrls`, on its own so a job
+   * that was not submitted by this call (an upgrade found in the vendor's
+   * job list) is waited for exactly like one that was.
+   */
+  private async waitForJobUrls(
+    jobId: string,
+    video: boolean,
+    timeoutMs: number,
+    onStatus?: (status: string) => void,
+    /** The CLI to ask, when it is not the one in use (an upgrade's). */
+    runWith?: CliRun
+  ): Promise<{ urls: string[]; status: string }> {
     // Wait in short slices, reporting the live job status between them.
     // A slice that elapses with the job unfinished exits non-zero with
     // `timed out waiting … (last status "queued")` — that's progress, not
@@ -2272,7 +2429,8 @@ export class HiggsfieldCliProvider implements MediaProvider {
       try {
         waitOut = await this.cli(
           ["generate", "wait", jobId, "--timeout", `${Math.max(1, Math.round(sliceMs / 1000))}s`, "--interval", `${WAIT_INTERVAL_S}s`],
-          sliceMs + 60_000
+          sliceMs + 60_000,
+          runWith
         );
         break;
       } catch (e) {
@@ -2298,10 +2456,11 @@ export class HiggsfieldCliProvider implements MediaProvider {
     if (!urls.length && !JOB_DONE_RX.test(status)) {
       await sleepMs(2000);
       try {
-        const getOut = await this.cli(["generate", "get", jobId], 60_000);
+        // As JSON, so the status can be read (see `recheckPendingImage`).
+        const getOut = await this.json(["generate", "get", jobId], 60_000, runWith);
         const gs = cliJobStatus(getOut);
         if (gs.failed) throw new GenerationFailedError(jobFailureMessage(jobId, gs.status, gs.reason));
-        urls.push(...cliResultUrls(getOut, video));
+        urls.push(...cliResultUrls(getOut, video, true));
       } catch (e) {
         if (e instanceof GenerationFailedError) throw e;
       }
@@ -2311,7 +2470,7 @@ export class HiggsfieldCliProvider implements MediaProvider {
       // cap. Signal it distinctly so callers can record the job id.
       throw new HiggsfieldCliPendingError(jobId);
     }
-    return { jobId, urls, status };
+    return { urls, status };
   }
 
   /**
@@ -2330,6 +2489,17 @@ export class HiggsfieldCliProvider implements MediaProvider {
     const { jobId, urls, status } = await this.submitAndWaitUrls(
       ["generate", "create", ...createArgs], video, timeoutMs, onStatus, onSubmitted
     );
+    return this.downloadJobResult(jobId, urls, status, video, onStatus);
+  }
+
+  /** Download a finished job's result (the second half of `createAndWait`). */
+  private async downloadJobResult(
+    jobId: string,
+    urls: string[],
+    status: string,
+    video: boolean,
+    onStatus?: (status: string) => void
+  ): Promise<{ buf: Buffer; ext: string; jobId: string }> {
     // Try EVERY result URL via the shared failsafe downloader — one dead
     // CDN URL must not strand a finished, paid job.
     let downloaded: { buf: Buffer; url: string };
@@ -2561,15 +2731,19 @@ export class HiggsfieldCliProvider implements MediaProvider {
       if (!this.isAvailable()) return null;
       let out = "";
       try {
-        out = await this.cli(["generate", "get", rec.historyId], IMAGE_RECHECK_TIMEOUT_MS);
+        // As JSON: the table the CLI prints otherwise carries a status
+        // Cascade cannot read, so a failed job looked like one still rendering.
+        out = await this.json(["generate", "get", rec.historyId], IMAGE_RECHECK_TIMEOUT_MS);
       } catch {
         return null;
       }
-      const { failed, status } = cliJobStatus(out);
-      if (failed) throw new GenerationFailedError(`Higgsfield generation ${status.toLowerCase() || "failed"} (${rec.historyId.slice(0, 8)}…).`);
-      const urls = cliResultUrls(out, false);
+      const { failed, status, reason } = cliJobStatus(out);
+      if (failed) throw new GenerationFailedError(jobFailureMessage(rec.historyId, status, reason));
+      const urls = cliResultUrls(out, false, true);
       if (!urls.length) {
-        const direct = out.match(IMAGE_URL_RX)?.[0];
+        // Only a reply that is not JSON is searched for an address: a JSON
+        // reply lists the job's inputs too (see `cliResultUrls`).
+        const direct = isJsonReply(out) ? undefined : out.match(IMAGE_URL_RX)?.[0];
         if (!direct) return null;
         return this.fetchBytes(direct);
       }
@@ -2595,25 +2769,40 @@ export class HiggsfieldCliProvider implements MediaProvider {
    * With a `historyId` it re-asks `generate get`; with just a `url` it
    * re-fetches that. Throws when the job reports FAILED/CANCELLED.
    */
-  async recheckPendingVideo(rec: PendingVideoGen): Promise<{ buf: Buffer; ext: string } | null> {
+  async recheckPendingVideo(rec: PendingVideoGen): Promise<{ buf: Buffer; ext: string; draft?: TakeDraft; finalizesDraft?: string } | null> {
     if (rec.historyId) {
       if (!this.isAvailable()) return null;
       let out = "";
       try {
-        out = await this.cli(["generate", "get", rec.historyId], VIDEO_RECHECK_TIMEOUT_MS);
+        // As JSON (see `recheckPendingImage`).
+        out = await this.json(["generate", "get", rec.historyId], VIDEO_RECHECK_TIMEOUT_MS);
       } catch {
         return null;
       }
-      const { failed, status } = cliJobStatus(out);
-      if (failed) throw new GenerationFailedError(`Higgsfield generation ${status.toLowerCase() || "failed"} (${rec.historyId.slice(0, 8)}…).`);
-      const urls = cliResultUrls(out, true);
-      const direct = out.match(VIDEO_URL_RX)?.[0];
+      const { failed, status, reason } = cliJobStatus(out);
+      if (failed) throw new GenerationFailedError(jobFailureMessage(rec.historyId, status, reason));
+      const urls = cliResultUrls(out, true, true);
+      // Only a reply that is not JSON is searched for an address: a JSON
+      // reply lists the job's inputs too, a video reference as an .mp4.
+      const direct = isJsonReply(out) ? undefined : out.match(VIDEO_URL_RX)?.[0];
       const candidates = direct && !urls.includes(direct) ? [...urls, direct] : urls;
       if (!candidates.length) return null;
       const got = await tryDownloadBytes(candidates, { attempts: 3, kind: "video" });
       const buf = got?.buf ?? null;
       const url = got?.url ?? candidates[0];
-      return buf ? { buf, ext: this.videoExtFromUrl(url) } : null;
+      if (!buf) return null;
+      // A draft that lands late is recorded like one that landed in its wait,
+      // and so is the final of a draft. A job added from Higgsfield's list
+      // has no receipt of Cascade's own to say which it is: its record does
+      // (`params.draft`, `params.draft_job_id`).
+      const params = jobRecord(out)?.params;
+      const said = params && typeof params === "object" && !Array.isArray(params) ? (params as CliListItem) : undefined;
+      const finalizesDraft = rec.finalizesDraft || (said ? strField(said, "draft_job_id", "draftJobId") : "") || undefined;
+      // (Only the model whose draft can be upgraded: another model's `draft`
+      // switch means something of its own.)
+      const isDraft = !finalizesDraft && (!!rec.draftJobId || (said?.draft === true && isDraftCapableModel(rec.model)));
+      const draft = isDraft ? await this.draftOf(rec.historyId, rec.draftSubmitted, rec.quotedCredits, rec.at) : undefined;
+      return { buf, ext: this.videoExtFromUrl(url), ...(draft ? { draft } : {}), ...(finalizesDraft ? { finalizesDraft } : {}) };
     }
     if (rec.url) {
       const buf = await this.fetchBytes(rec.url, "video");
@@ -2655,7 +2844,7 @@ export class HiggsfieldCliProvider implements MediaProvider {
     sourcePathOverride?: string,
     extraRefs?: { name: string; dataUrl: string }[],
     frameRefs?: { start: { name: string; dataUrl: string }; end?: { name: string; dataUrl: string } }
-  ): Promise<{ rel: string }> {
+  ): Promise<{ rel: string; jobId?: string; draft?: TakeDraft }> {
     if (!this.isAvailable()) {
       throw new Error("The Higgsfield CLI isn't installed (no `higgsfield` binary found), so videos can't be generated through it.");
     }
@@ -2670,78 +2859,25 @@ export class HiggsfieldCliProvider implements MediaProvider {
       items = [];
     }
 
-    // Finalize a previously-submitted Seedance draft: `generate create <model>
-    // --draft-job-id <id> --wait`. No prompt or references — the vendor reuses
-    // the draft job's inputs. Returns the full-resolution clip as a new take.
-    if (opts.draftJobId) {
-      const modelId = rawJobType(opts.model) || (await this.resolveVideoModel(opts.model, items, false));
-      if (!modelId) throw new Error("The Higgsfield CLI listed no video models to finalize the draft with.");
-      emit(`Shot ${shot.number}: finalizing the draft at 1080p via ${modelId} (Higgsfield CLI)…`);
-      // The finalize is a paid 1080p job of its own: keep its receipt like any
-      // video's, so a wait that runs out or a failed download can be fetched
-      // later. It is not a draft (no draftJobId). The receipt is reported
-      // through `opts.onPending` once, when the vendor returns the job id: a
-      // finalize the vendor rejects (an expired draft) reports nothing, and
-      // only this job's own receipt is ever withdrawn.
-      let finalSubmitted = false;
-      const finalRec = (jobId: string, url?: string): PendingVideoGen => ({
-        historyId: jobId,
-        ...(url ? { url } : {}),
-        prompt: opts.prompt,
-        model: `${HIGGSFIELD_CLI_ID_PREFIX}${modelId}`,
-        resolution: "1080p",
-        durationSec: Number(opts.durationSec) > 0 ? Number(opts.durationSec) : 0,
-        at: new Date().toISOString(),
-      });
-      let done: { buf: Buffer; ext: string; jobId: string };
-      try {
-        done = await this.createAndWait(
-          [modelId, "--draft-job-id", opts.draftJobId],
-          true,
-          VIDEO_WAIT_TIMEOUT_MS,
-          (status) => emit(`Shot ${shot.number}: draft finalize ${status.toLowerCase()}… still rendering.`, "info"),
-          (jobId) => {
-            finalSubmitted = true;
-            opts.onPending?.(finalRec(jobId));
-          }
-        );
-      } catch (e) {
-        if (e instanceof HiggsfieldCliPendingError) {
-          if (!finalSubmitted) opts.onPending?.(finalRec(e.jobId, e.url));
-        } else if (finalSubmitted && e instanceof GenerationFailedError) {
-          opts.onPending?.(null, { failed: e.message });
-        }
-        throw e;
-      }
-      if (finalSubmitted) opts.onPending?.(null);
-      const safeExtF = /^[a-z0-9]{2,4}$/i.test(done.ext) ? done.ext : "mp4";
-      const rel = writeShotVideo(p, shot, done.buf, safeExtF);
-      this.fireGeneration({
-        kind: "video",
-        model: `${HIGGSFIELD_CLI_ID_PREFIX}${modelId}`,
-        resolution: "1080p",
-        durationSec: Number(opts.durationSec) > 0 ? Number(opts.durationSec) : 0,
-        at: Date.now(),
-        productionId: p.meta.id,
-        shotId: shot.id,
-      });
-      return { rel };
-    }
-
     // References: the source frame(s) first, then extras, then @[name] tags —
     // the same assembly order the MCP transports use (tokens are @image1-based).
+    // With no source frame (`withoutSource`) nothing goes in front: the
+    // references are the whole input, the first one uploads (and is cited)
+    // as reference 1, and the shot's frame is never added.
+    const withoutSource = !frameRefs && opts.withoutSource === true;
     const refs: { name: string; dataUrl: string }[] = [];
     if (frameRefs) {
       refs.push(frameRefs.start);
       if (frameRefs.end) refs.push(frameRefs.end);
-    } else {
+    } else if (!withoutSource) {
       const sourceRel = sourcePathOverride?.trim() || shot.artwork;
       if (!sourceRel) throw new Error("No source frame — pipe a frame into the video node or generate one first.");
       refs.push(HiggsfieldCliProvider.fileDataUrl(p, sourceRel, `Shot ${shot.number} frame`));
     }
     refs.push(...(extraRefs ?? []));
-    const { resolved, extras } = resolvePromptRefs(p, opts.prompt, refs.length, true);
+    const { resolved, extras, unsendable } = resolvePromptRefs(p, opts.prompt, refs.length, true, refs);
     refs.push(...extras);
+    if (withoutSource) assertReferenceInputs(refs, unsendable, opts.prompt);
 
     // Video references upload at native resolution — input-size caps vary
     // per model, and a size rejection is recoverable via the user-approved
@@ -2753,6 +2889,29 @@ export class HiggsfieldCliProvider implements MediaProvider {
     const roles = detail ? HiggsfieldCliProvider.roles(detail) : [];
     const accepts = (cands: string[]): boolean =>
       !roles.length || roles.some((r) => cands.includes(r));
+
+    // References alone, on a model that can only animate a start frame: say
+    // so, naming the model, instead of moving a reference into its start
+    // slot to stand in for a source. Read from the model's own schema: a
+    // required start slot, or no image-reference array (Kling 3.0's
+    // start/end form, Veo 3's single `image`). A lone clip or sound can
+    // still ride its own array on a model that takes one. An unreadable
+    // schema proves nothing, so the references ride the arrays as usual.
+    if (withoutSource) {
+      const refuse = (why: string) =>
+        new Error(`"${modelId}" ${why}, so it can't make a video from the prompt's references alone — wire a frame into the video node's Source (or give the shot a frame), or pick a model that takes image references. Nothing was submitted.`);
+      const startSlot = detail ? HiggsfieldCliProvider.param(detail, "start_image", "image", "input_image") : null;
+      if (startSlot?.required) throw refuse("needs a start frame");
+      const hasImageArray = !roles.length || roles.some((r) => r === "imagereferences" || r === "inputimages");
+      if (!hasImageArray) {
+        const lone = refs.length === 1 ? refs[0] : null;
+        const loneRides = !!lone && (
+          (/^data:audio\//i.test(lone.dataUrl) && accepts(["audioreferences", "audio"])) ||
+          (/^data:video\//i.test(lone.dataUrl) && accepts(["videoreferences", "video"]))
+        );
+        if (!loneRides) throw refuse("only animates a start frame (it has no reference input)");
+      }
+    }
 
     const { paths, cleanup } = writeCliTempRefs(refs);
     const uploaded: (string | null)[] = [...paths];
@@ -2773,6 +2932,11 @@ export class HiggsfieldCliProvider implements MediaProvider {
       const isVideoRef = (r: { dataUrl: string }) => /^data:video\//i.test(r.dataUrl);
       const isAudioRef = (r: { dataUrl: string }) => /^data:audio\//i.test(r.dataUrl);
       const dropRef = (r: { name: string }, i: number, why: string) => {
+        // With no source frame the references are the whole input: one the
+        // model can't take is refused, never quietly left out.
+        if (withoutSource) {
+          throw new Error(`Reference "${r.name}" ${why} on ${modelId}, and with no source frame every reference plugged into the prompt has to send — pick a model that takes it, or unplug it. Nothing was submitted.`);
+        }
         uploaded[i] = null;
         emit(`Reference "${r.name}" ${why} on ${modelId} — continuing without it.`, "error");
       };
@@ -2878,29 +3042,31 @@ export class HiggsfieldCliProvider implements MediaProvider {
       // Same schema gate for duration: video utilities declare none.
       if (!detail || durParam) args.push("--duration", String(durationSec));
       const resValues = detail ? (HiggsfieldCliProvider.param(detail, "resolution")?.values ?? []) : [];
-      // A draft is always 480p regardless of the node's resolution pick.
-      const wantResolution = opts.draft ? DRAFT_RESOLUTION : opts.resolution;
-      if (wantResolution) {
-        const want = String(wantResolution).replace(/\s+/g, "").toLowerCase();
+      let sentResolution = "";
+      if (opts.resolution) {
         // Honour the model's own CEL rules (e.g. mode "fast" caps at 720p).
         const allowed = detail ? resolutionsAllowedByRules(detail.rules, { ...(opts.params ?? {}), mode: opts.params?.mode ?? HiggsfieldCliProvider.param(detail, "mode")?.default }, resValues) : resValues;
-        const match = allowed.length ? closestResolution(String(wantResolution), allowed) : undefined;
-        if (match) args.push("--resolution", match);
+        const match = allowed.length ? closestResolution(String(opts.resolution), allowed) : undefined;
+        if (match) {
+          args.push("--resolution", match);
+          sentResolution = match;
+        }
       }
-      // Cheap low-res draft: the flag drives 480p. Emitted here (not via the
-      // schema extras) so it works even when `draft` isn't a declared parameter.
-      if (opts.draft && !args.includes("--draft")) args.push("--draft", "true");
       const aspects = detail ? HiggsfieldCliProvider.aspectRatios(detail) : [];
       const paramAspect = opts.params?.aspect_ratio;
       const wantAspect = resolveAspectRatio(typeof paramAspect === "string" ? paramAspect : undefined);
       if (aspects.includes(wantAspect)) args.push("--aspect_ratio", wantAspect);
+      // Seedance 2.5 at 480p is always a draft (`applyDraftRule`).
+      const isDraft = applyDraftRule(modelId, args);
+      const draftSubmitted = isDraft ? draftSubmissionFromArgs(args) : null;
+      const billedResolution = sentResolution || opts.resolution || "";
 
       // The receipt belongs to this job alone and travels only through
       // `opts.onPending`: reported once, when the vendor returns the job id,
       // and withdrawn (`null`) only when this job's clip was downloaded or
       // the vendor says it failed. A job that fails before it submits
       // reports nothing; the shot is never written.
-      emit(`Shot ${shot.number}: submitting video job via ${modelId} (Higgsfield CLI)…`);
+      emit(`Shot ${shot.number}: submitting video job via ${modelId} (Higgsfield CLI)${isDraft ? ", as a 480p draft" : ""}…`);
       let done: { buf: Buffer; ext: string; jobId: string };
       let videoSubmitted = false;
       const videoRec = (jobId: string, url?: string): PendingVideoGen => ({
@@ -2908,11 +3074,12 @@ export class HiggsfieldCliProvider implements MediaProvider {
         ...(url ? { url } : {}),
         prompt: opts.prompt,
         model: `${HIGGSFIELD_CLI_ID_PREFIX}${modelId}`,
-        resolution: opts.draft ? DRAFT_RESOLUTION : (opts.resolution || ""),
+        resolution: billedResolution,
         durationSec,
-        ...(opts.draft ? { draftJobId: jobId } : {}),
+        ...(isDraft ? { draftJobId: jobId } : {}),
+        ...(draftSubmitted ? { draftSubmitted } : {}),
         ...(opts.params && Object.keys(opts.params).length ? { params: { ...opts.params } } : {}),
-        ...(sourcePathOverride?.trim() ? { sourcePath: sourcePathOverride.trim() } : {}),
+        ...(!withoutSource && sourcePathOverride?.trim() ? { sourcePath: sourcePathOverride.trim() } : {}),
         at: new Date().toISOString(),
       });
       try {
@@ -2927,7 +3094,7 @@ export class HiggsfieldCliProvider implements MediaProvider {
         // Draft Mode unavailable (region/account): the vendor's bare
         // "Not found" becomes an actionable message, and no pending
         // record is kept — nothing was submitted.
-        if (opts.draft) {
+        if (isDraft) {
           const draftErr = draftUnavailableError(e, modelId);
           if (draftErr) throw draftErr;
         }
@@ -2945,28 +3112,467 @@ export class HiggsfieldCliProvider implements MediaProvider {
       const safeExt = /^[a-z0-9]{2,4}$/i.test(done.ext) ? done.ext : "mp4";
       const rel = writeShotVideo(p, shot, done.buf, safeExt);
 
+      // Best-effort submit-time credit quote (see the image path — usually
+      // a cache hit from the renderer's pre-submit probe).
+      const credits = (await this.getGenerationCost({
+        model: `${HIGGSFIELD_CLI_ID_PREFIX}${modelId}`, kind: "video",
+        ...(billedResolution ? { resolution: billedResolution } : {}),
+        durationSec,
+        aspectRatio: wantAspect,
+        ...(opts.params && Object.keys(opts.params).length ? { params: { ...opts.params } } : {}),
+      })) ?? undefined;
       this.fireGeneration({
         kind: "video",
         model: `${HIGGSFIELD_CLI_ID_PREFIX}${modelId}`,
-        resolution: opts.draft ? DRAFT_RESOLUTION : (opts.resolution || ""),
+        resolution: billedResolution,
         durationSec,
-        // Best-effort submit-time credit quote (see the image path — usually
-        // a cache hit from the renderer's pre-submit probe).
-        credits: (await this.getGenerationCost({
-          model: `${HIGGSFIELD_CLI_ID_PREFIX}${modelId}`, kind: "video",
-          ...(opts.resolution ? { resolution: opts.resolution } : {}),
-          durationSec,
-          aspectRatio: wantAspect,
-          ...(opts.params && Object.keys(opts.params).length ? { params: { ...opts.params } } : {}),
-        })) ?? undefined,
+        credits,
         at: Date.now(),
         productionId: p.meta.id,
         shotId: shot.id,
       });
 
-      return { rel, ...(opts.draft ? { jobId: done.jobId } : {}) };
+      const draft = isDraft ? await this.draftOf(done.jobId, draftSubmitted, credits) : undefined;
+      return { rel, jobId: done.jobId, ...(draft ? { draft } : {}) };
     } finally {
       cleanup();
+    }
+  }
+
+  // ---- drafts ---------------------------------------------------------------------------
+
+  /** What the vendor's own record of a job says (`generate get --json`):
+   *  when it was made, the uploads it was sent with, the picture size. The
+   *  record carries no expiry (read 2026-12-11); one is taken if it ever
+   *  does. Throws when the record cannot be read. */
+  private async jobFacts(jobId: string, runWith?: CliRun): Promise<{
+    createdAt?: string;
+    expiresAt?: string;
+    modelName?: string;
+    params: Record<string, unknown>;
+    uploads: { role: string; id: string }[];
+    size?: { width: number; height: number };
+  }> {
+    const out = await this.json(["generate", "get", jobId], 60_000, runWith);
+    const job = jobRecord(out);
+    if (!job) throw new Error("Higgsfield's record of the draft could not be read.");
+    const params = job.params && typeof job.params === "object" && !Array.isArray(job.params) ? (job.params as Record<string, unknown>) : {};
+    const uploads: { role: string; id: string }[] = [];
+    for (const m of Array.isArray(params.medias) ? params.medias : []) {
+      if (!m || typeof m !== "object") continue;
+      const data = (m as CliListItem).data;
+      const id = data && typeof data === "object" ? strField(data as CliListItem, "id") : "";
+      if (id) uploads.push({ role: strField(m as CliListItem, "role"), id });
+    }
+    const made = Date.parse(strField(job, "created_at", "createdAt"));
+    const expiry = Date.parse(strField(job, "expires_at", "expiresAt", "draft_expires_at", "finalize_expires_at") || strField(params as CliListItem, "expires_at", "draft_expires_at"));
+    const width = Number(params.width);
+    const height = Number(params.height);
+    const modelName = strField(job, "display_name", "displayName");
+    return {
+      ...(Number.isFinite(made) ? { createdAt: new Date(made).toISOString() } : {}),
+      ...(Number.isFinite(expiry) ? { expiresAt: new Date(expiry).toISOString() } : {}),
+      ...(modelName ? { modelName } : {}),
+      params,
+      uploads,
+      ...(width > 0 && height > 0 ? { size: { width, height } } : {}),
+    };
+  }
+
+  /** What the account's history says a job took: the one spend of that model
+   *  within a few seconds of when the job was made. The history carries no
+   *  job id, so two jobs of one model in the same seconds are left unsaid
+   *  rather than guessed. */
+  private async actualCredits(createdAt: string | undefined, modelName: string | undefined): Promise<number | undefined> {
+    const made = createdAt ? Date.parse(createdAt) : NaN;
+    if (!Number.isFinite(made)) return undefined;
+    try {
+      const out = await this.json(["account", "transactions", "--size", "30"], 30_000);
+      const obj = parseJsonLooseObject(out) as CliListItem | null;
+      const items = Array.isArray(obj?.items) ? (obj!.items as unknown[]) : parseJsonLooseArray(out) ?? [];
+      const hits = items.filter((it): it is CliListItem => {
+        if (!it || typeof it !== "object") return false;
+        const row = it as CliListItem;
+        const at = Date.parse(strField(row, "created_at", "createdAt"));
+        if (strField(row, "action") !== "spend" || !Number.isFinite(at)) return false;
+        if (at < made - 2000 || at > made + 10_000) return false;
+        return !modelName || strField(row, "display_name", "displayName") === modelName;
+      });
+      const credits = hits.length === 1 ? Math.abs(Number(hits[0].credits)) : NaN;
+      return Number.isFinite(credits) && credits > 0 ? credits : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The draft data of a finished draft job, for its take: the vendor's own
+   *  time for the job (the upgrade window counts from it), the uploads its
+   *  references became, and what it cost. A record that cannot be read now
+   *  is read again when the draft is upgraded; the draft is recorded all the
+   *  same, counted from when Cascade sent it (`sentAt`, seconds from the
+   *  vendor's own time), or from now when that is not known either. */
+  private async draftOf(jobId: string, submitted: DraftSubmission | null | undefined, estimated?: number, sentAt?: string): Promise<TakeDraft> {
+    const facts = await this.jobFacts(jobId).catch(() => null);
+    const now = new Date().toISOString();
+    const sent = sentAt ? Date.parse(sentAt) : NaN;
+    const createdAt = facts?.createdAt ?? (Number.isFinite(sent) ? new Date(sent).toISOString() : now);
+    let sub = submitted ?? undefined;
+    if (sub && facts) {
+      const media = matchDraftUploads(sub.media, facts.uploads);
+      if (media) sub = { ...sub, media };
+    }
+    const actual = facts ? await this.actualCredits(facts.createdAt, facts.modelName) : undefined;
+    return {
+      provider: "higgsfield-cli",
+      jobId,
+      createdAt,
+      completedAt: now,
+      expiresAt: draftExpiresAt(createdAt, facts?.expiresAt),
+      ...(sub ? { submitted: sub } : {}),
+      ...(estimated !== undefined || actual !== undefined
+        ? { credits: { ...(estimated !== undefined ? { estimated } : {}), ...(actual !== undefined ? { actual } : {}) } }
+        : {}),
+    };
+  }
+
+  /** The request a draft was made with, complete with the uploads the vendor
+   *  holds for its references. The copy Cascade kept is used as it is; only
+   *  missing upload ids, or a draft with no copy at all (made before
+   *  2026-12-11), are filled in from the vendor's record of the job. */
+  private async draftSubmission(draft: TakeDraft, modelId: string, runWith?: CliRun): Promise<DraftSubmission> {
+    const kept = draft.submitted;
+    if (kept && kept.media.every((m) => m.uploadId)) return kept;
+    let facts: Awaited<ReturnType<HiggsfieldCliProvider["jobFacts"]>>;
+    try {
+      facts = await this.jobFacts(draft.jobId, runWith);
+    } catch (e) {
+      throw new Error(`Higgsfield's record of this draft could not be read, so nothing was sent (${e instanceof Error ? e.message.slice(0, 200) : String(e)}).`);
+    }
+    if (kept) {
+      const media = matchDraftUploads(kept.media, facts.uploads);
+      if (!media) throw new Error("Higgsfield's record of this draft does not hold the references it was made with, so it cannot be sent again. Nothing was sent.");
+      return { ...kept, media };
+    }
+    const rebuilt = draftSubmissionFromRecord(modelId, facts.params, facts.uploads);
+    if (!rebuilt) throw new Error("Higgsfield's record of this draft has no prompt, so it cannot be sent again. Nothing was sent.");
+    return rebuilt;
+  }
+
+  private runnerFor(binary: string): CliRun {
+    if (this.opts.runFor) return this.opts.runFor(binary);
+    return this.opts.run && binary === this.opts.binary() ? this.opts.run : defaultCliRun(binary);
+  }
+
+  private async versionLine(binary: string, run: CliRun): Promise<string | null> {
+    const hit = this.versionCache.get(binary);
+    if (hit && Date.now() - hit.at < CATALOG_TTL_MS) return hit.line;
+    let line: string | null = null;
+    try {
+      const v = await run(["version"], { timeoutMs: 15_000 });
+      if (v.code === 0) line = v.stdout.trim().split(/\r?\n/)[0]?.slice(0, 120) || null;
+    } catch { /* unreadable: treated as too old */ }
+    this.versionCache.set(binary, { at: Date.now(), line });
+    return line;
+  }
+
+  /**
+   * The CLI an upgrade is sent with: the one in use when it says
+   * `DRAFT_FINALIZE_MIN_CLI` or newer, else the copy that comes with
+   * Cascade when that one does. Never anything else: 1.1.25 refuses the
+   * request before it leaves the computer, and an old copy found on PATH
+   * must not stand in silently. Throws, in words for the user, when neither
+   * will do.
+   */
+  private async upgradeRunner(): Promise<CliRun> {
+    const inUse = this.opts.binary();
+    const bundled = this.opts.bundledBinary?.() ?? null;
+    const found: string[] = [];
+    for (const binary of [inUse, bundled]) {
+      if (!binary) continue;
+      if (binary === bundled && binary === inUse && found.length) continue;
+      const run = this.runnerFor(binary);
+      const line = await this.versionLine(binary, run);
+      if (cliVersionAtLeast(line ?? undefined, DRAFT_FINALIZE_MIN_CLI)) return run;
+      const version = line?.match(/\d+\.\d+\.\d+/)?.[0];
+      found.push(binary === bundled
+        ? `The copy that comes with Cascade is ${version ?? "not answering"}`
+        : `The one in use here is ${version ?? "not answering"}`);
+    }
+    if (!bundled) found.push("The copy that comes with Cascade was not found");
+    throw new DraftUpgradeBlockedError(
+      `Upgrading a draft needs the Higgsfield CLI ${DRAFT_FINALIZE_MIN_CLI} or newer. ${found.join(". ")}. Update or reinstall Cascade, then try again. The draft is unchanged.`
+    );
+  }
+
+  /**
+   * The job the vendor already holds for finalizing a draft, if any: one in
+   * its list of recent jobs whose `params.draft_job_id` is this draft and
+   * that did not fail. This is what stands between a submission whose answer
+   * was lost and paying for it a second time. Throws when the list cannot be
+   * read: "could not be read" must never pass for "there is none".
+   */
+  async findUpgradeJob(draftJobId: string, runWith?: CliRun): Promise<{ jobId: string; resolution?: string } | null> {
+    const out = await this.json(["generate", "list", "--video", "--size", String(UPGRADE_LIST_SIZE)], 60_000, runWith);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(out.trim());
+    } catch {
+      parsed = parseJsonLooseArray(out);
+    }
+    const items: unknown[] | null = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === "object" && Array.isArray((parsed as CliListItem).items) ? ((parsed as CliListItem).items as unknown[]) : null;
+    if (!items) throw new Error("Higgsfield's list of recent jobs could not be read: the reply was not a list.");
+    for (const raw of items) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const job = raw as CliListItem;
+      const params = job.params && typeof job.params === "object" && !Array.isArray(job.params) ? (job.params as CliListItem) : {};
+      if (strField(params, "draft_job_id", "draftJobId") !== draftJobId) continue;
+      const jobId = strField(job, "id", "job_id", "jobId");
+      // A job whose status word Cascade does not know counts as there: only
+      // a job the vendor says failed leaves the way open for another.
+      if (!jobId || listedJobStatus(strField(job, "status", "state")) === "failed") continue;
+      const resolution = strField(params, "resolution");
+      return { jobId, ...(resolution ? { resolution } : {}) };
+    }
+    return null;
+  }
+
+  /** One price of the Upgrade panel: the vendor's quote for the very request
+   *  that would be sent. Null when it gave none. */
+  private async fromDraftCost(sub: DraftSubmission, draftJobId: string, resolution: string, finalize: boolean, run?: CliRun): Promise<number | null> {
+    const key = `draft|${draftJobId}|${resolution}|${finalize ? "finalize" : "new"}`;
+    const hit = this.costCache.get(key);
+    if (hit && Date.now() - hit.at < COST_TTL_MS && hit.cost !== null) return hit.cost;
+    let cost: number | null = null;
+    try {
+      const args = buildFromDraftArgs(sub, { resolution, ...(finalize ? { draftJobId } : {}) });
+      cost = parseCostCredits(await this.cli(["generate", "cost", ...args, "--json", "--no-color"], 30_000, run));
+    } catch {
+      cost = null;
+    }
+    this.costCache.set(key, { at: Date.now(), cost });
+    return cost;
+  }
+
+  /**
+   * What the Upgrade panel offers for a draft, each with the vendor's live
+   * price: the resolutions it can be finalized at (the same take), and the
+   * ones that can only be had as a new generation of the same request. Past
+   * the window nothing can be finalized. Spends nothing.
+   */
+  async draftUpgradeOptions(draft: TakeDraft, model: string): Promise<DraftUpgradeOptions> {
+    const modelId = draftModelId(draft, model);
+    const expired = draftExpired(draft.expiresAt, Date.now());
+    const base: DraftUpgradeOptions = { expiresAt: draft.expiresAt, expired, finalize: [], regenerate: [] };
+    const detail = modelId ? await this.modelDetail(modelId).catch(() => null) : null;
+    const listed = detail ? (HiggsfieldCliProvider.param(detail, "resolution")?.values ?? []) : [];
+    if (!listed.length) return { ...base, blocked: "Higgsfield's options for this model could not be read. Try again in a moment." };
+    let sub: DraftSubmission;
+    try {
+      sub = await this.draftSubmission(draft, modelId);
+    } catch (e) {
+      return { ...base, blocked: e instanceof Error ? e.message : String(e) };
+    }
+    let run: CliRun | undefined;
+    let blocked: string | undefined;
+    if (!expired) {
+      try {
+        run = await this.upgradeRunner();
+      } catch (e) {
+        blocked = e instanceof Error ? e.message : String(e);
+      }
+    }
+    const finalize: DraftUpgradeChoice[] = [];
+    for (const resolution of expired ? [] : finalizeResolutions(listed)) {
+      if (blocked) {
+        // The reason is said once (`blocked`, above the choices), not in every line.
+        finalize.push({ resolution, credits: null, unavailable: "Not available on this computer" });
+        continue;
+      }
+      const credits = await this.fromDraftCost(sub, draft.jobId, resolution, true, run);
+      finalize.push(credits === null
+        ? { resolution, credits, unavailable: "Higgsfield gave no price for this upgrade just now." }
+        : { resolution, credits });
+    }
+    const regenerate: DraftUpgradeChoice[] = [];
+    for (const resolution of regenerateResolutions(listed, expired)) {
+      const credits = await this.fromDraftCost(sub, draft.jobId, resolution, false);
+      regenerate.push(credits === null
+        ? { resolution, credits, unavailable: "Higgsfield gave no price for this just now." }
+        : { resolution, credits });
+    }
+    return { ...base, ...(blocked ? { blocked } : {}), finalize, regenerate };
+  }
+
+  /**
+   * Make a clip from a draft's own request: the upgrade (`finalize`: the
+   * same take at a higher resolution, the draft named with `draft_job_id`)
+   * or a new generation of the same request at another resolution.
+   *
+   * An upgrade is never paid twice:
+   *  - one upgrade per draft at a time;
+   *  - before anything is sent, the vendor's job list is read for a job
+   *    already made from this draft; one found there is waited for and
+   *    collected in place of a new one;
+   *  - when the vendor's answer to the submission is lost (a timeout, a
+   *    reply with no job id), the list is read again before the error is
+   *    passed on.
+   *
+   * The receipt travels through `onPending` exactly as a generation's does.
+   */
+  async generateFromDraft(
+    p: Production,
+    shot: ProductionShot,
+    opts: {
+      draft: TakeDraft;
+      model: string;
+      resolution: string;
+      finalize: boolean;
+      /** The take's prompt, for the receipt and the take. */
+      prompt: string;
+      onPending?: ReceiptSink<PendingVideoGen>;
+    },
+    emit: ProviderEmit
+  ): Promise<{ rel: string; jobId: string; resolution: string; adopted: boolean; estimated?: number; actual?: number }> {
+    if (!this.isAvailable()) {
+      throw new Error("The Higgsfield CLI isn't installed (no `higgsfield` binary found), so this draft can't be upgraded through it.");
+    }
+    const { draft, finalize } = opts;
+    const modelId = draftModelId(draft, opts.model);
+    if (!modelId) throw new Error("This draft does not say which model made it, so it cannot be sent again. Nothing was sent.");
+    const expired = draftExpired(draft.expiresAt, Date.now());
+    if (finalize && expired) {
+      throw new Error("This draft's upgrade window has ended, so Higgsfield no longer finalizes it. Nothing was sent. A new take can still be generated from the same request.");
+    }
+    if (finalize && this.upgrading.has(draft.jobId)) {
+      throw new Error("This draft is already being upgraded. Nothing more was sent.");
+    }
+    if (finalize) this.upgrading.add(draft.jobId);
+    try {
+      const run = finalize ? await this.upgradeRunner() : undefined;
+      const sub = await this.draftSubmission(draft, modelId, run);
+      const detail = await this.modelDetail(modelId).catch(() => null);
+      const listed = detail ? (HiggsfieldCliProvider.param(detail, "resolution")?.values ?? []) : [];
+      if (!listed.length) throw new Error("Higgsfield's options for this model could not be read, so nothing was sent. Try again in a moment.");
+      // Only what the panel offers is sent: an upgrade at a resolution a draft
+      // has been seen to finalize at, a new take at one that is no upgrade.
+      // Nothing is rounded to the nearest one: this request spends credits.
+      const asked = opts.resolution.replace(/\s+/g, "").toLowerCase();
+      const offered = finalize ? finalizeResolutions(listed) : regenerateResolutions(listed, expired);
+      const match = offered.find((r) => r.toLowerCase() === asked);
+      if (!match) {
+        throw new Error(finalize
+          ? `This draft cannot be upgraded to ${resolutionName(opts.resolution)}: Higgsfield finalizes a draft at ${offered.map(resolutionName).join(" or ") || "no resolution it lists now"}. Nothing was sent.`
+          : `A new take from this draft cannot be made at ${resolutionName(opts.resolution)}. Nothing was sent.`);
+      }
+      let resolution = match;
+      const durationAt = sub.args.indexOf("--duration");
+      const durationSec = durationAt >= 0 ? Math.round(Number(sub.args[durationAt + 1])) || 0 : 0;
+      const what = finalize ? `upgrade to ${resolutionName(resolution)}` : `new ${resolutionName(resolution)} take`;
+
+      let submitted = false;
+      let quoted: number | undefined;
+      const rec = (jobId: string, url?: string): PendingVideoGen => ({
+        historyId: jobId,
+        ...(url ? { url } : {}),
+        prompt: opts.prompt,
+        model: `${HIGGSFIELD_CLI_ID_PREFIX}${modelId}`,
+        resolution,
+        durationSec,
+        ...(finalize ? { finalizesDraft: draft.jobId } : {}),
+        ...(quoted !== undefined ? { quotedCredits: quoted } : {}),
+        at: new Date().toISOString(),
+      });
+      const accepted = (jobId: string): void => {
+        submitted = true;
+        opts.onPending?.(rec(jobId));
+      };
+
+      // Look before paying: a job the vendor already holds for this draft.
+      let jobId = "";
+      let adopted = false;
+      if (finalize) {
+        let existing: Awaited<ReturnType<HiggsfieldCliProvider["findUpgradeJob"]>>;
+        try {
+          existing = await this.findUpgradeJob(draft.jobId, run);
+        } catch (e) {
+          throw new Error(`Cascade could not read Higgsfield's job list to make sure this draft is not already being upgraded, so nothing was sent. Try again in a moment. (${e instanceof Error ? e.message.slice(0, 200) : String(e)})`);
+        }
+        if (existing) {
+          jobId = existing.jobId;
+          adopted = true;
+          if (existing.resolution) resolution = existing.resolution;
+          emit(`Shot ${shot.number}: Higgsfield already holds an upgrade of this draft${existing.resolution ? ` (${resolutionName(existing.resolution)})` : ""}. Collecting that one; nothing new was sent or paid.`, "info");
+        }
+      }
+      quoted = (await this.fromDraftCost(sub, draft.jobId, resolution, finalize, run)) ?? undefined;
+
+      let done: { buf: Buffer; ext: string; jobId: string };
+      try {
+        if (adopted) {
+          accepted(jobId);
+        } else {
+          const args = buildFromDraftArgs(sub, { resolution, ...(finalize ? { draftJobId: draft.jobId } : {}) });
+          emit(`Shot ${shot.number}: sending the ${what} via ${modelId} (Higgsfield CLI)…`);
+          try {
+            const createOut = await this.cli(["generate", "create", ...args], 120_000, run);
+            jobId = extractCliJobId(createOut) ?? "";
+            if (!jobId) {
+              throw new Error(`The Higgsfield CLI returned no job id (${createOut.slice(0, 200) || "empty reply"}).`);
+            }
+          } catch (e) {
+            // The answer to the submission is missing or was an error. For
+            // an upgrade, ask the vendor whether it took the job all the
+            // same before saying it failed.
+            const found = finalize ? await this.findUpgradeJob(draft.jobId, run).catch(() => undefined) : null;
+            if (!found) {
+              const said = e instanceof Error ? e.message : String(e);
+              throw new Error(found === undefined
+                ? `${said} Whether Higgsfield took the upgrade is not known: its job list could not be read. Nothing is sent again until it has been read.`
+                : said);
+            }
+            jobId = found.jobId;
+            adopted = true;
+            if (found.resolution) resolution = found.resolution;
+            emit(`Shot ${shot.number}: the answer to the upgrade was lost, but Higgsfield took it. Waiting for that job; nothing is sent again.`, "info");
+          }
+          accepted(jobId);
+        }
+        const { urls, status } = await this.waitForJobUrls(jobId, true, VIDEO_WAIT_TIMEOUT_MS, (s) =>
+          emit(`Shot ${shot.number}: ${what} ${s.toLowerCase()}… still rendering.`, "info"), run);
+        done = await this.downloadJobResult(jobId, urls, status, true);
+      } catch (e) {
+        if (e instanceof HiggsfieldCliPendingError) {
+          if (!submitted) opts.onPending?.(rec(e.jobId, e.url));
+        } else if (submitted && e instanceof GenerationFailedError) {
+          opts.onPending?.(null, { failed: e.message });
+        }
+        throw e;
+      }
+      if (submitted) opts.onPending?.(null);
+
+      const safeExt = /^[a-z0-9]{2,4}$/i.test(done.ext) ? done.ext : "mp4";
+      const rel = writeShotVideo(p, shot, done.buf, safeExt);
+      this.fireGeneration({
+        kind: "video",
+        model: `${HIGGSFIELD_CLI_ID_PREFIX}${modelId}`,
+        resolution,
+        durationSec,
+        credits: quoted,
+        at: Date.now(),
+        productionId: p.meta.id,
+        shotId: shot.id,
+      });
+      const facts = await this.jobFacts(jobId, run).catch(() => null);
+      const actual = facts ? await this.actualCredits(facts.createdAt, facts.modelName) : undefined;
+      return {
+        rel, jobId, resolution, adopted,
+        ...(quoted !== undefined ? { estimated: quoted } : {}),
+        ...(actual !== undefined ? { actual } : {}),
+      };
+    } finally {
+      if (finalize) this.upgrading.delete(draft.jobId);
     }
   }
 
@@ -2983,7 +3589,7 @@ export class HiggsfieldCliProvider implements MediaProvider {
     emit: ProviderEmit,
     sourceVideoPath: string,
     extraRefs?: { name: string; dataUrl: string }[]
-  ): Promise<{ rel: string }> {
+  ): Promise<{ rel: string; jobId?: string; draft?: TakeDraft }> {
     if (!this.isAvailable()) {
       throw new Error("The Higgsfield CLI isn't installed (no `higgsfield` binary found), so videos can't be edited through it.");
     }
@@ -3006,7 +3612,7 @@ export class HiggsfieldCliProvider implements MediaProvider {
       HiggsfieldCliProvider.fileDataUrl(p, sourceRel, `Shot ${shot.number} source video`),
     ];
     refs.push(...(extraRefs ?? []));
-    const { resolved, extras } = resolvePromptRefs(p, opts.prompt, refs.length, true);
+    const { resolved, extras } = resolvePromptRefs(p, opts.prompt, refs.length, true, refs);
     refs.push(...extras);
 
     // Video references (including the source) upload at native resolution,
@@ -3116,33 +3722,47 @@ export class HiggsfieldCliProvider implements MediaProvider {
       const paramAspect = opts.params?.aspect_ratio;
       const wantAspect = resolveAspectRatio(typeof paramAspect === "string" ? paramAspect : undefined);
       if (aspects.includes(wantAspect)) args.push("--aspect_ratio", wantAspect);
+      // Seedance 2.5 at 480p is always a draft (`applyDraftRule`), here too.
+      const isDraft = applyDraftRule(modelId, args);
+      // The arguments of the attempt that was sent (the Auto-length retry
+      // below sends others): a draft's copy is taken from these.
+      let sentArgs = args;
+      const draftSubmitted = (): DraftSubmission | null => (isDraft ? draftSubmissionFromArgs(sentArgs) : null);
 
       // The receipt belongs to this job alone and travels only through
       // `opts.onPending`: reported once, when the vendor returns the job id,
       // and withdrawn (`null`) only when this job's clip was downloaded or
       // the vendor says it failed. A job that fails before it submits
       // reports nothing; the shot is never written.
-      emit(`Shot ${shot.number}: submitting video-edit job via ${modelId} (Higgsfield CLI)…`);
+      emit(`Shot ${shot.number}: submitting video-edit job via ${modelId} (Higgsfield CLI)${isDraft ? ", as a 480p draft" : ""}…`);
       let done: { buf: Buffer; ext: string; jobId: string };
       let editSubmitted = false;
-      const editRec = (jobId: string, url?: string): PendingVideoGen => ({
-        historyId: jobId,
-        ...(url ? { url } : {}),
-        prompt: opts.prompt,
-        model: `${HIGGSFIELD_CLI_ID_PREFIX}${modelId}`,
-        resolution: opts.resolution || "",
-        ...(durationSec > 0 ? { durationSec } : {}),
-        ...(opts.params && Object.keys(opts.params).length ? { params: { ...opts.params } } : {}),
-        sourcePath: sourceRel,
-        at: new Date().toISOString(),
-      });
-      const submit = (argv: string[]) => this.createAndWait(argv, true, VIDEO_WAIT_TIMEOUT_MS, (status) =>
-        emit(`Shot ${shot.number}: video edit ${status.toLowerCase()}… still rendering.`, "info"),
-        (jobId) => {
-          editSubmitted = true;
-          opts.onPending?.(editRec(jobId));
-        }
-      );
+      const editRec = (jobId: string, url?: string): PendingVideoGen => {
+        const sub = draftSubmitted();
+        return {
+          historyId: jobId,
+          ...(url ? { url } : {}),
+          prompt: opts.prompt,
+          model: `${HIGGSFIELD_CLI_ID_PREFIX}${modelId}`,
+          resolution: opts.resolution || "",
+          ...(durationSec > 0 ? { durationSec } : {}),
+          ...(isDraft ? { draftJobId: jobId } : {}),
+          ...(sub ? { draftSubmitted: sub } : {}),
+          ...(opts.params && Object.keys(opts.params).length ? { params: { ...opts.params } } : {}),
+          sourcePath: sourceRel,
+          at: new Date().toISOString(),
+        };
+      };
+      const submit = (argv: string[]) => {
+        sentArgs = argv;
+        return this.createAndWait(argv, true, VIDEO_WAIT_TIMEOUT_MS, (status) =>
+          emit(`Shot ${shot.number}: video edit ${status.toLowerCase()}… still rendering.`, "info"),
+          (jobId) => {
+            editSubmitted = true;
+            opts.onPending?.(editRec(jobId));
+          }
+        );
+      };
       try {
         try {
           done = await submit(args);
@@ -3176,27 +3796,29 @@ export class HiggsfieldCliProvider implements MediaProvider {
       const safeExt = /^[a-z0-9]{2,4}$/i.test(done.ext) ? done.ext : "mp4";
       const rel = writeShotVideo(p, shot, done.buf, safeExt, "edit");
 
+      // Best-effort submit-time credit quote (see the image path). An edit
+      // keeps the source's timing, so no duration travels when the submit
+      // sends none — the quote prices the same flag set.
+      const credits = (await this.getGenerationCost({
+        model: `${HIGGSFIELD_CLI_ID_PREFIX}${modelId}`, kind: "video",
+        ...(opts.resolution ? { resolution: opts.resolution } : {}),
+        ...(durationSec > 0 ? { durationSec } : {}),
+        aspectRatio: wantAspect,
+        ...(opts.params && Object.keys(opts.params).length ? { params: { ...opts.params } } : {}),
+      })) ?? undefined;
       this.fireGeneration({
         kind: "video",
         model: `${HIGGSFIELD_CLI_ID_PREFIX}${modelId}`,
         resolution: opts.resolution || "",
         durationSec: durationSec || undefined,
-        // Best-effort submit-time credit quote (see the image path). An edit
-        // keeps the source's timing, so no duration travels when the submit
-        // sends none — the quote prices the same flag set.
-        credits: (await this.getGenerationCost({
-          model: `${HIGGSFIELD_CLI_ID_PREFIX}${modelId}`, kind: "video",
-          ...(opts.resolution ? { resolution: opts.resolution } : {}),
-          ...(durationSec > 0 ? { durationSec } : {}),
-          aspectRatio: wantAspect,
-          ...(opts.params && Object.keys(opts.params).length ? { params: { ...opts.params } } : {}),
-        })) ?? undefined,
+        credits,
         at: Date.now(),
         productionId: p.meta.id,
         shotId: shot.id,
       });
 
-      return { rel };
+      const draft = isDraft ? await this.draftOf(done.jobId, draftSubmitted(), credits) : undefined;
+      return { rel, jobId: done.jobId, ...(draft ? { draft } : {}) };
     } finally {
       cleanup();
     }
@@ -3218,19 +3840,19 @@ export class HiggsfieldCliPendingError extends Error {
 /**
  * Translate the vendor's opaque draft rejection into an actionable error.
  * Seedance 2.5's schema advertises `draft`, but the API answers
- * `Error: Not found` for `draft: true` whenever Draft Mode isn't enabled
- * for the request — it is region-restricted (not available in the US) —
- * in every mode/resolution/media combination, while the identical
- * request without `draft` succeeds (verified against the live CLI cost
- * endpoint, which shares create's validation). Returns null when the
- * error isn't that rejection, so genuine failures pass through untouched.
+ * `Error: Not found` for `draft: true` where Draft Mode isn't enabled for
+ * the account (it has been region-restricted), in every mode and media
+ * combination, while the identical request without `draft` succeeds. Since
+ * 480p on this model is always sent as a draft, the way out is another
+ * resolution. Returns null when the error isn't that rejection, so genuine
+ * failures pass through untouched.
  */
 export function draftUnavailableError(e: unknown, modelId: string): Error | null {
   if (e instanceof HiggsfieldCliPendingError) return null;
   const msg = e instanceof Error ? e.message : String(e);
   if (!/not found/i.test(msg)) return null;
   return new Error(
-    `Higgsfield rejected the ${modelId} draft ("Not found") — Draft Mode isn't available for this account/region (Seedance 2.5 Draft Mode is not offered in the US). Untick Draft to generate normally; picking 480p without Draft still gives a cheaper preview, just without the one-click 1080p finalize.`
+    `Higgsfield rejected the ${modelId} 480p draft ("Not found"): draft mode isn't available for this account or region. No job was made. Pick 720p or higher to generate with this model.`
   );
 }
 

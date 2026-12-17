@@ -2,6 +2,8 @@ import { createContext, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { GenerationMenu, useGenerationMenu, type GenerationMenuTarget } from "../generation-menu.js";
 import { refThumbUrl } from "../production/thumb-url.js";
+import { DraftMark, OriginalDraftLine } from "../production/draft-ui.js";
+import { takeNumberLabel } from "../../../../shared/take-numbers.js";
 
 /** The paths the media registry says are not on disk (`MediaEntry.state ===
  *  "missing"`). A take whose file is gone says so on its tile; its path stays
@@ -19,13 +21,19 @@ export interface GraphHistoryTarget {
   title: string;
 }
 
-/** One stored take. `draftJobId` marks a Seedance 2.5 480p draft that can be
- *  finalized at 1080p within the vendor's window. */
+/** One stored take. Whether it is a draft, or a final with its original
+ *  draft kept, is read from the production by its path (draft-ui.tsx). */
 export interface GraphHistoryItem {
   url: string;
   prompt: string;
   path: string;
-  draftJobId?: string;
+  /** A sequence take's run record in one line (mode, Magic length, the
+   *  references uploaded): `sequenceRunCaption`. */
+  caption?: string;
+  /** Tagged as a select (the "approved" take): a ★ on its tile. */
+  select?: boolean;
+  /** Stable take number (video takes): the tile reads "T7". */
+  takeNo?: number;
 }
 
 /**
@@ -35,7 +43,7 @@ export interface GraphHistoryItem {
  * right-click menu. Portaled to `document.body` so it escapes React Flow's
  * transformed viewport, like `GenerationMenu`.
  */
-export function GraphHistoryModal({ target, items, selected, media, missing, onSelect, onClose, onZoom, onDelete, onSaveAsRef, onEditInSuite, onRefresh, onUpgradeDraft, upgradingRel }: {
+export function GraphHistoryModal({ target, items, selected, media, missing, onSelect, onClose, onZoom, onDelete, onSaveAsRef, onEditInSuite, onRefresh, onAddToAnimatic }: {
   target: GraphHistoryTarget | null;
   items: GraphHistoryItem[];
   /** Paths whose file is not on disk (see `MissingMediaContext`). */
@@ -50,10 +58,8 @@ export function GraphHistoryModal({ target, items, selected, media, missing, onS
   onEditInSuite?: (rel: string) => void;
   /** Re-fetch a take from disk (external-edit fallback). */
   onRefresh?: (rel: string) => void;
-  /** Finalize a Seedance 2.5 draft take at 1080p. */
-  onUpgradeDraft?: (rel: string) => void;
-  /** The take currently being upgraded (shows a busy label). */
-  upgradingRel?: string | null;
+  /** Video takes of a shot: cut this take into the animatic. */
+  onAddToAnimatic?: (rel: string) => void;
 }) {
   const genMenu = useGenerationMenu();
   const ref = useRef<HTMLDivElement | null>(null);
@@ -82,12 +88,12 @@ export function GraphHistoryModal({ target, items, selected, media, missing, onS
           : (
             <div className="prod-graph-history-grid">
               {items.map((it, i) => (
+                <div key={i} className="prod-graph-history-cell">
                 <button
-                  key={i}
                   className={"prod-graph-history-tile" + (i === selected ? " sel" : "") + (missing?.has(it.path) ? " missing" : "")}
                   title={missing?.has(it.path)
                     ? `${MISSING_FILE_TITLE} (${it.path})`
-                    : `${it.prompt || `Take ${i + 1}`} — click to select, double-click to enlarge, right-click for options`}
+                    : `${it.caption ? `${it.caption}\n\n` : ""}${media === "video" ? `${takeNumberLabel(items, i)}${it.select ? " ★ select" : ""}: ` : ""}${it.prompt || `Take ${i + 1}`} — click to select, double-click to enlarge, right-click for options`}
                   onClick={() => onSelect(i)}
                   onDoubleClick={() => onZoom(target.title, it.url, media, it.path)}
                   onContextMenu={(e) => genMenu.open(e, it.path, { src: it.url, media })}
@@ -95,18 +101,17 @@ export function GraphHistoryModal({ target, items, selected, media, missing, onS
                   {missing?.has(it.path)
                     ? <span className="prod-graph-take-missing">missing file</span>
                     : <img src={refThumbUrl(it.url)} alt="" draggable={false} loading="lazy" decoding="async" />}
-                  <span className="prod-graph-history-badge">{i + 1}</span>
-                  {it.draftJobId && onUpgradeDraft && (
-                    <span
-                      className="prod-graph-history-upgrade nodrag"
-                      role="button"
-                      title="Seedance 2.5 draft — finalize at 1080p (within the vendor's window)"
-                      onClick={(e) => { e.stopPropagation(); onUpgradeDraft(it.path); }}
-                    >
-                      {upgradingRel === it.path ? "Upgrading…" : "↑1080p"}
-                    </span>
-                  )}
+                  <span className="prod-graph-history-badge">{media === "video" ? takeNumberLabel(items, i) : i + 1}</span>
+                  {it.select && <span className="prod-take-star" title="Tagged as a select">★</span>}
                 </button>
+                {it.caption && <div className="prod-graph-history-caption" title={it.caption}>{it.caption}</div>}
+                {/* A draft says so and opens its Upgrade panel; a final names
+                    the draft it was made from, to look at or to put back. */}
+                {media === "video" && <DraftMark rel={it.path} variant="compact" />}
+                {media === "video" && (
+                  <OriginalDraftLine rel={it.path} onView={(rel, url) => onZoom("Original 480p draft", url, "video", rel)} />
+                )}
+                </div>
               ))}
             </div>
           )}
@@ -123,6 +128,7 @@ export function GraphHistoryModal({ target, items, selected, media, missing, onS
           menu={genMenu.menu as GenerationMenuTarget | null}
           onClose={genMenu.close}
           onSaveAsReference={onSaveAsRef}
+          onAddToAnimatic={media === "video" ? onAddToAnimatic : undefined}
           onDelete={onDelete}
           onRefresh={onRefresh}
           onEditInSuite={onEditInSuite}

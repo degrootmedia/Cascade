@@ -18,6 +18,7 @@ import type { McpManager } from "../mcp.js";
 import type { ImageGenFn } from "../pipeline.js";
 import type {
   CliModelSchema,
+  DraftUpgradeOptions,
   ImageGenAspectRatio,
   ImageModelOptions,
   GenerationCostRequest,
@@ -32,6 +33,8 @@ import type {
   ProviderJobListing,
   ModelDiscoveryState,
   ProductionShot,
+  ReceiptSink,
+  TakeDraft,
   VideoGenOptions,
   VideoModelOptions,
   WorkflowChoice,
@@ -99,8 +102,12 @@ export interface MediaProvider {
    * extraRefs add more. With `opts.refsOnly` (every generation surface:
    * video node, classic, sequence) every input rides the reference
    * arrays and no start/end frame slot is set; `frameRefs` (the
-   * in-betweener) is the only start/end-frame path. Writes the
-   * finished clip into the shot's board folder
+   * in-betweener) is the only start/end-frame path. With
+   * `opts.withoutSource` there is no source frame at all: the references
+   * are the whole input, the shot's frame is never added, and a model that
+   * can only animate a start frame is refused by name before anything is
+   * sent (`assertReferenceInputs` guards the resolved references). Writes
+   * the finished clip into the shot's board folder
    * under `video/` and returns its workspace-relative path.
    */
   generateVideoClip(
@@ -111,7 +118,7 @@ export interface MediaProvider {
     sourcePathOverride?: string,
     extraRefs?: { name: string; dataUrl: string }[],
     frameRefs?: { start: { name: string; dataUrl: string }; end?: { name: string; dataUrl: string } }
-  ): Promise<{ rel: string; jobId?: string }>;
+  ): Promise<{ rel: string; jobId?: string; draft?: TakeDraft }>;
 
   /**
    * Recheck a pending image job and return the finished bytes, or null when
@@ -127,9 +134,10 @@ export interface MediaProvider {
    * extension, or null when it's still rendering (or the result still can't be
    * fetched). Throws `GenerationFailedError` when the job is dead
    * (FAILED/CANCELLED — nothing left to reclaim); any other throw leaves the
-   * receipt, as for `recheckPendingImage`.
+   * receipt, as for `recheckPendingImage`. `draft` is set when the job was a
+   * draft (see `shared/draft.ts`): the take then records it as one.
    */
-  recheckPendingVideo(rec: PendingVideoGen): Promise<{ buf: Buffer; ext: string } | null>;
+  recheckPendingVideo(rec: PendingVideoGen): Promise<{ buf: Buffer; ext: string; draft?: TakeDraft; finalizesDraft?: string } | null>;
 
   /**
    * The account's most recent jobs of one media kind, newest first, as the
@@ -203,7 +211,22 @@ export interface MediaProvider {
     emit: ProviderEmit,
     sourceVideoPath: string,
     extraRefs?: { name: string; dataUrl: string }[]
-  ): Promise<{ rel: string }>;
+  ): Promise<{ rel: string; jobId?: string; draft?: TakeDraft }>;
+
+  /** What can be done with a draft right now, each choice with the vendor's
+   *  live price. Spends nothing. Optional: only a vendor with drafts has it. */
+  draftUpgradeOptions?(draft: TakeDraft, model: string): Promise<DraftUpgradeOptions>;
+
+  /** Make a clip from a draft's own request: the upgrade (`finalize`, the
+   *  same take at a higher resolution) or a new take at another resolution.
+   *  An upgrade is never sent twice: see the Higgsfield CLI provider.
+   *  `adopted` says the job was one the vendor already held. */
+  generateFromDraft?(
+    p: Production,
+    shot: ProductionShot,
+    opts: { draft: TakeDraft; model: string; resolution: string; finalize: boolean; prompt: string; onPending?: ReceiptSink<PendingVideoGen> },
+    emit: ProviderEmit
+  ): Promise<{ rel: string; jobId: string; resolution: string; adopted: boolean; estimated?: number; actual?: number }>;
 
   /** Warm any per-model caches after a successful model list.
    *  Fire-and-forget: never blocks the caller. */

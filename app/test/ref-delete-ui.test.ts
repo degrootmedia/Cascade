@@ -15,6 +15,8 @@ import { createRoot } from "react-dom/client";
 import { act } from "react";
 import { ProductionWorkspace } from "../src/renderer/src/components/ProductionWorkspace.js";
 import { ConfirmHost } from "../src/renderer/src/components/ConfirmDialog.js";
+import { referenceDeleteReasons } from "../src/shared/reference-purge.js";
+import type { Production } from "../src/shared/ipc.js";
 
 class ROStub { observe() {} unobserve() {} disconnect() {} }
 (globalThis as Record<string, unknown>).ResizeObserver = ROStub;
@@ -100,6 +102,8 @@ function cascadeMock(): Record<string, unknown> {
     loadProduction: async () => disk,
     saveProduction: async (p: Record<string, unknown>) => { disk = JSON.parse(JSON.stringify(p)) as Record<string, unknown>; savedProds.push(disk); },
     deleteReference: async (id: string, refId: string) => mockDeleteReference(id, refId),
+    // What main answers the delete question with: the real accounting, no stores outside the project.
+    referenceDeleteReasons: async (_id: string, refId: string) => referenceDeleteReasons(disk as unknown as Production, [], refId),
     removeReferenceFile: async () => {},
     getMcpStatus: async () => [],
     listOpenArtModels: async () => [],

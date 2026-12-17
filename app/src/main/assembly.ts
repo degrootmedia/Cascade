@@ -17,8 +17,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Production, ProductionAssembly, ProductionShot, TimelineClip } from "../shared/ipc.js";
-import { applyShotSequences, clipDurationSec, clipSourceTimeAtLoose, clipSourceWindowAt, clipSpeed, clipVolume, resolveTimeline, sanitizeVideoOffset, seedTimelineFromProduction, speedCurveForSpan, speedCurveIntegral, speedCurveSpeedAt, trackVolume, type SpeedKeyframe } from "../shared/ipc.js";
+import { applyShotSequences, clipDurationSec, clipSourceTimeAtLoose, clipSourceWindowAt, clipSpeed, clipVolume, resolveTimeline, sanitizeVideoOffset, seedTimelineFromProduction, shotSegmentLetters, speedCurveForSpan, speedCurveIntegral, speedCurveSpeedAt, trackVolume, type SpeedKeyframe } from "../shared/ipc.js";
 import { mediaPathForId } from "../shared/media-registry.js";
+import { exportDraftWarning } from "../shared/draft.js";
 import { resolveShotDisplay } from "../shared/selected-output.js";
 import { assetPath, formatRuntime, originalForJpegRel, tweenSelectedClips } from "./pipeline.js";
 import { buildFcpxml } from "./fcpxml.js";
@@ -168,6 +169,14 @@ function extOf(rel: string, fallback: string): string {
   return ext.length >= 2 && ext.length <= 6 ? ext : fallback;
 }
 
+/** `clips/0300.mp4` + `-2` → `clips/0300-2.mp4` (the suffix goes before the
+ *  extension, or at the end when the name has none). */
+function withNameSuffix(rel: string, suffix: string): string {
+  const slash = rel.lastIndexOf("/");
+  const dot = rel.lastIndexOf(".");
+  return dot > slash ? `${rel.slice(0, dot)}${suffix}${rel.slice(dot)}` : `${rel}${suffix}`;
+}
+
 function clampVolume(v: number): number {
   return Math.max(0, Math.min(1, Number.isFinite(v) ? v : 1));
 }
@@ -295,9 +304,10 @@ export function assemblyPlan(p: Production, opts: AssemblyPlanOptions = {}): Ass
 
       // Selects: video generations tagged as selects ship with the assembly
       // even when they are not the shot's active clip (deduped by source).
+      // The active clip itself is gathered under its cut name below.
       for (const node of shot.graphVideoNodes ?? []) {
         (node.gens ?? []).forEach((g, gi) => {
-          if (g.select && g.path) addMedia(g.path, `clips/selects/${shot.number}-${node.id}-${gi + 1}${extOf(g.path, ".mp4")}`);
+          if (g.select && g.path && g.path !== clipRel) addMedia(g.path, `clips/selects/${shot.number}-${node.id}-${gi + 1}${extOf(g.path, ".mp4")}`);
         });
       }
       if (stillRel) addMedia(stillRel, `shots/${shot.number}${extOf(stillRel, ".png")}`);
@@ -362,17 +372,35 @@ export function assemblyPlanFromTimeline(p: Production, opts: AssemblyPlanOption
   const suspiciousStills: AssemblyPlan["suspiciousStills"] = [];
   const media: AssemblyPlan["media"] = [];
   const seen = new Map<string, string>();
+  // Export name → the source that owns it. Two different files never share
+  // a name (one would overwrite the other in the export folder): a later
+  // claimant gets "-2", "-3", … before the extension.
+  const claimed = new Map<string, string>();
   const addMedia = (srcRel: string, mediaRel: string): string => {
     const existing = seen.get(srcRel);
     if (existing) return existing;
-    seen.set(srcRel, mediaRel);
-    media.push({ srcRel, mediaRel });
-    return mediaRel;
+    let rel = mediaRel;
+    for (let k = 2; claimed.has(rel); k++) rel = withNameSuffix(mediaRel, `-${k}`);
+    claimed.set(rel, srcRel);
+    seen.set(srcRel, rel);
+    media.push({ srcRel, mediaRel: rel });
+    return rel;
+  };
+  const pushOnce = (list: string[], value: string): void => {
+    if (!list.includes(value)) list.push(value);
   };
   const shotById = new Map<string, ProductionShot>();
   for (const scene of p.scenes) for (const shot of scene.shots) shotById.set(shot.id, shot);
   const clipSrc = (clip: TimelineClip): string | undefined =>
     mediaPathForId(p.media, clip.mediaId) ?? clip.srcRel;
+  // A shot cut into several clips numbers each one by its segment letter
+  // (0300A, 0300B, …); a shot with one clip keeps its plain number.
+  const segmentLetters = shotSegmentLetters(timeline);
+  // Files the cut itself plays: a select-tagged take that is in the cut is
+  // gathered under its cut name, not again under clips/selects/.
+  const cutSources = new Set(
+    timeline.clips.filter((c) => c.sourceKind === "video").map(clipSrc).filter((s): s is string => !!s)
+  );
 
   // Split spans at blend boundaries (Item 8) so each half-window is
   // its own event; the pairs merge into blend events after the loop.
@@ -439,18 +467,22 @@ export function assemblyPlanFromTimeline(p: Production, opts: AssemblyPlanOption
       }
       for (const id of clip.memberShotIds ?? []) {
         const member = shotById.get(id);
-        if (member) blanks.push(member.number);
+        if (member) pushOnce(blanks, member.number);
       }
       continue;
     }
 
     const shot = clip.shotId ? shotById.get(clip.shotId) : undefined;
-    const number = shot?.number ?? clip.name ?? "CLIP";
+    const segment = segmentLetters.get(clip.id);
+    const number = shot ? `${shot.number}${segment ?? ""}` : clip.name ?? "CLIP";
     const eventId = clip.shotId ?? clip.id;
 
     // In-betweener shots lay their original per-block clips back-to-back,
-    // exactly as the legacy plan does (anchored at the span's start).
-    if (shot?.graphOutputSource === "tween") {
+    // exactly as the legacy plan does (anchored at the span's start). Only a
+    // shot's single, Frame-Output clip stands for the whole block series: a
+    // shot cut into segments (or a pinned take) plays each clip's own range
+    // of its own file below, so no block is repeated per segment.
+    if (shot?.graphOutputSource === "tween" && !segment && !clip.pinned) {
       const clips = tweenSelectedClips(shot.graphTweenBlocks ?? []);
       const filesExist = clips.length > 0 && clips.every((c) => {
         try { return fs.existsSync(assetPath(p, c.path)); } catch { return false; }
@@ -473,10 +505,11 @@ export function assemblyPlanFromTimeline(p: Production, opts: AssemblyPlanOption
     }
 
     if (shot) {
-      // Selects ship with the assembly even when not the active clip.
+      // Selects ship with the assembly even when not the active clip; a
+      // select that the cut plays is gathered under its cut name instead.
       for (const node of shot.graphVideoNodes ?? []) {
         (node.gens ?? []).forEach((g, gi) => {
-          if (g.select && g.path) addMedia(g.path, `clips/selects/${shot.number}-${node.id}-${gi + 1}${extOf(g.path, ".mp4")}`);
+          if (g.select && g.path && !cutSources.has(g.path)) addMedia(g.path, `clips/selects/${shot.number}-${node.id}-${gi + 1}${extOf(g.path, ".mp4")}`);
         });
       }
       // The shot's full-res still is gathered beside its clip (storyboard).
@@ -488,7 +521,7 @@ export function assemblyPlanFromTimeline(p: Production, opts: AssemblyPlanOption
         !!opts.renderingVideoShots?.has(shot.id) ||
         shot.graphOutputSource === "videogen" ||
         (shot.graphVideoNodes ?? []).some((n) => (n.gens?.length ?? 0) > 0);
-      if (clip.sourceKind === "still" && expectedClip) suspiciousStills.push(shot.number);
+      if (clip.sourceKind === "still" && expectedClip) pushOnce(suspiciousStills, shot.number);
     }
 
     const src = clipSrc(clip);
@@ -501,7 +534,7 @@ export function assemblyPlanFromTimeline(p: Production, opts: AssemblyPlanOption
       events.push({ shotId: eventId, number, kind: "still", srcRel: stillRel, mediaRel, durationSec: dur, muted: false, startSec: span.startSec, endSec: span.endSec });
     } else {
       events.push({ shotId: eventId, number, kind: "blank", durationSec: dur, muted: false, startSec: span.startSec, endSec: span.endSec });
-      if (shot) blanks.push(shot.number);
+      if (shot) pushOnce(blanks, shot.number);
     }
   }
 
@@ -603,12 +636,15 @@ export function assemblyPlanFromTimeline(p: Production, opts: AssemblyPlanOption
 
 /** EDL reel for an event: normal shots ride `SHOT<NNNN>`; in-betweener block
  *  sub-events (number `NNNNx`) ride `TW<NNNN><X>`; shot-sequence events
- *  (number `SQ<NNNN>`, named after their first member) ride `SQ<NNNN>` — so
- *  every reel stays within the 8-char CMX3600 field while remaining distinct
- *  per original clip. */
+ *  (number `SQ<NNNN>`, named after their first member) ride `SQ<NNNN>`; the
+ *  segments of a shot cut into several clips (number `NNNN<LETTER>`, upper
+ *  case) ride `SH<NNNN><LETTER>` — so every reel stays within the 8-char
+ *  CMX3600 field while remaining distinct per original clip. */
 export function edlReelFor(number: string): string {
   const m = /^(\d{4})([a-z])$/.exec(number);
   if (m) return `TW${m[1]}${m[2].toUpperCase()}`;
+  const seg = /^(\d{4})([A-Z]{1,2})$/.exec(number);
+  if (seg) return `SH${seg[1]}${seg[2]}`;
   const sq = /^SQ(\d{4})$/.exec(number);
   if (sq) return `SQ${sq[1]}`;
   return `SHOT${number}`;
@@ -768,9 +804,10 @@ export function buildTrackEdls(p: Production, fps: number): { files: { name: str
     mediaPathForId(p.media, clip.mediaId) ?? clip.srcRel;
   const shots = p.scenes.flatMap((sc) => sc.shots);
   const shotById = new Map(shots.map((s) => [s.id, s]));
+  const segmentLetters = shotSegmentLetters(timeline);
   const numberOf = (clip: TimelineClip): string => {
     const shot = clip.shotId ? shotById.get(clip.shotId) : undefined;
-    return shot?.number ?? "AX";
+    return shot ? `${shot.number}${segmentLetters.get(clip.id) ?? ""}` : "AX";
   };
   const dissolveInto = new Map<string, number>();
   for (const tr of timeline.transitions ?? []) dissolveInto.set(tr.incomingClipId, tr.durationSec);
@@ -964,7 +1001,7 @@ export function buildAeScript(plan: AssemblyPlan, cfg: AssemblyConfig, exportRoo
 export function buildManifest(
   plan: AssemblyPlan,
   cfg: AssemblyConfig,
-  opts: { title: string; builtAt: string; edlName: string; jsxName: string; renderName?: string }
+  opts: { title: string; builtAt: string; edlName: string; jsxName: string; renderName?: string; draftWarning?: string }
 ): string {
   const rows = plan.events
     .map((ev) => {
@@ -996,6 +1033,7 @@ export function buildManifest(
       ""
     );
   }
+  if (opts.draftWarning) lines.push(`> WARNING: ${opts.draftWarning}`, "");
   if (plan.voiceover) lines.push(`- Voiceover: ${plan.voiceover.mediaRel} (volume ${plan.voiceover.volume})`);
   if (plan.music) lines.push(`- Music: ${plan.music.mediaRel} (volume ${plan.music.volume})`);
   lines.push("");
@@ -1434,6 +1472,9 @@ export async function assemble(
     "utf8"
   );
   for (const line of trackEdls.report) emit(`EDL: ${line}`, "info");
+  // Clips that are 480p drafts: said in the manifest and the build log. The
+  // files themselves ship as they are; nothing is drawn into them.
+  const draftWarning = exportDraftWarning(p, Date.now());
   fs.writeFileSync(
     assetPath(p, manifestRel),
     buildManifest(plan, cfg, {
@@ -1442,6 +1483,7 @@ export async function assemble(
       edlName: "Assembly.edl",
       jsxName: "Assembly.jsx",
       renderName: asm.renderPath ? "render.mp4" : undefined,
+      ...(draftWarning ? { draftWarning } : {}),
     }),
     "utf8"
   );
@@ -1463,6 +1505,7 @@ export async function assemble(
     "done"
   );
   if (plan.blanks.length) emit(`Blank slot(s) with no frame/clip: ${plan.blanks.join(", ")}.`, "info");
+  if (draftWarning) emit(`WARNING: ${draftWarning}`, "info");
   if (plan.suspiciousStills.length) {
     emit(
       `WARNING: shot(s) ${plan.suspiciousStills.join(", ")} have a video generation but no registered clip — they will render as frozen stills. Reclaim the clip (Fetch) before delivering.`,

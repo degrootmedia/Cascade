@@ -349,3 +349,57 @@ describe("shot sequence storyboard flow", () => {
     expect(styleFrameExportCalls).toEqual([{ productionId: "p1", shotIds: ["s1", "s3"] }]);
   });
 });
+
+describe("a sequence Generate refused while its canvas is open", () => {
+  let host: HTMLElement;
+  let root: Root;
+  const REFUSAL = "Shot 0200's frame can't be read (boards/0200/f2.jpg is missing or damaged). Generate or import it again, then try once more. Nothing was submitted.";
+
+  beforeEach(async () => {
+    disk = freshProd();
+    const shots = (disk.scenes as Array<{ shots: Array<Record<string, unknown>> }>)[0].shots;
+    shots[0].artwork = "boards/0100/f1.jpg";
+    shots[1].artwork = "boards/0200/f2.jpg";
+    disk.shotSequences = [{
+      id: "sq1", name: "Sequence 01", shotIds: ["s1", "s2"], enabled: true, accent: "blue",
+      graph: { id: "sq1", number: "Sequence 01", audio: "", visual: "", prompt: "", styleNone: true,
+        graphVideoNodes: [{ id: "vid0", prompt: "Dawn light.", model: "v1" }],
+        graphSequence: { segments: [{ shotId: "s1", durationSec: 3, prompt: "Pier walk" }, { shotId: "s2", durationSec: 4, prompt: "Boat leaves" }] } },
+    }];
+    const cascade = cascadeMock();
+    cascade.listOpenArtModels = async () => [{ id: "v1", displayName: "V1", description: "", imageInput: true, videoInput: true, cost: null }];
+    // As Electron hands a main-side throw to the renderer.
+    cascade.generateSequenceVideo = async () => { throw new Error(`Error invoking remote method 'production:generateSequenceVideo': Error: Error: ${REFUSAL}`); };
+    (globalThis.window as unknown as Record<string, unknown>).cascade = cascade;
+    ({ host, root } = await renderWorkspace());
+  });
+
+  afterEach(async () => {
+    await act(async () => { root.unmount(); await new Promise((r) => setTimeout(r, 0)); });
+    host.remove();
+  });
+
+  it("shows the refusal over the canvas, in its own words", async () => {
+    // The bar layer measures the cards; jsdom has no ResizeObserver, so re-measure as a resize would.
+    await act(async () => { window.dispatchEvent(new Event("resize")); await new Promise((r) => setTimeout(r, 0)); });
+    await act(async () => { (host.querySelector(".seq-bar-open") as HTMLButtonElement).click(); await new Promise((r) => setTimeout(r, 0)); });
+    const go = host.querySelector('[data-id="videogen"] .prod-graph-gen-go') as HTMLButtonElement;
+    expect(go).toBeTruthy();
+    expect(go.disabled).toBe(false);
+    await act(async () => { go.click(); await new Promise((r) => setTimeout(r, 0)); });
+    // One error line: the step's own, floated above the canvas while it is open.
+    const errors = [...host.querySelectorAll(".prod-error")];
+    expect(errors).toHaveLength(1);
+    expect(errors[0].classList.contains("over-canvas")).toBe(true);
+    expect(errors[0].querySelector(".error-text")?.textContent).toBe(REFUSAL);
+
+    // Closing the canvas puts the line back in the step.
+    await act(async () => {
+      ([...host.querySelectorAll(".prod-graph-panel button")].find((b) => b.textContent === "Close") as HTMLButtonElement).click();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    const after = host.querySelector(".prod-error");
+    expect(after?.classList.contains("over-canvas")).toBe(false);
+    expect(after?.querySelector(".error-text")?.textContent).toBe(REFUSAL);
+  });
+});

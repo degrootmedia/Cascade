@@ -1,7 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Production, ProductionAssembly } from "../../../../shared/ipc.js";
+import { PROVEN_FINALIZE_RESOLUTIONS, draftCountdown, draftsInExport, resolutionName, type DraftTakeHit } from "../../../../shared/draft.js";
 import { cascadeMedia, formatRuntime, ProdLog, type LogLine } from "./animatic.js";
 import { HelpTip } from "../common/HelpTip.js";
+import { useDraftUi, useUpgradeAllQuote, type DraftUi } from "./draft-ui.js";
+import { formatGenerationCost } from "./generation-cost.js";
 
 const RESOLUTIONS = [
   { label: "1080p", width: 1920, height: 1080 },
@@ -38,7 +41,7 @@ export function AssemblyPanel({
     height: RESOLUTIONS[resIndex].height,
   });
 
-  const build = () => {
+  const runBuild = () => {
     setBusy("build");
     onApply(
       window.cascade
@@ -47,10 +50,25 @@ export function AssemblyPanel({
     );
   };
 
-  const render = () => {
+  const runRender = () => {
     setBusy("render");
     onApply(window.cascade.assemblyRender(prod.meta.id).finally(() => setBusy(null)));
   };
+
+  // Clips in this export that are 480p drafts. An export with any of them
+  // asks first: upgrade them, export anyway, or cancel. Nothing is ever
+  // drawn into the exported picture.
+  const draftUi = useDraftUi();
+  const drafts = useMemo(() => (draftUi ? draftsInExport(prod, draftUi.index) : []), [prod, draftUi]);
+  const [asking, setAsking] = useState<"build" | "render" | null>(null);
+  const upgradingCount = drafts.filter((d) => draftUi?.running.get(d.item.path)?.mode === "finalize").length;
+  const go = (what: "build" | "render"): void => {
+    if (drafts.length) setAsking(what);
+    else if (what === "build") runBuild();
+    else runRender();
+  };
+  const build = () => go("build");
+  const render = () => go("render");
 
   const asm = prod.assembly;
   const renderPath = asm?.renderPath;
@@ -106,6 +124,14 @@ export function AssemblyPanel({
           </div>
 
           <div className="prod-assembly-status">
+            {drafts.length > 0 && (
+              <p className="hint prod-assembly-drafts" data-export-drafts={drafts.length}>
+                {upgradingCount > 0
+                  ? `Upgrading ${upgradingCount} draft${upgradingCount === 1 ? "" : "s"}… Export again when ${upgradingCount === 1 ? "it is" : "they are"} done.`
+                  : `${drafts.length} clip${drafts.length === 1 ? "" : "s"} in this export ${drafts.length === 1 ? "is a 480p draft" : "are 480p drafts"}.`}{" "}
+                <button className="prod-btn inline" onClick={() => setAsking("build")}>Review</button>
+              </p>
+            )}
             {asm?.assembledAt && (
               <p className="hint">
                 Package built {new Date(asm.assembledAt).toLocaleString()} · runtime ≈{" "}
@@ -128,6 +154,117 @@ export function AssemblyPanel({
       </div>
 
       {log.length > 0 && <ProdLog lines={log} />}
+      {asking && draftUi && drafts.length > 0 && (
+        <ExportDraftsDialog
+          ui={draftUi}
+          drafts={drafts}
+          action={asking === "build" ? "Build package" : "Render MP4"}
+          onCancel={() => setAsking(null)}
+          onExportAnyway={() => {
+            const what = asking;
+            setAsking(null);
+            if (what === "build") runBuild();
+            else runRender();
+          }}
+        />
+      )}
     </section>
+  );
+}
+
+/** The resolution "Upgrade all" finalizes at: the first one a draft has been
+ *  proven to finalize at. Each draft's own live quote still decides whether
+ *  it is offered. */
+const UPGRADE_ALL_RESOLUTION = PROVEN_FINALIZE_RESOLUTIONS[0];
+
+/**
+ * Before an export that carries 480p drafts: which they are, which can still
+ * be upgraded and which cannot, and three ways on. "Upgrade all" sends one
+ * upgrade per draft at the price the provider quotes for each right now; it
+ * does not start the export (the finals take the drafts' places as they
+ * land, and the export is asked for again).
+ */
+function ExportDraftsDialog({ ui, drafts, action, onCancel, onExportAnyway }: {
+  ui: DraftUi;
+  drafts: DraftTakeHit[];
+  action: string;
+  onCancel: () => void;
+  onExportAnyway: () => void;
+}) {
+  const open = drafts.filter((d) => !draftCountdown(d.draft.expiresAt, ui.now).expired);
+  const ended = drafts.filter((d) => draftCountdown(d.draft.expiresAt, ui.now).expired);
+  // Not asked again for a draft whose upgrade is already running.
+  const idle = open.filter((d) => !ui.running.has(d.item.path));
+  const quote = useUpgradeAllQuote(idle.map((d) => d.item.path), UPGRADE_ALL_RESOLUTION);
+  const sent = useRef(false);
+  const upgradeAll = (): void => {
+    if (sent.current || quote.checking || !quote.ready.length) return;
+    sent.current = true;
+    for (const r of quote.ready) void ui.run({ rel: r.rel, resolution: UPGRADE_ALL_RESOLUTION, mode: "finalize" });
+    onCancel();
+  };
+  const whyNot = new Map(quote.cannot.map((c) => [c.rel, c.why]));
+  const name = resolutionName(UPGRADE_ALL_RESOLUTION);
+  const running = open.length - idle.length;
+  return (
+    <div className="prod-edit-overlay" onClick={onCancel}>
+      <div className="prod-edit-panel prod-export-drafts" role="dialog" aria-label="This export has 480p drafts" onClick={(e) => e.stopPropagation()}>
+        <div className="prod-edit-head">
+          <span className="prod-edit-title">This export has 480p drafts</span>
+        </div>
+        <p className="prod-vision-text">
+          {drafts.length} clip{drafts.length === 1 ? "" : "s"} in this export {drafts.length === 1 ? "is a 480p draft" : "are 480p drafts"}. Drafts export at 480p, exactly as they are.
+        </p>
+        {open.length > 0 && (
+          <>
+            <div className="draft-panel-section">Can be upgraded ({open.length})</div>
+            <ul className="prod-export-drafts-list" data-export-open>
+              {open.map((d) => {
+                const job = ui.running.get(d.item.path);
+                const why = whyNot.get(d.item.path);
+                return (
+                  <li key={d.item.path}>
+                    <span>{d.where}</span>
+                    <span className="prod-export-drafts-note">
+                      {job ? `Upgrading to ${resolutionName(job.resolution)}…` : why ? why : draftCountdown(d.draft.expiresAt, ui.now).label}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </>
+        )}
+        {ended.length > 0 && (
+          <>
+            <div className="draft-panel-section">Upgrade expired ({ended.length})</div>
+            <ul className="prod-export-drafts-list" data-export-expired>
+              {ended.map((d) => (
+                <li key={d.item.path}>
+                  <span>{d.where}</span>
+                  <span className="prod-export-drafts-note">Only a new take can raise the resolution</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        <div className="prod-vision-actions">
+          <button className="prod-btn" onClick={onCancel}>Cancel</button>
+          <button className="prod-btn" onClick={onExportAnyway}>Export anyway</button>
+          <button
+            className="prod-btn primary"
+            data-upgrade-all
+            disabled={quote.checking || quote.ready.length === 0}
+            title={quote.ready.length && quote.ready.length < idle.length ? `${idle.length - quote.ready.length} of them cannot be upgraded right now (see the list).` : `After they are upgraded, choose ${action} again.`}
+            onClick={upgradeAll}
+          >
+            {idle.length === 0
+              ? running > 0 ? "Upgrades are running…" : "Nothing left to upgrade"
+              : quote.checking ? "Checking cost…"
+              : quote.ready.length === 0 ? "No upgrade available"
+              : `Upgrade ${quote.ready.length === idle.length ? "all" : quote.ready.length} to ${name} · ${formatGenerationCost(quote.total)} credits`}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }

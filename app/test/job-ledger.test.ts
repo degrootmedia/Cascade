@@ -230,7 +230,7 @@ describe("channel → job mapping", () => {
       "production:generateFrameNode": 1, "production:generateEditNode": 1,
       "production:generateUpscaleNode": 1, "cameraGrid:generate": 1,
       "production:generateVideo": 1, "production:generateVideoNode": 1,
-      "production:upgradeDraftVideo": 1, "production:generateEditVideoNode": 1,
+      "production:upgradeDraft": 1, "production:generateEditVideoNode": 1,
       "production:generateSequenceVideo": 1, "production:generateSequenceEditVideo": 1,
       "production:recheckVideo": 1, "production:generateTweenBlock": 1,
       "production:stitchTween": 1, "production:unstitchTween": 1,

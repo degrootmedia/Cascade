@@ -19,7 +19,9 @@ import { refThumbUrl } from "../production/thumb-url.js";
 import { VideoPreview } from "./video-preview.js";
 import { AudioRefTile } from "./audio-ref-tile.js";
 import { GRAPH_TILE_EDGE } from "./lod.js";
-import { EyeIcon, EyeOffIcon, MagnifyIcon } from "../icons.js";
+import { nodeMediaProps } from "./node-media.js";
+import { NodeZoomButton } from "./node-zoom.js";
+import { EyeIcon, EyeOffIcon } from "../icons.js";
 
 /** Split a `cascade-media://` URL into the production id + workspace-relative
  *  path main needs to resolve the full-res file (e.g. "Edit in <editor>").
@@ -178,15 +180,7 @@ export const RefNodeView = memo(function RefNodeView({ id, data, selected }: Nod
       : <span className="prod-graph-ref-name" title={data.missing ? "No reference with this name exists (anymore)" : `Reference @[${data.name}]`}>@[{data.name}]</span>;
   const zoomTitle = zoomable ? "Double-click to view larger" : undefined;
   /** Full-res zoom affordance over the artwork (images and videos). */
-  const zoomButton = zoomable && (
-    <button
-      className="prod-graph-ref-zoom prod-graph-gen-zoom nodrag"
-      title="View larger"
-      onClick={openZoom}
-    >
-      <MagnifyIcon size={9} />
-    </button>
-  );
+  const zoomButton = zoomable && <NodeZoomButton onZoom={openZoom} />;
   const eyeButton = (
     <button
       className="prod-graph-ref-eye nodrag"
@@ -199,7 +193,7 @@ export const RefNodeView = memo(function RefNodeView({ id, data, selected }: Nod
   return (
     <>
       <NodeResizer isVisible={selected && !collapsed} minWidth={150} minHeight={120} lineClassName="prod-graph-resize-line" handleClassName="prod-graph-resize-handle" />
-      <div className={"prod-graph-node prod-graph-ref" + (data.tagged || data.sourced ? "" : " avail") + (data.missing ? " missing" : "") + (collapsed ? " collapsed" : "")}>
+      <div className={"prod-graph-node prod-graph-ref" + (data.tagged || data.sourced ? "" : " avail") + (data.missing ? " missing" : "") + (collapsed ? " collapsed" : "")} {...nodeMediaProps("ref", data.media ?? "image")}>
         <Handle type="source" position={Position.Right} className="socket-ref" />
         {collapsed
           ? <div className="prod-graph-ref-collapsed">

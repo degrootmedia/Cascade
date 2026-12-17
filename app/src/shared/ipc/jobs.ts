@@ -20,6 +20,9 @@ export type JobKind =
   | "video"
   | "videoNode"
   | "editVideoNode"
+  /** A draft's upgrade, or a new take made from a draft's request. It marks
+   *  no node busy: the draft stays usable while its upgrade renders. */
+  | "draftUpgrade"
   | "sequenceVideo"
   | "sequenceEditVideo"
   | "recheckVideo"
@@ -192,7 +195,7 @@ export function jobForChannel(channel: string, args: unknown[]): { kind: JobKind
     "cameraGrid:generate": "cameraGrid",
     "production:generateVideo": "video",
     "production:generateVideoNode": "videoNode",
-    "production:upgradeDraftVideo": "videoNode",
+    "production:upgradeDraft": "draftUpgrade",
     "production:generateEditVideoNode": "editVideoNode",
     "production:generateSequenceVideo": "sequenceVideo",
     "production:generateSequenceEditVideo": "sequenceEditVideo",
@@ -278,6 +281,7 @@ export function jobLabel(kind: JobKind): string {
     video: "Generating a video",
     videoNode: "Generating a video (node graph)",
     editVideoNode: "Editing a video (node graph)",
+    draftUpgrade: "Upgrading a draft",
     sequenceVideo: "Generating a sequence video",
     sequenceEditVideo: "Editing a sequence video",
     recheckVideo: "Fetching a video",

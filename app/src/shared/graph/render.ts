@@ -28,7 +28,7 @@
  *  verbatim (the style mirror never stripped unplugged text).
  */
 import type { Graph, GraphVideoNode, Production, ProductionShot } from "../ipc.js";
-import { isVideoEditFamilyMode, parseEditVideoPromptNode, parseVideoPromptNode } from "../ipc.js";
+import { genRefLabel, isGenRefChipName, isVideoEditFamilyMode, parseEditVideoPromptNode, parseVideoPromptNode } from "../ipc.js";
 import { brandClauseText } from "../look.js";
 import { promptNodeId, type PromptNodeTarget } from "./connect.js";
 import {
@@ -160,6 +160,29 @@ export function stripSharedSections(text: string): string {
   return stripStyleParagraph(stripBrandParagraph(text ?? ""));
 }
 
+/** The storyboard's Generate video dialog edits the prompt of the graph's
+ *  first video node (vid0, where its takes land): one prompt and one set of
+ *  reference chips, whichever view is open. */
+export function classicVideoPromptText(shot: ProductionShot): string {
+  return promptContent(shot, { videoprompt: "vid0" });
+}
+
+/** The shot patch that saves the classic dialog's prompt onto vid0 (see
+ *  `classicVideoPromptText`). A shot whose video nodes were never built takes
+ *  the legacy flat field, which the load migration folds into vid0 (and
+ *  strips once the list exists, so it is never written beside one); a list
+ *  without vid0 gains it, as a classic take would add it. */
+export function classicVideoPromptPatch(shot: ProductionShot, text: string): Pick<ProductionShot, "graphVideoPrompt"> | Pick<ProductionShot, "graphVideoNodes"> {
+  const nodes = shot.graphVideoNodes;
+  if (!nodes) return { graphVideoPrompt: text };
+  const prompt = stripSharedSections(text);
+  return {
+    graphVideoNodes: nodes.some((n) => n.id === "vid0")
+      ? nodes.map((n) => (n.id === "vid0" ? { ...n, prompt } : n))
+      : [...nodes, { id: "vid0", prompt }],
+  };
+}
+
 export interface RenderRefs {
   /** Style plug present (edge, or legacy fallback). */
   styleAttached: boolean;
@@ -219,37 +242,47 @@ function referenceNameById(p: Production): Map<string, string> {
 /** Attached reference ids for one prompt node, in socket order — from the
  *  stored graph's ref edges. Empty when the shot has no graph (legacy: tags). */
 export function attachedRefIds(shot: ProductionShot, target: StylePromptTarget): string[] {
-  const graph = shot.graph;
-  if (!graph) return [];
-  const node = promptNodeId(target);
+  if (!shot.graph) return [];
+  return attachedSources(shot.graph, promptNodeId(target)).filter((s) => s.startsWith("ref:")).map((s) => s.slice(4));
+}
+
+/** Every source wired into one prompt node's reference sockets, in socket
+ *  order: `ref:<id>` references, and — on a video or edit-video prompt, the
+ *  only prompts a generator is wired into directly — generation nodes. */
+function attachedSources(graph: Graph, node: string): string[] {
+  const takesGenerations = parseVideoPromptNode(node) !== null || parseEditVideoPromptNode(node) !== null;
   return graph.edges
-    .filter((e) => e.to.node === node && /^in-ref-(\d+)$/.test(e.to.port) && e.from.node.startsWith("ref:"))
+    .filter((e) => e.to.node === node && /^in-ref-(\d+)$/.test(e.to.port) && (takesGenerations || e.from.node.startsWith("ref:")))
     .sort((a, b) => Number(/^in-ref-(\d+)$/.exec(a.to.port)![1]) - Number(/^in-ref-(\d+)$/.exec(b.to.port)![1]))
-    .map((e) => e.from.node.slice(4));
+    .map((e) => e.from.node);
 }
 
 /**
  * Reconcile the emitted `@[Name]` tags to the prompt node's reference edges
  * (step 05 T2): attached refs are always cited, and tags for production
- * references that are not attached to this prompt drop out. Dangling tags
- * (no matching reference) are prose and stay. Only runs when the shot has a
- * graph — legacy shots keep tag-driven output until migrated. Tags become an
- * output format; the graph is the attachment authority.
+ * references that are not attached to this prompt drop out. A generator
+ * wired straight in is cited the same way, by its node's chip
+ * (`@[Image node frame]`), and a generator chip with no wire behind it drops
+ * out. Dangling tags (no matching reference) are prose and stay. Only runs
+ * when the shot has a graph — legacy shots keep tag-driven output until
+ * migrated. Tags become an output format; the graph is the attachment
+ * authority.
  */
 export function reconcileRefTags(p: Production, shot: ProductionShot, target: StylePromptTarget, text: string): string {
   if (!shot.graph) return text;
-  const attachedIds = attachedRefIds(shot, target);
   const nameById = referenceNameById(p);
   // Name-based comparison: a character and its mirrored reference share a
   // name but not an id, so id equality would wrongly drop the tag.
   const knownNames = new Set([...nameById.values()].map((n) => n.toLowerCase()));
-  const attachedNames = attachedIds.map((id) => nameById.get(id)).filter((n): n is string => Boolean(n));
+  const attachedNames = attachedSources(shot.graph, promptNodeId(target))
+    .map((s) => (s.startsWith("ref:") ? nameById.get(s.slice(4)) : genRefLabel(s)))
+    .filter((n): n is string => Boolean(n));
   const attachedLc = new Set(attachedNames.map((n) => n.toLowerCase()));
 
   let out = text;
   for (const name of refTagNames(out)) {
     const lc = name.toLowerCase();
-    if (knownNames.has(lc) && !attachedLc.has(lc)) out = removeRefTag(out, name);
+    if ((knownNames.has(lc) || isGenRefChipName(name)) && !attachedLc.has(lc)) out = removeRefTag(out, name);
   }
   // References come AFTER Content in the required component order, so an
   // attached-but-uncited ref appends at the very end (not before a Brand

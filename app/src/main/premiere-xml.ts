@@ -54,6 +54,14 @@ export function buildPremiereXml(
   // ---- files (first reference full, later ones by id) -------------------------
   const fileIdByRel = new Map<string, string>();
   let fileN = 0;
+  // The file's declared length covers EVERY clip that uses it (one take cut
+  // in twice with different ranges declares the later range too).
+  const extentByRel = new Map<string, number>();
+  for (const c of timeline.clips) {
+    const rel = clipSrc(c);
+    if (!rel) continue;
+    extentByRel.set(rel, Math.max(extentByRel.get(rel) ?? 0, c.sourceOutSec ?? c.holdSec ?? 1));
+  }
   const fileEl = (clip: TimelineClip): string => {
     const rel = clipSrc(clip);
     if (!rel) return "";
@@ -61,7 +69,7 @@ export function buildPremiereXml(
     if (seen) return `<file id="${seen}"/>`;
     const id = `file-${++fileN}`;
     fileIdByRel.set(rel, id);
-    const durFrames = F(Math.max(1, (clip.sourceOutSec ?? clip.holdSec ?? 1) + 2));
+    const durFrames = F(Math.max(1, (extentByRel.get(rel) ?? clip.sourceOutSec ?? clip.holdSec ?? 1) + 2));
     const media =
       clip.sourceKind === "audio"
         ? `<media><audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics><channelcount>2</channelcount></audio></media>`

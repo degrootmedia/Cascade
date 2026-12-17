@@ -92,6 +92,30 @@ describe("ModelOptionsForm", () => {
     expect(OWNED_FLAGS.has("resolutiontier")).toBe(true);
   });
 
+  it("never offers the draft switch or the draft job id: Cascade sets those itself (seen in the built app's video dialog, 2026-12-11)", () => {
+    const seedance: CliModelSchema = {
+      ...schema,
+      jobType: "seedance_2_5",
+      fields: [
+        { name: "draft", flag: "draft", aliases: [], kind: "boolean", group: "core", default: false, emit: "value", source: "parameters" },
+        { name: "draftjobid", flag: "draft_job_id", aliases: [], kind: "string", group: "core", emit: "value", source: "parameters" },
+        { name: "bitratemode", flag: "bitrate_mode", aliases: [], kind: "enum", group: "core", values: ["standard", "high"], default: "standard", emit: "value", source: "parameters" },
+      ],
+    };
+    // With no exclude list at all, and as an "advanced" field too.
+    for (const group of ["core", "advanced"] as const) {
+      const { container } = mount(createElement(ModelOptionsForm, {
+        schema: { ...seedance, fields: seedance.fields.map((f) => (f.flag === "bitrate_mode" ? f : { ...f, group })) },
+        value: {}, onChange: () => {},
+      }));
+      const toggle = container.querySelector(".prod-model-options-advanced-head") as HTMLButtonElement | null;
+      if (toggle && toggle.getAttribute("aria-expanded") === "false") act(() => toggle.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+      const labels = Array.from(container.querySelectorAll("label")).map((l) => l.textContent ?? "");
+      expect(labels.some((t) => /draft/i.test(t)), `${group}: ${labels.join(" | ")}`).toBe(false);
+      expect(labels.some((t) => /bitrate/i.test(t))).toBe(true);
+    }
+  });
+
   it("honors exclude for fields a dedicated control owns", () => {
     const { container } = mount(
       createElement(ModelOptionsForm, { schema, value: {}, onChange: () => {}, exclude: ["variant"] })

@@ -324,7 +324,7 @@ function commitVideo(h: Harness, shotId: string, receipts: JobReceipts<PendingVi
   h.change((p) => {
     const shot = shotOf(p, shotId);
     rel = writeShotVideo(p, shot, Buffer.from("a direct clip"), "mp4");
-    completeVideoGeneration(shot, nodeId, rel, "a direct result", "higgsfield-cli:seedance", undefined, surface);
+    completeVideoGeneration(shot, nodeId, rel, "a direct result", "higgsfield-cli:seedance", surface);
     setTakeJob(shot, rel, receipts.jobId());
   });
   return rel;
@@ -1428,7 +1428,7 @@ describe("a late clip lands where its job belongs", () => {
     expect(fs.existsSync(h.abs(take!.path))).toBe(true);
   });
 
-  it("a draft finalize replaces the draft take in place, and the draft's file goes to the undo trash", async () => {
+  it("a draft's upgrade takes the draft's place, and the draft is kept under it with its file (a receipt from before 2026-12-11)", async () => {
     const draft = "boards/0100/video/shot-0100-draft.mp4";
     const other = "boards/0100/video/shot-0100-other.mp4";
     const h = harness({
@@ -1459,8 +1459,13 @@ describe("a late clip lands where its job belongs", () => {
     const final = node.gens![1].path;
     expect(final).not.toBe(draft);
     expect(fs.readFileSync(h.abs(final), "utf8")).toBe("clip bytes of the 1080p finalize");
-    expect(fs.existsSync(h.abs(draft))).toBe(false);
-    expect(fs.readdirSync(h.abs("boards/undo-trash"))).toContain("shot-0100-draft.mp4");
+    // The draft is not trashed: it is the version under the final, and the
+    // two name each other. The final itself is no draft.
+    expect(fs.readFileSync(h.abs(draft), "utf8")).toBe("the 480p draft");
+    expect(fs.existsSync(h.abs("boards/undo-trash"))).toBe(false);
+    expect(node.gens![1].draft).toBeUndefined();
+    expect(node.gens![1].fromDraft).toMatchObject({ jobId: "d1", path: draft });
+    expect(node.gens![1].versions?.map((v) => [v.path, v.draft?.jobId, v.draft?.replacedBy?.path])).toEqual([[draft, "d1", final]]);
     expect(fs.existsSync(h.abs(other))).toBe(true);
     expect(h.row("job-final")).toMatchObject({ state: "landed", path: final });
   });

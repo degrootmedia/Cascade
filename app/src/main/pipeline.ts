@@ -36,13 +36,17 @@ import {
 } from "../shared/prompt-grammar.js";
 import { isTweenGenKeyframe, isVideoEditFamilyMode, parseEditNodeKeyframe, TWEEN_KEY_EDITGEN, editNodeKeyframe, sequenceSelectedTake, recordSequenceVideoGen } from "../shared/ipc.js";
 import { findGeneration, generationInUse, generationInUseMessage, removeGeneration } from "../shared/generations.js";
+import { animaticTakeUse, clipMediaPath } from "../shared/animatic-takes.js";
+import { draftExpiresAt, sizeName, takeDraft } from "../shared/draft.js";
+import type { SequenceGraphData, SequencePromptSlot, TakeCredits, TakeDraft } from "../shared/ipc.js";
 import { styleFrameForShot, withLookClause, ensureLookSeed, brandClauseText } from "../shared/look.js";
 import { CHARACTER_SHEET_TEMPLATE, EDIT_IMAGE_TEMPLATE, renderPromptTemplate } from "../shared/prompt-templates.js";
 import { isBrandAttached, promptRefsFor, renderPromptText, renderShotPrompt, stripSharedSections, styleEdgePresent } from "../shared/graph/render.js";
 import { videoNodesFor } from "../shared/graph/materialize.js";
 import { resolveSelectedOutput, resolveShotDisplay } from "../shared/selected-output.js";
 import { buildRefNameIndex, canonicalRefName, nextNumberedRefName, refAliasConflict, refLookupKey, sanitizeAliases, sanitizeReferenceName } from "../shared/ref-names.js";
-import type { ReferenceSaveOptions } from "../shared/ipc/production.js";
+import type { ReferenceCategory, ReferenceSaveOptions } from "../shared/ipc/production.js";
+import { cleanReferenceCategoryName, findReferenceCategoryByName, referenceCategoryNameError } from "../shared/ref-categories.js";
 import { createMediaService, type MediaService } from "./media.js";
 import type { Production, ProductionScene, ProductionShot, GraphGenItem, GraphEditNode, GraphVideoNode, GraphSource, 
 GenParams, TweenBlock, ProductionStyle, CustomRef, UpscaleData, PendingImageGen, PendingVideoGen, PendingVideoTarget, ReceiptSink, JobReceipts, ShotSequence, BoardRepairReport, BoardRelinkProposal, BoardPipeRestore } from "../shared/ipc.js";
@@ -56,7 +60,7 @@ import type { VideoRef720Deps } from "./video-ref.js";
 import { createGenerationQueue } from "./providers/generation-queue.js";
 import { extractScriptText, isGoogleDocUrl } from "./scripting.js";
 import type { CharacterSheet, CharacterSheetView, MagicBible, MagicBibleShotPlan, ProductRef, SuggestedReference } from "../shared/ipc.js";
-import { canonicalizeMagicPromptTags, computeUnresolvedMagicRefs, isMagicCitablePurpose, magicCastReviewCount, magicRefRoster, styleTaggedRefIds, type MagicRefRosterEntry } from "../shared/magic-refs.js";
+import { canonicalizeMagicPromptTags, computeUnresolvedMagicRefs, isMagicCitablePurpose, magicCastNeeds, magicCastReviewCount, magicRefRoster, styleTaggedRefIds, type MagicRefRosterEntry } from "../shared/magic-refs.js";
 
 /** Cap on script text sent to the model (chars). ~20k tokens — safe for all chat models. */
 const MAX_SCRIPT_CHARS = 80_000;
@@ -1235,6 +1239,20 @@ export function applyMagicRefDecision(
   return p;
 }
 
+/**
+ * Cast & Sets "Write prompts (… text only where unmapped)": every entry the
+ * user left with no reference is recorded as text only — the same decision
+ * the row's own "Text only" button saves — so the review shows it, the badge
+ * stops counting it, and a Story Bible rebuild reapplies it. Entries with a
+ * decision or a reference (an unconfirmed model guess too) are left alone.
+ * Returns the names marked.
+ */
+export function markUnmappedCastTextOnly(p: Production, emit: EmitFn): string[] {
+  const names = magicCastNeeds(p).filter((n) => n.status === "unmapped").map((n) => n.entityName);
+  for (const name of names) applyMagicRefDecision(p, name, { textOnly: true }, emit);
+  return names;
+}
+
 /** Human-readable bible artifact (`out/magic-bible.md`) — assumptions first,
  *  so the user can spot a wrong fill-in before it propagates to frames. */
 export function magicBibleMarkdown(p: Production): string {
@@ -1505,7 +1523,10 @@ function finalizeMagicPrompt(
  *    per-shot calls; a shot the model skipped keeps its previous text.
  *  - Per-shot (`shotIds`): reuses the stored bible (never rebuilds it) with
  *    the shot's scene + neighbours as continuity context.
- * Regenerating is a merge; untouched entries are preserved.
+ * Regenerating is a merge; untouched entries are preserved. A shot whose
+ * writing fails keeps its previous text and is named in the log.
+ * `unmappedTextOnly` (bulk only): Cast & Sets' Write — first records every
+ * unmapped, undecided entry as text only (see markUnmappedCastTextOnly).
  */
 export async function generateMagicPrompts(
   p: Production,
@@ -1514,7 +1535,7 @@ export async function generateMagicPrompts(
   emit: EmitFn,
   baseUrl?: string,
   shotIds?: string[],
-  opts?: { bibleOnly?: boolean },
+  opts?: { bibleOnly?: boolean; unmappedTextOnly?: boolean },
 ): Promise<Production> {
   const allShots = p.scenes.flatMap((s) => s.shots);
   if (!allShots.length) throw new Error("No shots yet — ingest a script on the Script page first.");
@@ -1539,10 +1560,10 @@ export async function generateMagicPrompts(
   const roster = magicRefRoster(p);
   const next: Record<string, string> = { ...(p.magicPrompts ?? {}) };
   let replaced = 0;
-  let failed = 0;
+  const failedShots: string[] = [];
 
   const keepOnFailure = (shot: ProductionShot): void => {
-    failed++;
+    failedShots.push(shot.number);
     if (!next[shot.id]?.trim()) next[shot.id] = (shot.visual.trim() || "Establishing frame for this moment.").slice(0, 600);
   };
   const neighbours = (shot: ProductionShot): { before: ProductionShot[]; after: ProductionShot[] } => {
@@ -1577,6 +1598,8 @@ export async function generateMagicPrompts(
       }
     }
   } else {
+    // On the bible the user reviewed, before any refresh (which reapplies decisions).
+    if (opts?.unmappedTextOnly && !opts.bibleOnly) markUnmappedCastTextOnly(p, emit);
     let bible: MagicBible | null = p.magicBible ?? null;
     if (!bible || isMagicBibleStale(p)) {
       try {
@@ -1630,9 +1653,13 @@ export async function generateMagicPrompts(
               if (prompt) {
                 next[shot.id] = finalizeMagicPrompt(p, shot, roster, prompt, bible, scene);
                 replaced++;
-              } else keepOnFailure(shot);
-            } catch {
+              } else {
+                keepOnFailure(shot);
+                emit(`Magic Prompt: the model returned no usable prompt for shot ${shot.number} — kept the previous text.`, "info");
+              }
+            } catch (e) {
               keepOnFailure(shot);
+              emit(`Magic Prompt: shot ${shot.number} failed — ${e instanceof Error ? e.message : String(e)} — kept the previous text.`, "error");
             }
           }
         }
@@ -1659,9 +1686,15 @@ export async function generateMagicPrompts(
   if (!replaced) throw new Error("Magic Prompt generation produced no replies — check the API key and try again.");
   p.magicPrompts = next;
   p.magicEnabled = true;
-  emit(targets.length === 1
-    ? `Magic Prompt: shot ${targets[0].number} updated.`
-    : `Magic Prompt updated ${replaced} of ${targets.length} prompt(s)${failed ? ` (${failed} kept)` : ""} — enabled.`, "done");
+  const failed = failedShots.length;
+  if (failed) {
+    // Not a success: say which shots kept their old text, and how to retry.
+    emit(`Magic Prompt wrote ${replaced} of ${targets.length} prompt(s) — ${failed} not written, kept their previous text (shot${failed === 1 ? "" : "s"} ${failedShots.join(", ")}). Regenerate ${failed === 1 ? "that frame's prompt" : "those frames' prompts"}, or Regenerate all magic prompts, to try again.`, "error");
+  } else {
+    emit(targets.length === 1
+      ? `Magic Prompt: shot ${targets[0].number} updated.`
+      : `Magic Prompt updated ${replaced} of ${targets.length} prompt(s) — enabled.`, "done");
+  }
   return p;
 }
 
@@ -1939,6 +1972,20 @@ export function ensureReferenceCategory(p: Production, categoryName: string): st
     p.referenceCategories = [...(p.referenceCategories ?? []), { id: categoryId, name: categoryName }];
   }
   return categoryId;
+}
+
+/** The save-reference popup's "New category": add a category the user typed,
+ *  or hand back the one already carrying that name (any letter case) so a
+ *  second copy is never made. The stored name is trimmed; an empty or
+ *  over-long name throws. Pure production mutation — callers save. */
+export function createReferenceCategory(p: Production, rawName: unknown): { category: ReferenceCategory; existed: boolean } {
+  const err = referenceCategoryNameError(typeof rawName === "string" ? rawName : "");
+  if (err) throw new Error(err);
+  const name = cleanReferenceCategoryName(rawName as string);
+  const existing = findReferenceCategoryByName(p.referenceCategories ?? [], name);
+  if (existing) return { category: existing, existed: true };
+  const id = ensureReferenceCategory(p, name);
+  return { category: (p.referenceCategories ?? []).find((c) => c.id === id)!, existed: false };
 }
 
 /** Mirror a generated character sheet into the references panel: ensure a
@@ -2448,24 +2495,34 @@ export function regenerateBoardJpeg(p: Production, originalRel: string, jpegRel:
   }
 }
 
-/** One-time migration: if `shot.artwork` is a legacy PNG (extension .png) that
- *  lives directly under `boardsDir/`, convert it to a JPEG in the new layout.
- *  Safe to call on every load; it's a no-op when the artwork is already a JPEG
- *  or doesn't exist. */
-export function migrateBoardArtworkToJpeg(p: Production, shot: ProductionShot): boolean {
-  const rel = shot.artwork;
-  if (!rel) return false;
-  if (!rel.toLowerCase().endsWith(".png")) return false;
-  // Already in originals/ — means a newer write path already ran; the path
-  // itself is malformed (we'd never put a PNG there as the live artwork), so
-  // rebuild a JPEG path on the fly below.
+/** Point every string in the shot that names a moved file at its new path:
+ *  the frame and its history, every node's takes (image, edit, upscale), the
+ *  stored graph, anything else that kept the path. Exact matches only, so text
+ *  that merely contains a path is left alone. Mutates in place. */
+export function remapShotPaths(shot: ProductionShot, moved: ReadonlyMap<string, string>): void {
+  if (!moved.size) return;
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") return moved.get(v) ?? v;
+    if (Array.isArray(v)) {
+      for (let i = 0; i < v.length; i++) v[i] = walk(v[i]);
+    } else if (v && typeof v === "object") {
+      const o = v as Record<string, unknown>;
+      for (const k of Object.keys(o)) o[k] = walk(o[k]);
+    }
+    return v;
+  };
+  walk(shot);
+}
+
+/** Convert one legacy PNG frame to a JPEG in the shot's folder and archive the
+ *  PNG to `originals/` under the same tag (so `originalForJpegRel` finds it).
+ *  Returns the JPEG rel, or null when the PNG can't be read. */
+function convertBoardPngToJpeg(p: Production, shot: ProductionShot, rel: string): string | null {
   const abs = assetPath(p, rel);
   let bytes: Buffer;
-  try { bytes = fs.readFileSync(abs); } catch { return false; }
-  // Build a fresh JPEG rel (avoid reusing a tag we can't reconstruct) and
-  // archive the source PNG to `originals/`.
+  try { bytes = fs.readFileSync(abs); } catch { return null; }
   const jpegRel = boardJpegRelPath(p, shot);
-  const originalRel = boardOriginalRelPath(p, shot, "png");
+  const originalRel = jpegRel.replace(/\/(shot-[^/]+)\.jpg$/, "/originals/$1.png");
   fs.mkdirSync(assetPath(p, `${p.assets.boardsDir}/${shot.number}/originals`), { recursive: true });
   let jpegBytes: Buffer;
   try {
@@ -2476,7 +2533,25 @@ export function migrateBoardArtworkToJpeg(p: Production, shot: ProductionShot): 
   }
   fs.writeFileSync(assetPath(p, jpegRel), jpegBytes);
   try { fs.renameSync(abs, assetPath(p, originalRel)); } catch { /* leave PNG in place; migration is best-effort */ }
-  shot.artwork = jpegRel;
+  return jpegRel;
+}
+
+/** One-time migration: a legacy PNG frame (`shot.artwork` or a history entry)
+ *  becomes a JPEG in the shot's folder, its PNG archived to `originals/`.
+ *  Everything in the shot that named the PNG follows it (the image node's
+ *  takes, an edit node's, the stored graph) and so does the media registry;
+ *  otherwise the output pipe would put the moved path back on the frame. A
+ *  PNG named twice is converted once. No-op when there is no readable PNG. */
+export function migrateBoardArtworkToJpeg(p: Production, shot: ProductionShot): boolean {
+  const moved = new Map<string, string>();
+  for (const rel of [shot.artwork, ...(shot.artworkHistory ?? [])]) {
+    if (!rel || !rel.toLowerCase().endsWith(".png") || moved.has(rel)) continue;
+    const jpegRel = convertBoardPngToJpeg(p, shot, rel);
+    if (jpegRel) moved.set(rel, jpegRel);
+  }
+  if (!moved.size) return false;
+  remapShotPaths(shot, moved);
+  mediaFiles.remapPaths(p, (rel) => moved.get(rel) ?? rel);
   return true;
 }
 
@@ -2507,11 +2582,15 @@ export function relocateBoardLayout(p: Production, shot: ProductionShot): boolea
       return newRel;
     } catch { return rel; }
   };
-  if (shot.artwork) shot.artwork = move(shot.artwork);
-  if (shot.artworkHistory?.length) shot.artworkHistory = shot.artworkHistory.map(move);
-  if (shot.graphImageGens?.length) shot.graphImageGens = shot.graphImageGens.map((g) => ({ ...g, path: move(g.path) }));
-  // The media registry follows the moved files.
-  if (moved.size) mediaFiles.remapPaths(p, (rel) => moved.get(rel) ?? rel);
+  for (const rel of [shot.artwork, ...(shot.artworkHistory ?? []), ...(shot.graphImageGens ?? []).map((g) => g.path)]) {
+    if (rel) move(rel);
+  }
+  // Every holder in the shot (an edit node's take of the same file too) and
+  // the media registry follow the moved files.
+  if (moved.size) {
+    remapShotPaths(shot, moved);
+    mediaFiles.remapPaths(p, (rel) => moved.get(rel) ?? rel);
+  }
   try {
     const originalsDir = assetPath(p, `${p.assets.boardsDir}/originals`);
     if (fs.existsSync(originalsDir)) {
@@ -2694,7 +2773,7 @@ export function newVideoNode(shot: ProductionShot, prompt: string, source?: Grap
 /** Store a generated clip on the named video node (newest first), creating the
  *  node when the shot has none yet (e.g. a classic generation after every
  *  video node was removed). */
-export function recordGraphVideoGen(shot: ProductionShot, nodeId: string, rel: string, prompt: string, model: string, draftJobId?: string): void {
+export function recordGraphVideoGen(shot: ProductionShot, nodeId: string, rel: string, prompt: string, model: string): void {
   const id = nodeId || "vid0";
   if (!shot.graphVideoNodes) shot.graphVideoNodes = videoNodesFor(shot);
   let node = shot.graphVideoNodes.find((n) => n.id === id);
@@ -2705,25 +2784,155 @@ export function recordGraphVideoGen(shot: ProductionShot, nodeId: string, rel: s
     node = { id, prompt: "", ...(id.startsWith("ev") ? { mode: "edit" as const } : id.startsWith("gm") ? { mode: "genjutsu-motion" as const } : id.startsWith("gs") ? { mode: "genjutsu-swap" as const } : {}) };
     shot.graphVideoNodes.push(node);
   }
-  const item: GraphGenItem = { path: rel, prompt, model, at: new Date().toISOString(), ...(draftJobId ? { draftJobId } : {}) };
+  const item: GraphGenItem = { path: rel, prompt, model, at: new Date().toISOString() };
   node.gens = [item, ...(node.gens ?? [])].slice(0, GRAPH_HISTORY_CAP);
   node.genIndex = 0;
 }
 
-/** Replace a stored video take in a node's history with a new file (the
- *  Seedance draft → 1080p finalize keeps the same slot/selection), re-pointing
- *  the shot's `videoPath` when that take fed the output. Returns the superseded
- *  workspace-relative path (for the caller to unlink), or null when `rel` isn't
- *  in the node's history. */
-export function replaceVideoGenTake(shot: ProductionShot, nodeId: string, rel: string, nextRel: string): string | null {
-  const node = (shot.graphVideoNodes ?? []).find((n) => n.id === (nodeId || "vid0"));
-  const idx = node?.gens?.findIndex((g) => g.path === rel) ?? -1;
-  if (!node || !node.gens || idx < 0) return null;
-  const item = node.gens[idx];
-  node.gens[idx] = { path: nextRel, prompt: item.prompt, model: item.model, at: new Date().toISOString() };
-  // The display resolves the take from the pipe, so no mirror re-point is
-  // needed (the old videoPath write is retired with the mirrors).
-  return item.path;
+// ---- drafts: a take and the versions kept under it ---------------------------
+
+/** A take and every version kept under it (`GraphGenItem.versions`). */
+export function takeWithVersions(g: GraphGenItem): GraphGenItem[] {
+  return [g, ...(g.versions ?? []).flatMap(takeWithVersions)];
+}
+
+/** Where a video take sits on a holder (a shot, or a sequence's graph): the
+ *  list of a video node or an in-between block, and its place in it. Only a
+ *  take of its own is found, never a version kept under another. */
+function videoTakeSlot(holder: ProductionShot, rel: string): { list: GraphGenItem[]; index: number } | null {
+  const lists = [
+    ...(holder.graphVideoNodes ?? []).map((n) => n.gens ?? []),
+    ...(holder.graphTweenBlocks ?? []).map((b) => b.gens ?? []),
+  ];
+  for (const list of lists) {
+    const index = list.findIndex((g) => g.path === rel);
+    if (index >= 0) return { list, index };
+  }
+  return null;
+}
+
+/**
+ * Put a version of a take in the take's place, and the take under it. The
+ * place itself does not change: the same slot in the same list (so the node's
+ * selected take, its wiring and the output stay), the same select tag, take
+ * number and media id. The registry entry of the place is re-pointed at the other
+ * file, so a timeline clip that names the take by id shows the other file with
+ * its position, trims and timing untouched; a clip or a shot that names it by
+ * path is patched. Nothing is deleted: both files stay, each under an entry.
+ *
+ * It is how an upgrade lands (`landDraftFinal`) and how "Restore" works, in
+ * either direction. False when `rel` is no take of its own on `holder`, or
+ * `versionRel` is not one of its versions.
+ */
+export function swapTakeVersion(p: Production, holder: ProductionShot, rel: string, versionRel: string): boolean {
+  const slot = videoTakeSlot(holder, rel);
+  const main = slot?.list[slot.index];
+  const version = main?.versions?.find((v) => v.path === versionRel);
+  if (!slot || !main || !version || rel === versionRel) return false;
+  const { versions, select, mediaId, takeNo, ...mainOwn } = main;
+  const { versions: _nested, select: _select, mediaId: versionMediaId, takeNo: _versionNo, ...versionOwn } = version;
+  slot.list[slot.index] = {
+    ...versionOwn,
+    ...(mediaId ? { mediaId } : {}),
+    ...(select ? { select: true } : {}),
+    ...(takeNo ? { takeNo } : {}),
+    versions: [
+      { ...mainOwn, ...(versionMediaId ? { mediaId: versionMediaId } : {}) },
+      ...(versions ?? []).filter((v) => v !== version),
+    ],
+  };
+  // Everything else that names either file by path now names the other.
+  const swap = (r: string): string => (r === rel ? versionRel : r === versionRel ? rel : r);
+  const holders: ProductionShot[] = [
+    ...(p.scenes ?? []).flatMap((sc) => sc.shots ?? []),
+    ...(p.shotSequences ?? []).flatMap((s) => (s.graph ? [s.graph] : [])),
+  ];
+  for (const h of holders) if (h.videoPath) h.videoPath = swap(h.videoPath);
+  if (p.timeline?.clips?.some((c) => c.srcRel === rel || c.srcRel === versionRel)) {
+    p.timeline = { ...p.timeline, clips: p.timeline.clips.map((c) => (c.srcRel && swap(c.srcRel) !== c.srcRel ? { ...c, srcRel: swap(c.srcRel) } : c)) };
+  }
+  mediaFiles.remapPaths(p, swap);
+  // A file with no entry yet (a final that has just landed) gets one.
+  mediaFiles.bootstrap(p, productionMediaRefs(p));
+  return true;
+}
+
+/**
+ * Land the final of a draft: it takes the draft's place (`swapTakeVersion`),
+ * and the draft is kept under it as "Original 480p draft". The two name each
+ * other: the final says which draft it was made from (`fromDraft`), the draft
+ * says what took its place (`draft.replacedBy`). The draft's file is never
+ * removed. False when the draft is no longer a take of its own on `holder`
+ * (deleted meanwhile, or already upgraded): the caller then keeps the clip as
+ * an ordinary take, so a paid result is never dropped.
+ */
+export function landDraftFinal(
+  p: Production,
+  holder: ProductionShot,
+  draftRel: string,
+  finalRel: string,
+  info: { jobId?: string; resolution: string; credits?: TakeCredits; size?: { width: number; height: number } }
+): boolean {
+  const slot = videoTakeSlot(holder, draftRel);
+  const item = slot?.list[slot.index];
+  const draft = takeDraft(item);
+  if (!slot || !item || !draft || draftRel === finalRel) return false;
+  const at = new Date().toISOString();
+  const final: GraphGenItem = {
+    path: finalRel,
+    prompt: item.prompt,
+    model: item.model,
+    at,
+    ...(info.jobId ? { jobId: info.jobId } : {}),
+    fromDraft: { jobId: draft.jobId, path: draftRel, resolution: info.resolution, ...(info.credits ? { credits: info.credits } : {}) },
+    ...(info.size ? { size: info.size } : {}),
+    // A sequence take's run record: the final was made from the same request.
+    ...(item.sequence ? { sequence: item.sequence } : {}),
+  };
+  const { draftJobId: _legacy, ...kept } = item;
+  slot.list[slot.index] = {
+    ...kept,
+    draft: { ...draft, replacedBy: { path: finalRel, ...(info.jobId ? { jobId: info.jobId } : {}), resolution: info.resolution, at } },
+    versions: [final, ...(item.versions ?? []).filter((v) => v.path !== finalRel)],
+  };
+  return swapTakeVersion(p, holder, draftRel, finalRel);
+}
+
+/** The draft a provider job made, where it is now: the holder (a shot, or a
+ *  sequence's graph) and the take's current file. Only a take of its own: a
+ *  draft already kept under its final is not found, so it is not upgraded
+ *  twice. */
+export function draftByJob(p: Production, draftJobId: string): { holder: ProductionShot; rel: string } | undefined {
+  const holders: ProductionShot[] = [
+    ...(p.scenes ?? []).flatMap((sc) => sc.shots ?? []),
+    ...(p.shotSequences ?? []).flatMap((s) => (s.graph ? [s.graph] : [])),
+  ];
+  for (const holder of holders) {
+    const lists = [
+      ...(holder.graphVideoNodes ?? []).map((n) => n.gens ?? []),
+      ...(holder.graphTweenBlocks ?? []).map((b) => b.gens ?? []),
+    ];
+    for (const list of lists) {
+      const hit = list.find((g) => takeDraft(g)?.jobId === draftJobId);
+      if (hit) return { holder, rel: hit.path };
+    }
+  }
+  return undefined;
+}
+
+/** Write what makes a take a draft (and its measured picture size) on the take
+ *  that holds `rel`, wherever on the holder it was recorded. Called right
+ *  after a take is recorded, by the direct path and by a fetch alike (as
+ *  `setTakeJob` is). A no-op for a take that is not a draft. */
+export function setTakeDraft(holder: ProductionShot, rel: string, draft: TakeDraft | undefined, size?: { width: number; height: number }): void {
+  if (!rel || (!draft && !size)) return;
+  for (const list of shotTakeLists(holder)) {
+    for (const g of list) {
+      if (g.path !== rel) continue;
+      if (draft) g.draft = draft;
+      if (size) g.size = size;
+    }
+  }
 }
 
 /** The source frame an edit node edits, resolved to a workspace-relative path:
@@ -2891,7 +3100,15 @@ export function deleteGeneration(p: Production, shot: ProductionShot, rel: strin
   if (!gen) throw new Error("That frame isn't a stored generation — nothing to delete.");
   const reason = generationInUse(shot, gen);
   if (reason) throw new Error(generationInUseMessage(reason));
+  // The versions kept under the take (the draft under a final) go with it:
+  // a file left behind would be found by Fetch and come back as a take.
+  const kept = (takeAtPath(shot, rel)?.versions ?? []).flatMap(takeWithVersions).map((v) => v.path);
+  // A take the animatic plays on purpose (a pinned segment) stays until
+  // that segment is removed or swapped to another take.
+  const pinnedUse = animaticTakeUse(p, shot, [rel, ...kept]);
+  if (pinnedUse) throw new Error(generationInUseMessage(pinnedUse));
   if (!removeGeneration(shot, gen)) throw new Error("That generation's owner no longer exists.");
+  for (const versionRel of kept) mediaFiles.trashFile(p, versionRel, undoTrashDir(p));
   // The one deletion path: the file moves to the undo trash (registry
   // still terminal-`deleted` at the original path) so a document undo
   // that re-registers this take restores its bytes too. The trash is
@@ -3076,17 +3293,23 @@ export function deleteSequenceTake(p: Production, sequenceId: string, rel: strin
   if (!seq?.graph) throw new Error("That shot sequence has no canvas takes.");
   if (!rel) return;
   let removed = false;
+  // The take's file and those of the versions kept under it (the draft under a final).
+  const files = new Set<string>([rel]);
   for (const node of seq.graph.graphVideoNodes ?? []) {
     const gens = node.gens ?? [];
-    if (!gens.some((g) => g.path === rel)) continue;
+    const gone = gens.filter((g) => g.path === rel);
+    if (!gone.length) continue;
+    for (const v of gone.flatMap(takeWithVersions)) files.add(v.path);
     node.gens = gens.filter((g) => g.path !== rel);
     node.genIndex = Math.min(node.genIndex ?? 0, Math.max(0, node.gens.length - 1));
     removed = true;
   }
   if (!removed) throw new Error("That take no longer exists.");
   // Only files under the sequence's own folder are ours to unlink.
-  if (rel.startsWith(sequenceVideoDir(p, seq))) {
-    mediaFiles.trashFile(p, rel, undoTrashDir(p)); // undo trash, not unlink — an undo restores the clip
+  for (const file of files) {
+    if (file.startsWith(sequenceVideoDir(p, seq))) {
+      mediaFiles.trashFile(p, file, undoTrashDir(p)); // undo trash, not unlink — an undo restores the clip
+    }
   }
 }
 
@@ -3185,7 +3408,7 @@ export function removeShotsFromSequences(p: Production, shotIds: Iterable<string
                 ? { graphVideoNodes: seq.graph.graphVideoNodes.map((n) => (Array.isArray(n.refIds) ? { ...n, refIds: n.refIds.filter((id) => !gone.has(id)) } : n)) }
                 : {}),
               ...(seq.graph.graphSequence?.segments
-                ? { graphSequence: { segments: seq.graph.graphSequence.segments.filter((s) => !gone.has(s.shotId)) } }
+                ? { graphSequence: { ...seq.graph.graphSequence, segments: seq.graph.graphSequence.segments.filter((s) => !gone.has(s.shotId)) } }
                 : {}),
             },
           }
@@ -3209,13 +3432,15 @@ export function shotMediaRefs(shot: ProductionShot): string[] {
   for (const r of shot.artworkHistory ?? []) push(r);
   for (const g of shot.graphImageGens ?? []) push(g.path);
   for (const g of shot.graphVideoGens ?? []) push(g.path);
-  for (const node of shot.graphVideoNodes ?? []) for (const g of node.gens ?? []) push(g.path);
+  // A video take's versions (the draft kept under its final) are files of
+  // the shot too: they move with it and keep their registry entry.
+  for (const node of shot.graphVideoNodes ?? []) for (const g of node.gens ?? []) for (const t of takeWithVersions(g)) push(t.path);
   for (const g of shot.graphEditGens ?? []) push(g.path);
   for (const node of shot.graphEditNodes ?? []) for (const g of node.gens ?? []) push(g.path);
   for (const g of shot.graphUpscale?.gens ?? []) push(g.path);
   push(shot.videoPath);
   push(shot.graphTweenOutput);
-  for (const b of shot.graphTweenBlocks ?? []) for (const g of b.gens ?? []) push(g.path);
+  for (const b of shot.graphTweenBlocks ?? []) for (const g of b.gens ?? []) for (const t of takeWithVersions(g)) push(t.path);
   return [...new Set(refs)];
 }
 
@@ -3245,6 +3470,10 @@ export function productionMediaRefs(p: Production): string[] {
   }
   add(p.voiceoverPath);
   add(p.musicPath);
+  // A pinned animatic segment holds its take even after the take left the
+  // shot's history (the history is capped): its registry entry must stay
+  // so the take's id keeps resolving when the file moves.
+  for (const c of p.timeline?.clips ?? []) if (c.pinned) add(clipMediaPath(p, c));
   return [...refs];
 }
 
@@ -3257,12 +3486,21 @@ export function productionMediaRefs(p: Production): string[] {
 function mapShotMediaPaths(shot: ProductionShot, remap: (rel: string) => string): void {
   const one = (rel: string | undefined): string | undefined =>
     typeof rel === "string" && rel ? remap(rel) : rel;
+  // A video take: its own file, the files of the versions kept under it, and
+  // the paths by which a final and its draft name each other.
+  const videoTake = (g: GraphGenItem): GraphGenItem => ({
+    ...g,
+    path: one(g.path)!,
+    ...(g.versions?.length ? { versions: g.versions.map(videoTake) } : {}),
+    ...(g.fromDraft ? { fromDraft: { ...g.fromDraft, path: one(g.fromDraft.path)! } } : {}),
+    ...(g.draft?.replacedBy ? { draft: { ...g.draft, replacedBy: { ...g.draft.replacedBy, path: one(g.draft.replacedBy.path)! } } } : {}),
+  });
   shot.artwork = one(shot.artwork);
   if (shot.artworkHistory?.length) shot.artworkHistory = shot.artworkHistory.map((r) => one(r)!);
   if (shot.graphImageGens?.length) shot.graphImageGens = shot.graphImageGens.map((g) => ({ ...g, path: one(g.path)! }));
   if (shot.graphVideoGens?.length) shot.graphVideoGens = shot.graphVideoGens.map((g) => ({ ...g, path: one(g.path)! }));
   for (const node of shot.graphVideoNodes ?? []) {
-    if (node.gens?.length) node.gens = node.gens.map((g) => ({ ...g, path: one(g.path)! }));
+    if (node.gens?.length) node.gens = node.gens.map(videoTake);
   }
   if (shot.graphEditGens?.length) shot.graphEditGens = shot.graphEditGens.map((g) => ({ ...g, path: one(g.path)! }));
   for (const node of shot.graphEditNodes ?? []) {
@@ -3275,7 +3513,7 @@ function mapShotMediaPaths(shot: ProductionShot, remap: (rel: string) => string)
   shot.graphTweenOutput = one(shot.graphTweenOutput);
   if (shot.graphTweenBlocks?.length) {
     shot.graphTweenBlocks = shot.graphTweenBlocks.map((b) =>
-      b.gens?.length ? { ...b, gens: b.gens.map((g) => ({ ...g, path: one(g.path)! })) } : b
+      b.gens?.length ? { ...b, gens: b.gens.map(videoTake) } : b
     );
   }
 }
@@ -4239,9 +4477,12 @@ export function refreshShotVideos(p: Production, onlyShotId?: string): number {
     const paths = new Set<string>();
     if (shot.videoPath) paths.add(shot.videoPath);
     if (shot.graphTweenOutput) paths.add(shot.graphTweenOutput);
-    for (const g of shot.graphVideoGens ?? []) paths.add(g.path);
-    for (const n of shot.graphVideoNodes ?? []) for (const g of n.gens ?? []) paths.add(g.path);
-    for (const b of shot.graphTweenBlocks ?? []) for (const g of b.gens ?? []) paths.add(g.path);
+    // A take's kept versions (the draft under a final) are recorded too: they
+    // are not lost clips, and adopting one would make it a take a second time.
+    const add = (g: GraphGenItem): void => { for (const v of takeWithVersions(g)) paths.add(v.path); };
+    for (const g of shot.graphVideoGens ?? []) add(g);
+    for (const n of shot.graphVideoNodes ?? []) for (const g of n.gens ?? []) add(g);
+    for (const b of shot.graphTweenBlocks ?? []) for (const g of b.gens ?? []) add(g);
     return paths;
   };
 
@@ -4587,8 +4828,8 @@ export function completeImageGeneration(shot: ProductionShot, rel: string, promp
 
 /** Record a finished video generation on its node; classic surface
  *  also binds it as the output feed. */
-export function completeVideoGeneration(shot: ProductionShot, nodeId: string, rel: string, prompt: string, model: string, draftJobId: string | undefined, surface: GenerationSurface): void {
-  recordGraphVideoGen(shot, nodeId, rel, prompt, model, draftJobId);
+export function completeVideoGeneration(shot: ProductionShot, nodeId: string, rel: string, prompt: string, model: string, surface: GenerationSurface): void {
+  recordGraphVideoGen(shot, nodeId, rel, prompt, model);
   if (surface === "classic") hookVideoGenToOutput(shot, nodeId);
 }
 
@@ -4665,7 +4906,9 @@ function shotTakeLists(shot: ProductionShot): GraphGenItem[][] {
 /** The take of `shot` that holds `rel`, wherever on the shot it is recorded. */
 export function takeAtPath(shot: ProductionShot, rel: string): GraphGenItem | undefined {
   for (const list of shotTakeLists(shot)) {
-    const hit = list.find((g) => g.path === rel);
+    // Versions too: the draft kept under a final is a file that can be lost
+    // and downloaded again like any other.
+    const hit = list.flatMap(takeWithVersions).find((g) => g.path === rel);
     if (hit) return hit;
   }
   return undefined;
@@ -4709,7 +4952,8 @@ export function findTakeByJob(p: Production, jobId: string | undefined): GraphGe
   ];
   for (const shot of holders) {
     for (const list of shotTakeLists(shot)) {
-      const hit = list.find((g) => g.jobId === jobId);
+      // Versions too: a final kept under a draft that was put back is here.
+      const hit = list.flatMap(takeWithVersions).find((g) => g.jobId === jobId);
       if (hit) return hit;
     }
   }
@@ -4768,27 +5012,66 @@ export function landPendingImage(shot: ProductionShot, rel: string, pending: Pen
  *
  * `select: false` (something newer was asked of that node since) joins the
  * node's takes and leaves its selected take, the output wire and `videoPath`
- * as they are. A draft finalize replaces its draft in place either way: that
- * is one take, and its place in the list does not change.
+ * as they are.
+ *
+ * The final of a draft (`target.replacesTake`) takes its draft's place
+ * wherever the draft is, whatever `select` says: it is the same take, and its
+ * place in the list does not change (`landDraftFinal`). The draft is kept
+ * under it and its file is not displaced. A draft that is gone by then leaves
+ * the final to land as an ordinary take.
+ *
+ * `draft` (from the provider) marks the clip as a draft; `size` is its
+ * measured picture size; `credits` what a final took.
  */
 export function landPendingVideo(
   p: Production,
   shot: ProductionShot,
   rel: string,
   pending: PendingVideoGen,
-  opts: { jobId?: string; select: boolean }
+  opts: { jobId?: string; select: boolean; draft?: TakeDraft; size?: { width: number; height: number }; credits?: TakeCredits }
 ): { rel: string; displaced: string | null } {
   const target = pending.target;
+  // The draft an upgrade replaces is found by its job, where it is now: the
+  // path written down when the upgrade was sent goes stale when the shots are
+  // reordered meanwhile (their files are renamed), and an upgrade added from
+  // the provider's job list has no path at all.
+  const found = pending.finalizesDraft ? draftByJob(p, pending.finalizesDraft) : undefined;
+  const draftRel = found?.rel ?? (target && "replacesTake" in target ? target.replacesTake : undefined);
+  // A receipt from before 2026-12-11 names a draft by its job id alone. (A
+  // finalize of that time carried the id too: it is not a draft.)
+  const draft: TakeDraft | undefined = opts.draft ?? (pending.draftJobId && !draftRel && !pending.finalizesDraft && target?.kind !== "editVideoNode"
+    ? {
+        provider: "higgsfield-cli",
+        jobId: pending.draftJobId,
+        createdAt: pending.at || new Date().toISOString(),
+        expiresAt: draftExpiresAt(pending.at || new Date().toISOString()),
+        ...(pending.draftSubmitted ? { submitted: pending.draftSubmitted } : {}),
+      }
+    : undefined);
+  const credits = opts.credits ?? (pending.quotedCredits !== undefined ? { estimated: pending.quotedCredits } : undefined);
+  const landFinal = (named: ProductionShot | undefined, finalRel: string): boolean => {
+    const holder = found?.holder ?? named;
+    return !!draftRel && !!holder && landDraftFinal(p, holder, draftRel, finalRel, {
+      ...(opts.jobId ? { jobId: opts.jobId } : {}),
+      resolution: pending.resolution || sizeName(opts.size) || "",
+      ...(credits ? { credits } : {}),
+      ...(opts.size ? { size: opts.size } : {}),
+    });
+  };
   if (target?.kind === "sequence") {
     const seq = (p.shotSequences ?? []).find((s) => s.id === target.sequenceId);
     if (seq) {
       const moved = relocateClipToSequence(p, seq, rel);
+      if (landFinal(seq.graph, moved)) return { rel: moved, displaced: null };
       const nodeId = target.nodeId || "vid0";
       const node = (seq.graph?.graphVideoNodes ?? []).find((n) => n.id === nodeId);
-      const record = (): void => recordSequenceVideoGen(seq, nodeId, moved, pending.prompt, pending.model);
+      const record = (): void => recordSequenceVideoGen(seq, nodeId, moved, pending.prompt, pending.model, target.run);
       if (opts.select || !node) record();
       else keepingSelection(node, record);
-      if (seq.graph) setTakeJob(seq.graph, moved, opts.jobId);
+      if (seq.graph) {
+        setTakeJob(seq.graph, moved, opts.jobId);
+        setTakeDraft(seq.graph, moved, draft, opts.size);
+      }
       return { rel: moved, displaced: null };
     }
   }
@@ -4796,22 +5079,22 @@ export function landPendingVideo(
     syncTweenBlocks(p, shot);
     const block = (shot.graphTweenBlocks ?? []).find((b) => b.id === target.blockId);
     if (block) {
+      if (landFinal(shot, rel)) return { rel, displaced: null };
       const record = (): void => recordTweenBlockGen(block, rel, pending.prompt, pending.model);
       if (opts.select) record();
       else keepingSelection(block, record);
       setTakeJob(shot, rel, opts.jobId);
+      setTakeDraft(shot, rel, draft, opts.size);
       return { rel, displaced: null };
     }
   }
+  if (landFinal(shot, rel)) return { rel, displaced: null };
   let displaced: string | null = null;
   const nodeTarget = target?.kind === "videoNode" ? target : undefined;
   const nodeId = target?.kind === "videoPath" ? "vid0" : target?.kind === "editVideoNode" ? "ev0" : nodeTarget?.nodeId ?? "vid0";
-  const replaced = nodeTarget?.replacesTake ? replaceVideoGenTake(shot, nodeId, nodeTarget.replacesTake, rel) : null;
-  if (replaced) {
-    displaced = replaced;
-  } else if (!opts.select) {
+  if (!opts.select) {
     const node = (shot.graphVideoNodes ?? []).find((n) => n.id === nodeId);
-    const record = (): void => recordGraphVideoGen(shot, nodeId, rel, pending.prompt, pending.model, pending.draftJobId);
+    const record = (): void => recordGraphVideoGen(shot, nodeId, rel, pending.prompt, pending.model);
     if (node) keepingSelection(node, record);
     else record();
   } else if (target?.kind === "videoPath") {
@@ -4819,13 +5102,14 @@ export function landPendingVideo(
     // becomes the output, as the direct generation does.
     if (shot.videoPath && shot.videoPath !== rel) displaced = shot.videoPath;
     shot.videoPath = rel;
-    completeVideoGeneration(shot, "vid0", rel, pending.prompt, pending.model, pending.draftJobId, "classic");
+    completeVideoGeneration(shot, "vid0", rel, pending.prompt, pending.model, "classic");
   } else {
     // A node's clip stays on its node (the pipe resolves it where the node
     // feeds the output); an old flat edit-video receipt lands on `ev0`.
-    completeVideoGeneration(shot, nodeId, rel, pending.prompt, pending.model, target?.kind === "editVideoNode" ? undefined : pending.draftJobId, "node");
+    completeVideoGeneration(shot, nodeId, rel, pending.prompt, pending.model, "node");
   }
   setTakeJob(shot, rel, opts.jobId);
+  setTakeDraft(shot, rel, draft, opts.size);
   return { rel, displaced: displaced && displaced !== rel ? displaced : null };
 }
 
@@ -5087,6 +5371,39 @@ export function refreshRefCopyFromFile(p: Production, shot: ProductionShot, srcR
     try { fs.writeFileSync(assetPath(p, originalRel), bytes); } catch { /* original is best-effort */ }
   }
   return true;
+}
+
+/** The picture each custom reference shows, by id. Taken before an undo or
+ *  redo, to see afterwards which pictures it changed. */
+export function referencePictures(p: Production): Map<string, string | undefined> {
+  return new Map((p.references ?? []).map((r) => [r.id, r.imagePath]));
+}
+
+/**
+ * After an undo or redo: the custom references a shot pipes into its frame
+ * output whose picture is another file than it was `before`. Replacing a
+ * reference's picture re-makes the frame's copy in place (same board file, no
+ * new take), so the document an undo restores is the same on that shot, and
+ * nothing in it says the copy now shows the other picture. Each one returned
+ * needs its copy re-made from the file (`refreshRefCopyFromFile`).
+ *
+ * A reference that was not there before is left out: deleting one unbinds its
+ * pipes and keeps the frames, so the restore brings back copies that are
+ * already right.
+ */
+export function pipedReferencePictureChanges(before: ReadonlyMap<string, string | undefined>, after: Production): Array<{ id: string; rel: string }> {
+  const piped = new Set<string>();
+  for (const scene of after.scenes ?? []) {
+    for (const shot of scene.shots ?? []) {
+      if (shot.graphOutputSource === "ref" && shot.graphOutputRefId) piped.add(shot.graphOutputRefId);
+    }
+  }
+  const changes: Array<{ id: string; rel: string }> = [];
+  for (const ref of after.references ?? []) {
+    if (!piped.has(ref.id) || !ref.imagePath || !before.has(ref.id) || before.get(ref.id) === ref.imagePath) continue;
+    changes.push({ id: ref.id, rel: ref.imagePath });
+  }
+  return changes;
 }
 
 /** LEGACY one-time migration (Phase 4): the node-graph output pipe is the
@@ -5895,15 +6212,132 @@ function addClipReference(p: Production, rel: string, name: string): string {
   return refId;
 }
 
+/** The picture formats a reference card holds (what the card shows, uploads
+ *  take and the references-folder rescan adopts), read from the bytes' own
+ *  signature — never from the file's name or its claimed type. */
+export function referenceImageKind(bytes: Buffer): "png" | "jpg" | "webp" | "gif" | null {
+  const ascii = (from: number, to: number): string => bytes.subarray(from, to).toString("latin1");
+  if (bytes.length >= 8 && ascii(0, 8) === "\x89PNG\r\n\x1a\n") return "png";
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpg";
+  if (bytes.length >= 12 && ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "webp";
+  if (bytes.length >= 6 && (ascii(0, 6) === "GIF87a" || ascii(0, 6) === "GIF89a")) return "gif";
+  return null;
+}
+
+/** A reference's name as a file name Windows accepts: no < > : " / \ | ? *
+ *  or control characters, no trailing dot or space, no device name. */
+export function referenceFileBase(name: string): string {
+  const cleaned = String(name ?? "")
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80)
+    .replace(/[. ]+$/, "");
+  if (!cleaned) return "reference";
+  return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(cleaned) ? `${cleaned}_` : cleaned;
+}
+
+/** The slice of Electron's `nativeImage` the picture check needs (injected so tests can fake it). */
+export type ReferenceImageDecode = (bytes: Buffer) => { isEmpty(): boolean } | null;
+
+/**
+ * Put a picture on an EXISTING reference card: the empty card's import and
+ * the populated card's replace. The card keeps its id, its place and every
+ * other field; only `imagePath` changes (a legacy inline `artwork` goes).
+ * The bytes must be a picture the card can show — PNG, JPEG, WebP or GIF by
+ * their own signature, and a PNG or JPEG must decode — and the file is named
+ * after the card with the characters Windows refuses taken out (a card named
+ * `Night? "Kitchen"` once could never take a picture). Any failure throws a
+ * message for the user before anything is written or changed. Returns the
+ * new path, and the replaced one when nothing else uses it any more (the
+ * caller moves it to the project Trash once the save has landed).
+ *
+ * `reserved` (lower-case paths) are names the new file must not take though
+ * nothing is there now: pictures this project's Trash holds were known by
+ * them, and an undo brings each back under its own name — two pictures of one
+ * card must never share one.
+ */
+export function setReferenceImage(p: Production, refId: string, bytes: Buffer, decode: ReferenceImageDecode, reserved?: ReadonlySet<string>): { rel: string; replaced?: string } {
+  const ref = (p.references ?? []).find((r) => r.id === refId);
+  if (!ref) throw new Error("That reference card no longer exists.");
+  if (ref.media === "video" || ref.media === "audio") throw new Error(`"${ref.name}" holds a ${ref.media} file, not a picture.`);
+  if (!bytes.length) throw new Error("That file is empty.");
+  const kind = referenceImageKind(bytes);
+  if (!kind) throw new Error("That file isn't a picture Cascade can use. Pick a PNG, JPEG, WebP or GIF image.");
+  if (kind === "png" || kind === "jpg") {
+    let decoded = false;
+    try {
+      const image = decode(bytes);
+      decoded = !!image && !image.isEmpty();
+    } catch {
+      decoded = false;
+    }
+    if (!decoded) throw new Error(`That ${kind === "png" ? "PNG" : "JPEG"} file is damaged and can't be shown.`);
+  }
+  const dir = p.assets.referencesDir;
+  fs.mkdirSync(assetPath(p, dir), { recursive: true });
+  const base = referenceFileBase(ref.name);
+  let rel = `${dir}/${base}.${kind}`;
+  for (let i = 2; fs.existsSync(assetPath(p, rel)) || reserved?.has(rel.toLowerCase()); i++) rel = `${dir}/${base} (${i}).${kind}`;
+  // Only a file that is there BEFORE the new one is written was replaced. A
+  // card whose stored file is missing (`DSC_0001.JPG`) can be given its new
+  // picture under that very name in other case, and on a disk that ignores
+  // case the old path then leads to the new picture: that is not the old one.
+  const previous = ref.imagePath && fs.existsSync(assetPath(p, ref.imagePath)) ? ref.imagePath : undefined;
+  fs.writeFileSync(assetPath(p, rel), bytes);
+  p.references = (p.references ?? []).map((r) => {
+    if (r.id !== refId) return r;
+    const { artwork: _legacyInline, ...rest } = r;
+    return { ...rest, imagePath: rel };
+  });
+  const replaced = previous && previous !== rel && !productionMediaRefs(p).includes(previous) ? previous : undefined;
+  return replaced ? { rel, replaced } : { rel };
+}
+
 /** Pipe a reference video into the shot's output, its node placed in the graph. */
 function pipeClipToOutput(shot: ProductionShot, refId: string, rel: string): void {
   setShotSelectedOutput(shot, { kind: "ref", refId, media: "clip", path: rel });
   placeRefNode(shot, refId);
 }
 
+/** Every document whose prompts and wiring can cite a reference: the shots,
+ *  then each shot sequence's canvas (`seq.graph`, the same shape). */
+function promptHolders(p: Production): ProductionShot[] {
+  return [
+    ...p.scenes.flatMap((s) => s.shots),
+    ...(p.shotSequences ?? []).flatMap((s) => (s.graph ? [s.graph] : [])),
+  ];
+}
+
+/** A sequence canvas's own prompt stores: its timeline rows and the parked
+ *  prompt mode (Magic / Scene References). `text` maps every prompt; with
+ *  `dropRefId` the parked mode's wire and plain id for that reference go too
+ *  (a parked wire would otherwise re-create the node when its mode shows). */
+function mapSequencePrompts(gs: SequenceGraphData, text: (t: string) => string, dropRefId?: string): SequenceGraphData {
+  const slot = (s: SequencePromptSlot | undefined): SequencePromptSlot | undefined => {
+    if (!s) return s;
+    const refIds = dropRefId ? s.refIds?.filter((id) => id !== dropRefId) : s.refIds;
+    const { refIds: _old, ...rest } = s;
+    return {
+      ...rest,
+      prompt: typeof s.prompt === "string" ? text(s.prompt) : s.prompt,
+      // The deleted reference's place is left empty ("") so the chips
+      // after it keep their places when the mode shows again.
+      wires: dropRefId ? (s.wires ?? []).map((w) => (w === `ref:${dropRefId}` ? "" : w)) : s.wires,
+      ...(refIds?.length ? { refIds } : {}),
+    };
+  };
+  return {
+    ...gs,
+    ...(gs.segments ? { segments: gs.segments.map((seg) => (typeof seg.prompt === "string" ? { ...seg, prompt: text(seg.prompt) } : seg)) } : {}),
+    ...(gs.parked ? { parked: { ...(gs.parked.scenes ? { scenes: slot(gs.parked.scenes) } : {}), ...(gs.parked.magic ? { magic: slot(gs.parked.magic) } : {}) } } : {}),
+  };
+}
+
 /**
  * Step 2 Design-page delete: remove a custom reference entirely — JSON entry,
- * on-disk files, and every node + connection it had across all shots. The
+ * on-disk files, and every node + connection it had across all shots and
+ * shot sequences (a sequence's timeline rows and parked prompt mode too). The
  * output pipe unbinds (a piped clip pointed at the deleted file and can't
  * survive; a piped still moves into frame history so it stops showing but
  * stays recoverable), video
@@ -5914,12 +6348,15 @@ function pipeClipToOutput(shot: ProductionShot, refId: string, rel: string): voi
  * node or `e-ref-out` edge renders. The write-side `syncTweenBlocks` guard
  * runs as belt-and-braces.
  */
-export function deleteReference(p: Production, refId: string, emit: EmitFn): Production {
+export function deleteReference(p: Production, refId: string, emit: EmitFn, disposeFiles?: (ref: CustomRef) => void): Production {
   const ref = (p.references ?? []).find((r) => r.id === refId);
   if (!ref) throw new Error("Reference not found.");
   const name = ref.name;
   p.references = (p.references ?? []).filter((r) => r.id !== refId);
-  for (const rel of [ref.imagePath, ref.mediaPath]) {
+  // The project Trash (`reference-trash.ts`) moves the files itself and
+  // passes `disposeFiles`; without it they go to the session's undo trash.
+  if (disposeFiles) disposeFiles(ref);
+  else for (const rel of [ref.imagePath, ref.mediaPath]) {
     if (typeof rel !== "string" || !rel) continue;
     try {
       mediaFiles.trashFile(p, rel, undoTrashDir(p)); // undo-recoverable (session trash, not unlink)
@@ -5928,7 +6365,9 @@ export function deleteReference(p: Production, refId: string, emit: EmitFn): Pro
     }
   }
   const strip = (text: string): string => removeRefTag(text, name);
-  for (const shot of p.scenes.flatMap((s) => s.shots)) {
+  // Shots, and each shot sequence's canvas (the same document shape).
+  for (const shot of promptHolders(p)) {
+    if (shot.graphSequence) shot.graphSequence = mapSequencePrompts(shot.graphSequence, strip, refId);
     if (shot.graphOutputSource === "ref" && shot.graphOutputRefId === refId) {
       shot.graphOutputSource = undefined;
       shot.graphOutputRefId = undefined;
@@ -6029,7 +6468,8 @@ export function uniqueReferenceName(p: Production, refId: string, base: string):
  *  reference (composer, video, edit, edit-video, edit nodes, tween blocks,
  *  magic prompts). Shared by rename, alias assignment, and dismissal. */
 function mapPromptStores(p: Production, rename: (text: string) => string): void {
-  for (const shot of p.scenes.flatMap((s) => s.shots)) {
+  for (const shot of promptHolders(p)) {
+    if (shot.graphSequence) shot.graphSequence = mapSequencePrompts(shot.graphSequence, rename);
     if (Array.isArray(shot.graphEditNodes)) {
       shot.graphEditNodes = shot.graphEditNodes.map((n) => {
         if (typeof n.prompt === "string" && n.prompt.includes("@[")) {

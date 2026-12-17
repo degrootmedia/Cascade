@@ -27,7 +27,7 @@ import {
   type FinalConnectionState,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { TWEEN_KEY_IMGGEN, TWEEN_KEY_EDITGEN, TWEEN_KEY_EDITGEN_PREFIX, isVideoGenRef, isVideoClipRef, sameGenRef, genRefLabel, dropGenRefsOfRemovedNodes, modelOnSurface, UPSCALE_UNAVAILABLE_HINT,
+import { TWEEN_KEY_IMGGEN, TWEEN_KEY_EDITGEN, TWEEN_KEY_EDITGEN_PREFIX, isVideoGenRef, isGenRefChipName, isVideoClipRef, sameGenRef, genRefLabel, dropGenRefsOfRemovedNodes, modelOnSurface, UPSCALE_UNAVAILABLE_HINT,
 VIDEO_EDIT_UNAVAILABLE_HINT, GENJUTSU_UNAVAILABLE_HINT, defaultGenjutsuModelId, genjutsuJobTypesForMode, genjutsuModeForModelId, genjutsuNodes, isGenjutsuMode, isVideoEditFamilyMode, nextGenjutsuNodeId, rawMediaModelId, videoGenNodeId, videoPromptNodeId, parseVideoGenNode, parseVideoPromptNode, nextVideoNodeId, 
 editVideoGenNodeId, editVideoPromptNodeId, parseEditVideoGenNode, parseEditVideoPromptNode, nextEditVideoNodeId, 
 CAMERA_GRID_COLS, CAMERA_GRID_ROWS, CAMERA_GRID_SIZES, cameraGridSizeKey, resolveCameraGridPanels, resolvePanelLabels, 
@@ -37,16 +37,16 @@ CameraGridCutoutRequest, type CameraGridImportResult, type GraphSource, type Ups
 type CliModelSchema, type GenParams, type GenjutsuMode, type Graph, type GraphEditNode, type GraphGenItem, type GraphVideoNode, type GraphVideoNodeMode, type 
   GraphLayout, GraphLayoutPatch, type OpenArtModelChoice, type Production, type ProductionShot, type ProductionStyle, type TweenBlock, 
 type VideoModelOptions } from "../../../shared/ipc.js";
-import { normalizeSequenceSegments, sequenceTotalDuration, DRAFT_RESOLUTION, isDraftOnlyModel, type GenerationRow, type GenerationSnapshot, type LostGenerationJob, type PendingImageTarget, type PendingVideoTarget, type SequenceSegment } from "../../../shared/ipc.js";
+import { resolutionLabel } from "../../../shared/draft.js";
+import { takeNumberLabel } from "../../../shared/take-numbers.js";
+import { DraftDot, DraftMark, useDraftUi } from "./production/draft-ui.js";
+import { normalizeSequenceSegments, sequenceTotalDuration, DRAFT_RESOLUTION, isDraftOnlyModel, type GenerationRow, type GenerationSnapshot, type LostGenerationJob, type PendingImageTarget, type PendingVideoTarget, type SequencePromptMode, type SequenceRun, type SequenceSegment } from "../../../shared/ipc.js";
+import { checkSequenceTimecodes, formatSequenceLength, magicReferenceLabels, modelMaxDurationSec, sequencePromptMode, sequenceRunCaption, type MagicReferenceLabel } from "../../../shared/sequence-magic.js";
+import { styleTaggedRefIds } from "../../../shared/magic-refs.js";
 import { ModelOptionsForm, pruneModelOptionValues, type ModelOptionValues } from "./ModelOptionsForm.js";
-import { closestResolution, resolutionsForSchema } from "./resolution.js";
+import { closestResolution, imageResOptions, resolutionsForSchema } from "./resolution.js";
 import { resolutionsAllowedByRules } from "../../../shared/cel-lite.js";
-/** Image resolution choices: the model schema's own list when it declares one, else the stock ladder. */
-function imageResOptions(schema: CliModelSchema | null): string[] {
-  const v = schema?.fields.find((f) => f.name === "resolution")?.values;
-  return v && v.length ? v : ["1k", "2k", "4k"];
-}
-import { SOURCE_TAG_NAME, enforceSourceTag, hasRefTag, composePromptBoxes, parsePromptBoxes, refTagNames, removeRefTag, stripBrandParagraph, syncRefTags } from "../../../shared/prompt-grammar.js";
+import { SOURCE_TAG_NAME, enforceSourceTag, hasRefTag, composePromptBoxes, parsePromptBoxes, refTagNames, removeRefTag, stripBrandParagraph } from "../../../shared/prompt-grammar.js";
 import { resolveRefByTagName } from "../../../shared/ref-names.js";
 import { referenceUsage } from "../../../shared/reference-usage.js";
 import type { PromptContentHandle } from "./TriplePrompt.js";
@@ -77,7 +77,7 @@ import { costAspect, isQuotableCostModel } from "./production/generation-cost.js
 import { GenerationCostSuffix } from "./production/generation-cost-label.js";
 import { seedModelOptionValues } from "./production/model-param-defaults.js";
 import { useImageContextMenu } from "./image-context-menu.js";
-import { graphEdgesToFlow, promptSockets, type PromptSocket } from "./graphFlow.js";
+import { graphEdgesToFlow, promptSocketTitle, promptSockets, type PromptSocket } from "./graphFlow.js";
 import { WaypointContext, WaypointEdge, waypointInsertIndex, type WaypointHandlers } from "./graph/WaypointEdge.js";
 import type { GraphFrame } from "../../../shared/ipc.js";
 import { FrameContext, FrameLayer, GroupNodeView, groupNodeSize, type FrameHandlers } from "./graph/frames-ui.js";
@@ -85,22 +85,27 @@ import { groupIntoFrame, frameSockets, deactivatedNodes, deactivatedEdgeIds, tra
 import { planReroutes, moveReroute, removeReroute, polylineCrossing, type WireCrossing } from "../../../shared/graph/reroute.js";
 import { storedOrMaterializedGraph, videoNodesFor } from "../../../shared/graph/materialize.js";
 import { normalizeGraph } from "../../../shared/graph/normalize.js";
-import { addGraphNode, applyCameraGridRefs, applyConnection, applyTweenKeys, canonicalNodeId, connectionToEdge, connectTweenKey, ensurePromptPipe, genOutputRefRoute, graphEdgesForDetach, nodeKindForId, promptRefWires, promptWiresAfterConnect, reconcilePromptRefEdges, removeGraphEdge, removeGraphNode, setStyleEdge, syncOutputEdge, tweenKeyForSource, tweenKeyToNode, wireComposerRefs, withPromptRefWires } from "../../../shared/graph/connect.js";
+import { addGraphNode, applyCameraGridRefs, applyConnection, applyTweenKeys, canonicalNodeId, connectionToEdge, connectTweenKey, ensurePromptPipe, genOutputRefRoute, citedGenSources, graphEdgesForDetach, nodeKindForId, planPromptWireChange, promptRefSlots, promptRefWires, promptWiresAfterConnect, reconcilePromptRefEdges, removeGraphEdge, removeGraphNode, setStyleEdge, syncOutputEdge, tweenKeyForSource, tweenKeyToNode, wireComposerRefs, type PromptRefSlot } from "../../../shared/graph/connect.js";
 // (pickGraphShotPatch fed the retired local snapshot stack; the narrow
 // command in main applies the same allowlist on every graph save.)
 import { tidyGraphLayout } from "../../../shared/graph/layout.js";
 import type { HistoryCommitMeta } from "../../../shared/ipc.js";
-import { canConnect, nodeOutputs, portDecl, refOutputMedia, REF_SOCKET_RE, TWEEN_SOCKET_RE } from "../../../shared/graph/ports.js";
+import { canConnect, nodeOutputs, portDecl, refOutputMedia, FRAME_SOCKET_RE, REF_SOCKET_RE, TWEEN_SOCKET_RE } from "../../../shared/graph/ports.js";
 import { traceChain } from "../../../shared/graph/trace.js";
 import { nodeDataEqual } from "../../../shared/graph/reconcile.js";
+import { nodeMediaProps } from "./graph/node-media.js";
+import { NodeZoomButton } from "./graph/node-zoom.js";
+import { PromptNodeResizer, usePromptNodeSizing } from "./graph/prompt-resizer.js";
+import { explicitNodeSize, promptNodeSizeStyle, trackResizeDrag, withExplicitSize, withoutExplicitSize } from "./graph/prompt-size.js";
 import { resolveSelectedOutput, resolveShotDisplay } from "../../../shared/selected-output.js";
-import { isBrandAttached, renderShotPrompt, stripSharedSections, styleEdgePresent } from "../../../shared/graph/render.js";
+import { isBrandAttached, promptContent, renderShotPrompt, stripSharedSections, styleEdgePresent, wiredPromptTarget } from "../../../shared/graph/render.js";
+import { promptReferenceChips, sequenceSourceLine, videoSourceLine } from "../../../shared/video-inputs.js";
 import { brandClauseText } from "../../../shared/look.js";
 import { GenerationMenu, useGenerationMenu } from "./generation-menu.js";
 import { confirmDestructive } from "./ConfirmDialog.js";
 import { GraphHistoryModal, MissingMediaContext, MISSING_FILE_TITLE, type GraphHistoryItem, type GraphHistoryTarget } from "./graph/history-modal.js";
 import { LostGenerationsModal, lostTargetsFor } from "./graph/lost-generations-modal.js";
-import { CameraGridIcon, EditIcon, EditVideoIcon, EyeIcon, EyeOffIcon, FilmStripIcon, GenjutsuMotionIcon, GenjutsuSwapIcon, InbetweenIcon, MagicIcon, MagnifyIcon, RegenerateIcon, UpscaleIcon } from "./icons.js";
+import { CameraGridIcon, EditIcon, EditVideoIcon, EyeIcon, EyeOffIcon, FilmStripIcon, GenjutsuMotionIcon, GenjutsuSwapIcon, InbetweenIcon, MagicIcon, RegenerateIcon, UpscaleIcon } from "./icons.js";
 
 /** True when two prompt texts cite different reference tags (added,
  *  removed, or reordered) — the edits whose wires must follow at once. */
@@ -259,6 +264,19 @@ function isRefSocketHandle(handle: string | null | undefined): boolean {
   return handle === "in-ref-open" || /^in-ref-\d+$/.test(handle ?? "");
 }
 
+/** A prompt node's reference sockets: one per place (`in-ref-N`, in place
+ *  order) and which of those places are empty (a removed chip's place,
+ *  kept so the chips after it keep theirs). With no stored graph yet,
+ *  `fallbackCount` filled places. */
+function refSocketHandles(graph: Graph | null | undefined, target: string, fallbackCount = 0): { refHandles: string[]; emptyRefHandles: string[] } {
+  if (!graph) return { refHandles: Array.from({ length: fallbackCount }, (_, i) => `in-ref-${i}`), emptyRefHandles: [] };
+  const slots = promptRefSlots(graph, target);
+  return {
+    refHandles: slots.map((_, i) => `in-ref-${i}`),
+    emptyRefHandles: slots.flatMap((s, i) => (s ? [] : [`in-ref-${i}`])),
+  };
+}
+
 /** Human ordinal for an edit node ("edit0" → "#1") so multiple nodes on the
  *  canvas are distinguishable. Empty for an unexpected id. */
 function editNodeLabel(nodeId: string): string {
@@ -356,6 +374,9 @@ interface ComposerData extends Record<string, unknown> {
   value: string;
   /** One dedicated input-socket id per connected reference, in prompt order. */
   refHandles: string[];
+  /** Places among `refHandles` left empty by a removed chip (kept so the
+   *  chips after it keep their places). */
+  emptyRefHandles?: string[];
   /** Always-open reference socket so new nodes can always be attached. */
   openHandleId: string;
   /** Whether the brand section currently exists (drives the Brand box). */
@@ -386,7 +407,13 @@ interface OutputData extends Record<string, unknown> {
    *  or the shot's classic artwork when nothing is piped in. */
   previewUrl: string | null;
   previewKind: "image" | "video" | null;
+  /** The shown file as the production names it (a take, or a video
+   *  reference's file), for the large preview's right-click options and
+   *  Save frame; absent for a picture reference's artwork. */
+  previewRel?: string;
   bound: boolean;
+  /** Open the shown media in the large preview (the magnifier). */
+  onZoom?: (name: string, artwork: string, kind?: "image" | "video", rel?: string, nav?: ZoomNav) => void;
 }
 type OutputFlowNode = Node<OutputData, "frame">;
 
@@ -465,12 +492,13 @@ interface VideoGenData extends Record<string, unknown>, GenRowsData {
   label: string;
   /** Optional title override (a shot sequence's generator reads "Sequence"). */
   title?: string;
-  /** Whether the active vendor supports the Seedance draft → 1080p finalize.
-   *  Only the Higgsfield CLI does; the node also needs the Seedance 2.5 model. */
-  draftUpgradeAvailable?: boolean;
   /** A sequence's timeline total in seconds: seeds (and re-seeds) the clip
    *  length selection so the chosen length can cover every shot. */
   sequenceTotal?: number;
+  /** The sequence prompt is in Magic mode: `sequenceTotal` is the length its
+   *  timecodes were written for, and the node says when the model or the
+   *  chosen clip length doesn't match it (it never changes the prompt). */
+  sequenceMagic?: boolean;
   models: OpenArtModelChoice[];
   /** This node's saved video-gen picks (win over the global media-default,
    *  which only seeds nodes that never picked). */
@@ -484,20 +512,20 @@ interface VideoGenData extends Record<string, unknown>, GenRowsData {
   /** Offer the 720p-downsample checkbox (false on the sequence canvas,
    *  whose submits ride separate handlers). */
   showDownsampleVideoRefs?: boolean;
-  /** Stored clips (newest first). `draftJobId` marks a Seedance 2.5 480p draft
-   *  that can be finalized at 1080p. */
-  items: { url: string; prompt: string; path: string; draftJobId?: string; select?: boolean }[];
+  /** Stored clips (newest first). Whether one is a draft is read from the
+   *  production by its path (production/draft-ui.tsx), not carried here. */
+  items: { url: string; prompt: string; path: string; select?: boolean; takeNo?: number }[];
   /** Tag/untag a take as an assembly select. */
   onToggleSelect?: (rel: string, selected: boolean) => void;
   selected: number;
-  hasImageSource: boolean;
+  /** What the next take is made from (`videoSourceLine`): a piped frame,
+   *  the shot's frame, or the prompt's references alone. */
+  sourceLine: { text: string; warn: boolean };
   /** Lifted in-flight flag (see ImageGenData.busy). */
   busy: boolean;
   onGenerate: (nodeId: string, model: string, resolution: string, durationSec: number, params?: GenParams) => Promise<void>;
   onSelect: (nodeId: string, index: number) => void;
   onCycle: (nodeId: string, dir: 1 | -1) => void;
-  /** Finalize a Seedance 2.5 draft take (480p) at 1080p. */
-  onUpgradeDraft: (nodeId: string, rel: string) => Promise<void>;
   /** Right-click a take → delete it (blocked while it feeds a pipe/output). */
   onDeleteGen: (rel: string) => void;
   /** Right-click a take -> re-fetch it from disk (external-edit fallback). */
@@ -565,7 +593,7 @@ interface EditVideoData extends Record<string, unknown>, GenRowsData {
    *  that production: an Auto length is priced from this clip's length. */
   sourcePath?: string;
   productionId: string;
-  items: { url: string; prompt: string; path: string; select?: boolean }[];
+  items: { url: string; prompt: string; path: string; select?: boolean; takeNo?: number }[];
   onToggleSelect?: (rel: string, selected: boolean) => void;
   selected: number;
   busy: boolean;
@@ -669,6 +697,9 @@ interface VideoPromptData extends Record<string, unknown> {
   /** The motion prompt for one video node (`GraphVideoNode.prompt`). */
   value: string;
   refHandles: string[];
+  /** Places among `refHandles` left empty by a removed chip (kept so the
+   *  chips after it keep their places). */
+  emptyRefHandles?: string[];
   openHandleId: string;
   includeBrand: boolean;
   onChange: (nodeId: string, text: string) => void;
@@ -701,6 +732,9 @@ interface SequencePromptData extends Record<string, unknown> {
   nodeId: string;
   value: string;
   refHandles: string[];
+  /** Places among `refHandles` left empty by a removed chip (kept so the
+   *  chips after it keep their places). */
+  emptyRefHandles?: string[];
   openHandleId: string;
   includeBrand: boolean;
   segments: SequenceSegmentView[];
@@ -713,14 +747,59 @@ interface SequencePromptData extends Record<string, unknown> {
   /** Clear the segment's override so it follows the frame prompt again. */
   onRevert: (shotId: string) => void;
   registerApplier: (applier: PromptDraftApplier | undefined) => void;
+  /** Which prompt shows: Scene References (the timeline above) or Magic
+   *  Sequence Prompt (one written prompt + general references). */
+  mode: SequencePromptMode;
+  /** Whose text the editor holds (see `PromptNodeData.contentKey`). */
+  contentKey: string;
+  /** Magic mode's state for the node to show. */
+  magic: SequenceMagicView;
+  onMode: (mode: SequencePromptMode) => void;
+  onRegenerate: () => void;
+  onRetry: () => void;
 }
 type SequencePromptFlowNode = Node<SequencePromptData, "sequenceprompt">;
+
+/** What the sequence prompt node shows in Magic mode. */
+export interface SequenceMagicView {
+  /** The length the prompt was written for (absent before the first write). */
+  targetSec?: number;
+  /** The length the write in flight asked for, or the one that failed. */
+  pendingSec?: number;
+  writing: boolean;
+  /** The last write's failure, shown with Try again. */
+  error: string | null;
+  /** The general references in upload order, with the words they go out under. */
+  refs: MagicReferenceLabel[];
+  /** The selected video model can't make a clip this long (its name and maximum). */
+  overModel?: { model: string; maxSec: number };
+}
+
+/** The host's Magic Sequence Prompt controls (a shot sequence's canvas). */
+export interface SequenceMagicHost {
+  writing: boolean;
+  error: string | null;
+  /** The length the write in flight asked for, or the one that failed (null
+   *  once a write succeeds). */
+  pendingSec?: number | null;
+  /** The selected video model's longest clip, when known (for the warning). */
+  modelLimit?: { model: string; maxSec: number } | null;
+  /** Switch the prompt node's mode; the host decides whether the length popup opens. */
+  onMode: (mode: SequencePromptMode) => void;
+  /** Open the length popup prefilled with the current length. */
+  onRegenerate: () => void;
+  /** Write again at the same length after a failure. */
+  onRetry: () => void;
+}
 
 interface EditPromptData extends Record<string, unknown> {
   nodeId: string;
   /** The edit instructions for one edit node (`GraphEditNode.prompt`). */
   value: string;
   refHandles: string[];
+  /** Places among `refHandles` left empty by a removed chip (kept so the
+   *  chips after it keep their places). */
+  emptyRefHandles?: string[];
   openHandleId: string;
   includeBrand: boolean;
   onChange: (nodeId: string, text: string) => void;
@@ -736,6 +815,9 @@ interface EditVideoPromptData extends Record<string, unknown> {
   /** The edit instructions for one edit-video node (`GraphVideoNode.prompt`). */
   value: string;
   refHandles: string[];
+  /** Places among `refHandles` left empty by a removed chip (kept so the
+   *  chips after it keep their places). */
+  emptyRefHandles?: string[];
   openHandleId: string;
   includeBrand: boolean;
   onChange: (nodeId: string, text: string) => void;
@@ -855,9 +937,18 @@ function isEditingTarget(el: unknown): boolean {
 interface PromptNodeData {
   value: string;
   refHandles: string[];
+  /** Places among `refHandles` left empty by a removed chip (kept so the
+   *  chips after it keep their places). */
+  emptyRefHandles?: string[];
   openHandleId: string;
   includeBrand: boolean;
   magicActive?: boolean;
+  /** Whose text the box holds (the sequence prompt: its mode, and in Magic the
+   *  written prompt it shows). When it changes the box takes the new text even
+   *  while it holds focus: the draft it had belongs to something else now (it
+   *  was committed before the switch), and keeping it would show the old text
+   *  and write it over the new one on blur. */
+  contentKey?: string;
   onChange: (text: string) => void;
   registerApplier: (applier: PromptDraftApplier | undefined) => void;
 }
@@ -955,6 +1046,17 @@ function usePromptNodeDraft(data: PromptNodeData, publishEveryEdit: boolean) {
     setLocalValue(data.value);
     draftRef.current = data.value;
   }, [data.value]);
+  // The box now holds other content (see `contentKey`): take it whole, focus
+  // or not. Declared after the merge above so it wins in the same commit.
+  const prevContentKeyRef = useRef(data.contentKey);
+  useEffect(() => {
+    if (prevContentKeyRef.current === data.contentKey) return;
+    prevContentKeyRef.current = data.contentKey;
+    emitted.current.clear();
+    emitted.current.add(data.value);
+    setLocalValue(data.value);
+    draftRef.current = data.value;
+  }, [data.contentKey, data.value]);
   // Flush any pending draft when the modal closes / node unmounts.
   useEffect(() => () => { syncToParent(); }, []);
   // Register the live-draft handle so graph-side prompt mutations (connect /
@@ -1026,20 +1128,23 @@ const ComposerNodeView = memo(function ComposerNodeView({ id, data }: NodeProps<
   // side panel catches up the moment the user clicks off the node.
   const { localValue, rootRef, contentRef, handleBlur, commit } = usePromptNodeDraft(data, false);
   const promptRefs = useContext(GraphPromptRefsContext);
-  const sockets = promptSockets(data.refHandles, data.openHandleId);
+  const sockets = promptSockets(data.refHandles, data.openHandleId, data.emptyRefHandles);
+  const { sized, minHeight } = usePromptNodeSizing(id, rootRef);
   return (
-    <div ref={rootRef} className={"prod-graph-node prod-graph-composer" + (data.magicActive ? " magic-active" : "")}>
+    <>
+    <PromptNodeResizer minHeight={minHeight} />
+    <div ref={rootRef} className={"prod-graph-node prod-graph-composer" + (sized ? " sized" : "") + (data.magicActive ? " magic-active" : "")}>
       {sockets.map((s) => (
         <Fragment key={s.id}>
           <Handle
             id={s.id}
             type="target"
             position={Position.Left}
-            className={`socket-${s.kind}` + (s.open ? " open" : "")}
+            className={`socket-${s.kind}` + (s.open ? " open" : "") + (s.empty ? " empty" : "")}
             style={{ top: `${s.top}%` }}
-            title={s.open ? "Reference input — always open, drop a connection here" : `${s.label} input`}
+            title={promptSocketTitle(s)}
           />
-          <span className={`prod-graph-socket-label ${s.kind}`} style={{ top: `${s.top}%` }}>{s.label}</span>
+          <span className={`prod-graph-socket-label ${s.kind}` + (s.empty ? " empty" : "")} style={{ top: `${s.top}%` }}>{s.label}</span>
         </Fragment>
       ))}
       <div className="prod-graph-node-title">Prompt{data.magicActive ? " ✨" : ""}</div>
@@ -1060,6 +1165,7 @@ const ComposerNodeView = memo(function ComposerNodeView({ id, data }: NodeProps<
       />
       <Handle type="source" position={Position.Right} />
     </div>
+    </>
   );
 });
 
@@ -1096,16 +1202,31 @@ const BrandNodeView = memo(function BrandNodeView({}: NodeProps<BrandFlowNode>) 
 const OutputNodeView = memo(function OutputNodeView({ id, data, selected }: NodeProps<OutputFlowNode>) {
   // Fixed tile tier (graph/lod.tsx); the lightbox keeps data.previewUrl full-res.
   const previewSrc = refThumbUrl(data.previewUrl ?? "", GRAPH_TILE_EDGE);
+  // The magnifier the other media nodes carry (`NodeZoomButton`), opening the
+  // same large preview with what the output shows NOW: the full-res file, as
+  // an image or a video. Nothing to preview (nothing piped in) = no magnifier,
+  // like a reference tile without artwork.
+  const { previewUrl, previewKind, previewRel, onZoom } = data;
+  const zoom = previewUrl && previewKind && onZoom
+    ? () => onZoom("Frame output", previewUrl, previewKind, previewRel)
+    : undefined;
   return (
     <>
       <NodeResizer isVisible={selected} minWidth={240} minHeight={200} lineClassName="prod-graph-resize-line" handleClassName="prod-graph-resize-handle" />
-      <div className="prod-graph-node prod-graph-output">
+      <div className="prod-graph-node prod-graph-output" {...nodeMediaProps("output", data.previewUrl ? data.previewKind : null)}>
         <Handle id="in-out" type="target" position={Position.Left} title="Primary output — pipe a generation or reference in" />
         <div className="prod-graph-node-title">Frame output</div>
         {data.previewKind === "video" && data.previewUrl
-          ? <VideoPreview instanceId={`out:${id}`} className="prod-graph-output-img nodrag" url={data.previewUrl} controls posterEdge={GRAPH_TILE_EDGE} />
+          ? <div className="draft-host prod-graph-output-host">
+              <VideoPreview instanceId={`out:${id}`} className="prod-graph-output-img nodrag" url={data.previewUrl} controls posterEdge={GRAPH_TILE_EDGE} />
+              <DraftMark src={data.previewUrl} />
+              {zoom && <NodeZoomButton onZoom={zoom} />}
+            </div>
           : data.previewUrl
-            ? <img className="prod-graph-output-img" src={previewSrc} alt={`Shot ${data.shotNumber}`} draggable={false} loading="lazy" decoding="async" />
+            ? <div className="prod-graph-output-host">
+                <img className="prod-graph-output-img" src={previewSrc} alt={`Shot ${data.shotNumber}`} draggable={false} loading="lazy" decoding="async" />
+                {zoom && <NodeZoomButton onZoom={zoom} />}
+              </div>
             : <div className="prod-graph-output-blank">No output yet</div>}
       </div>
     </>
@@ -1180,7 +1301,7 @@ const ImageGenNodeView = memo(function ImageGenNodeView({ id, data }: NodeProps<
     ...(Object.keys(params).length ? { params: { ...params } } : {}),
   } : null;
   return (
-      <div className="prod-graph-node prod-graph-gen prod-graph-imagegen">
+      <div className="prod-graph-node prod-graph-gen prod-graph-imagegen" {...nodeMediaProps("imagegen")}>
       <Handle id="in-prompt" type="target" position={Position.Left} title="Prompt input" />
       <Handle type="source" position={Position.Right} title="Frame out — pipe into the video node or the output" />
       <div className="prod-graph-node-title">Image generation</div>
@@ -1211,13 +1332,7 @@ const ImageGenNodeView = memo(function ImageGenNodeView({ id, data }: NodeProps<
             onContextMenu={(e) => genMenu.open(e, data.items[data.selected].path, { src: data.items[data.selected].url, media: "image" })}
           >
             <img className="prod-graph-gen-preview" src={previewSrc} alt="Generated frame" draggable={false} loading="lazy" decoding="async" />
-            <button
-              className="prod-graph-ref-zoom prod-graph-gen-zoom nodrag"
-              title="View larger"
-              onClick={() => data.onZoom("Image generation", data.items[data.selected].url, "image", data.items[data.selected].path, { items: data.items, index: data.selected })}
-            >
-              <MagnifyIcon size={9} />
-            </button>
+            <NodeZoomButton onZoom={() => data.onZoom("Image generation", data.items[data.selected].url, "image", data.items[data.selected].path, { items: data.items, index: data.selected })} />
           </div>
         : <div className="prod-graph-gen-preview blank">No generations yet</div>}
       <ArrivedTakesChip rows={data.arrivedRows} onAcknowledgeRows={data.onAcknowledgeRows} />
@@ -1267,8 +1382,8 @@ const VideoGenNodeView = memo(function VideoGenNodeView({ id, data }: NodeProps<
   const [params, setParams] = useState<GenParams>(data.savedParams ?? {});
   const [downsampleVideoRefs, setDownsampleVideoRefs] = useState(data.savedDownsampleVideoRefs ?? false);
   const busy = data.busy === true;
-  const [upgrading, setUpgrading] = useState(false);
   const genMenu = useGenerationMenu();
+  const addToAnimatic = useContext(AddToAnimaticContext);
   const [opts, setOpts] = useState<VideoModelOptions | null>(null);
   const [schema, setSchema] = useState<CliModelSchema | null>(null);
   // The model the dropdown shows and a submit sends: this node's pick, or the
@@ -1279,8 +1394,9 @@ const VideoGenNodeView = memo(function VideoGenNodeView({ id, data }: NodeProps<
   // MAGI-2 with a locked 480p under the Higgsfield CLI.
   const effModel = data.models.some((m) => m.id === model) ? model : (data.models[0]?.id ?? "");
   // Per-model resolution / length choices, fetched like the video panel. The
-  // node ALWAYS animates a source frame (the piped frame or the shot's own),
-  // so it always probes the image-to-video form — never text-to-video.
+  // node always sends media - a source frame (the piped frame or the shot's
+  // own) or, with neither, the prompt's references - so it always probes the
+  // media-carrying form, never text-to-video.
   useEffect(() => {
     let live = true;
     setOpts(null);
@@ -1333,8 +1449,9 @@ const VideoGenNodeView = memo(function VideoGenNodeView({ id, data }: NodeProps<
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data.sequenceTotal, opts]);
   // A cheap draft-only model (a separate 480p catalogue entry) pins 480p.
-  // No draft toggle on this node: submissions are always full generations
-  // (existing draft takes can still be finalized from their history entry).
+  // No draft toggle on this node: the resolution alone decides. Higgsfield
+  // Seedance 2.5 at 480p is always sent as a draft (the list says "480p
+  // Draft"), and the provider applies that rule, not this node.
   const effectiveResolution = draftModel ? DRAFT_RESOLUTION : resolution;
   // Strip any stale persisted draft flag (the toggle is gone) so it can
   // never reach a submission or a cost quote again.
@@ -1354,20 +1471,25 @@ const VideoGenNodeView = memo(function VideoGenNodeView({ id, data }: NodeProps<
   const run = async () => {
     await data.onGenerate(data.nodeId, effModel, effectiveResolution, durationSec, cleanParams(params));
   };
-  const selectedItem = data.items[data.selected];
-  const canUpgrade = !!selectedItem?.draftJobId;
-  const upgradeDraft = async () => {
-    if (!selectedItem?.draftJobId || upgrading) return;
-    setUpgrading(true);
-    try { await data.onUpgradeDraft(data.nodeId, selectedItem.path); } finally { setUpgrading(false); }
-  };
+  // Magic Sequence Prompt: say so (before anything is sent) when the chosen
+  // model can't make a clip as long as the prompt's timecodes, or the clip
+  // length differs from them. The prompt and its length are never changed.
+  const magicLengthWarn = (() => {
+    const total = data.sequenceTotal;
+    if (!data.sequenceMagic || !total) return null;
+    const max = modelMaxDurationSec(opts);
+    const name = data.models.find((m) => m.id === effModel)?.displayName ?? effModel;
+    if (max !== null && total > max) return `${name} makes clips up to ${max} s, and the Magic Sequence Prompt is timed for ${formatSequenceLength(total)}. Pick a model that makes longer clips, or Regenerate the prompt for a shorter length.`;
+    if (durationSec !== total) return `Clip length ${durationSec} s; the Magic Sequence Prompt is timed for ${formatSequenceLength(total)} (${total} s).`;
+    return null;
+  })();
   // Live per-config quote (Higgsfield CLI only) for the node's Generate button.
   const videoCostReq = isQuotableCostModel(effModel) ? {
     model: effModel, kind: "video" as const, resolution: effectiveResolution, durationSec,
     aspectRatio: costAspect(params), ...(Object.keys(cleanParams(params)).length ? { params: { ...cleanParams(params) } } : {}),
   } : null;
   return (
-      <div className="prod-graph-node prod-graph-gen prod-graph-videogen">
+      <div className="prod-graph-node prod-graph-gen prod-graph-videogen" {...nodeMediaProps("videogen")}>
       <Handle id="in-prompt" type="target" position={Position.Left} className="socket-ref" style={{ top: "33%" }} title="Prompt input — from the video-prompt node" />
       <span className="prod-graph-socket-label ref" style={{ top: "33%" }}>Prompt</span>
       <Handle id="in-image" type="target" position={Position.Left} className="socket-ref" style={{ top: "67%" }} title="Source image — pipe the frame in" />
@@ -1387,7 +1509,7 @@ const VideoGenNodeView = memo(function VideoGenNodeView({ id, data }: NodeProps<
       </div>
       <div className="prod-graph-gen-controls">
         <select className="prod-openart-select nodrag" value={effectiveResolution} onChange={(e) => { setResolution(e.target.value); data.onSaveFields(data.nodeId, { resolution: e.target.value }); }} title={draftModel ? "This model outputs 480p only" : "Resolution"} disabled={draftModel}>
-          {resolutions.map((r) => <option key={r} value={r}>{r}</option>)}
+          {resolutions.map((r) => <option key={r} value={r}>{resolutionLabel(effModel, r)}</option>)}
         </select>
         <DurationField className="prod-openart-select nodrag" opts={opts} value={durationSec} title="Clip length" onChange={(n) => { setDurationSec(n); data.onSaveFields(data.nodeId, { durationSec: n }); }} />
       </div>
@@ -1401,12 +1523,13 @@ const VideoGenNodeView = memo(function VideoGenNodeView({ id, data }: NodeProps<
           schema={schema}
           value={params}
           onChange={saveParams}
-          exclude={["resolution", "duration", "length", "seconds", "draft", "draft_job_id"]}
+          exclude={["resolution", "duration", "length", "seconds"]}
           compact
           persistKey="cascade.modelOptions.advanced.graphVideo"
         />
       </div>
-      <span className="prod-graph-gen-hint">{data.hasImageSource ? "Source: piped frame" : "Source: shot frame"}</span>
+      <span className={`prod-graph-gen-hint${data.sourceLine.warn ? " warn" : ""}`}>{data.sourceLine.text}</span>
+      {magicLengthWarn && <span className="prod-graph-gen-hint warn prod-graph-seq-length-warn" role="note">{magicLengthWarn}</span>}
       {data.items[data.selected]
         ? <div
             className="prod-graph-gen-preview-wrap"
@@ -1414,13 +1537,8 @@ const VideoGenNodeView = memo(function VideoGenNodeView({ id, data }: NodeProps<
             onContextMenu={(e) => genMenu.open(e, data.items[data.selected].path, { src: data.items[data.selected].url, media: "video" })}
           >
             <VideoPreview instanceId={`vid:${id}`} className="prod-graph-gen-preview nodrag" url={data.items[data.selected].url} controls onExpand={() => data.onZoom("Video generation", data.items[data.selected].url, "video", data.items[data.selected].path)} />
-            <button
-              className="prod-graph-ref-zoom prod-graph-gen-zoom nodrag"
-              title="View larger"
-              onClick={() => data.onZoom("Video generation", data.items[data.selected].url, "video", data.items[data.selected].path)}
-            >
-              <MagnifyIcon size={9} />
-            </button>
+            <DraftMark rel={data.items[data.selected].path} />
+            <NodeZoomButton onZoom={() => data.onZoom("Video generation", data.items[data.selected].url, "video", data.items[data.selected].path)} />
           </div>
         : <div className="prod-graph-gen-preview blank">{data.pending ? "pending…" : "No generations yet"}</div>}
       <ArrivedTakesChip rows={data.arrivedRows} onAcknowledgeRows={data.onAcknowledgeRows} />
@@ -1435,25 +1553,15 @@ const VideoGenNodeView = memo(function VideoGenNodeView({ id, data }: NodeProps<
       {data.items.length > 1 && (
         <div className="prod-graph-gen-cycle">
           <button className="prod-graph-ref-btn nodrag" disabled={busy} onClick={() => data.onCycle(data.nodeId, 1)} title="Older clip">‹</button>
-          <span>{data.selected + 1} / {data.items.length}</span>
+          <span title={`Take ${data.items.length - data.selected} of ${data.items.length}, oldest first`}>{takeNumberLabel(data.items, data.selected)}</span>
           <button className="prod-graph-ref-btn nodrag" disabled={busy} onClick={() => data.onCycle(data.nodeId, -1)} title="Newer clip">›</button>
         </div>
-      )}
-      {canUpgrade && (
-        <button
-          className="prod-btn prod-graph-gen-upgrade nodrag"
-          disabled={upgrading || busy}
-          onClick={() => { void upgradeDraft(); }}
-          title="This take is a Seedance 2.5 480p draft — finalize it at 1080p (the vendor reuses the draft job; available within its upgrade window)."
-        >
-          {upgrading ? "Upgrading…" : "↑ Finalize 1080p"}
-        </button>
       )}
       <PendingRowsControl rows={data.pendingRows} busy={busy} result="clip" onFetchRows={data.onFetchRows} onStopRow={data.onStopRow} onLayout={relayout} />
       <button className="prod-btn primary prod-graph-gen-go nodrag" disabled={busy} onClick={() => { void run(); }}>
         {busy ? "Generating…" : <>Generate<GenerationCostSuffix req={videoCostReq} /></>}
       </button>
-      <GenerationMenu menu={genMenu.menu} onClose={genMenu.close} onSaveAsReference={data.onSaveAsRef} selectTag={data.onToggleSelect ? { selected: !!data.items.find((x) => x.path === genMenu.menu?.rel)?.select, onToggle: data.onToggleSelect } : undefined} onDelete={data.onDeleteGen} onRefresh={data.onRefreshGen} onEditInSuite={data.onEditInSuite} />
+      <GenerationMenu menu={genMenu.menu} onClose={genMenu.close} onSaveAsReference={data.onSaveAsRef} selectTag={data.onToggleSelect ? { selected: !!data.items.find((x) => x.path === genMenu.menu?.rel)?.select, onToggle: data.onToggleSelect } : undefined} onAddToAnimatic={addToAnimatic ?? undefined} onDelete={data.onDeleteGen} onRefresh={data.onRefreshGen} onEditInSuite={data.onEditInSuite} />
       </div>
   );
 });
@@ -1465,7 +1573,7 @@ const TWEEN_SOCKET_TOPS = [18, 34, 50, 66, 82];
 const TweenNodeView = memo(function TweenNodeView({ data }: NodeProps<TweenFlowNode>) {
   const keyById = new Map(data.keyframes.map((k) => [k.id, k]));
   return (
-    <div className="prod-graph-node prod-graph-gen prod-graph-tween">
+    <div className="prod-graph-node prod-graph-gen prod-graph-tween" {...nodeMediaProps("tween")}>
       {TWEEN_SOCKET_TOPS.map((top, i) => {
         const id = `in-tween-${i}`;
         const wired = data.refIds[i] ? keyById.get(data.refIds[i]) : undefined;
@@ -1522,6 +1630,7 @@ const EditVideoNodeView = memo(function EditVideoNodeView({ id, data }: NodeProp
   // without at least one image reference; Edit video needs instructions.
   const canRun = genjutsu ? imageRefCount >= 1 && data.models.length > 0 : !!prompt.trim();
   const genMenu = useGenerationMenu();
+  const addToAnimatic = useContext(AddToAnimaticContext);
   const effModel = data.models.some((m) => m.id === model) ? model : (data.models[0]?.id ?? "");
   useEffect(() => {
     let live = true;
@@ -1562,7 +1671,7 @@ const EditVideoNodeView = memo(function EditVideoNodeView({ id, data }: NodeProp
     aspectRatio: costAspect(params), ...(Object.keys(params).length ? { params: { ...params } } : {}),
   } : null;
   return (
-      <div className="prod-graph-node prod-graph-gen prod-graph-editvideo">
+      <div className="prod-graph-node prod-graph-gen prod-graph-editvideo" {...nodeMediaProps("editvideo")}>
       <Handle id="in-prompt" type="target" position={Position.Left} className="socket-ref" style={{ top: "25%" }} title="Prompt input — from the edit-video prompt node" />
       <span className="prod-graph-socket-label ref" style={{ top: "25%" }}>Prompt</span>
       <Handle id="in-video" type="target" position={Position.Left} className="socket-ref" style={{ top: "72%" }} title="Source clip — wire a video node output or a video reference (mandatory)" />
@@ -1584,7 +1693,7 @@ const EditVideoNodeView = memo(function EditVideoNodeView({ id, data }: NodeProp
       <div className="prod-graph-gen-controls">
         <select className="prod-openart-select nodrag" value={effResolution} onChange={(e) => { setResolution(e.target.value); save({ resolution: e.target.value }); }} title="Resolution (Auto = the model's default)">
           <option value="">Auto</option>
-          {resolutions.map((r) => <option key={r} value={r}>{r}</option>)}
+          {resolutions.map((r) => <option key={r} value={r}>{resolutionLabel(effModel, r)}</option>)}
         </select>
         {!genjutsu && <DurationField className="prod-openart-select nodrag" opts={opts} value={durationSec} auto title="Clip length (Auto = the source clip's length, as near as the model allows)" onChange={(n) => { setDurationSec(n); save({ durationSec: n }); }} />}
       </div>
@@ -1620,13 +1729,8 @@ const EditVideoNodeView = memo(function EditVideoNodeView({ id, data }: NodeProp
             onContextMenu={(e) => genMenu.open(e, data.items[data.selected].path, { src: data.items[data.selected].url, media: "video" })}
           >
             <VideoPreview instanceId={`ev:${id}`} className="prod-graph-gen-preview nodrag" url={data.items[data.selected].url} controls onExpand={() => data.onZoom(variant.title, data.items[data.selected].url, "video", data.items[data.selected].path)} />
-            <button
-              className="prod-graph-ref-zoom prod-graph-gen-zoom nodrag"
-              title="View larger"
-              onClick={() => data.onZoom(variant.title, data.items[data.selected].url, "video", data.items[data.selected].path)}
-            >
-              <MagnifyIcon size={9} />
-            </button>
+            <DraftMark rel={data.items[data.selected].path} />
+            <NodeZoomButton onZoom={() => data.onZoom(variant.title, data.items[data.selected].url, "video", data.items[data.selected].path)} />
           </div>
         : <div className="prod-graph-gen-preview blank">{data.pending ? "pending…" : variant.emptyText}</div>}
       <ArrivedTakesChip rows={data.arrivedRows} onAcknowledgeRows={data.onAcknowledgeRows} />
@@ -1641,7 +1745,7 @@ const EditVideoNodeView = memo(function EditVideoNodeView({ id, data }: NodeProp
       {data.items.length > 1 && (
         <div className="prod-graph-gen-cycle">
           <button className="prod-graph-ref-btn nodrag" disabled={busy} onClick={() => data.onCycle(data.nodeId, 1)} title="Older edit">‹</button>
-          <span>{data.selected + 1} / {data.items.length}</span>
+          <span title={`Take ${data.items.length - data.selected} of ${data.items.length}, oldest first`}>{takeNumberLabel(data.items, data.selected)}</span>
           <button className="prod-graph-ref-btn nodrag" disabled={busy} onClick={() => data.onCycle(data.nodeId, -1)} title="Newer edit">›</button>
         </div>
       )}
@@ -1656,7 +1760,7 @@ const EditVideoNodeView = memo(function EditVideoNodeView({ id, data }: NodeProp
           </button>
         )}
       </div>
-      <GenerationMenu menu={genMenu.menu} onClose={genMenu.close} onSaveAsReference={data.onSaveAsRef} selectTag={data.onToggleSelect ? { selected: !!data.items.find((x) => x.path === genMenu.menu?.rel)?.select, onToggle: data.onToggleSelect } : undefined} onDelete={data.onDeleteGen} onRefresh={data.onRefreshGen} onEditInSuite={data.onEditInSuite} />
+      <GenerationMenu menu={genMenu.menu} onClose={genMenu.close} onSaveAsReference={data.onSaveAsRef} selectTag={data.onToggleSelect ? { selected: !!data.items.find((x) => x.path === genMenu.menu?.rel)?.select, onToggle: data.onToggleSelect } : undefined} onAddToAnimatic={addToAnimatic ?? undefined} onDelete={data.onDeleteGen} onRefresh={data.onRefreshGen} onEditInSuite={data.onEditInSuite} />
       </div>
   );
 });
@@ -1716,7 +1820,7 @@ const EditGenNodeView = memo(function EditGenNodeView({ id, data }: NodeProps<Ed
     { id: "in-image", kind: "ref", label: "Source", top: 67 },
   ];
   return (
-      <div className="prod-graph-node prod-graph-gen prod-graph-editgen">
+      <div className="prod-graph-node prod-graph-gen prod-graph-editgen" {...nodeMediaProps("editgen")}>
       {sockets.map((s) => (
         <Fragment key={s.id}>
           <Handle
@@ -1760,13 +1864,7 @@ const EditGenNodeView = memo(function EditGenNodeView({ id, data }: NodeProps<Ed
             onContextMenu={(e) => genMenu.open(e, data.items[data.selected].path, { src: data.items[data.selected].url, media: "image" })}
           >
             <img className="prod-graph-gen-preview" src={previewSrc} alt="Edited frame" draggable={false} loading="lazy" decoding="async" />
-            <button
-              className="prod-graph-ref-zoom prod-graph-gen-zoom nodrag"
-              title="View larger"
-              onClick={() => data.onZoom(`Edit image ${editNodeLabel(data.nodeId)}`, data.items[data.selected].url, "image", data.items[data.selected].path, { items: data.items, index: data.selected })}
-            >
-              <MagnifyIcon size={9} />
-            </button>
+            <NodeZoomButton onZoom={() => data.onZoom(`Edit image ${editNodeLabel(data.nodeId)}`, data.items[data.selected].url, "image", data.items[data.selected].path, { items: data.items, index: data.selected })} />
           </div>
         : <div className="prod-graph-gen-preview blank">No edits yet</div>}
       <ArrivedTakesChip rows={data.arrivedRows} onAcknowledgeRows={data.onAcknowledgeRows} />
@@ -1822,23 +1920,27 @@ const EditGenNodeView = memo(function EditGenNodeView({ id, data }: NodeProps<Ed
 /** The body PromptNodeView renders — shared by every prompt node kind. */
 type PromptBodyData = PromptNodeData;
 
-const PromptNodeView = memo(function PromptNodeView({ id, data, title, placeholder, containerClass, contentLabel, afterContent, sockets: socketsProp }: { id: string; data: PromptBodyData; title: string; placeholder: string; containerClass: string; contentLabel?: string; afterContent?: ReactNode; sockets?: PromptSocket[] }) {
+const PromptNodeView = memo(function PromptNodeView({ id, data, title, placeholder, containerClass, contentLabel, header, afterContent, sockets: socketsProp }: { id: string; data: PromptBodyData; title: string; placeholder: string; containerClass: string; contentLabel?: string; header?: ReactNode; afterContent?: ReactNode | ((draft: string) => ReactNode); sockets?: PromptSocket[] }) {
   const updateNodeInternals = useUpdateNodeInternals();
   useEffect(() => { updateNodeInternals(id); }, [id, data.refHandles.length, updateNodeInternals]);
   // Plain prose stays local until blur; only tag reorders publish live (see
   // usePromptNodeDraft).
   const { localValue, rootRef, contentRef, handleBlur, commit } = usePromptNodeDraft(data, false);
   const promptRefs = useContext(GraphPromptRefsContext);
-  const sockets = socketsProp ?? promptSockets(data.refHandles, data.openHandleId);
+  const sockets = socketsProp ?? promptSockets(data.refHandles, data.openHandleId, data.emptyRefHandles);
+  const { sized, minHeight } = usePromptNodeSizing(id, rootRef);
   return (
-    <div ref={rootRef} className={"prod-graph-node prod-graph-composer " + containerClass}>
+    <>
+    <PromptNodeResizer minHeight={minHeight} />
+    <div ref={rootRef} className={"prod-graph-node prod-graph-composer " + containerClass + (sized ? " sized" : "")}>
       {sockets.map((s) => (
         <Fragment key={s.id}>
-          <Handle id={s.id} type="target" position={Position.Left} className={`socket-${s.kind}` + (s.open ? " open" : "")} style={{ top: `${s.top}%` }} title={s.open ? "Reference input — always open, drop a connection here" : `${s.label} input`} />
-          <span className={`prod-graph-socket-label ${s.kind}`} style={{ top: `${s.top}%` }}>{s.label}</span>
+          <Handle id={s.id} type="target" position={Position.Left} className={`socket-${s.kind}` + (s.open ? " open" : "") + (s.empty ? " empty" : "")} style={{ top: `${s.top}%` }} title={promptSocketTitle(s)} />
+          <span className={`prod-graph-socket-label ${s.kind}` + (s.empty ? " empty" : "")} style={{ top: `${s.top}%` }}>{s.label}</span>
         </Fragment>
       ))}
       <div className="prod-graph-node-title">{title}</div>
+      {header}
       <ReferencePromptEditor
         className="prod-graph-composer-text nodrag"
         sideRows={3}
@@ -1852,12 +1954,13 @@ const PromptNodeView = memo(function PromptNodeView({ id, data, title, placehold
         brandReadOnly
         contentLabel={contentLabel}
         placeholder={placeholder}
-        afterContent={afterContent}
+        afterContent={typeof afterContent === "function" ? afterContent(localValue) : afterContent}
         onBlur={handleBlur}
         onChange={commit}
       />
       <Handle type="source" position={Position.Right} />
     </div>
+    </>
   );
 });
 
@@ -1867,6 +1970,7 @@ const VideoPromptNodeView = memo((props: NodeProps<VideoPromptFlowNode>) => {
   const adapted: PromptBodyData = {
     value: data.value,
     refHandles: data.refHandles,
+    emptyRefHandles: data.emptyRefHandles,
     openHandleId: data.openHandleId,
     includeBrand: data.includeBrand,
     registerApplier: data.registerApplier,
@@ -1983,27 +2087,121 @@ const SequenceSegmentList = memo(function SequenceSegmentList({ data }: { data: 
   );
 });
 
+/** The Sequence node's input line in Magic mode: a Magic prompt sends its
+ *  references, never the scene frames. */
+function magicSourceLine(references: number): { text: string; warn: boolean } {
+  return references > 0
+    ? { text: `Made from the Magic Sequence Prompt and its ${references === 1 ? "reference" : `${references} references`} (no scene frames)`, warn: false }
+    : { text: "Add a reference to the Magic Sequence Prompt: it sends references, not scene frames", warn: true };
+}
+
+/** The two-option mode switch at the top of the sequence prompt node. */
+const SequenceModeToggle = memo(function SequenceModeToggle({ mode, onMode }: { mode: SequencePromptMode; onMode: (mode: SequencePromptMode) => void }) {
+  const options: { mode: SequencePromptMode; label: string; title: string }[] = [
+    { mode: "magic", label: "Magic Sequence Prompt", title: "One written prompt for the whole sequence, scenes separated by timecodes, with general references (character sheets, places, props, style)" },
+    { mode: "scenes", label: "Scene References", title: "One framing image and prompt per scene, on the timeline below" },
+  ];
+  return (
+    <div className="prod-graph-seq-mode nodrag" role="radiogroup" aria-label="Sequence prompt mode">
+      {options.map((o) => (
+        <button
+          key={o.mode}
+          type="button"
+          role="radio"
+          aria-checked={mode === o.mode}
+          className={"prod-graph-seq-mode-btn" + (mode === o.mode ? " active" : "")}
+          title={o.title}
+          onClick={() => { if (mode !== o.mode) onMode(o.mode); }}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+});
+
+/** Magic mode's panel under the prompt: the length it was written for (with
+ *  Regenerate), the writing / failure state, the timecode check of the text as
+ *  it is being typed (`draft`, the box's own copy), a model-length warning,
+ *  and the general references in upload order with the words each goes out
+ *  under. */
+const SequenceMagicPanel = memo(function SequenceMagicPanel({ data, draft }: { data: SequencePromptData; draft: string }) {
+  const m = data.magic;
+  const issues = useMemo(() => checkSequenceTimecodes(draft, m.targetSec).issues, [draft, m.targetSec]);
+  // A length asked for but not written yet (being written, or the write
+  // failed) shows beside the written one, so the choice is never invisible.
+  const asked = m.pendingSec !== undefined && m.pendingSec !== m.targetSec ? formatSequenceLength(m.pendingSec) : null;
+  const askedNote = m.writing ? "being written" : "not written";
+  return (
+    <div className="prod-graph-seq-magic">
+      <div className="prod-graph-seq-magic-head">
+        <span className="prod-graph-seq-magic-length" title="The length the prompt's timecodes were written for">
+          {m.targetSec !== undefined
+            ? <>Length <strong>{formatSequenceLength(m.targetSec)}</strong>{asked && <> · {asked} {askedNote}</>}</>
+            : asked ? <>Length <strong>{asked}</strong> ({askedNote})</> : "No length chosen yet"}
+        </span>
+        <button type="button" className="prod-btn prod-graph-seq-magic-regen nodrag" disabled={m.writing} onClick={data.onRegenerate} title="Write the prompt again; you can choose a new length">
+          {m.writing ? "Writing…" : "Regenerate"}
+        </button>
+      </div>
+      {m.writing && <div className="prod-graph-seq-magic-status" role="status">{m.pendingSec !== undefined ? `Writing a ${formatSequenceLength(m.pendingSec)} sequence prompt…` : "Writing the sequence prompt…"}</div>}
+      {!m.writing && m.error && (
+        <div className="prod-graph-seq-magic-error" role="alert">
+          <span>{m.error}</span>
+          <button type="button" className="prod-btn nodrag" onClick={data.onRetry}>Try again</button>
+        </div>
+      )}
+      {m.overModel && m.targetSec !== undefined && (
+        <div className="prod-graph-seq-magic-warn" role="note">
+          {m.overModel.model} makes clips up to {m.overModel.maxSec} s, and this prompt is timed for {formatSequenceLength(m.targetSec)}. Pick a model that makes longer clips, or Regenerate for a shorter length.
+        </div>
+      )}
+      {!m.writing && draft.trim() !== "" && (
+        issues.length
+          ? <div className="prod-graph-seq-magic-check warn" title={issues.join("\n")}>Timing: {issues[0]}{issues.length > 1 ? ` (+${issues.length - 1} more)` : ""}</div>
+          : <div className="prod-graph-seq-magic-check ok">Timecodes run 0:00 to {m.targetSec !== undefined ? formatSequenceLength(m.targetSec) : "the end"} with no gaps.</div>
+      )}
+      <div className="prod-graph-seq-magic-refs">
+        <div className="prod-graph-seq-magic-refs-title">References (sent in this order)</div>
+        {m.refs.length
+          ? <ol>{m.refs.map((r) => <li key={r.id} className={r.uploads ? "" : "muted"}><span className="name">{r.name}</span> <span className="label">{r.label}</span></li>)}</ol>
+          : <div className="prod-graph-seq-magic-refs-empty">None yet: type @ or wire a character sheet, location, prop or style reference in.</div>}
+      </div>
+    </div>
+  );
+});
+
 /** Sequence prompt node (a shot sequence's canvas only): the video node's prompt
- *  node rendered as the timed multi-shot composer — Style, a "Visuals" body with
- *  reference sockets, and one timeline row per member shot. */
+ *  node, in one of two modes chosen at its top. Scene References: Style, a
+ *  "Visuals" body with reference sockets, and one timeline row per member
+ *  shot (its frame wired into an `in-frame-<i>` socket). Magic Sequence
+ *  Prompt: Style and one written prompt for the whole sequence with its
+ *  general references — no per-scene rows and no frame sockets. */
 const SequencePromptNodeView = memo((props: NodeProps<SequencePromptFlowNode>) => {
   const { id, data } = props;
+  const magic = data.mode === "magic";
   const adapted: PromptBodyData = {
     value: data.value,
     refHandles: data.refHandles,
+    emptyRefHandles: data.emptyRefHandles,
     openHandleId: data.openHandleId,
     includeBrand: false,
+    contentKey: data.contentKey,
     registerApplier: data.registerApplier,
     onChange: (text: string) => data.onChange(data.nodeId, text),
   };
-  // Left-edge sockets: Style, each connected reference, the open reference
-  // socket, then one locked member-frame socket per segment (`in-frame-<i>`).
-  // No brand socket.
-  const entries: { id: string; kind: "style" | "ref"; open: boolean; label: string }[] = [
+  // Left-edge sockets: Style, each reference place (an empty one — a
+  // removed chip's — shows as an open "Empty" socket), the open reference
+  // socket, then (Scene References only) one locked member-frame socket per
+  // segment (`in-frame-<i>`). No brand socket.
+  const emptyPlaces = new Set(data.emptyRefHandles ?? []);
+  const entries: { id: string; kind: "style" | "ref"; open: boolean; empty?: boolean; label: string }[] = [
     { id: "in-style", kind: "style", open: false, label: "Style" },
-    ...data.refHandles.map((h) => ({ id: h, kind: "ref" as const, open: false, label: "Reference" })),
+    ...data.refHandles.map((h) => (emptyPlaces.has(h)
+      ? { id: h, kind: "ref" as const, open: true, empty: true, label: "Empty" }
+      : { id: h, kind: "ref" as const, open: false, label: "Reference" })),
     { id: data.openHandleId, kind: "ref" as const, open: true, label: "Reference" },
-    ...data.frames.map((f) => ({ id: f.id, kind: "ref" as const, open: false, label: f.label })),
+    ...(magic ? [] : data.frames.map((f) => ({ id: f.id, kind: "ref" as const, open: false, label: f.label }))),
   ];
   const total = entries.length;
   const sockets: PromptSocket[] = entries.map((e, i) => ({ ...e, top: ((i + 1) / (total + 1)) * 100 }));
@@ -2012,10 +2210,13 @@ const SequencePromptNodeView = memo((props: NodeProps<SequencePromptFlowNode>) =
       id={id}
       data={adapted}
       title="Sequence prompt"
-      placeholder="Visuals — attach references and describe the look across the whole sequence"
-      containerClass="prod-graph-videoprompt prod-graph-sequenceprompt"
-      contentLabel="Visuals"
-      afterContent={<SequenceSegmentList data={data} />}
+      placeholder={magic
+        ? "The whole sequence, scene by scene: [0:00–0:04] … [0:04–0:09] …"
+        : "Visuals — attach references and describe the look across the whole sequence"}
+      containerClass={"prod-graph-videoprompt prod-graph-sequenceprompt" + (magic ? " magic" : "") + (magic && data.magic.writing ? " writing" : "")}
+      contentLabel={magic ? "Sequence" : "Visuals"}
+      header={<SequenceModeToggle mode={data.mode} onMode={data.onMode} />}
+      afterContent={magic ? (draft: string) => <SequenceMagicPanel data={data} draft={draft} /> : <SequenceSegmentList data={data} />}
       sockets={sockets}
     />
   );
@@ -2027,6 +2228,7 @@ const EditPromptNodeView = memo((props: NodeProps<EditPromptFlowNode>) => {
   const adapted: PromptBodyData = {
     value: data.value,
     refHandles: data.refHandles,
+    emptyRefHandles: data.emptyRefHandles,
     openHandleId: data.openHandleId,
     includeBrand: data.includeBrand,
     registerApplier: data.registerApplier,
@@ -2049,6 +2251,7 @@ const EditVideoPromptNodeView = memo((props: NodeProps<EditVideoPromptFlowNode>)
   const adapted: PromptBodyData = {
     value: data.value,
     refHandles: data.refHandles,
+    emptyRefHandles: data.emptyRefHandles,
     openHandleId: data.openHandleId,
     includeBrand: data.includeBrand,
     registerApplier: data.registerApplier,
@@ -2151,7 +2354,7 @@ const CameraGridNodeView = memo(function CameraGridNodeView({ id, data }: NodePr
   } : null;
 
   return (
-    <div className="prod-graph-node prod-graph-gen prod-graph-camera">
+    <div className="prod-graph-node prod-graph-gen prod-graph-camera" {...nodeMediaProps("cameraGrid")}>
       {sockets.map((s) => (
         <Fragment key={s.id}>
           <Handle
@@ -2298,7 +2501,7 @@ const UpscaleNodeView = memo(function UpscaleNodeView({ id, data }: NodeProps<Up
     ...(Object.keys(params).length ? { params: { ...params } } : {}),
   } : null;
   return (
-    <div className="prod-graph-node prod-graph-gen prod-graph-upscale">
+    <div className="prod-graph-node prod-graph-gen prod-graph-upscale" {...nodeMediaProps("upscale")}>
       <Handle
         id="in-image"
         type="target"
@@ -2338,13 +2541,7 @@ const UpscaleNodeView = memo(function UpscaleNodeView({ id, data }: NodeProps<Up
             onContextMenu={(e) => genMenu.open(e, data.items[data.selected].path, { src: data.items[data.selected].url, media: "image" })}
           >
             <img className="prod-graph-gen-preview" src={previewSrc} alt="Upscaled frame" draggable={false} loading="lazy" decoding="async" />
-            <button
-              className="prod-graph-ref-zoom prod-graph-gen-zoom nodrag"
-              title="View larger"
-              onClick={() => data.onZoom("Upscale", data.items[data.selected].url, "image", data.items[data.selected].path)}
-            >
-              <MagnifyIcon size={9} />
-            </button>
+            <NodeZoomButton onZoom={() => data.onZoom("Upscale", data.items[data.selected].url, "image", data.items[data.selected].path)} />
           </div>
         : <div className="prod-graph-gen-preview blank">No upscales yet</div>}
       <ArrivedTakesChip rows={data.arrivedRows} onAcknowledgeRows={data.onAcknowledgeRows} />
@@ -2620,6 +2817,8 @@ function CameraGridEditor({ sheetUrl, sheetPath, cols, rows, panels, panelLabels
  *  button takes over; the full list (bounded by `GRAPH_HISTORY_CAP`) lives in
  *  the history modal. */
 const HISTORY_STRIP_LIMIT = 6;
+/** A shot sequence's prompt node (vid0's prompt node, the bare legacy id). */
+const SEQ_PROMPT_NODE = videoPromptNodeId("vid0");
 /** Trailing debounce for viewport-only layout saves (see onCanvasMoveEnd). */
 const VIEWPORT_SAVE_DEBOUNCE_MS = 400;
 
@@ -2635,12 +2834,16 @@ export function graphPromptRefs(references: readonly GraphRef[]): PromptReferenc
 /** Opens a node's full take history (provided once around the canvas). */
 const NodeHistoryContext = createContext<((target: GraphHistoryTarget) => void) | null>(null);
 
+/** "Add to animatic" for a video take (provided around a shot's canvas;
+ *  null on a shot sequence's canvas, whose takes are not one shot's). */
+const AddToAnimaticContext = createContext<((rel: string) => void) | null>(null);
+
 /** The take strip shared by every generator node: a History button first when
  *  more are stored, then the newest `HISTORY_STRIP_LIMIT` takes. The button
  *  leads because it stands for the takes older than the ones shown — the
  *  strip reads in generation order, oldest to newest. */
 export function GenHistoryStrip({ items, selected, media, onSelect, onContextMenu, history }: {
-  items: { url: string; prompt: string; path: string }[];
+  items: { url: string; prompt: string; path: string; select?: boolean; takeNo?: number }[];
   selected: number;
   media: "image" | "video";
   onSelect: (index: number) => void;
@@ -2649,15 +2852,19 @@ export function GenHistoryStrip({ items, selected, media, onSelect, onContextMen
 }) {
   const openHistory = useContext(NodeHistoryContext);
   const missing = useContext(MissingMediaContext);
+  const draftUi = useDraftUi();
   if (items.length === 0) return null;
   // items are newest-first; show the newest few, oldest-first (newest right).
   const shown = items.map((it, i) => ({ it, i })).slice(0, HISTORY_STRIP_LIMIT).reverse();
+  // A take upgraded from a draft keeps that draft in its history: the history
+  // has to be reachable then, however few takes the node holds.
+  const keepsDraft = media === "video" && !!draftUi && items.some((it) => draftUi.upgraded.has(it.path));
   return (
     <div className="prod-graph-gen-strip nodrag">
-      {items.length > HISTORY_STRIP_LIMIT && (
+      {(items.length > HISTORY_STRIP_LIMIT || keepsDraft) && (
         <button
           className="prod-graph-gen-history nodrag"
-          title={`Show every stored take (${items.length})`}
+          title={keepsDraft ? `Show every stored take (${items.length}) and the original 480p draft` : `Show every stored take (${items.length})`}
           onClick={() => openHistory?.(history)}
         >
           ⋯ {items.length}
@@ -2669,13 +2876,17 @@ export function GenHistoryStrip({ items, selected, media, onSelect, onContextMen
           className={(i === selected ? "sel" : "") + (missing.has(it.path) ? " missing" : "")}
           title={missing.has(it.path)
             ? `${MISSING_FILE_TITLE} (${it.path})`
-            : `${it.prompt || `${media === "image" ? "Generation" : "Clip"} ${i + 1}`} — right-click for options`}
+            : media === "image"
+              ? `${it.prompt || `Generation ${i + 1}`} — right-click for options`
+              : `${takeNumberLabel(items, i)}${it.select ? " ★ select" : ""}: ${it.prompt || "Clip"} — right-click for options`}
           onClick={() => onSelect(i)}
           onContextMenu={(e) => onContextMenu(e, it)}
         >
           {missing.has(it.path)
             ? <span className="prod-graph-take-missing">missing</span>
-            : media === "image" ? <img src={refThumbUrl(it.url)} alt="" draggable={false} loading="lazy" decoding="async" /> : <span>{i + 1}</span>}
+            : media === "image" ? <img src={refThumbUrl(it.url)} alt="" draggable={false} loading="lazy" decoding="async" /> : <span>{takeNumberLabel(items, i)}</span>}
+          {media === "video" && it.select && <span className="prod-take-star" aria-label="select">★</span>}
+          {media === "video" && <DraftDot rel={it.path} />}
         </button>
       ))}
     </div>
@@ -2758,12 +2969,14 @@ export function toolDeleteWarning(ids: string[], shot: ProductionShot): string {
  *  selected index, and the media kind. Reads live shot state so the modal
  *  tracks a selection change. */
 function historyViewFor(shot: ProductionShot, prodId: string, target: GraphHistoryTarget): { items: GraphHistoryItem[]; selected: number; media: "image" | "video" } {
-  const toItems = (gens?: { path: string; prompt: string; draftJobId?: string }[]): GraphHistoryItem[] =>
+  const toItems = (gens?: { path: string; prompt: string; sequence?: SequenceRun; select?: boolean; takeNo?: number }[]): GraphHistoryItem[] =>
     (gens ?? []).map((g) => ({
       url: graphMediaUrl(prodId, g.path),
       prompt: g.prompt,
       path: g.path,
-      ...(g.draftJobId ? { draftJobId: g.draftJobId } : {}),
+      ...(g.sequence ? { caption: sequenceRunCaption(g.sequence) } : {}),
+      ...(g.select ? { select: true } : {}),
+      ...(g.takeNo ? { takeNo: g.takeNo } : {}),
     }));
   if (target.kind === "image") return { items: toItems(shot.graphImageGens), selected: shot.graphImageGenIndex ?? 0, media: "image" };
   if (target.kind === "upscale") return { items: toItems(shot.graphUpscale?.gens), selected: shot.graphUpscale?.genIndex ?? 0, media: "image" };
@@ -2918,8 +3131,8 @@ function defaultPosition(id: string, availIds: string[], taggedIds: string[]): {
 /* Modal                                                               */
 /* ------------------------------------------------------------------ */
 
-export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, styleValue, includeBrand, magicActive = false, magicBusy = false, onToggleMagic, onRegenMagicShot, imageModels, videoModels, endFrameModelIds = null, upscaleUnavailable = false, videoEditUnavailable = false, genjutsuUnavailable = false, draftUpgradeAvailable = false, hiddenTools, hidePalette = false, subjectLabel, defaultImageModel, defaultImageResolution, initialLayout, onPromptChange, onStyleChange, onToggleBrand, onDropFile, onPasteFiles, onStyleDetached, onRunImageGen, onRunVideoGen, onUpgradeDraft = async () => {}, onRunEditGen, onRunEditVideo = async () => {}, onRunCameraGrid = async () => {}, onImportCameraGridImage = async () => null, onExportCameraGrid = async () => null, onRunUpscale = async () => {}, onRunTweenBlock = async () => {}, onStitchTween = async () => {}, onUnstitchTween = async () => {}, generations = null, generationNodeOf, onFetchRows, onStopRow, onAcknowledgeRows, onAddLostGeneration, imageGenBusy = false, cameraGridBusy = false, upscaleBusy = false, videoBusyNodeIds = [], editVideoBusyNodeIds = [], editBusyNodeIds = [], busyTweenBlock = null, tweenStitching = false, onSelectGraphGen, onCycleGraphGen, onDeleteGeneration = () => {}, onSaveAsReference = () => {},
-  onSaveGenerationAsReference = async () => undefined, onVideoStillSaved, onEditNodePrompt = () => {}, onSequenceSegments, onRevertFramePrompt, sequenceFramePrompts, onRenameRef, onWaveformColorRef, onGraphField, onDocUndo, onDocRedo, canUndo = false, canRedo = false, historyRestoreTick = 0, onPipeImageToVideo, onPipeEditToVideo = () => {}, onPipeRefToVideo = () => {}, onPipeImageToOutput, onPipeVideoToOutput, onPipeTweenToOutput = () => {}, onPipeUpscaleToOutput = () => {}, onPipeEditToOutput, onPipeRefToOutput, onTweenRefs = () => {}, onUnpipeImageGen, onUnpipeImageToVideo, onUnpipeVideoGen, onUnpipeTweenGen = () => {}, onUnpipeEditGen, onUnpipeOutput, onSaveLayout, onClose, readOnly = false, onDetach }: {
+export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, styleValue, includeBrand, magicActive = false, magicBusy = false, onToggleMagic, onRegenMagicShot, imageModels, videoModels, endFrameModelIds = null, upscaleUnavailable = false, videoEditUnavailable = false, genjutsuUnavailable = false, hiddenTools, hidePalette = false, subjectLabel, defaultImageModel, defaultImageResolution, initialLayout, onPromptChange, onStyleChange, onToggleBrand, onDropFile, onPasteFiles, onStyleDetached, onRunImageGen, onRunVideoGen, onRunEditGen, onRunEditVideo = async () => {}, onRunCameraGrid = async () => {}, onImportCameraGridImage = async () => null, onExportCameraGrid = async () => null, onRunUpscale = async () => {}, onRunTweenBlock = async () => {}, onStitchTween = async () => {}, onUnstitchTween = async () => {}, generations = null, generationNodeOf, onFetchRows, onStopRow, onAcknowledgeRows, onAddLostGeneration, imageGenBusy = false, cameraGridBusy = false, upscaleBusy = false, videoBusyNodeIds = [], editVideoBusyNodeIds = [], editBusyNodeIds = [], busyTweenBlock = null, tweenStitching = false, onSelectGraphGen, onCycleGraphGen, onDeleteGeneration = () => {}, onAddToAnimatic, onSaveAsReference = () => {},
+  onSaveGenerationAsReference = async () => undefined, onVideoStillSaved, onEditNodePrompt = () => {}, onSequenceSegments, onRevertFramePrompt, sequenceFramePrompts, sequenceMagic, onRenameRef, onWaveformColorRef, onGraphField, onDocUndo, onDocRedo, canUndo = false, canRedo = false, historyRestoreTick = 0, onPipeImageToVideo, onPipeEditToVideo = () => {}, onPipeRefToVideo = () => {}, onPipeImageToOutput, onPipeVideoToOutput, onPipeTweenToOutput = () => {}, onPipeUpscaleToOutput = () => {}, onPipeEditToOutput, onPipeRefToOutput, onTweenRefs = () => {}, onUnpipeImageGen, onUnpipeImageToVideo, onUnpipeVideoGen, onUnpipeTweenGen = () => {}, onUnpipeEditGen, onUnpipeOutput, onSaveLayout, onClose, readOnly = false, onDetach }: {
   prod: Production;
   shot: ProductionShot;
   /** Renderer content key — bumped when frames regenerate so the output thumbnail refetches. */
@@ -2969,9 +3182,6 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
   /** Active provider is not the Higgsfield CLI — the Genjutsu nodes are
    *  disabled in the palette (grayed out, like edit-video under OpenArt). */
   genjutsuUnavailable?: boolean;
-  /** Active vendor supports the Seedance 2.5 draft → 1080p finalize (Higgsfield
-   *  CLI only). Gates the video node's Draft toggle. */
-  draftUpgradeAvailable?: boolean;
   /** Node kinds / palette tools this host does not have at all (a shot
    *  sequence canvas hides the image-generation node and the shot-only
    *  generators): they are hidden rather than disabled — no tile, no node,
@@ -2992,7 +3202,6 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
   /** Run the video generation node (prompt = the video-prompt node). */
   onRunVideoGen: (nodeId: string, model: string, resolution: string, durationSec: number, params?: GenParams) => Promise<void>;
   /** Finalize a Seedance 2.5 draft take (480p) at 1080p, replacing it in place. */
-  onUpgradeDraft?: (nodeId: string, rel: string) => Promise<void>;
   /** Run an edit-image node (prompt = that node's edit-prompt node). */
   onRunEditGen: (nodeId: string, model: string, resolution: string, params?: GenParams) => Promise<void>;
   /** Run one edit-video node (source/refs come from its wired sockets). */
@@ -3063,6 +3272,10 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
   /** Permanently delete a stored take (right-click). The workspace confirms
    *  and blocks takes that still feed a pipe/output. */
   onDeleteGeneration?: (rel: string) => Promise<string | void> | string | void;
+  /** Cut a video take into the animatic as a new segment after the shot's
+   *  last one (right-click → Add to animatic). Resolves the words to show
+   *  (what was added, or why not). Absent = not offered (shot sequences). */
+  onAddToAnimatic?: (rel: string) => Promise<string | void> | string | void;
   /** Copy a stored take into the production as a new reference (right-click). */
   onSaveAsReference?: (rel: string) => void;
   /** Copy a stored take into the production as a new reference and resolve the
@@ -3083,6 +3296,9 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
   /** The effective storyboard prompt per member shot (Magic when on, else the
    *  frame prompt), for a sequence prompt node's per-shot panels. */
   sequenceFramePrompts?: Record<string, string>;
+  /** A sequence canvas's Magic Sequence Prompt controls (the toggle, the
+   *  length popup and the writing live in the host). */
+  sequenceMagic?: SequenceMagicHost;
   /** Rename a reference from its canvas node (main rewrites its `@[name]` tags
    *  across every prompt store atomically, like the Design page). */
   onRenameRef?: (refId: string, name: string) => void;
@@ -3217,9 +3433,28 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
   }, []);
   // After a document undo/redo restore, mounted nodes keep their live
   // positions by design — move them to the restored layout explicitly.
+  /** Apply the layout's prompt-node sizes to the LIVE canvas: a mounted node
+   *  keeps the size it has (like its position), so an undo or redo of a
+   *  resize must set it — or take it away again, back to "never sized". */
+  const applyLivePromptSizes = useCallback((layout: GraphLayout | undefined) => {
+    let changed = false;
+    const next = nodesRef.current.map((n) => {
+      if (!isPromptNodeId(n.id)) return n;
+      const want = promptNodeSizeStyle(layout, n.id);
+      const have = explicitNodeSize(n);
+      if (want?.width === have?.width && want?.height === have?.height) return n;
+      changed = true;
+      return want ? withExplicitSize(n, want) : withoutExplicitSize(n);
+    });
+    if (!changed) return;
+    nodesRef.current = next;
+    setNodes(next);
+  }, []);
   useEffect(() => {
-    if (historyRestoreTick) applyLivePositions(cb.current.initialLayout?.positions);
-  }, [historyRestoreTick, applyLivePositions]);
+    if (!historyRestoreTick) return;
+    applyLivePositions(cb.current.initialLayout?.positions);
+    applyLivePromptSizes(cb.current.initialLayout);
+  }, [historyRestoreTick, applyLivePositions, applyLivePromptSizes]);
   /* Retired local restore (document history restores the whole shot):
   const restoreHistory = useCallback((entry: GraphHistorySnapshot) => {
     restoringRef.current = true;
@@ -3554,6 +3789,18 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
     hintTimer.current = window.setTimeout(() => setDropHint(null), 4000);
   }, []);
 
+  /** "Add to animatic" (video takes): the host adds the segment and says
+   *  what it added (or why not), shown as the canvas hint. */
+  const addToAnimaticRef = useRef(onAddToAnimatic);
+  addToAnimaticRef.current = onAddToAnimatic;
+  const addTakeToAnimatic = useCallback((rel: string) => {
+    void (async () => {
+      const msg = await addToAnimaticRef.current?.(rel);
+      if (typeof msg === "string" && msg) showHint(msg);
+    })();
+  }, [showHint]);
+  const addToAnimaticValue = onAddToAnimatic ? addTakeToAnimatic : null;
+
   /** Reveal a just-saved reference in the shelf (the shelf opens itself and
    *  clears its filter when the highlight lands) — used when a take is saved
    *  as a reference. The highlight stays until the user hovers the tile or
@@ -3731,6 +3978,33 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
     }
     return m;
   }, [allVideoNodes, videoPromptValues, references]);
+  /** How many references the prompt feeding a video node carries, the way a
+   *  submit counts them: its chips that name a reference (never the pinned
+   *  `@[source]`) plus clips wired in from other video nodes. Feeds the
+   *  node's source line ("No source frame: made from the prompt's …"). */
+  const videoPromptReferenceCount = useCallback((node: GraphVideoNode): number => {
+    const target = wiredPromptTarget(shot, videoGenNodeId(node.id), { videoprompt: node.id });
+    const paired = typeof target === "object" && "videoprompt" in target && target.videoprompt === node.id;
+    const text = paired ? (videoPromptValues.get(node.id) ?? node.prompt ?? "") : promptContent(shot, target);
+    const chips = promptReferenceChips(text, (name) => !!resolveRefByTagName(references, name)).length;
+    return chips + (node.refIds ?? []).filter((id) => isVideoGenRef(id)).length;
+  }, [shot, videoPromptValues, references]);
+  /** A shot sequence's video node in Scene References, the way its submit
+   *  counts: the member frames that have a frame (they upload first), and
+   *  the references after them — the prompt's chips that name a real
+   *  reference (a member-frame chip is the frame itself) plus the node's
+   *  legacy plain reference ids. */
+  const sequenceSceneSourceLine = useCallback((node: GraphVideoNode) => {
+    const frames = normalizeSequenceSegments(shot.graphSequence?.segments)
+      .filter((s) => !!references.find((r) => r.id === `seqframe:${s.shotId}`)?.artwork).length;
+    const text = videoPromptValues.get(node.id) ?? node.prompt ?? "";
+    const chips = promptReferenceChips(text, (name) => {
+      const ref = resolveRefByTagName(references, name);
+      return !!ref && !ref.id.startsWith("seqframe:");
+    }).length;
+    const legacy = (node.refIds ?? []).filter((id) => !isVideoGenRef(id)).length;
+    return sequenceSourceLine({ frames, references: chips + legacy });
+  }, [shot.graphSequence?.segments, videoPromptValues, references]);
   /** Union of tag names across every video node's prompt (feeds the union ref
    *  set + reference-node presence). Includes edit-video prompts. */
   const taggedVideoNames = useMemo(() => {
@@ -3948,8 +4222,8 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
   // Node callbacks change identity every parent render; routing them through
   // a ref keeps node data (and node object identities) stable across renders,
   // which keeps React Flow's selection bookkeeping from fighting re-renders.
-  const cb = useRef({ graph: shot.graph, prodId: prod.meta.id, shotId: shot.id, onPromptChange, onStyleChange, onToggleBrand, prompt, videoPromptValue, videoNodes, videoPromptValues, taggedVideoByNode, editPromptValues, editNodes, setLightbox, styles, styleValue, initialLayout, onStyleDetached, onRunImageGen, onRunVideoGen, onUpgradeDraft, onRunEditGen, onRunEditVideo, onRunCameraGrid, onImportCameraGridImage, onExportCameraGrid, onEditNodePrompt, onRenameRef, onRunTweenBlock, onStitchTween, onFetchRows, onStopRow, onAcknowledgeRows, onSelectGraphGen, onCycleGraphGen, onDeleteGeneration, onSaveAsReference, onSaveGenerationAsReference, onGraphField, onPipeImageToVideo, onPipeEditToVideo, onPipeRefToVideo, onPipeImageToOutput, onPipeVideoToOutput, onPipeTweenToOutput, onPipeUpscaleToOutput, onPipeEditToOutput, onPipeRefToOutput, onTweenRefs, onOpenTweenTimeline: () => setTweenOpen(true), onUnpipeImageGen, onUnpipeImageToVideo, onUnpipeVideoGen, onUnpipeTweenGen, onUnpipeEditGen, onUnpipeOutput, references, graphStyleConnected: shot.graphStyleConnected, graphVideoStyleConnected: shot.graphVideoStyleConnected, graphVideoNodes: shot.graphVideoNodes, graphOutputVideoNodeId: shot.graphOutputVideoNodeId, graphEditNodes: shot.graphEditNodes, graphOutputSource: shot.graphOutputSource, graphOutputRefId: shot.graphOutputRefId, graphOutputEditNodeId: shot.graphOutputEditNodeId, graphEditToVideo: shot.graphEditToVideo, graphVideoSourceRefId: shot.graphVideoSourceRefId, graphVideoSourceEditNodeId: shot.graphVideoSourceEditNodeId, graphTweenRefIds: shot.graphTweenRefIds, allVideoNodes, editVidNodes, graphCameraGrid: shot.graphCameraGrid, graphUpscale: shot.graphUpscale, onRunUpscale, graphSequence: shot.graphSequence, onSequenceSegments, onRevertFramePrompt, sequenceFramePrompts });
-  cb.current = { graph: shot.graph, prodId: prod.meta.id, shotId: shot.id, onPromptChange, onStyleChange, onToggleBrand, prompt, videoPromptValue, videoNodes, videoPromptValues, taggedVideoByNode, editPromptValues, editNodes, setLightbox, styles, styleValue, initialLayout, onStyleDetached, onRunImageGen, onRunVideoGen, onUpgradeDraft, onRunEditGen, onRunEditVideo, onRunCameraGrid, onImportCameraGridImage, onExportCameraGrid, onEditNodePrompt, onRenameRef, onRunTweenBlock, onStitchTween, onFetchRows, onStopRow, onAcknowledgeRows, onSelectGraphGen, onCycleGraphGen, onDeleteGeneration, onSaveAsReference, onSaveGenerationAsReference, onGraphField, onPipeImageToVideo, onPipeEditToVideo, onPipeRefToVideo, onPipeImageToOutput, onPipeVideoToOutput, onPipeTweenToOutput, onPipeUpscaleToOutput, onPipeEditToOutput, onPipeRefToOutput, onTweenRefs, onOpenTweenTimeline: () => setTweenOpen(true), onUnpipeImageGen, onUnpipeImageToVideo, onUnpipeVideoGen, onUnpipeTweenGen, onUnpipeEditGen, onUnpipeOutput, references, graphStyleConnected: shot.graphStyleConnected, graphVideoStyleConnected: shot.graphVideoStyleConnected, graphVideoNodes: shot.graphVideoNodes, graphOutputVideoNodeId: shot.graphOutputVideoNodeId, graphEditNodes: shot.graphEditNodes, graphOutputSource: shot.graphOutputSource, graphOutputRefId: shot.graphOutputRefId, graphOutputEditNodeId: shot.graphOutputEditNodeId, graphEditToVideo: shot.graphEditToVideo, graphVideoSourceRefId: shot.graphVideoSourceRefId, graphVideoSourceEditNodeId: shot.graphVideoSourceEditNodeId, graphTweenRefIds: shot.graphTweenRefIds, allVideoNodes, editVidNodes, graphCameraGrid: shot.graphCameraGrid, graphUpscale: shot.graphUpscale, onRunUpscale, graphSequence: shot.graphSequence, onSequenceSegments, onRevertFramePrompt, sequenceFramePrompts };
+  const cb = useRef({ graph: shot.graph, prodId: prod.meta.id, shotId: shot.id, onPromptChange, onStyleChange, onToggleBrand, prompt, videoPromptValue, videoNodes, videoPromptValues, taggedVideoByNode, editPromptValues, editNodes, setLightbox, styles, styleValue, initialLayout, onStyleDetached, onRunImageGen, onRunVideoGen, onRunEditGen, onRunEditVideo, onRunCameraGrid, onImportCameraGridImage, onExportCameraGrid, onEditNodePrompt, onRenameRef, onRunTweenBlock, onStitchTween, onFetchRows, onStopRow, onAcknowledgeRows, onSelectGraphGen, onCycleGraphGen, onDeleteGeneration, onSaveAsReference, onSaveGenerationAsReference, onGraphField, onPipeImageToVideo, onPipeEditToVideo, onPipeRefToVideo, onPipeImageToOutput, onPipeVideoToOutput, onPipeTweenToOutput, onPipeUpscaleToOutput, onPipeEditToOutput, onPipeRefToOutput, onTweenRefs, onOpenTweenTimeline: () => setTweenOpen(true), onUnpipeImageGen, onUnpipeImageToVideo, onUnpipeVideoGen, onUnpipeTweenGen, onUnpipeEditGen, onUnpipeOutput, references, graphStyleConnected: shot.graphStyleConnected, graphVideoStyleConnected: shot.graphVideoStyleConnected, graphVideoNodes: shot.graphVideoNodes, graphOutputVideoNodeId: shot.graphOutputVideoNodeId, graphEditNodes: shot.graphEditNodes, graphOutputSource: shot.graphOutputSource, graphOutputRefId: shot.graphOutputRefId, graphOutputEditNodeId: shot.graphOutputEditNodeId, graphEditToVideo: shot.graphEditToVideo, graphVideoSourceRefId: shot.graphVideoSourceRefId, graphVideoSourceEditNodeId: shot.graphVideoSourceEditNodeId, graphTweenRefIds: shot.graphTweenRefIds, allVideoNodes, editVidNodes, graphCameraGrid: shot.graphCameraGrid, graphUpscale: shot.graphUpscale, onRunUpscale, graphSequence: shot.graphSequence, onSequenceSegments, onRevertFramePrompt, sequenceFramePrompts, sequenceMagic });
+  cb.current = { graph: shot.graph, prodId: prod.meta.id, shotId: shot.id, onPromptChange, onStyleChange, onToggleBrand, prompt, videoPromptValue, videoNodes, videoPromptValues, taggedVideoByNode, editPromptValues, editNodes, setLightbox, styles, styleValue, initialLayout, onStyleDetached, onRunImageGen, onRunVideoGen, onRunEditGen, onRunEditVideo, onRunCameraGrid, onImportCameraGridImage, onExportCameraGrid, onEditNodePrompt, onRenameRef, onRunTweenBlock, onStitchTween, onFetchRows, onStopRow, onAcknowledgeRows, onSelectGraphGen, onCycleGraphGen, onDeleteGeneration, onSaveAsReference, onSaveGenerationAsReference, onGraphField, onPipeImageToVideo, onPipeEditToVideo, onPipeRefToVideo, onPipeImageToOutput, onPipeVideoToOutput, onPipeTweenToOutput, onPipeUpscaleToOutput, onPipeEditToOutput, onPipeRefToOutput, onTweenRefs, onOpenTweenTimeline: () => setTweenOpen(true), onUnpipeImageGen, onUnpipeImageToVideo, onUnpipeVideoGen, onUnpipeTweenGen, onUnpipeEditGen, onUnpipeOutput, references, graphStyleConnected: shot.graphStyleConnected, graphVideoStyleConnected: shot.graphVideoStyleConnected, graphVideoNodes: shot.graphVideoNodes, graphOutputVideoNodeId: shot.graphOutputVideoNodeId, graphEditNodes: shot.graphEditNodes, graphOutputSource: shot.graphOutputSource, graphOutputRefId: shot.graphOutputRefId, graphOutputEditNodeId: shot.graphOutputEditNodeId, graphEditToVideo: shot.graphEditToVideo, graphVideoSourceRefId: shot.graphVideoSourceRefId, graphVideoSourceEditNodeId: shot.graphVideoSourceEditNodeId, graphTweenRefIds: shot.graphTweenRefIds, allVideoNodes, editVidNodes, graphCameraGrid: shot.graphCameraGrid, graphUpscale: shot.graphUpscale, onRunUpscale, graphSequence: shot.graphSequence, onSequenceSegments, onRevertFramePrompt, sequenceFramePrompts, sequenceMagic };
   // The prompt-commit wrappers below are created once (stable), so they
   // read the live Magic flag through a ref, not the first render's prop.
   const magicActiveRef = useRef(magicActive);
@@ -4030,7 +4304,6 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
       return Promise.resolve();
     },
     onRunVideoGen: (nodeId: string, model: string, resolution: string, durationSec: number, params?: GenParams) => cb.current.onRunVideoGen(nodeId, model, resolution, durationSec, params),
-    onUpgradeDraft: (nodeId: string, rel: string) => cb.current.onUpgradeDraft?.(nodeId, rel) ?? Promise.resolve(),
     onRunEditGen: (nodeId: string, model: string, resolution: string, params?: GenParams) => {
       genQueue.enqueue(genKeys.edit(cb.current.shotId, nodeId), () => cb.current.onRunEditGen(nodeId, model, resolution, params));
       return Promise.resolve();
@@ -4212,6 +4485,14 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
     onUnpipeTweenGen: () => cb.current.onUnpipeTweenGen(),
     onUnpipeEditGen: (nodeId: string) => cb.current.onUnpipeEditGen(nodeId),
     onUnpipeOutput: () => cb.current.onUnpipeOutput(),
+    /** Commit a video prompt node's unsaved typing (plain prose otherwise
+     *  waits for a blur, and a click on the node's own buttons is no blur), so
+     *  a sequence mode switch parks it and a Regenerate starts from it. */
+    flushVideoDraft: (nodeId: string) => {
+      const live = appliers.current[videoApplierKey(nodeId)]?.get();
+      if (live === undefined || live === (cb.current.videoPromptValues?.get(nodeId) ?? "")) return;
+      stable.onVideoPromptChange(nodeId, live);
+    },
   }).current;
 
   /** Place a reference dragged from the side shelf onto the canvas: creates an
@@ -4509,7 +4790,7 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
         sourceLabel,
         ...(sourcePath ? { sourcePath } : {}),
         productionId: prod.meta.id,
-        items: (node.gens ?? []).map((g) => ({ url: graphMediaUrl(prod.meta.id, g.path), prompt: g.prompt, path: g.path, select: !!g.select })),
+        items: (node.gens ?? []).map((g) => ({ url: graphMediaUrl(prod.meta.id, g.path), prompt: g.prompt, path: g.path, select: !!g.select, ...(g.takeNo ? { takeNo: g.takeNo } : {}) })),
         selected: node.genIndex ?? 0,
         busy: editVideoBusyNodeIds.includes(node.id),
         piped: shot.graphOutputSource === "videogen" && (shot.graphOutputVideoNodeId ?? "vid0") === node.id,
@@ -4536,14 +4817,12 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
   const editVideoPromptNodeFor = useCallback((node: GraphVideoNode, promptPos: { x: number; y: number }): GraphNode => {
     const value = videoPromptValues.get(node.id) ?? node.prompt ?? "";
     const tagged = taggedVideoByNode.get(node.id) ?? [];
-    const wireCount = shot.graph
-      ? promptRefWires(shot.graph, editVideoPromptNodeId(node.id)).length
-      : tagged.length + (node.refIds ?? []).filter((id) => isVideoGenRef(id)).length;
+    const { refHandles, emptyRefHandles } = refSocketHandles(shot.graph, editVideoPromptNodeId(node.id), tagged.length + (node.refIds ?? []).filter((id) => isVideoGenRef(id)).length);
     return {
       id: editVideoPromptNodeId(node.id),
       type: "editvideoprompt",
       position: promptPos,
-      data: { nodeId: node.id, mode: node.mode, value, refHandles: Array.from({ length: wireCount }, (_, i) => `in-ref-${i}`), openHandleId: "in-ref-open", includeBrand: isBrandAttached(shot, { editvideoprompt: node.id }, value), onChange: stable.onEditVideoPromptChange, registerApplier: (a) => stable.registerApplier(editVideoApplierKey(node.id), a) },
+      data: { nodeId: node.id, mode: node.mode, value, refHandles, emptyRefHandles, openHandleId: "in-ref-open", includeBrand: isBrandAttached(shot, { editvideoprompt: node.id }, value), onChange: stable.onEditVideoPromptChange, registerApplier: (a) => stable.registerApplier(editVideoApplierKey(node.id), a) },
       deletable: true,
     };
   }, [videoPromptValues, taggedVideoByNode, shot, stable]);
@@ -4570,15 +4849,22 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
         savedParams: node.params,
         savedDownsampleVideoRefs: node.downsampleVideoRefs,
         showDownsampleVideoRefs: !shot.graphSequence,
-        items: (node.gens ?? []).map((g) => ({ url: graphMediaUrl(prod.meta.id, g.path), prompt: g.prompt, path: g.path, select: !!g.select, ...(g.draftJobId ? { draftJobId: g.draftJobId } : {}) })),
+        items: (node.gens ?? []).map((g) => ({ url: graphMediaUrl(prod.meta.id, g.path), prompt: g.prompt, path: g.path, select: !!g.select, ...(g.takeNo ? { takeNo: g.takeNo } : {}) })),
         selected: node.genIndex ?? 0,
-        hasImageSource: !!node.source,
+        sourceLine: shot.graphSequence && sequencePromptMode(shot.graphSequence) === "magic" && node.id === "vid0"
+          ? magicSourceLine(videoPromptReferenceCount(node))
+          : shot.graphSequence
+          ? sequenceSceneSourceLine(node)
+          : videoSourceLine({
+              sourceWired: !!node.source,
+              hasShotFrame: !!shot.artwork?.trim(),
+              promptReferences: videoPromptReferenceCount(node),
+            }),
         busy: videoBusyNodeIds.includes(node.id),
         ...genRowsFor(`video:${node.id}`, node.gens, node.genIndex),
         onGenerate: stable.onRunVideoGen,
         onSelect: stable.onSelectVideoGen,
         onCycle: stable.onCycleVideoGen,
-        onUpgradeDraft: stable.onUpgradeDraft,
         onToggleSelect: stable.onToggleSelect,
         onDeleteGen: stable.onDeleteGen,
         onRefreshGen: stable.onRefreshGen,
@@ -4589,15 +4875,26 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
         onSaveFields: stable.onSaveVideoFields,
         onZoom: stable.onZoom,
         label: videoNodeLabel(node.id),
-        // The Higgsfield draft → 1080p upgrade is offered only off the sequence
-        // canvas (whose submit is a separate handler) and only on a provider
-        // that supports it (the node also requires the Seedance 2.5 model).
-        draftUpgradeAvailable: draftUpgradeAvailable && !shot.graphSequence,
-        ...(shot.graphSequence ? { title: "Sequence", sequenceTotal: sequenceTotalDuration(shot.graphSequence.segments) } : {}),
+        // A sequence's clip length follows its prompt: the timeline total in
+        // Scene References; in Magic the written length, else the length
+        // being written (or that failed), else the timeline total with no
+        // Magic warnings (there is no Magic length to compare). Only the
+        // sequence prompt's own node (vid0) is Magic; any other video node
+        // keeps the timeline.
+        ...(shot.graphSequence
+          ? sequencePromptMode(shot.graphSequence) === "magic" && node.id === "vid0"
+            ? (() => {
+                const magicSec = shot.graphSequence.magic?.targetSec ?? sequenceMagic?.pendingSec ?? undefined;
+                return magicSec !== undefined
+                  ? { title: "Sequence", sequenceTotal: magicSec, sequenceMagic: true }
+                  : { title: "Sequence", sequenceTotal: sequenceTotalDuration(shot.graphSequence.segments) };
+              })()
+            : { title: "Sequence", sequenceTotal: sequenceTotalDuration(shot.graphSequence.segments) }
+          : {}),
       },
       deletable: true,
     };
-  }, [videoModels, videoBusyNodeIds, shot.graphSequence, taggedVideoByNode, stable, prod.meta.id, draftUpgradeAvailable, genRowsFor]);
+  }, [videoModels, videoBusyNodeIds, shot.graphSequence, shot.artwork, taggedVideoByNode, videoPromptReferenceCount, sequenceSceneSourceLine, stable, prod.meta.id, genRowsFor, sequenceMagic?.pendingSec]);
 
   /** Build one video node's prompt node. On a shot sequence's canvas the
    *  generate node's prompt node renders as the timed multi-shot Sequence
@@ -4605,18 +4902,15 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
   const videoPromptNodeFor = useCallback((node: GraphVideoNode, promptPos: { x: number; y: number }): GraphNode => {
     const value = videoPromptValues.get(node.id) ?? node.prompt ?? "";
     const tagged = taggedVideoByNode.get(node.id) ?? [];
-    // Sockets mirror the stored wires (tag wires + direct generation
-    // wires in one positional list), so a wire always lands on a socket
-    // that exists; before a graph exists the materialized picture
-    // equals tags + gen sentinels.
-    const wireCount = shot.graph
-      ? promptRefWires(shot.graph, videoPromptNodeId(node.id)).length
-      : tagged.length + (node.refIds ?? []).filter((id) => isVideoGenRef(id)).length;
-    const refHandles = Array.from({ length: wireCount }, (_, i) => `in-ref-${i}`);
+    // Sockets mirror the stored wires' places (tag wires + direct
+    // generation wires, an empty place where a chip was removed), so a
+    // wire always lands on a socket that exists; before a graph exists the
+    // materialized picture equals tags + gen sentinels.
+    const { refHandles, emptyRefHandles } = refSocketHandles(shot.graph, videoPromptNodeId(node.id), tagged.length + (node.refIds ?? []).filter((id) => isVideoGenRef(id)).length);
     const base = {
       id: videoPromptNodeId(node.id),
       position: promptPos,
-      data: { nodeId: node.id, value, refHandles, openHandleId: "in-ref-open", includeBrand: isBrandAttached(shot, { videoprompt: node.id }, value), onChange: stable.onVideoPromptChange, registerApplier: (a: PromptDraftApplier | undefined) => stable.registerApplier(videoApplierKey(node.id), a) },
+      data: { nodeId: node.id, value, refHandles, emptyRefHandles, openHandleId: "in-ref-open", includeBrand: isBrandAttached(shot, { videoprompt: node.id }, value), onChange: stable.onVideoPromptChange, registerApplier: (a: PromptDraftApplier | undefined) => stable.registerApplier(videoApplierKey(node.id), a) },
       deletable: true,
     };
     if (shot.graphSequence && !isVideoEditFamilyMode(node.mode) && node.id === "vid0") {
@@ -4631,12 +4925,44 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
           framePrompt: sequenceFramePrompts?.[s.shotId] ?? "",
         };
       });
+      const mode = sequencePromptMode(shot.graphSequence);
+      const targetSec = shot.graphSequence.magic?.targetSec;
+      // Magic's general references, in chip (= upload) order, with the
+      // words each goes out under. Chip order, not wire place: a wire keeps
+      // its place when chips move around the text, but the submit uploads
+      // (and numbers) them in the order the chips appear.
+      const styleIds = styleTaggedRefIds(prod);
+      const magicWired = shot.graph ? new Set(promptRefWires(shot.graph, videoPromptNodeId("vid0"))) : new Set<string>();
+      const magicSeen = new Set<string>();
+      const magicRefs = mode === "magic" && shot.graph
+        ? magicReferenceLabels(promptReferenceChips(value).flatMap((name) => {
+            const ref = resolveRefByTagName(references, name);
+            if (!ref || !magicWired.has(`ref:${ref.id}`) || magicSeen.has(ref.id)) return [];
+            magicSeen.add(ref.id);
+            return [{ id: ref.id, name: ref.name, media: ref.media, styleOnly: styleIds.has(ref.id) }];
+          }))
+        : [];
+      const limit = sequenceMagic?.modelLimit;
+      const magic: SequenceMagicView = {
+        ...(targetSec !== undefined ? { targetSec } : {}),
+        ...(typeof sequenceMagic?.pendingSec === "number" ? { pendingSec: sequenceMagic.pendingSec } : {}),
+        writing: sequenceMagic?.writing === true,
+        error: sequenceMagic?.error ?? null,
+        refs: magicRefs,
+        ...(limit && targetSec !== undefined && targetSec > limit.maxSec ? { overModel: limit } : {}),
+      };
       return {
         ...base,
         type: "sequenceprompt",
         data: {
           ...base.data,
           includeBrand: false,
+          mode,
+          magic,
+          contentKey: mode === "magic" ? `magic|${shot.graphSequence.magic?.writtenAt ?? ""}` : "scenes",
+          onMode: (m: SequencePromptMode) => { stable.flushVideoDraft("vid0"); cb.current.sequenceMagic?.onMode(m); },
+          onRegenerate: () => { stable.flushVideoDraft("vid0"); cb.current.sequenceMagic?.onRegenerate(); },
+          onRetry: () => { stable.flushVideoDraft("vid0"); cb.current.sequenceMagic?.onRetry(); },
           frames: segments.map((_, i) => ({ id: `in-frame-${i}`, label: "Shot" })),
           segments,
           onSegmentPrompt: (shotId: string, text: string) => {
@@ -4652,7 +4978,7 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
       };
     }
     return { ...base, type: "videoprompt" };
-  }, [videoPromptValues, taggedVideoByNode, shot, references, sequenceFramePrompts, stable]);
+  }, [videoPromptValues, taggedVideoByNode, shot, references, sequenceFramePrompts, stable, prod, sequenceMagic?.writing, sequenceMagic?.error, sequenceMagic?.pendingSec, sequenceMagic?.modelLimit]);
 
   /** Build the video node pair (videogen+videoprompt) at the given positions. */
   const videoPair = useCallback((node: GraphVideoNode, genPos: { x: number; y: number }, promptPos: { x: number; y: number }): GraphNode[] => [
@@ -4731,7 +5057,7 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
         id: editPromptNodeId(editNode.id),
         type: "editprompt",
         position: promptPos,
-        data: { nodeId: editNode.id, value: promptValue, refHandles: Array.from({ length: shot.graph ? promptRefWires(shot.graph, editPromptNodeId(editNode.id)).length : tagged.length }, (_, i) => `in-ref-${i}`), openHandleId: "in-ref-open", includeBrand: isBrandAttached(shot, { editprompt: editNode.id }, promptValue), onChange: stable.onEditPromptChange, registerApplier: (a) => stable.registerApplier(`edit:${editNode.id}`, a) },
+        data: { nodeId: editNode.id, value: promptValue, ...refSocketHandles(shot.graph, editPromptNodeId(editNode.id), tagged.length), openHandleId: "in-ref-open", includeBrand: isBrandAttached(shot, { editprompt: editNode.id }, promptValue), onChange: stable.onEditPromptChange, registerApplier: (a) => stable.registerApplier(`edit:${editNode.id}`, a) },
         deletable: true,
       },
     ];
@@ -4919,17 +5245,36 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
    *  from the stored graph for good. Add a color/font in Design and the
    *  node and its wires reappear, the stored graph untouched. */
   const brandEmpty = brandClauseText(prod.brand).trim() === "";
+  /** A sequence canvas showing its Magic Sequence Prompt: the member frames
+   *  are not part of that prompt, so their frame wires and the frame nodes
+   *  wired nowhere else are not drawn (a RENDER filter: the stored graph keeps
+   *  them for Scene References, and nothing is rewired). */
+  const sequenceMagicShowing = !!shot.graphSequence && sequencePromptMode(shot.graphSequence) === "magic";
+  const magicHiddenFrameIds = useMemo(() => {
+    const out = new Set<string>();
+    if (!sequenceMagicShowing) return out;
+    const usedElsewhere = new Set<string>();
+    for (const e of wiringGraph?.edges ?? []) {
+      const m = /^ref:(seqframe:.+)$/.exec(e.from.node);
+      if (!m || (e.to.node === SEQ_PROMPT_NODE && FRAME_SOCKET_RE.test(e.to.port))) continue;
+      usedElsewhere.add(m[1]);
+    }
+    for (const r of references) if (r.id.startsWith("seqframe:") && !usedElsewhere.has(r.id)) out.add(r.id);
+    return out;
+  }, [sequenceMagicShowing, wiringGraph, references]);
   const buildDerived = useCallback((): GraphNode[] => {
     const ORIGIN = { x: 0, y: 0 };
     const build = <T extends GraphNode>(node: T): T => ({ ...node, position: defaultPosition(node.id, availIds, taggedIds) });
-    // The pinned `@[source]` tag stands for a wired source socket, not a reference:
-    // it must never become a (missing) reference node. Indexes stay those of
-    // unionTagged so `ref:missing-N` ids match the stored graph.
+    // The pinned `@[source]` tag stands for a wired source socket, and a
+    // generator's chip (`@[Image node frame]`) for the generator wired into
+    // the prompt — neither is a reference, so neither may become a (missing)
+    // reference node. Indexes stay those of unionTagged so `ref:missing-N`
+    // ids match the stored graph.
     const origIndex = new Map(unionTagged.map((t, idx) => [t, idx] as const));
     const visibleTagged = unionTagged.filter((t) =>
       !(t.ref?.id && removedRefIdsRef.current.has(t.ref.id)) &&
-      !(!t.ref && t.name.trim().toLowerCase() === SOURCE_TAG_NAME));
-    return [
+      !(!t.ref && (t.name.trim().toLowerCase() === SOURCE_TAG_NAME || isGenRefChipName(t.name))));
+    const built: GraphNode[] = [
       ...visibleTagged.map((t) => {
         const i = origIndex.get(t) ?? 0;
         const nodeId = `ref:${t.ref?.id ?? "missing-" + i}`;
@@ -4962,7 +5307,7 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
           deletable: !locked,
         });
       }),
-      ...available.filter((r) => !removedRefIdsRef.current.has(r.id)).map((r) => {
+      ...available.filter((r) => !removedRefIdsRef.current.has(r.id) && !magicHiddenFrameIds.has(r.id)).map((r) => {
         const nodeId = `ref:${r.id}`;
         const collapsed = collapsedRef.current[nodeId] === true;
         const locked = r.locked === true;
@@ -4995,7 +5340,7 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
         id: "composer",
         type: "composer" as const,
         position: ORIGIN,
-        data: { value: prompt, refHandles: promptRefWires(wiringGraph, "composer").map((_, i) => `in-ref-${i}`), openHandleId: "in-ref-open", includeBrand: isBrandAttached(shot, "composer", prompt), magicActive, onChange: stable.onPromptChange, registerApplier: (a) => stable.registerApplier("composer", a) },
+        data: { value: prompt, ...refSocketHandles(wiringGraph, "composer"), openHandleId: "in-ref-open", includeBrand: isBrandAttached(shot, "composer", prompt), magicActive, onChange: stable.onPromptChange, registerApplier: (a) => stable.registerApplier("composer", a) },
         deletable: false,
       })]),
       build({
@@ -5010,12 +5355,13 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
           // bound node's selected take (or the piped reference's own media).
           // Nothing is piped in yet → blank + hint.
           const out = resolveSelectedOutput(shot);
+          // `onZoom` + `previewRel` feed the node's magnifier (the large preview).
           if (out.source === "ref" && shot.graphOutputRefId) {
             const ref = references.find((r) => r.id === shot.graphOutputRefId);
-            if (ref?.media === "video" && ref.mediaPath) return { shotNumber: shot.number, previewUrl: graphMediaUrl(prod.meta.id, ref.mediaPath), previewKind: "video" as const, bound: true };
-            if (ref?.artwork) return { shotNumber: shot.number, previewUrl: ref.artwork, previewKind: "image" as const, bound: true };
+            if (ref?.media === "video" && ref.mediaPath) return { shotNumber: shot.number, previewUrl: graphMediaUrl(prod.meta.id, ref.mediaPath), previewKind: "video" as const, previewRel: ref.mediaPath, bound: true, onZoom: stable.onZoom };
+            if (ref?.artwork) return { shotNumber: shot.number, previewUrl: ref.artwork, previewKind: "image" as const, bound: true, onZoom: stable.onZoom };
           } else if (out.path) {
-            return { shotNumber: shot.number, previewUrl: graphMediaUrl(prod.meta.id, out.path), previewKind: out.media === "clip" ? "video" as const : "image" as const, bound: true };
+            return { shotNumber: shot.number, previewUrl: graphMediaUrl(prod.meta.id, out.path), previewKind: out.media === "clip" ? "video" as const : "image" as const, previewRel: out.path, bound: true, onZoom: stable.onZoom };
           }
           return { shotNumber: shot.number, previewUrl: null, previewKind: null, bound: false };
         })(),
@@ -5059,7 +5405,13 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
       ...(hasCameraGridTool && !nodeKindHidden("cameraGrid") ? [build(cameraGridNode(ORIGIN))] : []),
       ...(hasUpscaleTool && !nodeKindHidden("upscale") ? [build(upscaleNode(ORIGIN))] : []),
     ];
-  }, [unionTagged, tagged, taggedVideo, available, availIds, taggedIds, sourcedRefIds, stable, styles, styleValue, includeBrand, magicActive, prompt, videoPromptValue, videoPromptValues, videoNodes, taggedVideoByNode, thumbnail, editNodes, editPromptValues, taggedEditByNode, shot.number, shot.artworkHistory, prod.meta.id, prod.openArt?.model, prod.openArt?.resolution, prod.openArt?.quality, shot.graphImageGens, shot.graphImageGenIndex, shot.graphImageParams, shot.graphVideoNodes, genRowsFor, shot.graphTweenRefIds, shot.graphTweenBlocks, shot.graphTweenModel, shot.graphTweenResolution, shot.graphTweenOutput, shot.graphTweenReencoded, shot.graphOutputSource, shot.graphOutputRefId, shot.graphOutputEditNodeId, shot.graphUpscale, imageModels, videoModels, references, hasVideoTool, hasTweenTool, hasEditVideoTool, hasCameraGridTool, hasUpscaleTool, videoPair, editPair, tweenNode, editVideoPairFor, cameraGridNode, upscaleNode, allVideoNodes, editFamilyNodes, imageGenBusy, videoBusyNodeIds, editVideoBusyNodeIds, editBusyNodeIds, initialLayout, initialLayout?.sizes?.output?.width, initialLayout?.sizes?.output?.height, mediaRevTick, brandEmpty, wiringGraph]);
+    // A prompt node the user sized opens at that size (`GraphLayout.sizes`);
+    // one with no saved size keeps its default (stylesheet width, content height).
+    return built.map((n) => {
+      const size = isPromptNodeId(n.id) ? promptNodeSizeStyle(initialLayout, n.id) : undefined;
+      return size ? { ...n, style: { ...n.style, ...size } } : n;
+    });
+  }, [unionTagged, tagged, taggedVideo, available, availIds, taggedIds, sourcedRefIds, stable, styles, styleValue, includeBrand, magicActive, prompt, videoPromptValue, videoPromptValues, videoNodes, taggedVideoByNode, thumbnail, editNodes, editPromptValues, taggedEditByNode, shot.number, shot.artworkHistory, prod.meta.id, prod.openArt?.model, prod.openArt?.resolution, prod.openArt?.quality, shot.graphImageGens, shot.graphImageGenIndex, shot.graphImageParams, shot.graphVideoNodes, genRowsFor, shot.graphTweenRefIds, shot.graphTweenBlocks, shot.graphTweenModel, shot.graphTweenResolution, shot.graphTweenOutput, shot.graphTweenReencoded, shot.graphOutputSource, shot.graphOutputRefId, shot.graphOutputEditNodeId, shot.graphUpscale, imageModels, videoModels, references, hasVideoTool, hasTweenTool, hasEditVideoTool, hasCameraGridTool, hasUpscaleTool, videoPair, editPair, tweenNode, editVideoPairFor, cameraGridNode, upscaleNode, allVideoNodes, editFamilyNodes, imageGenBusy, videoBusyNodeIds, editVideoBusyNodeIds, editBusyNodeIds, initialLayout, initialLayout?.sizes?.output?.width, initialLayout?.sizes?.output?.height, mediaRevTick, brandEmpty, wiringGraph, magicHiddenFrameIds]);
 
   // Persistent node state (the canonical React Flow controlled pattern): all
   // changes flow through applyNodeChanges so selection lives in ONE place.
@@ -5082,6 +5434,8 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
     });
   });
   const nodesRef = useRef(nodes);
+  /** Prompt nodes with a resize drag under way (see `trackResizeDrag`). */
+  const promptResizing = useRef(new Set<string>());
   // Perf 2.1: coalesce drag-tick position changes to one apply per frame.
   // Pointer moves fire far faster than React can commit O(nodes) arrays, so
   // pure dragging ticks accumulate here and flush on rAF; everything else
@@ -5160,14 +5514,17 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
   );
   const edges = useMemo<Edge[]>(() => {
     if (!wiringGraph) return [];
-    const g = brandEmpty ? { ...wiringGraph, edges: wiringGraph.edges.filter((e) => e.from.node !== "brand") } : wiringGraph;
+    let g = brandEmpty ? { ...wiringGraph, edges: wiringGraph.edges.filter((e) => e.from.node !== "brand") } : wiringGraph;
+    // Magic Sequence Prompt sends no scene frames: their wires into the
+    // sequence prompt are not drawn (they stay stored, for Scene References).
+    if (sequenceMagicShowing) g = { ...g, edges: g.edges.filter((e) => !(e.to.node === SEQ_PROMPT_NODE && FRAME_SOCKET_RE.test(e.to.port))) };
     return graphEdgesToFlow(g, {
       selected: selectedEdges,
       colors: SOCKET_COLORS,
       waypoints: initialLayout?.waypoints,
       refMediaByNode: Object.fromEntries(references.map((r) => [`ref:${r.id}`, refOutputMedia(r)])),
     });
-  }, [wiringGraph, selectedEdges, initialLayout?.waypoints, referencesSig, brandEmpty]);
+  }, [wiringGraph, selectedEdges, initialLayout?.waypoints, referencesSig, brandEmpty, sequenceMagicShowing]);
 
   // Ensure every opened shot owns a stored graph: legacy shots materialize on
   // first open (load migration skips v2 files), and drift from manual prompt
@@ -5484,6 +5841,13 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
     // ends) — persist the frame output's size alongside positions so an
     // enlarged frame survives closing and reopening the graph.
     const resized = changes.some((c) => c.type === "dimensions" || (c as { type: string }).type === "resize");
+    // A prompt node's resize drag is ONE document step (feature #71): nothing
+    // is saved while the pointer is down — every move reports a size, and the
+    // re-measures that follow would each save too — and the release saves
+    // once, as a step of its own. A deletion still saves at once.
+    const promptResize = trackResizeDrag(promptResizing.current, changes, isPromptNodeId);
+    if (promptResize === "dragging" && removed.length === 0 && toolNodeIds.size === 0) return;
+    if (promptResize === "ended") captureHistory(true);
     if (dragStop || removed.length > 0 || toolNodeIds.size > 0 || resized) {
       // One save per drag gesture. The state only ever contains live nodes,
       // so no pruning is needed for deleted references. Deleted nodes are
@@ -5492,6 +5856,14 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
       const sizes: Record<string, { width: number; height: number }> = {};
       const savedSizes = cb.current.initialLayout?.sizes ?? {};
       for (const n of final) {
+        // A prompt node saves only a size it was GIVEN (a resize drag, or the
+        // saved size it opened with) — never the size it measures, or a node
+        // nobody sized would stop following its content.
+        if (isPromptNodeId(n.id)) {
+          const given = explicitNodeSize(n);
+          if (given) sizes[n.id] = given;
+          continue;
+        }
         if (!isResizableNodeId(n.id)) continue;
         const w = (n as { width?: number }).width
           ?? (n as { measured?: { width?: number } }).measured?.width
@@ -5547,45 +5919,53 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
   };
   /**
    * Keep a prompt node's reference wires in sync with its committed text:
-   * the text's ordered @[name] tags become the ordered ref wires (a
-   * deleted tag drops its wire, a typed tag grows one, a chip drag
-   * reorders them — the converse of wire edits rewriting tags). Wired
-   * into the four prompt commit wrappers with the committed text; a text
-   * already in sync saves nothing (identity result).
+   * the text's @[name] chips decide which references are wired (a deleted
+   * chip empties its place, a typed chip wires after the last place; a chip
+   * dragged elsewhere in the text keeps its place — the converse of wire
+   * edits rewriting chips). Wired into the four prompt commit wrappers with
+   * the committed text; a text already in sync saves nothing (identity
+   * result).
    */
   const reconcileTagsToEdges = (target: string, text: string): void => {
     const g = cb.current.graph;
     if (!g) return;
     const byName = new Map(cb.current.references.map((r) => [(r.name ?? "").toLowerCase(), r.id]));
-    const tagRefIds = refTagNames(text).flatMap((n) => {
+    const names = refTagNames(text);
+    const tagRefIds = names.flatMap((n) => {
       const id = byName.get(n.toLowerCase());
       return id ? [id] : [];
     });
-    const next = reconcilePromptRefEdges(g, target, tagRefIds);
-    if (next !== g) saveGraph(next);
+    // A video prompt's generator chips (`@[Image node frame]`) follow the
+    // same rule: deleting one from the text unwires that generator.
+    const t = canonicalNodeId(target);
+    const videoNodeId = parseVideoPromptNode(t) ?? parseEditVideoPromptNode(t);
+    const next = reconcilePromptRefEdges(g, t, tagRefIds, videoNodeId ? { genSources: citedGenSources(g, t, names) } : undefined);
+    if (next === g) return;
+    saveGraph(next);
+    if (videoNodeId) {
+      const node = (cb.current.graphVideoNodes ?? []).find((n) => n.id === videoNodeId);
+      const gens = promptRefWires(next, t).filter((s) => !s.startsWith("ref:"));
+      const prev = node?.refIds ?? [];
+      const refIds = [...prev.filter((id) => !isVideoGenRef(id)), ...gens];
+      if (node && (refIds.length !== prev.length || refIds.some((id, i) => id !== prev[i]))) patchVideoNode(videoNodeId, { refIds });
+    }
   };
   /**
    * The ONE path for prompt reference-wire mutations (connect, swap onto
-   * an occupied socket, detach, edge Delete — from references and from
-   * generation nodes alike): the caller states the prompt node's new
-   * ordered wire sources, and the graph edges, the prompt's @[name]
-   * tags, and (for video prompts) the direct-generation `refIds`
-   * sentinels are all rebuilt from that single list, so a connection and
-   * its tag can never diverge or reorder independently.
+   * an occupied place, fill an empty place, detach, edge Delete — from
+   * references and from generation nodes alike): the caller states the
+   * prompt node's new place list, and the graph edges, the prompt's
+   * @[name] chips, and (for video prompts) the direct-generation `refIds`
+   * sentinels all follow from it (`planPromptWireChange`), so a
+   * connection and its chip can never diverge. A chip keeps its place and
+   * its spot in the text when another one is removed.
    */
-  const applyPromptWireChange = (targetRaw: string, nextSources: readonly string[]): void => {
+  const applyPromptWireChange = (targetRaw: string, nextSlots: readonly PromptRefSlot[]): void => {
     const target = canonicalNodeId(targetRaw);
     const cur = cb.current.graph ?? fallbackGraph;
-    const nextGraph = withPromptRefWires(cur, target, nextSources);
-    if (nextGraph !== cur) saveGraph(nextGraph);
-    const wires = promptRefWires(nextGraph, target);
-    const byId = new Map(cb.current.references.map((r) => [r.id, r.name]));
-    const names = wires.flatMap((s) => {
-      const name = s.startsWith("ref:") ? byId.get(s.slice(4)) : undefined;
-      return name ? [name] : [];
-    });
-    const knownNames = cb.current.references.map((r) => r.name);
-    const syncText = (t: string) => syncRefTags(t, names, knownNames);
+    const plan = planPromptWireChange(cur, target, nextSlots, cb.current.references);
+    if (plan.graph !== cur) saveGraph(plan.graph);
+    const syncText = plan.syncText;
     const vpId = parseVideoPromptNode(target);
     const evpId = vpId ? null : parseEditVideoPromptNode(target);
     const videoNodeId = vpId ?? evpId;
@@ -5600,7 +5980,7 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
       const node = (cb.current.graphVideoNodes ?? []).find((n) => n.id === videoNodeId);
       if (node) {
         const plain = (node.refIds ?? []).filter((id) => !isVideoGenRef(id));
-        const refIds = [...plain, ...wires.filter((s) => !s.startsWith("ref:"))];
+        const refIds = [...plain, ...plan.genSources];
         const prev = node.refIds ?? [];
         if (refIds.length !== prev.length || refIds.some((id, i) => id !== prev[i])) {
           patchVideoNode(videoNodeId, { refIds });
@@ -5613,18 +5993,20 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
     }
   };
   /** Connect one source into a prompt node's reference socket (the open
-   *  socket appends/heals, a numbered socket replaces that slot). */
+   *  socket appends after the last place or heals, a numbered socket fills
+   *  that place or takes it over). */
   const connectPromptWire = (target: string, handle: string, source: string): void => {
     const cur = cb.current.graph ?? fallbackGraph;
     const slot = /^in-ref-(\d+)$/.exec(handle);
-    const next = promptWiresAfterConnect(promptRefWires(cur, target), canonicalNodeId(source), slot ? Number(slot[1]) : null);
+    const next = promptWiresAfterConnect(promptRefSlots(cur, target), canonicalNodeId(source), slot ? Number(slot[1]) : null);
     applyPromptWireChange(target, next);
   };
-  /** Disconnect one source from a prompt node's reference sockets. */
+  /** Disconnect one source from a prompt node's reference sockets: its
+   *  place is left empty, every other wire keeps its place. */
   const disconnectPromptWire = (target: string, source: string): void => {
     const cur = cb.current.graph ?? fallbackGraph;
     const src = canonicalNodeId(source);
-    applyPromptWireChange(target, promptRefWires(cur, target).filter((w) => w !== src));
+    applyPromptWireChange(target, promptRefSlots(cur, target).map((w) => (w === src ? null : w)));
   };
   const tweenResolveFor = (g: Graph) => (keyId: string): string | null => {
     const editIds = new Set((cb.current.graphEditNodes ?? []).map((n) => n.id));
@@ -5737,9 +6119,10 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
   /**
    * Complete a generation-output → video/edit-video-prompt-reference-socket
    * connection WITHOUT saving a reference: wire the generation node directly
-   * into the socket and record its sentinel on the node's `refIds` (resolved
-   * to the selected take at submit time). No `CustomRef`, no prompt tag, no
-   * shelf tile — the frame rides as an extra visual reference.
+   * into the socket, record its sentinel on the node's `refIds` (resolved
+   * to the selected take at submit time), and write its chip
+   * (`@[Image node frame]`) into the prompt so the submit cites it as the
+   * reference image it uploads as. No `CustomRef`, no shelf tile.
    * Reads everything mutable through refs (synchronous, no await).
    */
   const attachGenerationDirect = (target: string, handle: string, source: string) => {
@@ -5748,14 +6131,11 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
     if (!nodeId) return;
     const sentinel = source === "imagegen" ? TWEEN_KEY_IMGGEN : source;
     if (!isVideoGenRef(sentinel)) return;
-    // One-list sync: a displaced wire loses its substance with its slot —
-    // a ref's tag is rewritten away, a generation's sentinel drops from
-    // refIds — because both are rebuilt from the new wire list.
+    // One-list sync: the wire, its chip (`@[Image node frame]`) and its
+    // refIds sentinel all follow the new place list; a displaced wire loses
+    // its chip and sentinel with its place.
     connectPromptWire(target, handle, source);
-    const label = source === "imagegen" ? "Image node frame"
-      : isVideoClipRef(source) ? genRefLabel(source)
-      : `Edit node ${source.slice("editgen:".length)}`;
-    showHint(`Wired ${label} directly into the prompt — no reference saved.`);
+    showHint(`Wired @[${genRefLabel(source)}] directly into the prompt — no reference saved; it sends the node's selected take.`);
   };
 
   /**
@@ -5768,6 +6148,13 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
     const saved = await cb.current.onSaveGenerationAsReference(rel, name);
     if (!saved) return;
     const refNodeId = `ref:${saved.id}`;
+    // The host has not re-rendered with the saved reference yet: mirror it
+    // into the callback ref now (as `graphField` mirrors its patches), or
+    // the wire sync and the prompt commit after it look its name up in the
+    // stale list — the wire landed with no chip, and the commit then
+    // dropped the wire (bug #46). The next render reassigns the list from
+    // props, which by then carry the same reference.
+    if (!cb.current.references.some((r) => r.id === saved.id)) cb.current.references = [...cb.current.references, saved];
     // Wire + tag through the single-list sync (it also adds the new ref's
     // graph node, so the wire can never dangle and vanish on reopen).
     connectPromptWire(target, handle, refNodeId);
@@ -6885,6 +7272,7 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
             <GraphPromptRefsContext.Provider value={promptRefs}>
             <NodeDeleteContext.Provider value={requestDeleteNode}>
             <NodeHistoryContext.Provider value={setHistoryTarget}>
+            <AddToAnimaticContext.Provider value={addToAnimaticValue}>
             <MissingMediaContext.Provider value={missingMedia}>
             <WaypointContext.Provider value={waypointHandlers}>
             <GraphLodProvider handleRef={lodHandleRef}>
@@ -6938,6 +7326,7 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
             </GraphLodProvider>
             </WaypointContext.Provider>
             </MissingMediaContext.Provider>
+            </AddToAnimaticContext.Provider>
             </NodeHistoryContext.Provider>
             </NodeDeleteContext.Provider>
             </GraphPromptRefsContext.Provider>
@@ -7029,7 +7418,7 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
                 onSaveAsRef={stable.onSaveAsRef}
                 onEditInSuite={stable.onEditInSuite}
                 onRefresh={stable.onRefreshGen}
-                onUpgradeDraft={(rel) => { void stable.onUpgradeDraft(historyTarget.nodeId ?? "vid0", rel); }}
+                onAddToAnimatic={addToAnimaticValue ?? undefined}
               />
             );
           })()}

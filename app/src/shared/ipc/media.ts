@@ -261,10 +261,47 @@ export type MediaDefaultCtx = "image" | "video" | "edit" | "reference" | "charac
  *  is "16:9". */
 export const DEFAULT_ASPECT_RATIO = "16:9";
 
-/** The resolution a cheap Seedance draft is generated at (the Higgsfield CLI's
- *  `--draft` mode, forced regardless of the node's pick); the vendor finalizes
- *  it at full resolution later. Shared by the provider and the node UI. */
+/** The resolution a cheap Seedance 2.5 draft is made at. On the Higgsfield
+ *  CLI every Seedance 2.5 job at this resolution is sent as a draft
+ *  (`--draft true`); the vendor can finalize it at a higher one later. The
+ *  rule and everything built on it live in `shared/draft.ts`. */
 export const DRAFT_RESOLUTION = "480p";
+
+/** One line of the Upgrade panel: a resolution and the vendor's live price
+ *  for it. `credits` is null while no price could be had; `unavailable` then
+ *  says why, in words for the user, and the choice cannot be confirmed. */
+export interface DraftUpgradeChoice {
+  resolution: string;
+  credits: number | null;
+  unavailable?: string;
+}
+
+/** What can be done with one draft right now, read live from the vendor.
+ *  Nothing here is remembered: it is asked for each time the panel opens. */
+export interface DraftUpgradeOptions {
+  /** When the draft stops being upgradeable (ISO time). */
+  expiresAt: string;
+  expired: boolean;
+  /** Why this draft cannot be upgraded from this computer (or why nothing
+   *  can be sent at all), in words for the user. Said once, above the choices. */
+  blocked?: string;
+  /** The same take at a higher resolution. Empty once expired. */
+  finalize: DraftUpgradeChoice[];
+  /** A new generation of the same request: it may differ from the draft. */
+  regenerate: DraftUpgradeChoice[];
+}
+
+/** What the Upgrade panel asks for, once confirmed. */
+export interface DraftUpgradeRequest {
+  /** The draft take's file. It names the take wherever it is (a shot's video
+   *  node or in-between block, a sequence's video node). */
+  rel: string;
+  resolution: string;
+  /** `finalize`: the same take at a higher resolution; it takes the draft's
+   *  place. `regenerate`: a new take from the draft's own request; it may
+   *  differ from the draft and joins the node's takes. */
+  mode: "finalize" | "regenerate";
+}
 
 /** A model id with any `<vendor>:` namespace stripped (`higgsfield-cli:seedance_2_5`
  *  → `seedance_2_5`). */
@@ -273,8 +310,8 @@ export function rawMediaModelId(id: string): string {
   return i >= 0 ? id.slice(i + 1) : id;
 }
 
-/** Whether a model id is Seedance 2.5 — the ONLY model with the cheap 480p
- *  draft → 1080p finalize capability. Accepts the common separators
+/** Whether a model id is Seedance 2.5 — the ONLY model whose 480p is a cheap
+ *  draft that can be upgraded later (`shared/draft.ts`). Accepts the common separators
  *  (`seedance_2_5` / `seedance-2.5` / `seedance_2.5`); a distinct draft model
  *  (`seedance_2_5_draft`) is deliberately NOT a match. */
 export function isSeedance25Model(id: string): boolean {
@@ -286,12 +323,6 @@ export function isSeedance25Model(id: string): boolean {
  *  vendor rename still lands. Such a model only offers 480p. */
 export function isDraftOnlyModel(choice: { id: string; displayName?: string }): boolean {
   return /draft/i.test(`${choice.id} ${choice.displayName ?? ""}`);
-}
-
-/** Whether the active vendor supports the Seedance draft → 1080p finalize
- *  flow. Only the Higgsfield CLI does; OpenArt MCP has no upgrade path. */
-export function providerSupportsDraftUpgrade(id: MediaProviderId): boolean {
-  return id === "higgsfield-cli";
 }
 
 /** Normalize a chosen aspect ratio to the shared default. Empty/whitespace
@@ -390,18 +421,16 @@ export interface VideoGenOptions {
    */
   refsOnly?: boolean;
   /**
-   * Generate a cheap low-res **draft** clip (Seedance 2.5 on the Higgsfield
-   * CLI: `--draft true`, forced to 480p) whose vendor job id can later finalize
-   * it at full resolution within the vendor's window. The finished draft take
-   * records its job id (`GraphGenItem.draftJobId`) so the UI offers an Upgrade.
+   * No source frame: the references (the caller's extras and the prompt's
+   * `@[name]` chips) are the whole input. Set by main only, when nothing is
+   * wired as a source and the shot has no frame (`planVideoInputs` in
+   * `shared/video-inputs.ts`); a renderer's value is never taken. The
+   * provider then never falls back to the shot's frame, never moves a
+   * reference into a source/start-frame slot to stand in for one, and
+   * refuses before anything is sent when the model (or the transport) can
+   * only animate a start frame - naming that model.
    */
-  draft?: boolean;
-  /**
-   * Finalize a previously-submitted draft: submit
-   * `<model> --draft-job-id <id> --wait`. No prompt/references are sent — the
-   * vendor reuses the draft job's inputs.
-   */
-  draftJobId?: string;
+  withoutSource?: boolean;
   /**
    * The job's receipt hook (see `ReceiptSink`): called with the vendor job's
    * record the moment it is accepted, so the caller can keep it (a wait that

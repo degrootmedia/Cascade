@@ -72,6 +72,14 @@ export function buildFcpxml(
   const assetIdByRel = new Map<string, string>();
   const assetLines: string[] = [];
   let assetN = 1;
+  // Referenced extent per file across EVERY clip that uses it: one take cut
+  // in twice with different ranges must declare the later range too.
+  const extentByRel = new Map<string, number>();
+  for (const c of timeline.clips) {
+    const rel = clipSrc(c);
+    if (!rel || (c.sourceKind !== "audio" && c.sourceKind !== "video")) continue;
+    extentByRel.set(rel, Math.max(extentByRel.get(rel) ?? 0, clipSourceTimeAtLoose(c, clipDurationSec(c))));
+  }
   const assetFor = (clip: TimelineClip): string | undefined => {
     const rel = clipSrc(clip);
     if (!rel || clip.sourceKind === "blank") return undefined;
@@ -82,7 +90,7 @@ export function buildFcpxml(
     // Referenced extent (incl. dissolve handles), not a probe: importers
     // re-probe the file; the report says so.
     const dur = clip.sourceKind === "audio" || clip.sourceKind === "video"
-      ? clipSourceTimeAtLoose(clip, clipDurationSec(clip)) + 2
+      ? (extentByRel.get(rel) ?? clipSourceTimeAtLoose(clip, clipDurationSec(clip))) + 2
       : 0;
     const hasVideo = clip.sourceKind !== "audio" ? ` hasVideo="1"` : "";
     const hasAudio = clip.sourceKind !== "still" ? ` hasAudio="1"` : "";

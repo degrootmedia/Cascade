@@ -48,6 +48,7 @@ import {
   shotMediaRefs,
   undoTrashDir,
 } from "./pipeline.js";
+import { reconcileReferenceTrash } from "./reference-trash.js";
 
 export type { ProductionHistoryState } from "../shared/production-history.js";
 
@@ -341,14 +342,25 @@ function restore(id: string, direction: "undo" | "redo"): ProductionFile | null 
     if (!cur) return null;
     const work = mergeRestoredProduction(target, cur) as ProductionFile;
     reconcileBoardFolders(work, cur);
-    rehydrateTrashedMedia(work);
-    // Keep the human-readable script in sync, like every structural edit.
-    if (work.scenes.some((s) => s.shots.length)) {
-      try {
-        fs.writeFileSync(assetPath(work, work.assets.scriptMd), scriptMarkdown(work.meta.name, work.scenes), "utf8");
-      } catch { /* folder moved — non-fatal */ }
+    // A reference the restore brings back takes its file out of the project
+    // Trash (and one that leaves again goes back in), before the undo trash
+    // is asked for anything still missing.
+    const refTrash = reconcileReferenceTrash(work, cur);
+    try {
+      rehydrateTrashedMedia(work);
+      // Keep the human-readable script in sync, like every structural edit.
+      if (work.scenes.some((s) => s.shots.length)) {
+        try {
+          fs.writeFileSync(assetPath(work, work.assets.scriptMd), scriptMarkdown(work.meta.name, work.scenes), "utf8");
+        } catch { /* folder moved — non-fatal */ }
+      }
+      saveProduction(work, { suppress: true });
+    } catch (e) {
+      // The document on disk is still `cur`: its reference files go back where it has them.
+      refTrash.rollback();
+      throw e;
     }
-    saveProduction(work, { suppress: true });
+    refTrash.commit();
     const fresh = loadProduction(id) ?? work;
     if (direction === "undo") st.hist.commitUndo(proj(fresh));
     else st.hist.commitRedo(proj(fresh));

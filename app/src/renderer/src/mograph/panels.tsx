@@ -19,6 +19,7 @@ import { ShotPicker, type PickableShot } from "../components/production/ShotPick
 import { ResultActionBar, resultMenuItems, type ResultActionSpec } from "../components/production/ResultActions.js";
 import { GenerationMenu, useGenerationMenu } from "../components/generation-menu.js";
 import { askReferenceSave } from "../components/NamePromptDialog.js";
+import { referenceCategoryCreator } from "../components/reference-category-create.js";
 import { openImageSuite } from "../features/suite/suite-handoff.js";
 import { nextNumberedRefName, sanitizeReferenceName } from "../../../shared/ref-names.js";
 import { ExampleText, exampleRefNames, mographExamples } from "../components/production/reference-examples.js";
@@ -458,6 +459,7 @@ export function ExportPanel({
       initialName: names.some((n) => n.toLowerCase() === base.toLowerCase()) ? nextNumberedRefName(names, base) : base,
       confirmLabel: "Save reference",
       categories,
+      onCreateCategory: referenceCategoryCreator(productionId),
       onConfirm: async (c) => {
         try {
           saved = (await window.cascade.saveProductionFileAsReference(productionId, exportRel(file), { name: c.name, categoryId: c.categoryId })).reference.name;

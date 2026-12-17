@@ -293,3 +293,32 @@ describe("a new line at the very end (2026-12-07: Shift+Enter, then typing, lost
     dispose(h);
   });
 });
+
+// 2026-12-15: Chromium focuses an editable box when the selection is put inside
+// it. A box rebuilt from outside while nobody was in it put the caret back in,
+// took focus, and then held back the next outside change (a sequence's written
+// Magic prompt stayed hidden behind the old text, and a blur wrote it back).
+describe("an outside change to a box nobody is in", () => {
+  it("rebuilds the text without putting the caret (and so focus) into the box", () => {
+    const h = renderEditor("A hero walks", true);
+    window.getSelection()?.removeAllRanges();
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    act(() => h.setExternal("@[Dock]\n\n@[Gull]"));
+    expect(h.box.textContent).toBe("@[Dock]\n\n@[Gull]");
+    expect(caretOffset(h.box)).toBe(-1);
+    // The next outside change is shown, not held back.
+    act(() => h.setExternal("[0:00–0:05] Fog over @[Dock]."));
+    expect(h.box.textContent).toBe("[0:00–0:05] Fog over @[Dock].");
+    dispose(h);
+  });
+
+  it("still keeps the caret in place for a box that holds focus", () => {
+    const h = renderEditor("A hero walks");
+    h.box.focus();
+    act(() => { h.handle.current?.setSelectionRange?.(2, 2); });
+    act(() => h.setExternal("A hero walks home"));
+    expect(document.activeElement).toBe(h.box);
+    expect(caretOffset(h.box)).toBeGreaterThanOrEqual(0);
+    dispose(h);
+  });
+});

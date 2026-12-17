@@ -20,7 +20,7 @@
 import type { Graph, GraphEdge, GraphNode, GraphVideoNode, ProductionShot } from "../ipc.js";
 import { TWEEN_KEY_IMGGEN, isVideoGenRef, isVideoEditFamilyMode, parseEditNodeKeyframe, parseVideoClipRef, videoGenNodeId, videoPromptNodeId, editVideoGenNodeId, editVideoPromptNodeId } from "../ipc.js";
 import { hasBrandParagraph, refTagNames } from "../prompt-grammar.js";
-import { compactPromptRefEdges, editVideoEdgeId, videoEdgeId, videoNodeCanvasId, tweenKeyToNode } from "./connect.js";
+import { repairPromptRefEdges, editVideoEdgeId, videoEdgeId, videoNodeCanvasId, tweenKeyToNode } from "./connect.js";
 import { REF_SOCKET_RE } from "./ports.js";
 import { normalizeGraph } from "./normalize.js";
 import { buildRefNameIndex, refLookupKey } from "../ref-names.js";
@@ -420,11 +420,12 @@ export function materializeGraph(shot: ProductionShot, refs: GraphRefView[]): Gr
  */
 export function storedOrMaterializedGraph(shot: ProductionShot, refs: GraphRefView[]): Graph {
   if (!shot.graph) return normalizeGraph(materializeGraph(shot, refs)).graph;
-  // Heal positional reference sockets in graphs saved before compaction:
-  // gaps/collisions renumber to a compact run (the open-time ensure pass
-  // persists the result when it differs).
+  // Repair reference sockets in place: collisions and stale edge ids are
+  // fixed, but places are never renumbered — an empty place left by a
+  // removed chip survives reopening, and the chips after it keep theirs
+  // (the open-time ensure pass persists a repair when it differs).
   let graph = normalizeGraph(shot.graph).graph;
   const targets = new Set(graph.edges.filter((e) => REF_SOCKET_RE.test(e.to.port)).map((e) => e.to.node));
-  for (const target of targets) graph = compactPromptRefEdges(graph, target);
+  for (const target of targets) graph = repairPromptRefEdges(graph, target);
   return graph;
 }

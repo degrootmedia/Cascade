@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { CliModelSchema, OpenArtModelChoice, Production, ProductionShot, ShotColorTag, VideoGenOptions, VideoModelOptions } from "../../../../shared/ipc.js";
 import { ModelOptionsForm, pruneModelOptionValues, type ModelOptionValues } from "../ModelOptionsForm.js";
-import { isImageModel, isVideoModel, shotHasContent } from "../../../../shared/ipc.js";
+import { isImageModel, isVideoModel, shotHasContent, wiredGenChipNames } from "../../../../shared/ipc.js";
 import { getMediaDefault } from "./media-defaults.js";
 import { DurationField, snapDurationSec } from "./duration-field.js";
 import { getPromptTemplate } from "./prompt-templates.js";
@@ -19,6 +19,7 @@ import { MEDIA_MENU_LABELS } from "../../../../shared/menu-labels.js";
 import { resolveShotDisplay } from "../../../../shared/selected-output.js";
 import type { BoardSelectMode } from "../../../../shared/board-selection.js";
 import { closestResolution, resolutionsForSchema } from "../resolution.js";
+import { ImageResolutionSelect } from "./ImageResolutionSelect.js";
 import { promptRefsForShot } from "./references.js";
 import { ReferencePromptEditor } from "./prompt-panel.js";
 import { cascadeMedia } from "./animatic.js";
@@ -28,6 +29,10 @@ import { openImageSuite } from "../../features/suite/suite-handoff.js";
 import { MediaLightbox } from "../common/MediaLightbox.js";
 import { useClampedMenuStyle } from "../menu-position.js";
 import { ARRIVED_TITLE } from "./generation-rows.js";
+import { DraftMark } from "./draft-ui.js";
+import { resolutionLabel } from "../../../../shared/draft.js";
+import { planVideoInputs } from "../../../../shared/video-inputs.js";
+import { resolveRefByTagName } from "../../../../shared/ref-names.js";
 
 function BoardCardInner({ prod, shot, bust, regenerating, regenQueued, videoBusy, pending, rechecking, videoPending, videoRendering = false, videoRechecking, arrivedTakes = 0, onAcknowledgeArrived, onRegenerate, onRecheck, onRecheckVideo, onClearPending, onImport, onOpenGraph, onEdit, onVideo, onTextChange, showScript, onPromptFocus, onFrameSelect, inRange, seqSlot, selected, onDropFrame, onDropFiles, onPromoteHistory, onDeleteGeneration, onSaveAsReference, onVideoStillSaved, draggable, onReorderDragStart, onReorderDrop, onReorderDragOver, onReorderDragEnd, isReorderTarget, isDragging, onInsertAfter, onDelete, onToggleDisabled, onSetColorTag, zoomOpen, onZoomChange, onZoomNavigate }: {
   prod: Production;
@@ -556,6 +561,8 @@ function BoardCardInner({ prod, shot, bust, regenerating, regenQueued, videoBusy
         {origin && (
           <span className="prod-board-origin" title={origin.label}>{origin.code}</span>
         )}
+        {/* The shot's clip is a 480p draft: say so, with the way to upgrade it. */}
+        {histIdx === null && clipRel && !videoFailed && <DraftMark rel={clipRel} variant="auto" />}
         {histIdx === null && clipRel && !videoFailed && (
           <span
             className="prod-board-video-badge"
@@ -639,8 +646,8 @@ function BoardCardInner({ prod, shot, bust, regenerating, regenQueued, videoBusy
           </button>
           <button
             className="prod-board-video"
-            title={clipRel ? "Replace this shot's video" : "Generate a video from this frame"}
-            disabled={regenerating || !img}
+            title={clipRel ? "Replace this shot's video" : stillRel ? "Generate a video from this frame" : "Generate a video from the prompt's references (this shot has no frame yet)"}
+            disabled={regenerating}
             onClick={(e) => { e.stopPropagation(); onVideo(shot.id); }}
           >
             {videoBusy ? "…" : <FilmStripIcon size={12} />}
@@ -850,9 +857,11 @@ function BoardCardInner({ prod, shot, bust, regenerating, regenQueued, videoBusy
 export const BoardCard = memo(BoardCardInner);
 
 /** Step 3: video-generation dialog for one frame. The shot's current frame is
- *  always used as the reference; pick a video model, resolution and length,
- *  and write a motion prompt (with @[name] references, like the side panel).
- *  Shows the estimated credit cost before submitting. */
+ *  the source when it has one; with no frame, the prompt's references are the
+ *  whole input (the rule the video node shares, `planVideoInputs`), and
+ *  Generate waits for at least one. Pick a video model, resolution and
+ *  length, and write a motion prompt (with @[name] references, like the side
+ *  panel). Shows the estimated credit cost before submitting. */
 
 export function VideoGenModal({ shot, prod, models, prompt: externalPrompt, onShotField, onPromptChange, onClose, onSubmit }: {
   shot: ProductionShot;
@@ -963,6 +972,19 @@ export function VideoGenModal({ shot, prod, models, prompt: externalPrompt, onSh
   const liveQuote = useGenerationCost(videoCostReq);
   const cost = liveQuote.cost ?? staticCost;
   const references = promptRefsForShot(prod, shot.id);
+  // What this video is made from: the shot's frame, else the prompt's
+  // references alone (main decides the same way before anything is sent).
+  const shotDisplay = resolveShotDisplay(shot);
+  const hasFrame = !!(shotDisplay.media === "still" ? shotDisplay.path : shotDisplay.stillPath);
+  // A generator wired straight into the prompt (`@[Image node frame]`)
+  // sends its selected take, as in the node view.
+  const wiredGens = new Set(wiredGenChipNames(shot.graphVideoNodes?.find((n) => n.id === "vid0")?.refIds).map((n) => n.toLowerCase()));
+  const inputPlan = planVideoInputs({ surface: "classic", hasSource: hasFrame, prompt, isReference: (name) => !!resolveRefByTagName(references, name) || wiredGens.has(name.trim().toLowerCase()) });
+  const refusal = inputPlan.mode === "refused" && prompt.trim() ? inputPlan.message.replace(/\s*Nothing was submitted\.$/, "") : null;
+  const canSubmit = !!prompt.trim() && inputPlan.mode !== "refused";
+  const submit = () => {
+    if (canSubmit) onSubmit({ model, resolution, durationSec, prompt: prompt.trim(), ...(Object.keys(extraParams).length ? { params: extraParams } : {}) });
+  };
   return (
     <div className="prod-edit-overlay prod-video-overlay" onClick={onClose}>
       <div className="prod-edit-panel prod-video-panel" onClick={(e) => e.stopPropagation()}>
@@ -975,8 +997,10 @@ export function VideoGenModal({ shot, prod, models, prompt: externalPrompt, onSh
             {frame ? <img src={frame} alt={`Shot ${shot.number}`} /> : <span>no frame</span>}
           </div>
           <span className="prod-video-frame-label">
-            Source frame — the full-resolution version is sent as the video's primary reference.
-            {resolveShotDisplay(shot).media === "clip" ? " This shot already has a video; generating replaces it." : ""}
+            {hasFrame
+              ? "Source frame — the full-resolution version is sent as the video's primary reference."
+              : "No source frame — this shot has no frame yet, so the video is made from the prompt's references alone (type @ to add one)."}
+            {shotDisplay.media === "clip" ? " This shot already has a video; generating replaces it." : ""}
           </span>
         </div>
         <label className="prod-label">Model</label>
@@ -997,7 +1021,7 @@ export function VideoGenModal({ shot, prod, models, prompt: externalPrompt, onSh
         <div className="prod-video-row">
           <label className="prod-label">Resolution
             <select className="prod-openart-select" value={resolution} onChange={(e) => { setResolution(e.target.value); onShotField({ graphVideoResolution: e.target.value }); }}>
-              {resolutions.map((r) => <option key={r} value={r}>{r}</option>)}
+              {resolutions.map((r) => <option key={r} value={r}>{resolutionLabel(model, r)}</option>)}
             </select>
           </label>
           <label className="prod-label">Length
@@ -1024,17 +1048,18 @@ export function VideoGenModal({ shot, prod, models, prompt: externalPrompt, onSh
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && prompt.trim()) onSubmit({ model, resolution, durationSec, prompt: prompt.trim(), ...(Object.keys(extraParams).length ? { params: extraParams } : {}) });
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit();
             if (e.key === "Escape") onClose();
           }}
         />
+        {refusal && <p className="prod-video-refusal" role="status">{refusal}</p>}
         {(cost != null || credits != null) && (
           <p className="prod-video-cost">
             {cost != null && <>This clip costs about <strong><CostValue cost={cost} /> credits</strong>.{quotable && liveQuote.pending ? " Updating…" : ""}</>}
             {credits != null ? ` You have ~${credits.toLocaleString()} credits available.` : ""}
           </p>
         )}
-        <button className="prod-btn prod-edit-go" disabled={!prompt.trim()} onClick={() => onSubmit({ model, resolution, durationSec, prompt: prompt.trim(), ...(Object.keys(extraParams).length ? { params: extraParams } : {}) })}>
+        <button className="prod-btn prod-edit-go" disabled={!canSubmit} onClick={submit}>
           Generate video<GenerationCostSuffix req={videoCostReq} />{liveQuote.cost == null && staticCost != null ? <CostValue cost={staticCost} /> : null}
         </button>
       </div>
@@ -1147,11 +1172,7 @@ export function EditBoardModal({ shotNumber, models, savedModel, savedResolution
         )}
         <div className="prod-video-row">
           <label className="prod-label">Resolution
-            <select className="prod-openart-select" value={resolution} onChange={(e) => { setResolution(e.target.value); }} title="Resolution for the edited frame (stored on the edit node)">
-              <option value="1k">1k</option>
-              <option value="2k">2k</option>
-              <option value="4k">4k</option>
-            </select>
+            <ImageResolutionSelect schema={editSchema} value={resolution} onChange={(r) => { if (r) setResolution(r); }} title="Resolution for the edited frame (stored on the edit node)" />
           </label>
         </div>
         <ModelOptionsForm

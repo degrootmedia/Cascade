@@ -1,7 +1,7 @@
 import { generationRowForJob, isActiveJobState, type GenerationRow, type GenerationSnapshot, type JobKind, type JobRecord } from "../../../../shared/ipc.js";
 
 const VIDEO_KINDS: ReadonlySet<JobKind> = new Set<JobKind>([
-  "video", "videoNode", "editVideoNode", "sequenceVideo", "sequenceEditVideo",
+  "video", "videoNode", "editVideoNode", "draftUpgrade", "sequenceVideo", "sequenceEditVideo",
   "recheckVideo", "fetchVideos", "tweenBlock", "stitch", "unstitch", "mographExport",
 ]);
 

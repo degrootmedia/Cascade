@@ -17,7 +17,7 @@ import * as path from "node:path";
 import { createHash } from "node:crypto";
 import type { McpManager } from "../mcp.js";
 import { assetPath, writeShotVideo, type ImageGenFn, type GenerationRef } from "../pipeline.js";
-import { citePrompt, citeSourceTag, isAudioRef, resolvePromptRefs, styleRefNames } from "./refs.js";
+import { assertReferenceInputs, citePrompt, citeSourceTag, isAudioRef, resolvePromptRefs, styleRefNames } from "./refs.js";
 import { downloadBytes, tryDownloadBytes, DownloadError, ResultUnavailableError } from "./download.js";
 import { GenerationFailedError } from "./job-outcome.js";
 import type { MediaProvider, ProviderEmit } from "./types.js";
@@ -1666,12 +1666,15 @@ private videoRefsAssign = videoRefsAssign;
     // for an in-betweening end frame) — the shot's own artwork unless a
     // node-graph pipe supplies another frame (or the caller passes keyframe
     // data URLs directly) — then any extra references, then the @[name] tags
-    // in the prompt, each uploaded as a visualReference.
+    // in the prompt, each uploaded as a visualReference. With no source frame
+    // (`withoutSource`) nothing goes in front: the references are the whole
+    // input and the shot's frame is never added.
+    const withoutSource = !frameRefs && opts.withoutSource === true;
     const refs: { name: string; dataUrl: string }[] = [];
     if (frameRefs) {
       refs.push(frameRefs.start);
       if (frameRefs.end) refs.push(frameRefs.end);
-    } else {
+    } else if (!withoutSource) {
       const sourceRel = sourcePathOverride?.trim() || shot.artwork;
       if (!sourceRel) throw new Error("No source frame — pipe a frame into the video node or generate one first.");
       {
@@ -1682,8 +1685,9 @@ private videoRefsAssign = videoRefsAssign;
       }
     }
     refs.push(...(extraRefs ?? []));
-    const { resolved, extras } = resolvePromptRefs(p, opts.prompt, refs.length, true);
+    const { resolved, extras, unsendable } = resolvePromptRefs(p, opts.prompt, refs.length, true, refs);
     refs.push(...extras);
+    if (withoutSource) assertReferenceInputs(refs, unsendable, opts.prompt);
 
     // Resolve the model id ("auto" → first video-capable model), then discover
     // the mode the model's form accepts: image-to-video when references are
@@ -1776,6 +1780,17 @@ private videoRefsAssign = videoRefsAssign;
       }
     }
 
+    // References alone, on a form with no reference input (it only takes a
+    // start frame): the binder would move the first reference into the
+    // start slot to stand in for a source. Say so, naming the model, before
+    // anything is uploaded. An unreadable form proves nothing: the
+    // references then ride `visualReferences`, as every submission does.
+    if (withoutSource && formProps && !referenceArrayKey(formProps)) {
+      throw new Error(
+        `"${modelId || "the video model"}" only animates a start frame (its ${mode} form has no reference input), so it can't make a video from the prompt's references alone — wire a frame into the video node's Source (or give the shot a frame), or pick a model that takes references. Nothing was submitted.`
+      );
+    }
+
     // Uploads ride the same positional binding as images (probed live); the
     // sign request uses purpose "create-video" — using the image purpose can
     // make OpenArt reject the upload and silently drop the reference. Video
@@ -1795,6 +1810,9 @@ private videoRefsAssign = videoRefsAssign;
         submitted[i] = String((vr as { id?: unknown }).id ?? (vr as { url?: unknown }).url ?? "").trim() || "";
       } catch (e) {
         const why = e instanceof Error ? e.message : String(e);
+        // With no source frame the references are the whole input: one that
+        // didn't upload stops the job rather than leave it short.
+        if (withoutSource) throw new Error(`Reference "${r.name}" couldn't be uploaded (${why}), and with no source frame every reference plugged into the prompt has to send — try again. Nothing was submitted.`);
         emit(`Reference "${r.name}" couldn't be uploaded (${why}) — continuing without it.`, "error");
       }
     }
@@ -1923,7 +1941,7 @@ private videoRefsAssign = videoRefsAssign;
       resolution: opts.resolution || "",
       durationSec: opts.durationSec,
       ...sentParamsField,
-      ...(sourcePathOverride?.trim() ? { sourcePath: sourcePathOverride.trim() } : {}),
+      ...(!withoutSource && sourcePathOverride?.trim() ? { sourcePath: sourcePathOverride.trim() } : {}),
       ...OpenArtClient.exclusionArrays(exclude),
     };
     if (historyId || directUrl) {

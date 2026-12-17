@@ -84,6 +84,29 @@ describe("renameReference", () => {
     expect((p as unknown as Record<string, { [k: string]: string }>).magicPrompts["shot-0100"]).toBe("hello @[Champion]");
   });
 
+  it("rewrites a shot sequence's tags too: both prompt modes and the timeline rows", () => {
+    const p = makeProduction([makeShot("0100")]);
+    p.shotSequences = [{
+      id: "sq1", name: "Sequence 01", shotIds: ["shot-0100"], enabled: true, accent: "blue",
+      graph: {
+        id: "sq1", number: "Sequence 01", audio: "", visual: "",
+        graphVideoNodes: [{ id: "vid0", prompt: "[0:00–0:05] @[Hero] runs." }, { id: "ev0", mode: "edit", prompt: "grade @[Hero]" }],
+        graphSequence: {
+          mode: "magic",
+          segments: [{ shotId: "shot-0100", durationSec: 5, prompt: "@[Hero] waves" }],
+          parked: { scenes: { prompt: "Dawn, @[Hero] and @[Sidekick].", wires: ["ref:r1", "ref:r2"] } },
+        },
+      },
+    }];
+
+    renameReference(p, "r1", "Captain", noop);
+
+    const g = p.shotSequences[0].graph!;
+    expect(g.graphVideoNodes!.map((n) => n.prompt)).toEqual(["[0:00–0:05] @[Captain] runs.", "grade @[Captain]"]);
+    expect(g.graphSequence!.segments![0].prompt).toBe("@[Captain] waves");
+    expect(g.graphSequence!.parked!.scenes).toEqual({ prompt: "Dawn, @[Captain] and @[Sidekick].", wires: ["ref:r1", "ref:r2"] });
+  });
+
   it("keeps the old name as an alias so stale/external tags still resolve", () => {
     const shot = makeShot("0100", { prompt: "@[Hero] standing" });
     const p = makeProduction([shot]);

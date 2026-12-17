@@ -27,7 +27,7 @@ import {
   wireComposerRefs,
   type FlowConnection,
 } from "../src/shared/graph/connect.js";
-import { materializeGraph } from "../src/shared/graph/materialize.js";
+import { materializeGraph, storedOrMaterializedGraph } from "../src/shared/graph/materialize.js";
 import { normalizeGraph } from "../src/shared/graph/normalize.js";
 import { TWEEN_KEY_IMGGEN } from "../src/shared/ipc.js";
 import type { Graph, ProductionShot } from "../src/shared/ipc.js";
@@ -675,13 +675,13 @@ describe("wireComposerRefs reconciles Magic-Prompt tag citations", () => {
     expect(normalizeGraph(next).issues).toEqual([]);
   });
 
-  it("rebuilds positionally (a removed tag unwires) and is idempotent", () => {
+  it("a removed tag unwires and empties its place (the others keep theirs), and is idempotent", () => {
     const g = wireComposerRefs(materializeGraph(shot({ prompt: "@[Gondola]" }), REFS), ["r1", "r2"]);
-    const reordered = wireComposerRefs(g, ["r2"]);
-    expect(keysOf(reordered)).not.toContain("e-ref:r1-composer-0");
-    expect(reordered.edges.find((e) => e.id === "e-ref:r2-composer-0")?.to).toEqual({ node: "composer", port: "in-ref-0" });
-    expect(wireComposerRefs(reordered, ["r2"])).toEqual(reordered);
-    expect(normalizeGraph(reordered).issues).toEqual([]);
+    const removed = wireComposerRefs(g, ["r2"]);
+    expect(keysOf(removed)).not.toContain("e-ref:r1-composer-0");
+    expect(removed.edges.find((e) => e.id === "e-ref:r2-composer-1")?.to).toEqual({ node: "composer", port: "in-ref-1" });
+    expect(wireComposerRefs(removed, ["r2"])).toEqual(removed);
+    expect(normalizeGraph(removed).issues).toEqual([]);
   });
 });
 
@@ -737,7 +737,7 @@ describe("applySequenceFrames", () => {
   });
 });
 
-describe("prompt reference sockets stay compact (positional invariant)", () => {
+describe("prompt reference sockets keep their places (bug #45: a chip's place is its own)", () => {
   const REFS3 = [
     { id: "r1", name: "Gondola", artwork: "g.png" },
     { id: "r2", name: "Marco", artwork: "m.png" },
@@ -756,7 +756,7 @@ describe("prompt reference sockets stay compact (positional invariant)", () => {
       .map((e) => [e.from.node, e.to.port, e.id] as const)
       .sort((a, b) => a[1].localeCompare(b[1]));
 
-  it("deleting the middle ref wire renumbers the wires after it", () => {
+  it("deleting the middle ref wire leaves its place empty; the wires after it keep theirs", () => {
     const g = threeRefGraph();
     expect(refEdgesInto(g, "composer")).toEqual([
       ["ref:r1", "in-ref-0", "e-ref:r1-composer-0"],
@@ -766,46 +766,58 @@ describe("prompt reference sockets stay compact (positional invariant)", () => {
     const next = removeGraphEdge(g, "e-ref:r2-composer-1");
     expect(refEdgesInto(next, "composer")).toEqual([
       ["ref:r1", "in-ref-0", "e-ref:r1-composer-0"],
-      ["ref:r3", "in-ref-1", "e-ref:r3-composer-1"],
+      ["ref:r3", "in-ref-2", "e-ref:r3-composer-2"],
     ]);
     expect(normalizeGraph(next).issues).toEqual([]);
   });
 
-  it("dragging the first wire off its socket renumbers the rest", () => {
+  it("dragging the first wire off its socket leaves the rest on their places", () => {
     const g = threeRefGraph();
     const ctx = { tweenKeys: [], editIds: new Set<string>(), refNodeIds: new Set(["ref:r1", "ref:r2", "ref:r3"]) };
     const next = graphEdgesForDetach(g, { type: "target", nodeId: "composer", handleId: "in-ref-0" }, ctx)!;
     expect(refEdgesInto(next, "composer")).toEqual([
-      ["ref:r2", "in-ref-0", "e-ref:r2-composer-0"],
-      ["ref:r3", "in-ref-1", "e-ref:r3-composer-1"],
+      ["ref:r2", "in-ref-1", "e-ref:r2-composer-1"],
+      ["ref:r3", "in-ref-2", "e-ref:r3-composer-2"],
     ]);
   });
 
-  it("appending after a removal never collides on a socket", () => {
+  it("appending after a removal goes after the last place and never collides on a socket", () => {
     const g = removeGraphEdge(threeRefGraph(), "e-ref:r2-composer-1");
     const placed = addGraphNode(g, { id: "ref:r4", kind: "ref", pos: { x: 0, y: 0 }, data: { label: "Fourth" } });
     const next = connect(placed, conn("ref:r4", "composer", "in-ref-open"));
     const edges = refEdgesInto(next, "composer");
-    expect(edges.map((e) => e[1])).toEqual(["in-ref-0", "in-ref-1", "in-ref-2"]);
+    expect(edges.map((e) => e[1])).toEqual(["in-ref-0", "in-ref-2", "in-ref-3"]);
     expect(new Set(edges.map((e) => e[2])).size).toBe(3);
-    expect(edges.find((e) => e[0] === "ref:r4")?.[1]).toBe("in-ref-2");
+    expect(edges.find((e) => e[0] === "ref:r4")?.[1]).toBe("in-ref-3");
   });
 
-  it("deleting a ref node renumbers its prompt's remaining wires", () => {
-    const next = removeGraphNode(threeRefGraph(), "ref:r1");
-    expect(refEdgesInto(next, "composer")).toEqual([
-      ["ref:r2", "in-ref-0", "e-ref:r2-composer-0"],
-      ["ref:r3", "in-ref-1", "e-ref:r3-composer-1"],
+  it("two wires saved on one socket are repaired: the later one moves after the last place", () => {
+    const g = threeRefGraph();
+    const placed = addGraphNode(g, { id: "ref:r4", kind: "ref", pos: { x: 0, y: 0 }, data: { label: "Fourth" } });
+    const clash: Graph = { ...placed, edges: [...placed.edges, { id: "e-ref:r4-composer-1", from: { node: "ref:r4", port: "out" }, to: { node: "composer", port: "in-ref-1" } }] };
+    expect(refEdgesInto(storedOrMaterializedGraph(shot({ graph: clash }), REFS3), "composer")).toEqual([
+      ["ref:r1", "in-ref-0", "e-ref:r1-composer-0"],
+      ["ref:r2", "in-ref-1", "e-ref:r2-composer-1"],
+      ["ref:r3", "in-ref-2", "e-ref:r3-composer-2"],
+      ["ref:r4", "in-ref-3", "e-ref:r4-composer-3"],
     ]);
   });
 
-  it("compaction is scoped per prompt node (fan-out into two prompts)", () => {
+  it("deleting a ref node leaves its place empty; its prompt's other wires keep theirs", () => {
+    const next = removeGraphNode(threeRefGraph(), "ref:r1");
+    expect(refEdgesInto(next, "composer")).toEqual([
+      ["ref:r2", "in-ref-1", "e-ref:r2-composer-1"],
+      ["ref:r3", "in-ref-2", "e-ref:r3-composer-2"],
+    ]);
+  });
+
+  it("places are per prompt node (fan-out into two prompts)", () => {
     let g = materializeGraph(
       shot({ prompt: "Scene @[Gondola] @[Marco]", graphVideoNodes: [{ id: "vid0", prompt: "Move @[Marco] @[Third]" }] }),
       REFS3
     );
     g = removeGraphEdge(g, "e-ref:r1-composer-0");
-    expect(refEdgesInto(g, "composer")).toEqual([["ref:r2", "in-ref-0", "e-ref:r2-composer-0"]]);
+    expect(refEdgesInto(g, "composer")).toEqual([["ref:r2", "in-ref-1", "e-ref:r2-composer-1"]]);
     // The video prompt's wires are untouched.
     expect(refEdgesInto(g, "videoprompt")).toEqual([
       ["ref:r2", "in-ref-0", "e-ref:r2-videoprompt-0"],
@@ -825,7 +837,7 @@ describe("reconcilePromptRefEdges (delete a tag -> drop its wire)", () => {
       .filter((e) => e.to.node === target && /^in-ref-\d+$/.test(e.to.port))
       .map((e) => [e.from.node, e.to.port, e.id] as const)
       .sort((a, b) => a[1].localeCompare(b[1]));
-  it("drops a ref wire whose tag is gone, keeps the rest, and compacts after a middle removal", () => {
+  it("drops a ref wire whose tag is gone and leaves its place empty; the rest keep their places", () => {
     let g = materializeGraph(
       shot({ prompt: "Scene @[Gondola] @[Marco] @[Third]" }),
       REFS_LOCAL
@@ -834,7 +846,7 @@ describe("reconcilePromptRefEdges (delete a tag -> drop its wire)", () => {
     g = reconcilePromptRefEdges(g, "composer", ["r1", "r3"]);
     expect(refEdgesIntoLocal(g, "composer")).toEqual([
       ["ref:r1", "in-ref-0", "e-ref:r1-composer-0"],
-      ["ref:r3", "in-ref-1", "e-ref:r3-composer-1"],
+      ["ref:r3", "in-ref-2", "e-ref:r3-composer-2"],
     ]);
   });
 

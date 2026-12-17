@@ -4,6 +4,7 @@ import { PlayButtonIcon, StopButtonIcon } from "../icons.js";
 import { GenerationMenu, useGenerationMenu } from "../generation-menu.js";
 import { usePersistedCollapsed } from "./persisted-state.js";
 import { mediaRev } from "./media-rev.js";
+import { DraftMark } from "./draft-ui.js";
 import { blendUnderShouldSeek, createFramePinner, loopWrapAt, type TimelineLoopRegion, type TimelineOverride } from "./timeline-preview.js";
 
 /** Timeline preview: max simultaneously-mounted pooled preview <video>s. */
@@ -626,6 +627,8 @@ export function TimelinePreview({
           </div>
         ) : null}
         {!activeShot && <div className="prod-animatic-preview-slate"><span>No shots yet</span></div>}
+        {/* The clip under the playhead is a 480p draft: said over the monitor, never in the picture. */}
+        {activeShot?.videoPath && <DraftMark rel={activeShot.videoPath} />}
         <div
           className="prod-animatic-preview-resize"
           onPointerDown={onResizeDown}

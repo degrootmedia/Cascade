@@ -36,6 +36,7 @@ import type { HistoryCommitMeta, ProductionHistoryState } from "./production-his
 export type { HistoryCommitMeta, ProductionHistoryState } from "./production-history.js";
 import type {
   GenParams,
+  SequencePromptMode,
   GraphLayout,
   GraphLayoutPatch,
   Graph,
@@ -83,6 +84,12 @@ import type {
   CustomRef,
   ReferenceCategory,
   ReferenceSaveOptions,
+  ReferenceCategoryCreated,
+  ReferencePurgePreview,
+  ReferencePurgeResult,
+  ReferenceRestoreResult,
+  ReferenceTrashEmptied,
+  ReferenceTrashListing,
   SuggestedReference,
   OpenArtBoardConfig,
   ImageGenAspectRatio,
@@ -119,6 +126,8 @@ import type {
   CliModelSchema,
   MediaModelLadder,
   ModelProbeResult,
+  DraftUpgradeOptions,
+  DraftUpgradeRequest,
 } from "./ipc/media.js";
 
 // Domain type modules (step 06 T1). Re-exported here so every existing
@@ -754,6 +763,14 @@ export interface CascadeApi {
    */
   addReferenceImage(productionId: string, fileName: string, dataUrl: string): Promise<{ path: string } | null>;
   /**
+   * Step 2: put a picked picture (inline data URL) on an EXISTING reference
+   * card — the empty card's import or the populated card's replace — in one
+   * atomic main-side op. The card keeps its id, place and every other field.
+   * Rejects with a message for the user (not a picture, damaged, can't be
+   * written or saved) and then nothing has changed. Returns the saved production.
+   */
+  setReferenceImage(productionId: string, refId: string, dataUrl: string): Promise<Production>;
+  /**
    * Step 3: a completed frame dragged onto another frame becomes a reference.
    * Copies the source frame's original file (full resolution — never the
    * resized thumbnail `boardImage` returns) into this production's
@@ -762,12 +779,28 @@ export interface CascadeApi {
    */
   addBoardFrameReference(productionId: string, sourceProductionId: string, sourceShotId: string, fileName: string): Promise<{ path: string } | null>;
   /**
-   * Step 2: delete a custom reference entirely — JSON entry, on-disk files,
-   * and every node + connection it had across all shots (output pipe, video
-   * sources, tween keyframes, edit-node sources, prompt tags, canvas
-   * placement). Returns the updated production.
+   * Step 2: delete a custom reference — its JSON entry and every node +
+   * connection it had across all shots (output pipe, video sources, tween
+   * keyframes, edit-node sources, prompt tags, canvas placement). Its files
+   * are not deleted: they move, with the record, into the project Trash
+   * (`listReferenceTrash`). Returns the updated production.
    */
   deleteReference(productionId: string, refId: string): Promise<Production>;
+  /** Where a reference is used, by the accounting purge uses (the project
+   *  document, the suites, the job queue): what a delete should name before
+   *  it asks. Empty = nothing uses it. Changes nothing. */
+  referenceDeleteReasons(productionId: string, refId: string): Promise<string[]>;
+  /** What "Purge unused references" would move to the Trash right now. Changes nothing. */
+  referencePurgePreview(productionId: string): Promise<ReferencePurgePreview>;
+  /** Purge the previewed references that are still unused (checked again in
+   *  main): records leave the project, files move to the Trash. One undo step. */
+  purgeReferences(productionId: string, refIds: string[]): Promise<ReferencePurgeResult>;
+  /** The project's trashed references (read from disk), newest first. */
+  listReferenceTrash(productionId: string): Promise<ReferenceTrashListing>;
+  /** Put one trashed reference back: record to the panel, file to the references folder. */
+  restoreReferenceFromTrash(productionId: string, itemId: string): Promise<ReferenceRestoreResult>;
+  /** Permanently delete the named Trash items. The only permanent delete of references. */
+  emptyReferenceTrash(productionId: string, itemIds: string[]): Promise<ReferenceTrashEmptied>;
   /**
    * Step 2: rename a custom reference and rewrite its `@[name]` tags across
    * every prompt store (composer, video, edit, edit-video, edit nodes, tween
@@ -1094,6 +1127,9 @@ export interface CascadeApi {
   /** A file of the production's folder (a suite's result: a Mograph export or frame, a 3D picture) as a new
    *  reference, a picture or a video by its kind. Saved, and broadcast as `production:changed`. */
   saveProductionFileAsReference(productionId: string, rel: string, opts?: ReferenceSaveOptions): Promise<{ reference: CustomRef; production: Production }>;
+  /** The save-reference popup's "New category": adds a category by name, or answers with the one already carrying
+   *  that name (any letter case) without adding a second. Saved, and broadcast as `production:changed`. */
+  createReferenceCategory(productionId: string, name: string): Promise<ReferenceCategoryCreated>;
   /** A picture of the production's folder as a shot's frame (a new take of its frame generator, piped to the output).
    *  Saved, and broadcast as `production:changed`. */
   useProductionFileAsFrame(productionId: string, rel: string, shotId: string): Promise<{ shotNumber: string; production: Production }>;
@@ -1138,12 +1174,23 @@ export interface CascadeApi {
    */
   generateVideoNode(productionId: string, shotId: string, opts: { nodeId?: string; prompt: string; model: string; resolution: string; durationSec: number; sourcePath?: string; refIds?: string[]; refSwaps?: RefSwap[]; params?: GenParams }): Promise<Production>;
   /**
-   * Step 3 node graph: finalize a Seedance 2.5 draft take (480p) at 1080p,
-   * reusing the draft job's inputs. `rel` identifies the draft take; it is
-   * replaced in place by the full-resolution clip. Returns the updated
-   * production.
+   * What a draft take (named by its file) can become right now, each choice
+   * with the provider's live price. Spends nothing; asked each time the
+   * Upgrade panel opens.
    */
-  upgradeDraftVideo(productionId: string, shotId: string, nodeId: string, rel: string): Promise<Production>;
+  draftUpgradeOptions(productionId: string, rel: string): Promise<DraftUpgradeOptions>;
+  /**
+   * Upgrade a draft take, or generate a new take from its request (see
+   * `DraftUpgradeRequest`). An upgrade takes the draft's place everywhere and
+   * keeps the draft in the take's history; it is never sent twice. Resolves
+   * with the updated production when the clip is in.
+   */
+  upgradeDraft(productionId: string, req: DraftUpgradeRequest): Promise<Production>;
+  /**
+   * Put a version kept under a take (`GraphGenItem.versions`) in the take's
+   * place: the original draft, or the final again. Free; nothing is deleted.
+   */
+  restoreTakeVersion(productionId: string, rel: string, versionRel: string): Promise<Production>;
   /**
    * Shot sequence canvas: generate the sequence's clip. The member frames
    * wired into the video node ride as visual references (the first doubles as
@@ -1152,7 +1199,14 @@ export interface CascadeApi {
    * selected take IS the sequence video that replaces the span in the
    * animatic. Returns the updated production.
    */
-  generateSequenceVideo(productionId: string, sequenceId: string, opts: { nodeId?: string; prompt: string; model: string; resolution: string; durationSec: number; refIds?: string[]; params?: GenParams }): Promise<Production>;
+  generateSequenceVideo(productionId: string, sequenceId: string, opts: { nodeId?: string; prompt: string; model: string; resolution: string; durationSec: number; refIds?: string[]; params?: GenParams; mode?: SequencePromptMode; targetSec?: number }): Promise<Production>;
+  /**
+   * Magic Sequence Prompt: write one prompt for the whole sequence, its
+   * scenes separated by timecodes from 0:00 to `targetSec`, citing only the
+   * given general references. Nothing is saved: the canvas applies the result
+   * (the sequence's graph is renderer-owned), so a failure replaces nothing.
+   */
+  writeSequenceMagicPrompt(productionId: string, sequenceId: string, opts: { targetSec: number; referenceIds: string[] }): Promise<{ prompt: string; referenceIds: string[]; targetSec: number; writtenAt: string }>;
   /**
    * Step 3 in-betweener node: generate one action block's clip (start keyframe
    * → end keyframe interpolation for `blockId`). The clip is stored on the
@@ -1295,8 +1349,9 @@ export interface CascadeApi {
    *  (mandatory source clip + prompt + references). The result is stored on the
    *  sequence's video node take history. */
   generateSequenceEditVideo(productionId: string, sequenceId: string, opts: { nodeId?: string; prompt: string; model: string; resolution?: string; durationSec?: number; sourcePath?: string; sourceRefId?: string; refIds?: string[]; params?: GenParams }): Promise<Production>;
-  /** Step 3: Magic Prompt — generate content-only prompts for the full storyboard (enables magic). */
-  generateMagicPrompts(productionId: string): Promise<Production>;
+  /** Step 3: Magic Prompt — generate content-only prompts for the full storyboard (enables magic).
+   *  `unmappedTextOnly` (Cast & Sets' Write): every entry left with no reference is saved as text only in the same run. */
+  generateMagicPrompts(productionId: string, opts?: { unmappedTextOnly?: boolean }): Promise<Production>;
   /** Step 3: Magic Prompt — regenerate ONE shot's content prompt, replacing only that entry. */
   regenerateMagicPrompt(productionId: string, shotId: string): Promise<Production>;
   /** Step 3: toggle Magic Prompt alternate state on/off (false restores original prompts). */

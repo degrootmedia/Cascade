@@ -40,6 +40,11 @@ interface ModelOptionsFormProps {
 /** Fold a flag for exclusion/identity comparisons (`aspect_ratio` ≡ `aspectRatio`). */
 const foldKey = (s: string): string => s.toLowerCase().replace(/[_-]+/g, "");
 
+/** Parameters Cascade sets itself and never offers as an option, on any
+ *  surface: a Seedance 2.5 job is a draft exactly when it is asked at 480p,
+ *  and `draft_job_id` is written only by an upgrade (shared/draft.ts). */
+const CASCADE_SET = new Set(["draft", "draftjobid"]);
+
 /** True when an aspect-ratio field (either spelling). */
 const isAspectField = (f: CliOptionField): boolean => foldKey(f.flag) === "aspectratio";
 
@@ -280,6 +285,7 @@ export function ModelOptionsForm({
     return source.filter((f) => {
       if (f.mediaRole) return false;
       if (f.name === "prompt") return false;
+      if (CASCADE_SET.has(foldKey(f.flag)) || CASCADE_SET.has(foldKey(f.name))) return false;
       if (excludeKeys.has(foldKey(f.flag)) || excludeKeys.has(foldKey(f.name))) return false;
       return true;
     });

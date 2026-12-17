@@ -21,6 +21,7 @@ import type { Production } from "../../../../shared/ipc.js";
 import { SaveVideoStillButton } from "./SaveVideoStillButton.js";
 import { XIcon } from "../icons.js";
 import { refThumbUrl } from "../production/thumb-url.js";
+import { DraftMark } from "../production/draft-ui.js";
 import {
   LIGHTBOX_IDENTITY,
   LIGHTBOX_TOGGLE_ZOOM,
@@ -65,7 +66,7 @@ export function MediaLightbox({
   /** Caption hint replacing the default image gesture hint. */
   hint?: string;
   onClose: () => void;
-  /** Left/right arrow navigation (storyboard steps between shots). */
+  /** Left/right arrow navigation (the storyboard steps between shots, the Design page between references). */
   onNavigate?: (dir: -1 | 1) => void;
   onContextMenu?: (e: ReactMouseEvent) => void;
   onVideoStillSaved?: (next: Production) => void;
@@ -115,14 +116,19 @@ export function MediaLightbox({
   onNavigateRef.current = onNavigate;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      // A dialog opened over the viewer (Save this frame's name + category
+      // popup) owns the keys typed into it: Escape there cancels the dialog
+      // (or its new-category field), and arrows move through its fields and
+      // its dropdown, never through the media behind it.
+      if (t?.closest?.(".confirm-layer")) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
         onCloseRef.current();
         return;
       }
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
       if (e.key === "ArrowLeft" && onNavigateRef.current) { e.preventDefault(); onNavigateRef.current(-1); return; }
       if (e.key === "ArrowRight" && onNavigateRef.current) { e.preventDefault(); onNavigateRef.current(1); return; }
       if (isVideo) return;
@@ -196,16 +202,20 @@ export function MediaLightbox({
           <XIcon size={13} />
         </button>
         {isVideo && !videoFailed ? (
-          <video
-            ref={videoRef}
-            className="prod-ref-lightbox-video"
-            src={src}
-            controls
-            autoPlay
-            loop={loop}
-            playsInline
-            onError={() => setVideoFailed(true)}
-          />
+          <div className="draft-host media-lightbox-video-host">
+            <video
+              ref={videoRef}
+              className="prod-ref-lightbox-video"
+              src={src}
+              controls
+              autoPlay
+              loop={loop}
+              playsInline
+              onError={() => setVideoFailed(true)}
+            />
+            {/* A 480p draft says so here too (nothing shows outside a production). */}
+            <DraftMark src={src} />
+          </div>
         ) : showStill ? (
           <img src={refThumbUrl(src)} alt={name} />
         ) : (

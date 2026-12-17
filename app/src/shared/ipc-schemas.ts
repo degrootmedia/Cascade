@@ -103,6 +103,12 @@ function checkArgCount(args: unknown[], n: number, what: string): void {
   if (args.length !== n) throw new Error(`IPC validation: ${what} takes ${n} argument${n === 1 ? "" : "s"}`);
 }
 
+/** A list of ids (reference ids, Trash item ids): short strings, a bounded count. */
+function checkIdList(v: unknown, what: string): void {
+  if (!Array.isArray(v) || v.length > 5000) throw new Error(`IPC validation: ${what} must be a list of at most 5000 ids`);
+  for (const id of v) checkPathString(id, what, 256);
+}
+
 /** A refinement loop's candidate ("c0", "c3"). */
 function checkCandidateId(v: unknown): void {
   if (!isString(v) || !/^c\d{1,3}$/.test(v)) throw new Error("IPC validation: candidate id is not valid");
@@ -671,6 +677,39 @@ const validators: Record<string, (args: unknown[]) => void> = {
     if (o !== undefined && (typeof o !== "object" || o === null)) throw new Error("IPC validation: reference options must be an object");
     if (o?.name !== undefined && (typeof o.name !== "string" || o.name.length > 128)) throw new Error("IPC validation: reference name must be a string of at most 128 chars");
     if (o?.categoryId !== undefined && (typeof o.categoryId !== "string" || o.categoryId.length > 256)) throw new Error("IPC validation: reference categoryId must be a string of at most 256 chars");
+  },
+  "production:createReferenceCategory": (args) => {
+    checkArgCount(args, 2, "createReferenceCategory");
+    checkPathString(args[0], "productionId", 256);
+    if (typeof args[1] !== "string" || args[1].length > 256) throw new Error("IPC validation: category name must be a string of at most 256 chars");
+  },
+  "production:referenceDeleteReasons": (args) => {
+    checkArgCount(args, 2, "referenceDeleteReasons");
+    checkPathString(args[0], "productionId", 256);
+    checkPathString(args[1], "refId", 256);
+  },
+  "production:referencePurgePreview": (args) => {
+    checkArgCount(args, 1, "referencePurgePreview");
+    checkPathString(args[0], "productionId", 256);
+  },
+  "production:purgeReferences": (args) => {
+    checkArgCount(args, 2, "purgeReferences");
+    checkPathString(args[0], "productionId", 256);
+    checkIdList(args[1], "refIds");
+  },
+  "production:listReferenceTrash": (args) => {
+    checkArgCount(args, 1, "listReferenceTrash");
+    checkPathString(args[0], "productionId", 256);
+  },
+  "production:restoreReferenceFromTrash": (args) => {
+    checkArgCount(args, 2, "restoreReferenceFromTrash");
+    checkPathString(args[0], "productionId", 256);
+    checkPathString(args[1], "itemId", 64);
+  },
+  "production:emptyReferenceTrash": (args) => {
+    checkArgCount(args, 2, "emptyReferenceTrash");
+    checkPathString(args[0], "productionId", 256);
+    checkIdList(args[1], "itemIds");
   },
   "production:useFileAsFrame": (args) => {
     checkArgCount(args, 3, "useFileAsFrame");

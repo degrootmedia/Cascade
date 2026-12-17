@@ -334,7 +334,73 @@ describe("portrait sizes in the image form", () => {
   });
 });
 
-const suiteProps = (prod: Production, onProdChange: (p: Production) => void = () => {}) => ({
+describe("resolutions in the image form", () => {
+  function form(resolution: string, schema: Partial<CliModelSchema> | null, onResolutionChange = vi.fn()) {
+    return createElement(ImageGenForm, {
+      models: [{ id: "openart:x", displayName: "X", description: "", imageInput: true, videoInput: false, cost: null }],
+      model: "openart:x",
+      onModelChange: () => {},
+      resolution,
+      onResolutionChange,
+      aspectRatio: "16:9",
+      onAspectRatioChange: () => {},
+      schema: schema as CliModelSchema | null,
+      params: {},
+      onParamsChange: () => {},
+      persistKey: "t",
+      prompt: "",
+      onPromptChange: () => {},
+      promptRefs: [],
+      render: "controls",
+    });
+  }
+  const box = () => Array.from(document.querySelectorAll<HTMLSelectElement>("select")).find((s) => s.closest("label")?.textContent?.startsWith("Resolution"))!;
+  const tiers = () => Array.from(box().options).map((o) => o.value);
+  /** A schema as `model get` gives it: `resolution` lists the model's own tiers (Nano Banana 3 lists 8k), or is absent. */
+  const schemaWith = (values?: string[]) => ({
+    jobType: "image", cliVersion: null, fetchedAt: 0, aspectRatios: ["16:9"], durations: [], roles: [], raw: null,
+    fields: values ? [{ name: "resolution", flag: "resolution", aliases: [], kind: "enum", group: "basic", values, default: values[0] }] : [],
+  }) as unknown as CliModelSchema;
+
+  it("offers the tiers the model lists, 8k included", async () => {
+    await act(async () => { root!.render(form("4k", schemaWith(["1k", "2k", "4k", "8k"]))); });
+    expect(tiers()).toEqual(["1k", "2k", "4k", "8k"]);
+    expect(box().value).toBe("4k");
+  });
+
+  it("offers the stock tiers for a model that lists none, and before its options are known", async () => {
+    await act(async () => { root!.render(form("2k", schemaWith())); });
+    expect(tiers()).toEqual(["1k", "2k", "4k"]);
+    await act(async () => { root!.render(form("2k", null)); });
+    expect(tiers()).toEqual(["1k", "2k", "4k"]);
+  });
+
+  it("picking 8k reports 8k", async () => {
+    const change = vi.fn();
+    await act(async () => { root!.render(form("4k", schemaWith(["1k", "2k", "4k", "8k"]), change)); });
+    await act(async () => {
+      box().value = "8k";
+      box().dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(change).toHaveBeenCalledWith("8k");
+  });
+
+  it("shows an 8k pick as saved while the model's options load, then as the tier it is sent as; the pick is never changed for the user", async () => {
+    const change = vi.fn();
+    await act(async () => { root!.render(form("8k", null, change)); });
+    expect(box().value).toBe("8k");
+    // A model without 8k: main sends the closest tier it has (closestResolution), and the box shows that one.
+    await act(async () => { root!.render(form("8k", schemaWith(["1k", "2k", "4k"]), change)); });
+    expect(tiers()).toEqual(["1k", "2k", "4k"]);
+    expect(box().value).toBe("4k");
+    // Back on a model with 8k, the pick is there again.
+    await act(async () => { root!.render(form("8k", schemaWith(["1k", "2k", "4k", "8k"]), change)); });
+    expect(box().value).toBe("8k");
+    expect(change).not.toHaveBeenCalled();
+  });
+});
+
+const suiteProps =(prod: Production, onProdChange: (p: Production) => void = () => {}) => ({
   prod,
   onProdChange,
   models: [{ id: "openart:x", displayName: "X", description: "", imageInput: true, videoInput: false, cost: null }],
@@ -459,5 +525,50 @@ describe("History's right-click", () => {
     await act(async () => { await Promise.resolve(); });
     expect(useSuiteEntryAsFrame).toHaveBeenCalledWith("p1", "b", "s1");
     expect(document.querySelector('[data-testid="suite-canvas-status"]')?.textContent).toBe("Shot 0100 shows “a gondola at dusk” now, on the storyboard and in the animatic.");
+  });
+});
+
+describe("8k in the suite, end to end", () => {
+  it("offers 8k for a model that lists it, and sends 8k when it is picked", async () => {
+    const schema = {
+      jobType: "image", cliVersion: null, fetchedAt: 0, aspectRatios: ["16:9"], durations: [], roles: [], raw: null,
+      fields: [{ name: "resolution", flag: "resolution", aliases: [], kind: "enum", group: "basic", values: ["1k", "2k", "4k", "8k"], default: "1k" }],
+    };
+    let sent: { resolution?: string } | null = null;
+    const session: SuiteSession = { version: 1, entries: [], selectedId: null, draft: { ...gen, resolution: "4k" } };
+    await renderSuite(session, {
+      modelOptions: async () => schema,
+      generateSuiteImage: (_id: string, req: { resolution?: string }) => {
+        sent = req;
+        return new Promise(() => {});
+      },
+    });
+    await act(async () => { await Promise.resolve(); });
+    const box = Array.from(document.querySelectorAll<HTMLSelectElement>(".suite-prompt select")).find((s) => s.closest("label")?.textContent?.startsWith("Resolution"))!;
+    expect(Array.from(box.options).map((o) => o.value)).toEqual(["1k", "2k", "4k", "8k"]);
+    expect(box.value).toBe("4k");
+    await act(async () => {
+      box.value = "8k";
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(box.value).toBe("8k");
+    await click(document.querySelector(".suite-prompt .prod-edit-go"));
+    expect(sent!.resolution).toBe("8k");
+  });
+});
+
+describe("a failed generation in the suite", () => {
+  it("shows what main said, without Electron's wrapper or the error's class name", async () => {
+    const session: SuiteSession = { version: 1, entries: [], selectedId: null, draft: { ...gen } };
+    await renderSuite(session, {
+      generateSuiteImage: async () => {
+        // What the renderer is handed when main's handler throws a GenerationFailedError.
+        throw new Error("Error invoking remote method 'suite:generate': GenerationFailedError: Higgsfield generation failed (job 8c8bc1ca…). Higgsfield gave no reason. Sending it again can go through.");
+      },
+    });
+    await click(document.querySelector(".suite-prompt .prod-edit-go"));
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { await Promise.resolve(); });
+    expect(document.querySelector(".suite-prompt .error-text")?.textContent).toBe("Higgsfield generation failed (job 8c8bc1ca…). Higgsfield gave no reason. Sending it again can go through.");
   });
 });

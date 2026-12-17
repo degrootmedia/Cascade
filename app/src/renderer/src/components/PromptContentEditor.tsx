@@ -617,11 +617,10 @@ export const PromptContentEditor = forwardRef<PromptContentHandle, {
     }
     const sel = window.getSelection();
     const inBox = !!sel && sel.rangeCount > 0 && el.contains(sel.getRangeAt(0).startContainer);
-    // `inBox` alone is NOT focus: the rebuild path below restores a caret into
-    // the box even while it is unfocused (selection sits inside without the
-    // element holding focus), so a later external change would be wrongly
-    // deferred forever. Require the box (or a chip inside it) to actually be
-    // the active element.
+    // `inBox` alone is NOT focus: a selection can sit inside the box without
+    // the element holding focus, and treating that as focus would defer a
+    // later external change forever. Require the box (or a chip inside it)
+    // to actually be the active element.
     const focusedHere = document.activeElement === el || el.contains(document.activeElement);
     // While the box (or a chip inside it) actually holds focus, external text
     // is deferred so typing never jumps — except tag-only diffs (graph
@@ -664,8 +663,16 @@ export const PromptContentEditor = forwardRef<PromptContentHandle, {
         }
       }
     }
-    const r = offsetToRange(el, at);
-    if (sel) { sel.removeAllRanges(); sel.addRange(r); }
+    // The caret goes back only into a box that is being edited (it holds
+    // focus, a chip is being dragged, or a connect asked for the caret).
+    // Chromium focuses an editable box when the selection is put inside it,
+    // so restoring it into a box nobody is in would take focus there, and
+    // the box would then hold back the next change made from outside it.
+    if (sel && (focusedHere || hasPendingDrag || tag)) {
+      const r = offsetToRange(el, at);
+      sel.removeAllRanges();
+      sel.addRange(r);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text]);
 

@@ -11,7 +11,7 @@
  * wires and tags agree after each step.
  */
 import { describe, it, expect } from "vitest";
-import { addGraphNode, applyConnection, connectionToEdge, promptRefWires, promptWiresAfterConnect, reconcilePromptRefEdges, removeGraphNode, withPromptRefWires, type FlowConnection } from "../src/shared/graph/connect.js";
+import { addGraphNode, applyConnection, connectionToEdge, planPromptWireChange, promptRefSlots, promptRefWires, promptWiresAfterConnect, reconcilePromptRefEdges, removeGraphNode, withPromptRefWires, type FlowConnection } from "../src/shared/graph/connect.js";
 import { refTagNames, syncRefTags } from "../src/shared/prompt-grammar.js";
 import { materializeGraph } from "../src/shared/graph/materialize.js";
 import { normalizeGraph } from "../src/shared/graph/normalize.js";
@@ -68,7 +68,7 @@ describe("reconnecting an already-wired reference", () => {
 describe("syncRefTags makes the tag sequence match the wire list", () => {
   const KNOWN = ["Alpha", "Bravo", "Charlie"];
   it("swap: replacing the first name rewrites that tag in place", () => {
-    expect(syncRefTags("Ride @[Alpha] with @[Bravo]", ["Charlie", "Bravo"], KNOWN)).toBe("Ride @[Charlie] with @[Bravo]");
+    expect(syncRefTags("Ride @[Alpha] with @[Bravo]", ["Charlie", "Bravo"], KNOWN, new Map([["Alpha", "Charlie"]]))).toBe("Ride @[Charlie] with @[Bravo]");
   });
   it("disconnect: dropping a name removes its tag; reconnect appends it back", () => {
     const off = syncRefTags("Ride @[Alpha] with @[Bravo]", ["Alpha"], KNOWN);
@@ -76,8 +76,8 @@ describe("syncRefTags makes the tag sequence match the wire list", () => {
     const back = syncRefTags(off, ["Alpha", "Bravo"], KNOWN);
     expect(refTagNames(back)).toEqual(["Alpha", "Bravo"]);
   });
-  it("reorder follows the list while tag positions stay put", () => {
-    expect(syncRefTags("@[Alpha] leads, @[Bravo] follows", ["Bravo", "Alpha"], KNOWN)).toBe("@[Bravo] leads, @[Alpha] follows");
+  it("each chip stays beside its own words whatever the list order (bug #45)", () => {
+    expect(syncRefTags("@[Alpha] leads, @[Bravo] follows", ["Bravo", "Alpha"], KNOWN)).toBe("@[Alpha] leads, @[Bravo] follows");
   });
   it("leaves dangling tags and prose untouched, and is identity when in sync", () => {
     const t = "Meet @[Ghost] and @[Alpha].";
@@ -101,15 +101,14 @@ describe("withPromptRefWires rebuilds one prompt's wires from a list", () => {
 
 describe("end-to-end op sequence (the modal's single-list path)", () => {
   const NAME = new Map(REFS.map((r) => [`ref:${r.id}`, r.name]));
-  const KNOWN = REFS.map((r) => r.name);
-  /** One modal wire mutation: graph + text both rebuilt from the new list. */
-  function applyWires(state: { g: Graph; text: string }, next: string[]): { g: Graph; text: string } {
-    const g = withPromptRefWires(state.g, "composer", next);
-    const names = next.flatMap((s) => (NAME.has(s) ? [NAME.get(s)!] : []));
-    return { g, text: syncRefTags(state.text, names, KNOWN) };
+  /** One modal wire mutation: graph + text both follow the new place list
+   *  (`planPromptWireChange`, the modal's one path). */
+  function applyWires(state: { g: Graph; text: string }, next: readonly (string | null)[]): { g: Graph; text: string } {
+    const plan = planPromptWireChange(state.g, "composer", next, REFS);
+    return { g: plan.graph, text: plan.syncText(state.text) };
   }
   const assertSynced = (s: { g: Graph; text: string }) => {
-    expect(refTagNames(s.text)).toEqual(promptRefWires(s.g, "composer").map((w) => NAME.get(w)));
+    expect([...refTagNames(s.text)].sort()).toEqual(promptRefWires(s.g, "composer").map((w) => NAME.get(w)).sort());
     expect(normalizeGraph(s.g).issues).toEqual([]);
   };
 
@@ -117,26 +116,35 @@ describe("end-to-end op sequence (the modal's single-list path)", () => {
     let s = { g: baseGraph(), text: "Ride @[Alpha] with @[Bravo]" };
     assertSynced(s);
     // Swap: Charlie dropped onto Alpha's occupied socket 0.
-    s = applyWires(s, promptWiresAfterConnect(promptRefWires(s.g, "composer"), "ref:rc", 0));
-    expect(promptRefWires(s.g, "composer")).toEqual(["ref:rc", "ref:rb"]);
+    s = applyWires(s, promptWiresAfterConnect(promptRefSlots(s.g, "composer"), "ref:rc", 0));
+    expect(promptRefSlots(s.g, "composer")).toEqual(["ref:rc", "ref:rb"]);
     expect(s.text).toBe("Ride @[Charlie] with @[Bravo]");
     assertSynced(s);
-    // Disconnect Charlie (drag its wire off / Delete its edge).
-    s = applyWires(s, promptRefWires(s.g, "composer").filter((w) => w !== "ref:rc"));
-    expect(refTagNames(s.text)).toEqual(["Bravo"]);
+    // Disconnect Charlie (drag its wire off / Delete its edge): its place
+    // is left empty and Bravo keeps place 2 and its words.
+    s = applyWires(s, promptRefSlots(s.g, "composer").map((w) => (w === "ref:rc" ? null : w)));
+    expect(promptRefSlots(s.g, "composer")).toEqual([null, "ref:rb"]);
+    expect(s.text).toBe("Ride  with @[Bravo]");
     assertSynced(s);
-    // Reconnect Charlie on the open socket — the tag comes back.
-    s = applyWires(s, promptWiresAfterConnect(promptRefWires(s.g, "composer"), "ref:rc", null));
+    // Reconnect Charlie on the open socket — the tag comes back, after the last place.
+    s = applyWires(s, promptWiresAfterConnect(promptRefSlots(s.g, "composer"), "ref:rc", null));
+    expect(promptRefSlots(s.g, "composer")).toEqual([null, "ref:rb", "ref:rc"]);
     expect(refTagNames(s.text)).toEqual(["Bravo", "Charlie"]);
     assertSynced(s);
     // Reconnect again — no duplicate, no reorder.
-    s = applyWires(s, promptWiresAfterConnect(promptRefWires(s.g, "composer"), "ref:rc", null));
-    expect(promptRefWires(s.g, "composer")).toEqual(["ref:rb", "ref:rc"]);
+    s = applyWires(s, promptWiresAfterConnect(promptRefSlots(s.g, "composer"), "ref:rc", null));
+    expect(promptRefSlots(s.g, "composer")).toEqual([null, "ref:rb", "ref:rc"]);
     assertSynced(s);
-    // Move Bravo onto Charlie's socket: Bravo takes the slot, cited once.
-    s = applyWires(s, promptWiresAfterConnect(promptRefWires(s.g, "composer"), "ref:rb", 1));
-    expect(promptRefWires(s.g, "composer")).toEqual(["ref:rb"]);
+    // Move Bravo onto Charlie's socket: Bravo takes that place, cited once,
+    // and its own old place is left empty.
+    s = applyWires(s, promptWiresAfterConnect(promptRefSlots(s.g, "composer"), "ref:rb", 2));
+    expect(promptRefSlots(s.g, "composer")).toEqual([null, null, "ref:rb"]);
     expect(refTagNames(s.text)).toEqual(["Bravo"]);
+    assertSynced(s);
+    // Fill the first empty place by dropping Alpha onto it.
+    s = applyWires(s, promptWiresAfterConnect(promptRefSlots(s.g, "composer"), "ref:ra", 0));
+    expect(promptRefSlots(s.g, "composer")).toEqual(["ref:ra", null, "ref:rb"]);
+    expect(refTagNames(s.text)).toEqual(["Bravo", "Alpha"]);
     assertSynced(s);
   });
 });
@@ -157,16 +165,15 @@ describe("video prompts: generation wires share the socket space", () => {
 
   it("swapping a ref onto the generation wire's socket replaces it, tags follow by identity not index", () => {
     const g0 = videoGraph();
-    const next = promptWiresAfterConnect(promptRefWires(g0, VP), "ref:rc", 1);
-    const g = withPromptRefWires(g0, VP, next);
-    expect(promptRefWires(g, VP)).toEqual(["ref:ra", "ref:rc", "ref:rb"]);
-    const names = next.flatMap((s) => (s.startsWith("ref:") ? [REFS.find((r) => `ref:${r.id}` === s)!.name] : []));
-    expect(refTagNames(syncRefTags("Move @[Alpha] then @[Bravo]", names, REFS.map((r) => r.name)))).toEqual(["Alpha", "Charlie", "Bravo"]);
+    const plan = planPromptWireChange(g0, VP, promptWiresAfterConnect(promptRefSlots(g0, VP), "ref:rc", 1), REFS);
+    expect(promptRefWires(plan.graph, VP)).toEqual(["ref:ra", "ref:rc", "ref:rb"]);
+    // Alpha and Bravo keep their words; Charlie (new) is added.
+    expect(plan.syncText("Move @[Alpha] then @[Bravo]")).toBe("Move @[Alpha] then @[Bravo]\n\n@[Charlie]");
   });
 
-  it("text reorder pours refs around the generation wire, which keeps its slot", () => {
-    const g = reconcilePromptRefEdges(videoGraph(), VP, ["rb", "ra"]);
-    expect(promptRefWires(g, VP)).toEqual(["ref:rb", "imagegen", "ref:ra"]);
+  it("moving chips around the text moves no wire; the generation wire keeps its place too", () => {
+    const g0 = videoGraph();
+    expect(reconcilePromptRefEdges(g0, VP, ["rb", "ra"])).toBe(g0);
   });
 
   it("a video node's clip wire shares the sockets with the tags, keeps its place, and goes with its node", () => {
@@ -181,17 +188,19 @@ describe("video prompts: generation wires share the socket space", () => {
     // Dropped again on the open socket: no second wire.
     g = withPromptRefWires(g, VP, promptWiresAfterConnect(promptRefWires(g, VP), CLIP, null));
     expect(promptRefWires(g, VP)).toEqual(["ref:ra", "ref:rb", CLIP]);
-    // Dropped on Alpha's socket: it takes that slot and is wired once.
-    g = withPromptRefWires(g, VP, promptWiresAfterConnect(promptRefWires(g, VP), CLIP, 0));
-    expect(promptRefWires(g, VP)).toEqual([CLIP, "ref:rb"]);
-    // The text is edited (tags reordered, one typed in): the clip keeps its slot.
+    // Dropped on Alpha's socket: it takes that place and is wired once;
+    // its old place (the last one) goes with it.
+    g = withPromptRefWires(g, VP, promptWiresAfterConnect(promptRefSlots(g, VP), CLIP, 0));
+    expect(promptRefSlots(g, VP)).toEqual([CLIP, "ref:rb"]);
+    // The text is edited (tags reordered, one typed in): the clip keeps its place.
     g = reconcilePromptRefEdges(g, VP, ["rb", "ra"]);
     expect(promptRefWires(g, VP)).toEqual([CLIP, "ref:rb", "ref:ra"]);
     expect(normalizeGraph(g).issues.join(" | ")).toBe("");
-    // Its node is deleted: the wire goes and the others close up.
+    // Its node is deleted: the wire goes, its place is left empty and the
+    // others keep theirs.
     g = removeGraphNode(g, CLIP);
-    expect(promptRefWires(g, VP)).toEqual(["ref:rb", "ref:ra"]);
-    expect(g.edges.filter((e) => e.to.node === VP && /^in-ref-/.test(e.to.port)).map((e) => e.to.port).sort()).toEqual(["in-ref-0", "in-ref-1"]);
+    expect(promptRefSlots(g, VP)).toEqual([null, "ref:rb", "ref:ra"]);
+    expect(g.edges.filter((e) => e.to.node === VP && /^in-ref-/.test(e.to.port)).map((e) => e.to.port).sort()).toEqual(["in-ref-1", "in-ref-2"]);
   });
 
   it("a clip source whose node is not on the canvas makes no wire", () => {
@@ -201,14 +210,14 @@ describe("video prompts: generation wires share the socket space", () => {
   });
 });
 
-describe("reconcilePromptRefEdges syncs wires to text (ordered)", () => {
+describe("reconcilePromptRefEdges syncs wires to text (by identity)", () => {
   it("adds a wire for a hand-typed tag of a placed reference", () => {
     const g = reconcilePromptRefEdges(baseGraph(), "composer", ["ra", "rb", "rc"]);
     expect(wiresOf(g)).toEqual(["ref:ra", "ref:rb", "ref:rc"]);
   });
 
-  it("reorders wires when the prompt's tags are reordered", () => {
-    const g = reconcilePromptRefEdges(baseGraph(), "composer", ["rb", "ra"]);
-    expect(wiresOf(g)).toEqual(["ref:rb", "ref:ra"]);
+  it("keeps each wire on its place when the prompt's tags are reordered (bug #45)", () => {
+    const g0 = baseGraph();
+    expect(reconcilePromptRefEdges(g0, "composer", ["rb", "ra"])).toBe(g0);
   });
 });

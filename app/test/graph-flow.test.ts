@@ -95,7 +95,7 @@ describe("graphEdgesToFlow reproduces the canvas picture", () => {
     );
     const flow = graphEdgesToFlow(g, { selected: new Set(), colors: COLORS });
     const clip = flow.find((e) => e.id === "e-videogen-videoprompt:vid1-0")!;
-    expect(clip).toMatchObject({ source: "videogen", target: "videoprompt:vid1", targetHandle: "in-ref-0", style: { stroke: "#d946ef" } });
+    expect(clip).toMatchObject({ source: "videogen", target: "videoprompt:vid1", targetHandle: "in-ref-0", style: { stroke: "#a855f7" } });
     expect(clip.deletable).toBeUndefined();
     const frame = flow.find((e) => e.id === "e-imagegen-videoprompt:vid1-1")!;
     expect(frame).toMatchObject({ targetHandle: "in-ref-1", style: { stroke: "#3b82c4" } });

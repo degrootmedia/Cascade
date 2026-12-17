@@ -362,7 +362,8 @@ describe("TimelineEditor", () => {
     it("video and image strips read as their shot; audio and untied strips keep their file name", async () => {
       await renderWith({ ...makeProduction(shotTimeline()), scenes: scenes("0100") });
       expect(labelOf("c1")).toBe("◀ Shot 0100");
-      expect(labelOf("c2")).toBe("Shot 0200");
+      // Shot 0200 is cut in twice (c2 and c5): its segments are lettered.
+      expect(labelOf("c2")).toBe("Shot 0200A");
       expect(labelOf("c3")).toBe("vo.mp3");
       expect(labelOf("c4")).toBe("loose take.mp4");
       // One line: the file name is not printed on the strip as well.
@@ -374,7 +375,7 @@ describe("TimelineEditor", () => {
       await renderWith({ ...makeProduction(shotTimeline()), scenes: scenes("0100") }, { "clips/one.mp4": "out/proxies/one-x.mp4" });
       expect(labelOf("c1")).toBe("◀ Shot 0100 · proxy");
       expect(clipEl("c1").title).toMatch(/^◀ Shot 0100 · proxy · one\.mp4 · 4\.00s · /);
-      expect(clipEl("c2").title).toMatch(/^Shot 0200 · two\.jpg · 3\.00s · /);
+      expect(clipEl("c2").title).toMatch(/^Shot 0200A · two\.jpg · 3\.00s · follows the shot's Frame Output · /);
       // Already the label: not said twice.
       expect(clipEl("c4").title).toMatch(/^loose take\.mp4 · 2\.00s · /);
       expect(clipEl("c3").title).toMatch(/^vo\.mp3 · 9\.00s · /);
@@ -386,7 +387,7 @@ describe("TimelineEditor", () => {
       expect(labelOf("c1")).toBe("◀ Shot 0100");
       await renderWith({ ...makeProduction(timeline), scenes: scenes("0150") });
       expect(labelOf("c1")).toBe("◀ Shot 0150");
-      expect(labelOf("c2")).toBe("Shot 0200");
+      expect(labelOf("c2")).toBe("Shot 0200A");
       // The clip itself is untouched: only the label moved.
       expect(timeline.clips[0]).toMatchObject({ srcRel: "clips/one.mp4", shotId: "s1", sourceInSec: 0, sourceOutSec: 4, timelineStartSec: 0 });
     });
@@ -395,7 +396,7 @@ describe("TimelineEditor", () => {
       await renderWith({ ...makeProduction(shotTimeline()), scenes: scenes("0100") });
       expect(parseFloat(clipEl("c5").style.width)).toBeLessThan(32);
       expect(labelOf("c5")).toBeNull();
-      expect(clipEl("c5").title).toMatch(/^Shot 0200 · tiny\.jpg · 0\.10s · /);
+      expect(clipEl("c5").title).toMatch(/^Shot 0200B · tiny\.jpg · 0\.10s · /);
       expect(parseFloat(clipEl("c2").style.width)).toBeGreaterThanOrEqual(32);
     });
 
@@ -618,7 +619,7 @@ describe("TimelineEditor", () => {
     // Four job clusters, in order, separated in one toolbar.
     const groups = [...toolbar.querySelectorAll('[role="group"]')];
     expect(groups.map((g) => g.getAttribute("aria-label"))).toEqual([
-      "Editing actions", "Speed", "Track and clip adding", "View and fit",
+      "Editing actions", "Takes", "Speed", "Track and clip adding", "View and fit",
     ]);
     expect(toolbar.querySelectorAll(".prod-tl-sep").length).toBeGreaterThanOrEqual(3);
     const groupOf = (el: Element) => el.closest('[role="group"]')?.getAttribute("aria-label");
@@ -630,6 +631,8 @@ describe("TimelineEditor", () => {
       ["Redo", "Redo (Ctrl+Shift+Z)", "Editing actions"],
       ["Split at playhead", "Split at playhead (S)", "Editing actions"],
       ["Delete selected", "Delete selected (Delete)", "Editing actions"],
+      ["Takes", "Takes (T)", "Takes"],
+      ["Pin take", "Pin take", "Takes"],
       ["Reverse", "Reverse", "Speed"],
       ["Mute clips", "Mute clips", "Speed"],
       ["Add ramp", "Add ramp", "Speed"],
@@ -641,6 +644,7 @@ describe("TimelineEditor", () => {
       ["Add audio track", "Add audio track", "Track and clip adding"],
       ["Add clip", "Add clip", "Track and clip adding"],
       ["Import audio", "Import audio", "Track and clip adding"],
+      ["Refresh from Storyboard", "Refresh from Storyboard", "Track and clip adding"],
       ["Fit total", "Fit total", "View and fit"],
     ];
     for (const [label, titlePart, group] of iconActions) {

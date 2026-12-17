@@ -82,6 +82,34 @@ describe("GenHistoryStrip order", () => {
   });
 });
 
+describe("video take tiles", () => {
+  it("read the stable take number (T1 = oldest) and star a select-tagged take", () => {
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        createElement(GenHistoryStrip, {
+          // Newest first; T2 was deleted, so the numbers have a gap.
+          items: [
+            { url: "", prompt: "wide", path: "v/t4.mp4", takeNo: 4 },
+            { url: "", prompt: "push in", path: "v/t3.mp4", takeNo: 3, select: true },
+            { url: "", prompt: "", path: "v/t1.mp4", takeNo: 1 },
+          ],
+          selected: 0,
+          media: "video" as const,
+          onSelect: noop,
+          onContextMenu: noop,
+          history: { kind: "video" as const, nodeId: "vid0", title: "Video generation" },
+        }),
+      );
+    });
+    const buttons = [...container.querySelectorAll(".prod-graph-gen-strip > button")];
+    expect(buttons.map((b) => b.querySelector("span")?.textContent)).toEqual(["T1", "T3", "T4"]);
+    expect(buttons.map((b) => !!b.querySelector(".prod-take-star"))).toEqual([false, true, false]);
+    expect(buttons[1].getAttribute("title")).toBe("T3 ★ select: push in — right-click for options");
+    expect(buttons[0].getAttribute("title")).toBe("T1: Clip — right-click for options");
+  });
+});
+
 describe("a take whose file is not on disk", () => {
   it("says so on its tile and keeps its place in the strip; the other takes show as before", () => {
     root = createRoot(container);

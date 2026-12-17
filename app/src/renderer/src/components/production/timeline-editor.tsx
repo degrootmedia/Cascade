@@ -65,7 +65,14 @@ import {
   splitAtPlayhead,
   splitClipAt,
   trimClip,
+  cutToTakeAt,
+  insertTakeAfter,
+  reconcileTimelineShotMedia,
+  setClipsPinned,
+  shotSegmentLetters,
+  swapClipTake,
   type Production,
+  type ProductionShot,
   type ProductionTimeline,
   type SpeedKeyframe,
   type TimelineClip,
@@ -73,12 +80,16 @@ import {
   type TimelineTrack,
 } from "../../../../shared/ipc.js";
 import { resolveShotDisplay } from "../../../../shared/selected-output.js";
+import { clipMediaPath, clipTakeOf, segmentLabel, segmentTakeLabel, shotTakes, takeForClip, takesInCut, type ShotTake } from "../../../../shared/animatic-takes.js";
+import { TakePicker, probeTakeSec, type TakeAction } from "./take-picker.js";
+import { StoryboardRefreshPanel } from "./storyboard-refresh-panel.js";
 import { cascadeMedia } from "./animatic.js";
 import { usePersistedNumber } from "./persisted-state.js";
 import type { HistoryCommitMeta } from "../../../../shared/ipc.js";
 import { EMPTY_LOOP_REGION, loopSpan, withLoopPoint, type TimelineLoopRegion } from "./timeline-preview.js";
 import { HelpTip } from "../common/HelpTip.js";
 import { uid } from "./hex.js";
+import { DraftMark } from "./draft-ui.js";
 
 const VIDEO_ROW_H = 56;
 /** Audio headers stack name / volume slider / buttons (Item 3), so
@@ -88,6 +99,8 @@ const RULER_H = 18;
 /** The narrowest strip that still shows a label: the label's 8px insets
  *  (clear of the 7px trim handles), its padding, and one character. */
 const LABEL_MIN_STRIP_PX = 32;
+/** The narrowest strip that shows "DRAFT · 6d" whole enough to read. */
+const DRAFT_CHIP_MIN_STRIP_PX = 72;
 const HEADER_W = 172;
 /** Track-header panel width bounds + persistence key (Item 3: the
  *  panel is drag-resizable and the width survives sessions). */
@@ -124,6 +137,9 @@ const TL_ICONS: Record<string, ReactNode> = {
   addClip: (<><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M12 9v6M9 12h6" /></>),
   importAudio: (<><path d="M12 3.5v9" /><path d="m8 8.5 4 4 4-4" /><path d="M4 15.5v3A1.5 1.5 0 0 0 5.5 20h13A1.5 1.5 0 0 0 20 18.5v-3" /></>),
   fitTotal: (<><path d="M4 15.5h16" /><path d="m7.2 13.1-3 2.4 3 2.4M16.8 13.1l3 2.4-3 2.4" /><path d="M8 15.5V11M12 15.5V9.5M16 15.5V11" /></>),
+  takes: (<><rect x="7" y="3.5" width="13.5" height="10" rx="1.6" /><path d="M4.5 7.5v10a1.6 1.6 0 0 0 1.6 1.6h10.4" /><path d="M12.2 6.6v4.8l3.8-2.4z" fill="currentColor" stroke="none" /></>),
+  pin: (<><path d="M9 3.5h6M10 3.5l-.6 6.2-3 2.8h11.2l-3-2.8-.6-6.2" /><path d="M12 12.5v8" /></>),
+  refresh: (<><rect x="3.5" y="4" width="5" height="4" rx=".8" /><rect x="3.5" y="10" width="5" height="4" rx=".8" /><rect x="3.5" y="16" width="5" height="4" rx=".8" /><path d="M12 7.5h6.5a2 2 0 0 1 2 2v6" /><path d="m18 13.5 2.5 2.6 2.5-2.6" /><path d="M12 18h4.5" /></>),
 };
 
 function TlIcon({ name }: { name: string }) {
@@ -839,6 +855,10 @@ export function TimelineEditor({
     } else if (!mod && (e.key === "s" || e.key === "S")) {
       e.preventDefault();
       doSplitAtPlayhead();
+    } else if (!mod && !e.altKey && (e.key === "t" || e.key === "T")) {
+      // T opens the selected segment's takes.
+      e.preventDefault();
+      if (takeTarget) setTakesOpen((v) => !v);
     } else if (!mod && (e.code === "KeyI" || e.key === "i" || e.key === "I")) {
       // I marks the loop In point at the playhead; Alt+I clears it.
       e.preventDefault();
@@ -855,6 +875,89 @@ export function TimelineEditor({
     () => timelineStripNames({ scenes: production.scenes, shotSequences: production.shotSequences }),
     [production.scenes, production.shotSequences]
   );
+
+  // ---- takes: several clips of one shot -------------------------------------
+  const shotById = useMemo(
+    () => new Map<string, ProductionShot>(production.scenes.flatMap((sc) => sc.shots).map((s) => [s.id, s])),
+    [production.scenes]
+  );
+  /** Strip words for a shot's segments once it has several, or one is
+   *  pinned: "Shot 0300B · T7", plus the tooltip line. A shot's lone,
+   *  following segment keeps its plain "Shot 0300". */
+  const segmentInfo = useMemo(() => {
+    const letters = shotSegmentLetters(timeline);
+    const out = new Map<string, { label: string; note: string; pinned: boolean }>();
+    for (const c of timeline.clips) {
+      if (!c.shotId || c.sourceKind === "audio") continue;
+      if (!letters.has(c.id) && !c.pinned) continue;
+      const shot = shotById.get(c.shotId);
+      if (!shot) continue;
+      const take = takeForClip(shot, production, c);
+      const label = segmentTakeLabel(shot, c, letters, take);
+      const source = c.sourceKind === "video" ? `source ${(c.sourceInSec ?? 0).toFixed(1)}–${(c.sourceOutSec ?? 0).toFixed(1)}s` : "";
+      const facts = [take?.nodeLabel, take?.model, source].filter(Boolean).join(", ");
+      // The tooltip's tail: which take, from where, and whether it follows.
+      const note = `${facts ? `${facts} — ` : ""}${c.pinned
+        ? "pinned: plays this take, whatever the storyboard's Frame Output becomes"
+        : "follows the shot's Frame Output"}`;
+      out.set(c.id, { label, note, pinned: !!c.pinned });
+    }
+    return out;
+  }, [timeline, shotById, production]);
+
+  const [takesOpen, setTakesOpen] = useState(false);
+  const [refreshOpen, setRefreshOpen] = useState(false);
+  const closeRefresh = useCallback(() => setRefreshOpen(false), []);
+  /** The one selected clip a take can be cut into (a shot's picture clip). */
+  const takeTarget = useMemo(() => {
+    if (selected.size !== 1) return null;
+    const clip = timeline.clips.find((c) => selected.has(c.id));
+    if (!clip?.shotId || clip.sourceKind === "audio") return null;
+    if (timeline.tracks.find((x) => x.id === clip.trackId)?.locked) return null;
+    const shot = shotById.get(clip.shotId);
+    return shot ? { clip, shot } : null;
+  }, [selected, timeline, shotById]);
+  useEffect(() => {
+    if (!takeTarget) setTakesOpen(false);
+  }, [takeTarget]);
+  /** The selected shot picture clips the Pin / Follow toggle acts on. */
+  const pinTargets = useMemo(
+    () => timeline.clips.filter((c) => selected.has(c.id) && !!c.shotId && c.sourceKind !== "audio" && c.sourceKind !== "blank"),
+    [selected, timeline]
+  );
+  const pinAll = pinTargets.length > 0 && pinTargets.every((c) => c.pinned);
+
+  const doPickTake = useCallback(async (action: TakeAction, take: ShotTake) => {
+    const target = takeTarget;
+    if (!target) return;
+    const known = probedSec[take.path];
+    const durationSec = known ?? (await probeTakeSec(prodId, take.path));
+    const ct = clipTakeOf(take, durationSec);
+    const t = timelineRef.current;
+    if (action === "swap") {
+      commit(swapClipTake(t, target.clip.id, ct));
+      return;
+    }
+    const r = action === "cut"
+      ? cutToTakeAt(t, target.clip.id, q(playhead), ct, uid)
+      : insertTakeAfter(t, target.clip.id, ct, uid, rippleOn && rippleScope === "all" ? { ripple: "all" } : {});
+    if (!r) return;
+    commit(r.timeline);
+    setSelected(new Set([r.clipId]));
+  }, [takeTarget, probedSec, prodId, commit, q, playhead, rippleOn, rippleScope]);
+
+  const doTogglePin = useCallback(() => {
+    const ids = pinTargets.map((c) => c.id);
+    if (!ids.length) return;
+    const t = timelineRef.current;
+    if (pinAll) {
+      // Follow again: drop the pin and show the Frame Output in the same step.
+      const unpinned = setClipsPinned(t, ids, false);
+      if (unpinned) commit(reconcileTimelineShotMedia(unpinned, production));
+    } else {
+      commit(setClipsPinned(t, ids, true));
+    }
+  }, [pinTargets, pinAll, commit, production]);
 
   /** Shots with timeline-usable media, for the add-clip picker. */
   const addableShots = useMemo(() => {
@@ -1085,6 +1188,45 @@ export function TimelineEditor({
           </select>
         </span>
         <span className="prod-tl-sep" />
+        <span className="prod-tl-group prod-tl-takes-group" role="group" aria-label="Takes">
+          <button
+            className={"prod-tl-icon-btn" + (takesOpen ? " active" : "")}
+            data-takes-toggle=""
+            disabled={!takeTarget}
+            aria-expanded={takesOpen}
+            aria-label="Takes"
+            title={takeTarget
+              ? "Takes (T) — cut another take of this shot into the animatic: cut to it at the playhead, insert it after this segment, or swap this segment to it"
+              : "Takes (T) — select one shot's clip to cut another of its takes into the animatic"}
+            onClick={() => setTakesOpen((v) => !v)}
+          ><TlIcon name="takes" /></button>
+          <button
+            className={"prod-tl-icon-btn" + (pinAll ? " active" : "")}
+            disabled={!pinTargets.length}
+            aria-pressed={pinAll}
+            aria-label={pinAll ? "Follow Frame Output" : "Pin take"}
+            title={!pinTargets.length
+              ? "Pin take — select a shot's clip to pin it to the take it shows"
+              : pinAll
+                ? "Pinned — plays its own take. Click to follow the shot's Frame Output again"
+                : "Follows the Frame Output — click to pin the take it shows now, so a new Frame Output won't replace it"}
+            onClick={doTogglePin}
+          ><TlIcon name="pin" /></button>
+          {takesOpen && takeTarget && (
+            <TakePicker
+              prodId={prodId}
+              shotNumber={takeTarget.shot.number}
+              segmentLabel={segmentLabel(takeTarget.shot, takeTarget.clip, shotSegmentLetters(timeline))}
+              takes={shotTakes(takeTarget.shot, production.media)}
+              inCut={takesInCut(timeline, production, takeTarget.shot.id)}
+              currentPath={clipMediaPath(production, takeTarget.clip)}
+              canCutHere={playhead > takeTarget.clip.timelineStartSec + 1e-6 && playhead < clipEndSec(takeTarget.clip) - 1e-6}
+              onPick={(action, take) => { void doPickTake(action, take); }}
+              onClose={() => setTakesOpen(false)}
+            />
+          )}
+        </span>
+        <span className="prod-tl-sep" />
         <span className="prod-tl-group" role="group" aria-label="Speed">
         <select
           className="prod-tl-speed"
@@ -1222,6 +1364,24 @@ export function TimelineEditor({
           </select>
           <button className="prod-tl-icon-btn" onClick={doAddClipFromShot} disabled={!addableShots.length} title="Add clip — place the chosen shot's media at the playhead on the first unlocked video track" aria-label="Add clip"><TlIcon name="addClip" /></button>
           <button className="prod-tl-icon-btn" onClick={() => void doImportAudio()} disabled={!onImportAudio} title="Import audio… — pick an audio file and place it as a clip on an audio track at the playhead" aria-label="Import audio"><TlIcon name="importAudio" /></button>
+          <span className="prod-tl-refresh-anchor">
+            <button
+              className={"prod-tl-icon-btn" + (refreshOpen ? " active" : "")}
+              data-refresh-toggle=""
+              aria-expanded={refreshOpen}
+              aria-label="Refresh from Storyboard"
+              title="Refresh from Storyboard — bring the animatic in line with the storyboard: shots in its order (each shot's segments move together), new shots added, deleted shots removed or kept. Shows every change first; Apply is one undo step"
+              onClick={() => setRefreshOpen((v) => !v)}
+            ><TlIcon name="refresh" /></button>
+            {refreshOpen && (
+              <StoryboardRefreshPanel
+                timeline={persisted}
+                production={production}
+                onApply={commit}
+                onClose={closeRefresh}
+              />
+            )}
+          </span>
         </span>
         <span className="prod-tl-sep" />
         <span className="prod-tl-group" role="group" aria-label="View and fit">
@@ -1396,7 +1556,8 @@ export function TimelineEditor({
                   const dimmed = (track.kind === "video" && track.hidden) || (track.kind === "audio" && track.muted);
                   // Video and image strips read as their shot; the file name
                   // moves to the tooltip when the label no longer says it.
-                  const baseLabel = clipStripLabel(clip, stripNames);
+                  const segment = segmentInfo.get(clip.id);
+                  const baseLabel = segment?.label ?? clipStripLabel(clip, stripNames);
                   const label = `${clip.reversed ? "◀ " : ""}${baseLabel}${clip.speedCurve?.length ? ` · ramp ${clipSpeed(clip).toFixed(2)}×` : clipSpeed(clip) !== 1 ? ` · ${clipSpeed(clip)}×` : ""}${clip.pitchMode === "natural" ? " · pitch shift" : ""}${clip.srcRel && proxyBySrc[clip.srcRel] ? " · proxy" : ""}`;
                   const fileName = clipFileName(clip);
                   const fileNote = fileName && fileName !== baseLabel ? ` · ${fileName}` : "";
@@ -1406,7 +1567,7 @@ export function TimelineEditor({
                       className={"prod-tl-clip " + clip.sourceKind + (selected.has(clip.id) ? " selected" : "") + (dimmed ? " dimmed" : "")}
                       data-clip-id={clip.id}
                       style={{ left, width: widthPx }}
-                      title={`${label}${fileNote} · ${clipDurationSec(clip).toFixed(2)}s · drag to move, edges trim (Alt rolls), right-drag slips`}
+                      title={`${label}${fileNote} · ${clipDurationSec(clip).toFixed(2)}s · ${segment ? `${segment.note} · ` : ""}drag to move, edges trim (Alt rolls), right-drag slips${clip.shotId ? " · T for takes" : ""}`}
                       onPointerDown={(e) => onClipPointerDown(e, clip, "body")}
                       onDoubleClick={(e) => {
                         if (clip.sourceKind !== "video" && clip.sourceKind !== "audio") return;
@@ -1506,7 +1667,14 @@ export function TimelineEditor({
                         </svg>
                       ) : null}
                       {/* A strip too narrow for one character shows no stub of a label; its tooltip names it. */}
-                      {widthPx >= LABEL_MIN_STRIP_PX && <span className="prod-tl-clip-label">{label}</span>}
+                      {widthPx >= LABEL_MIN_STRIP_PX && (
+                        <span className="prod-tl-clip-label">
+                          {segment?.pinned && <span className="prod-tl-clip-pin" aria-label="pinned"><TlIcon name="pin" /></span>}
+                          {label}
+                        </span>
+                      )}
+                      {/* A clip that is a 480p draft says so on its strip (not in the picture). */}
+                      {clip.sourceKind === "video" && widthPx >= DRAFT_CHIP_MIN_STRIP_PX && <DraftMark rel={clip.srcRel} variant="compact" />}
                       {(clip.sourceKind === "audio" || clip.sourceKind === "video") && (
                         <>
                           {(clip.fadeInSec ?? 0) > 0 && (

@@ -130,52 +130,69 @@ export function isTagOnlyDiff(a: string, b: string): boolean {
 }
 
 /**
- * Make the text's known-reference tag sequence exactly `orderedNames`
- * (deduplicated, case-insensitive) — the text half of the node view's
- * connection↔tag sync. Existing known tags keep their positions slot-wise:
- * the i-th known tag in the text becomes `orderedNames[i]`, extra known
- * tags are removed, and names beyond the existing slots append (before a
- * trailing Brand paragraph, like `addRefTag`). Tags naming no known
- * reference are prose and are left untouched, as is all non-tag text.
+ * Make the text cite exactly the known references in `wantedNames`
+ * (case-insensitive) — the text half of the node view's connection↔tag
+ * sync. A chip's spot in the prose belongs to that chip: a wanted tag stays
+ * exactly where it is, an unwanted known tag is taken out in place (the
+ * chips after it never move up into its words), a repeated tag keeps its
+ * first spot, and a wanted name the text does not cite yet appends (before
+ * a trailing Brand paragraph, like `addRefTag`). The order of
+ * `wantedNames` only orders those appends: it never rewrites which chip
+ * stands where. Tags naming no known reference are prose and are left
+ * untouched, as is all non-tag text.
  *
- * This replaces index-based edits (`replaceRefTagAt` by socket number),
- * which silently targeted the wrong tag whenever tag order and socket
- * order had drifted apart: callers now state the desired final list and
- * both sides (wires and tags) are rebuilt from it.
+ * `replace` (old name → new name) is an explicit swap, a connection dropped
+ * onto a place another chip held: the new name is written into the old
+ * chip's spot, and the new name's own earlier tag (if it had one) goes, so
+ * it is cited once. Only that one chip changes.
  */
-export function syncRefTags(text: string, orderedNames: readonly string[], knownNames: Iterable<string>): string {
-  const known = new Set([...knownNames].map((n) => n.toLowerCase()));
+export function syncRefTags(
+  text: string,
+  wantedNames: readonly string[],
+  knownNames: Iterable<string>,
+  replace?: ReadonlyMap<string, string>
+): string {
+  const lc = (s: string) => s.toLowerCase();
+  const known = new Set([...knownNames].map(lc));
   const wanted: string[] = [];
   const wantedLc = new Set<string>();
-  for (const name of orderedNames) {
-    const lc = name.toLowerCase();
-    if (!name || wantedLc.has(lc)) continue;
-    wantedLc.add(lc);
+  for (const name of wantedNames) {
+    if (!name || wantedLc.has(lc(name))) continue;
+    wantedLc.add(lc(name));
     wanted.push(name);
+    known.add(lc(name));
   }
   const matches = refTagMatches(text);
-  const currentKnown = matches.filter((m) => known.has(m.name.toLowerCase()));
-  const currentSeq = currentKnown.map((m) => m.name.toLowerCase());
-  if (currentSeq.length === wanted.length && currentSeq.every((lc, i) => lc === wanted[i].toLowerCase())) {
-    // Already in sync modulo duplicate known tags: drop only the repeats.
-    const seen = new Set<string>();
-    let dup = false;
-    for (const lc of currentSeq) { if (seen.has(lc)) { dup = true; break; } seen.add(lc); }
-    if (!dup) return text;
+  const cited = new Set(matches.map((m) => lc(m.name)));
+  // A swap applies only when the old chip is in the text, the new name is
+  // wanted, and the old name is not.
+  const swapTo = new Map<string, string>();
+  for (const [from, to] of replace ?? []) {
+    if (cited.has(lc(from)) && wantedLc.has(lc(to)) && !wantedLc.has(lc(from))) swapTo.set(lc(from), to);
   }
+  const movedIn = new Set([...swapTo.values()].map(lc));
   let out = "";
   let cursor = 0;
-  let slot = 0;
+  const emitted = new Set<string>();
   for (const m of matches) {
     out += text.slice(cursor, m.index);
     cursor = m.index + m.tag.length;
-    if (!known.has(m.name.toLowerCase())) { out += m.tag; continue; }
-    if (slot < wanted.length) out += `@[${wanted[slot]}]`;
-    slot++;
+    const name = lc(m.name);
+    const to = swapTo.get(name);
+    if (to !== undefined) {
+      if (!emitted.has(lc(to))) { out += `@[${to}]`; emitted.add(lc(to)); }
+      continue;
+    }
+    if (!known.has(name)) { out += m.tag; continue; }
+    if (!wantedLc.has(name) || movedIn.has(name) || emitted.has(name)) continue;
+    out += m.tag;
+    emitted.add(name);
   }
   out += text.slice(cursor);
+  const missing = wanted.filter((n) => !emitted.has(lc(n)));
+  if (out === text && missing.length === 0) return text;
   out = out.replace(/\n{3,}/g, "\n\n").trim();
-  for (let i = slot; i < wanted.length; i++) out = addRefTag(out, wanted[i]);
+  for (const name of missing) out = addRefTag(out, name);
   return out;
 }
 

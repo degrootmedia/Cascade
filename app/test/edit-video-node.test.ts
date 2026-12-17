@@ -122,8 +122,11 @@ describe("edit-video node (multi-instance graphVideoNodes)", () => {
         { id: "ev0", mode: "edit", prompt: "grade", gens: [gen("a.mp4"), gen("b.mp4")], genIndex: 1 },
       ],
     }, () => {});
-    // 2 takes selected at index 1 -> "2 / 2".
-    expect(host.querySelector(".prod-graph-editvideo .prod-graph-gen-cycle")?.textContent).toContain("2 / 2");
+    // 2 takes (newest first) selected at index 1 -> the older take, T1 (D3:
+    // stable take numbers, T1 = oldest), with its place in the title.
+    const readout = host.querySelector(".prod-graph-editvideo .prod-graph-gen-cycle span");
+    expect(readout?.textContent).toBe("T1");
+    expect(readout?.getAttribute("title")).toBe("Take 1 of 2, oldest first");
     act(() => { root.unmount(); });
   });
 

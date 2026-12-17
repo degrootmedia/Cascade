@@ -18,16 +18,18 @@ import {
   HiggsfieldCliProvider,
   higgsfieldCliRawId,
   HIGGSFIELD_CLI_ID_PREFIX,
+  NO_REASON_GIVEN,
   costCacheKey,
   emitSchemaField,
   literalCliArgs,
   parseCostCredits,
   resolveHiggsfieldCliBinary,
+  DraftUpgradeBlockedError,
   type CliRun,
   type CliRunResult,
 } from "../src/main/providers/higgsfield-cli.js";
 import { GenerationFailedError } from "../src/main/providers/job-outcome.js";
-import type { PendingImageGen, PendingVideoGen, Production, ProductionShot } from "../src/shared/ipc.js";
+import type { PendingImageGen, PendingVideoGen, Production, ProductionShot, TakeDraft } from "../src/shared/ipc.js";
 
 const { dataDir } = vi.hoisted(() => {
   const base = process.env.TEMP ?? process.env.TMPDIR ?? "/tmp";
@@ -905,6 +907,61 @@ describe("HiggsfieldCliProvider Genjutsu (generateVideoEdit)", () => {
   });
 });
 
+describe("Nano Banana 3 at 8k", () => {
+  /** Live `model get nano_banana_3` (probed 2026-12-16, CLI 1.2.3): the resolution list ends at 8k. */
+  const nanoBanana3Get = () =>
+    JSON.stringify({
+      display_name: "Nano Banana 3",
+      job_type: "nano_banana_3",
+      type: "image",
+      params: [
+        { name: "aspect_ratio", type: "string", default: "auto", required: false, enum: ["auto", "1:1", "3:2", "2:3", "4:3", "3:4", "4:5", "5:4", "9:16", "16:9", "21:9"] },
+        { name: "background", type: "string|null", default: "auto", required: false, enum: ["auto", "opaque", "transparent"] },
+        { name: "image_references", type: "array", default: null, required: false },
+        { name: "output_format", type: "string", default: "png", required: false, enum: ["png", "jpg", "webp", "svg"] },
+        { name: "prompt", type: "string", default: null, required: true },
+        { name: "resolution", type: "string", default: "1k", required: false, enum: ["1k", "2k", "4k", "8k"] },
+        { name: "thinking_level", type: "string", default: "medium", required: false, enum: ["minimal", "medium", "high"] },
+      ],
+      rules: [],
+    });
+  const handlers = (seen: string[][]) =>
+    baseHandler({
+      "model list --image": () => ok(JSON.stringify([{ job_type: "nano_banana_3", name: "Nano Banana 3", description: "Images." }])),
+      "model get nano_banana_3": () => ok(nanoBanana3Get()),
+      "generate create nano_banana_3": (args) => {
+        seen.push(args.slice(2));
+        return ok(JSON.stringify({ job_id: "88888888-2222-3333-4444-555555555555" }));
+      },
+      "generate wait 88888888-2222-3333-4444-555555555555": () =>
+        ok(JSON.stringify([{ id: "88888888-2222-3333-4444-555555555555", status: "completed", image_url: "https://example.invalid/out.png" }])),
+    });
+
+  it("the model's options list 8k, which is what the image pickers offer", async () => {
+    const { run } = fakeRun(handlers([]));
+    const schema = await provider(run).modelOptions(`${HIGGSFIELD_CLI_ID_PREFIX}nano_banana_3`);
+    expect(schema?.fields.find((f) => f.name === "resolution")?.values).toEqual(["1k", "2k", "4k", "8k"]);
+  });
+
+  it("an 8k pick is sent as 8k", async () => {
+    const seen: string[][] = [];
+    const { run } = fakeRun(handlers(seen));
+    const gen = provider(run).imageGenFn(makeProduction(), `${HIGGSFIELD_CLI_ID_PREFIX}nano_banana_3`, "8k", undefined, "16:9")!;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      arrayBuffer: async () => Uint8Array.from([9, 9, 9]).buffer as ArrayBuffer,
+    }) as unknown as typeof fetch;
+    try {
+      await gen("A castle", []);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(seen).toHaveLength(1);
+    expect(seen[0][seen[0].indexOf("--resolution") + 1]).toBe("8k");
+  });
+});
+
 describe("HiggsfieldCliProvider.imageGenFn", () => {
   it("submits with refs/aspect/resolution/quality, waits, downloads, and records", async () => {
     const seen: string[][] = [];
@@ -1194,6 +1251,46 @@ describe("HiggsfieldCliProvider.imageGenFn", () => {
       expect(err).toBeInstanceOf(GenerationFailedError);
       expect(seen).toEqual([expect.objectContaining({ historyId: jobId }), null]);
       expect(shot.pendingImageGen).toBeUndefined();
+    });
+
+    /** What the image job says when `generate get` answers with `record` after a wait that exited non-zero. */
+    const failureSaid = async (record: Record<string, unknown>): Promise<string> => {
+      const { run } = fakeRun(
+        baseHandler({
+          "generate create gpt_image_2_5": () => ok(JSON.stringify([jobId])),
+          [`generate wait ${jobId}`]: () => fail(`Error: job ${jobId} ended with status "failed"`),
+          [`generate get ${jobId}`]: () => ok(JSON.stringify(record, null, 2)),
+        })
+      );
+      const err = await provider(run).imageGenFn(makeProduction())!("A castle", []).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(GenerationFailedError);
+      return (err as Error).message;
+    };
+
+    it("a failed job Higgsfield gives no reason for says so and suggests sending it again, without the job's record", async () => {
+      // The record of job 8c8bc1ca as `generate get` gave it (2026-12-16): the request, and the word "failed".
+      const said = await failureSaid({
+        created_at: "2026-12-16T19:40:22.563705Z",
+        display_name: "Nano Banana 3",
+        id: jobId,
+        job_type: "nano_banana_3",
+        min_result_url: null,
+        params: { aspect_ratio: "16:9", background: "auto", batch_size: 1, height: 768, medias: [{ data: { id: "d3f2fe97", type: "media_input", url: "https://example.invalid/in.png" }, role: "image" }], output_format: "png", prompt: "Upscale this image", reference_elements: [], resolution: "4k", thinking_level: "medium", width: 1344 },
+        result_url: null,
+        status: "failed",
+      });
+      expect(said).toBe(`Higgsfield generation failed (job ${jobId.slice(0, 8)}…). ${NO_REASON_GIVEN}`);
+      expect(NO_REASON_GIVEN).toBe("Higgsfield gave no reason. Sending it again can go through.");
+    });
+
+    it("a failed job with a reason gives the reason, and no more", async () => {
+      const said = await failureSaid({ id: jobId, status: "failed", error: "The reference image could not be read." });
+      expect(said).toBe(`Higgsfield generation failed (job ${jobId.slice(0, 8)}…). The reference image could not be read.`);
+    });
+
+    it("a cancelled job is not said to be worth sending again", async () => {
+      const said = await failureSaid({ id: jobId, status: "cancelled" });
+      expect(said).toBe(`Higgsfield generation cancelled (job ${jobId.slice(0, 8)}…).`);
     });
 
     it("a recheck of a failed job throws GenerationFailedError", async () => {
@@ -1489,52 +1586,126 @@ describe("HiggsfieldCliProvider.generateVideoClip", () => {
     expect(calls.flat().some((a) => a.startsWith("@"))).toBe(false);
   });
 
-  it("submits a Seedance draft at 480p with --draft and returns the draft job id", async () => {
+  const S25 = `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`;
+
+  /** One Seedance 2.5 submit through the fake CLI. Returns the `generate
+   *  create` argv and what the provider handed back. */
+  async function seedance25Submit(
+    name: string,
+    opts: Partial<Parameters<HiggsfieldCliProvider["generateVideoClip"]>[2]>,
+    extra: Record<string, Handler> = {},
+    model = "seedance_2_5"
+  ): Promise<{ args: string[]; res: Awaited<ReturnType<HiggsfieldCliProvider["generateVideoClip"]>>; onGeneration: ReturnType<typeof vi.fn> }> {
     const seen: string[][] = [];
     const jobId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     const { run } = fakeRun(
       baseHandler({
-        "generate create seedance_2_5": (args) => {
+        [`generate create ${model}`]: (args) => {
           seen.push(args.slice(2));
           return ok(JSON.stringify({ job_id: jobId }));
         },
+        [`generate cost ${model}`]: () => ok(JSON.stringify({ credits: 15 })),
         [`generate wait ${jobId}`]: () =>
           ok(JSON.stringify([{ id: jobId, status: "succeeded", video_url: "https://example.invalid/draft.mp4" }])),
+        ...extra,
       })
     );
     const onGeneration = vi.fn();
     const p = new HiggsfieldCliProvider({ binary: () => "higgsfield", run, recorder: { onGeneration } });
-    const prod = prodDir("prod-draft");
     const realFetch = globalThis.fetch;
     globalThis.fetch = vi.fn().mockResolvedValue({
       ok: true,
       arrayBuffer: async () => Uint8Array.from([1, 1]).buffer as ArrayBuffer,
     }) as unknown as typeof fetch;
-    let res: { rel: string; jobId?: string };
     try {
-      res = await p.generateVideoClip(
-        prod,
+      const res = await p.generateVideoClip(
+        prodDir(name),
         shot(),
-        { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`, resolution: "1080p", durationSec: 4, prompt: "animate", draft: true },
-        () => {}
+        { model: `${HIGGSFIELD_CLI_ID_PREFIX}${model}`, resolution: "480p", durationSec: 5, prompt: "animate", refsOnly: true, ...opts },
+        () => {},
+        "boards/shot-0100.jpg"
       );
+      return { args: seen[0], res, onGeneration };
     } finally {
       globalThis.fetch = realFetch;
     }
-    const args = seen[0];
+  }
+
+  it("sends Seedance 2.5 at 480p as a draft, with nothing asking for it, and keeps what it sent", async () => {
+    const jobId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    // The vendor's own record of the job, as `generate get --json` prints it
+    // (read live 2026-12-11): when it was made, and the upload its reference
+    // became. No expiry.
+    const record = {
+      id: jobId, status: "completed", created_at: "2026-12-11T10:00:00.000Z", display_name: "Seedance 2.5",
+      params: { draft: true, width: 854, height: 480, medias: [{ role: "image", data: { id: "upload-1", type: "image", url: "https://example.invalid/in.jpg" } }] },
+    };
+    const { args, res, onGeneration } = await seedance25Submit("prod-draft", {}, {
+      [`generate get ${jobId}`]: () => ok(JSON.stringify(record)),
+      "account transactions --size": () => ok(JSON.stringify({ items: [
+        { action: "spend", created_at: "2026-12-11T10:00:00.300Z", credits: 15, display_name: "Seedance 2.5" },
+        { action: "spend", created_at: "2026-12-11T09:00:00.000Z", credits: 80, display_name: "Seedance 2.5" },
+      ] })),
+    });
     expect(args[args.indexOf("--draft") + 1]).toBe("true");
-    // Draft forces 480p even though the caller asked for 1080p.
     expect(args[args.indexOf("--resolution") + 1]).toBe("480p");
-    // The returned job id is what a later finalize needs.
+    expect(args.filter((a) => a === "--draft")).toHaveLength(1);
     expect(res.jobId).toBe(jobId);
+    expect(res.draft).toEqual(expect.objectContaining({
+      provider: "higgsfield-cli",
+      jobId,
+      // Counted from the vendor's time for the job, seven days.
+      createdAt: "2026-12-11T10:00:00.000Z",
+      expiresAt: "2026-12-18T10:00:00.000Z",
+      credits: { estimated: 15, actual: 15 },
+    }));
+    // What was sent, kept for the upgrade: every flag but the references,
+    // and each reference as the upload the vendor holds (never a file path).
+    const sub = res.draft!.submitted!;
+    expect(sub.model).toBe("seedance_2_5");
+    expect(sub.args[sub.args.indexOf("--prompt") + 1]).toBe(args[args.indexOf("--prompt") + 1]);
+    expect(sub.args[sub.args.indexOf("--duration") + 1]).toBe("5");
+    expect(sub.media).toEqual([{ flag: "--image-references", uploadId: "upload-1" }]);
+    expect(sub.args.some((a) => /\.jpg$/.test(a))).toBe(false);
     expect(onGeneration).toHaveBeenCalledWith(expect.objectContaining({ kind: "video", resolution: "480p" }));
+  });
+
+  it("a draft is recorded even when the vendor's record of it cannot be read", async () => {
+    const before = Date.now();
+    const { res } = await seedance25Submit("prod-draft-norecord", {});
+    expect(res.draft?.jobId).toBe("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    // Counted from now; the references' uploads are filled in at upgrade time.
+    expect(Date.parse(res.draft!.expiresAt) - before).toBeGreaterThanOrEqual(7 * 24 * 3_600_000);
+    expect(res.draft!.submitted!.media).toEqual([{ flag: "--image-references" }]);
+  });
+
+  it("the resolution alone decides: no draft at 720p, a draft at 480p, whatever the saved options say", async () => {
+    // An option saved by an older build cannot turn a draft off at 480p...
+    const low = await seedance25Submit("prod-draft-forced", { params: { draft: false } });
+    expect(low.args.filter((a) => a === "--draft")).toHaveLength(1);
+    expect(low.args[low.args.indexOf("--draft") + 1]).toBe("true");
+    expect(low.res.draft).toBeDefined();
+    // ...or on at 720p, and a draft id never rides an ordinary generation.
+    const mid = await seedance25Submit("prod-draft-none", { resolution: "720p", params: { draft: true, draft_job_id: "stale" } });
+    expect(mid.args).not.toContain("--draft");
+    expect(mid.args.some((a) => /^--draft[-_]job[-_]id$/.test(a))).toBe(false);
+    expect(mid.args[mid.args.indexOf("--resolution") + 1]).toBe("720p");
+    expect(mid.res.draft).toBeUndefined();
+  });
+
+  it("another model at 480p is not a draft", async () => {
+    const { args, res } = await seedance25Submit("prod-480-plain", {}, {}, "seedance_2_0");
+    expect(args[args.indexOf("--resolution") + 1]).toBe("480p");
+    expect(args).not.toContain("--draft");
+    expect(res.draft).toBeUndefined();
   });
 
   it("translates the vendor's bare 'Not found' draft rejection into an actionable error", async () => {
     // Live behavior (2026-10-16): `draft: true` is advertised in the
     // seedance_2_5 schema but the API answers "Error: Not found" wherever
-    // Draft Mode isn't enabled (region-restricted — not offered in the US),
-    // while the identical request without `draft` prices/submits fine.
+    // Draft Mode isn't enabled, while the identical request without `draft`
+    // prices and submits. 480p is always a draft now, so the way out is a
+    // higher resolution.
     const { run } = fakeRun(
       baseHandler({
         "generate create seedance_2_5": () => fail("Error: Not found"),
@@ -1544,12 +1715,14 @@ describe("HiggsfieldCliProvider.generateVideoClip", () => {
     const prod = prodDir("prod-draft-404");
     const s = shot();
     const seen: (PendingVideoGen | null)[] = [];
-    await expect(p.generateVideoClip(
+    const attempt = p.generateVideoClip(
       prod,
       s,
-      { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`, resolution: "1080p", durationSec: 6, prompt: "animate", draft: true, onPending: (rec) => { seen.push(rec); } },
+      { model: S25, resolution: "480p", durationSec: 6, prompt: "animate", onPending: (rec) => { seen.push(rec); } },
       () => {}
-    )).rejects.toThrow(/Draft Mode isn't available/);
+    );
+    await expect(attempt).rejects.toThrow(/draft mode isn't available/i);
+    await expect(attempt).rejects.toThrow(/720p or higher/);
     // Nothing was submitted — no receipt is reported or withdrawn.
     expect(seen).toEqual([]);
   });
@@ -1595,83 +1768,433 @@ describe("HiggsfieldCliProvider.generateVideoClip", () => {
     expect(emits.some((m) => /video queued/i.test(m))).toBe(true);
   });
 
-  it("finalizes a draft via --draft-job-id with no prompt or references", async () => {
-    const seen: string[][] = [];
-    const newId = "11111111-2222-3333-4444-555555555555";
-    const draftId = "99999999-8888-7777-6666-555555555555";
-    const { run } = fakeRun(
-      baseHandler({
-        "generate create seedance_2_5": (args) => {
-          seen.push(args.slice(2));
-          return ok(JSON.stringify({ job_id: newId }));
-        },
-        [`generate wait ${newId}`]: () =>
-          ok(JSON.stringify([{ id: newId, status: "succeeded", video_url: "https://example.invalid/final.mp4" }])),
-      })
-    );
-    const onGeneration = vi.fn();
-    const p = new HiggsfieldCliProvider({ binary: () => "higgsfield", run, recorder: { onGeneration } });
-    const prod = prodDir("prod-finalize");
+  // ---- upgrading a draft ---------------------------------------------------
+
+  const DRAFT_ID = "99999999-8888-7777-6666-555555555555";
+  const FINAL_ID = "11111111-2222-3333-4444-555555555555";
+
+  /** A draft as `generateVideoClip` records it on its take: made an hour
+   *  ago, six days left, with the copy of what was sent. */
+  const draftData = (over: Partial<TakeDraft> = {}): TakeDraft => ({
+    provider: "higgsfield-cli",
+    jobId: DRAFT_ID,
+    createdAt: new Date(Date.now() - 3_600_000).toISOString(),
+    expiresAt: new Date(Date.now() + 6 * 24 * 3_600_000).toISOString(),
+    submitted: {
+      model: "seedance_2_5",
+      args: ["--prompt", "a paper boat", "--mode", "omni_reference", "--duration", "5", "--resolution", "480p", "--aspect_ratio", "16:9", "--draft", "true"],
+      media: [{ flag: "--image-references", uploadId: "upload-1" }],
+    },
+    ...over,
+  });
+
+  /** The model as Higgsfield lists it today, 4k included (read 2026-12-11). */
+  const seedance25With4k = (): string => {
+    const detail = JSON.parse(seedance25Get()) as { params: { name: string; enum?: string[] }[] };
+    detail.params.find((x) => x.name === "resolution")!.enum = ["480p", "720p", "1080p", "4k"];
+    return JSON.stringify(detail);
+  };
+
+  /** A fake vendor for upgrades. `listed` is its list of recent jobs;
+   *  `creates` collects every `generate create` argv; `costs` every price
+   *  asked. Prices are the ones read live on 2026-12-11. */
+  function upgradeVendor(over: Record<string, Handler> = {}, version = "higgsfield 1.2.3 (4cdf0a1) built 2026-12-01") {
+    const creates: string[][] = [];
+    const costs: string[][] = [];
+    const state = { listed: [] as unknown[], creates, costs };
+    const handler = baseHandler({
+      version: () => ok(version),
+      "model get seedance_2_5": () => ok(seedance25With4k()),
+      "generate list --video": () => ok(JSON.stringify(state.listed)),
+      "generate cost seedance_2_5": (args) => {
+        costs.push(args.slice(2));
+        const r = args[args.indexOf("--resolution") + 1];
+        const finalize = args.includes("--draft_job_id");
+        const credits = r === "4k" ? 140 : r === "1080p" ? 80 : finalize ? 80 : r === "720p" ? 35 : 15;
+        return ok(JSON.stringify({ credits }));
+      },
+      "generate create seedance_2_5": (args) => {
+        creates.push(args.slice(2));
+        return ok(JSON.stringify({ job_id: FINAL_ID }));
+      },
+      [`generate wait ${FINAL_ID}`]: () =>
+        ok(JSON.stringify([{ id: FINAL_ID, status: "succeeded", video_url: "https://example.invalid/final.mp4" }])),
+      ...over,
+    });
+    return { state, creates, costs, handler };
+  }
+
+  /** Run one upgrade through a provider, with the download faked. */
+  async function upgrade(
+    p: HiggsfieldCliProvider,
+    name: string,
+    over: Partial<Parameters<HiggsfieldCliProvider["generateFromDraft"]>[2]> = {}
+  ): Promise<{ res: Awaited<ReturnType<HiggsfieldCliProvider["generateFromDraft"]>>; receipts: (PendingVideoGen | null)[]; prod: Production }> {
+    const receipts: (PendingVideoGen | null)[] = [];
+    const prod = prodDir(name);
     const realFetch = globalThis.fetch;
     globalThis.fetch = vi.fn().mockResolvedValue({
       ok: true,
       arrayBuffer: async () => Uint8Array.from([2, 2]).buffer as ArrayBuffer,
     }) as unknown as typeof fetch;
     try {
-      await p.generateVideoClip(
+      const res = await p.generateFromDraft(
         prod,
         shot(),
-        { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`, resolution: "1080p", durationSec: 5, prompt: "", draftJobId: draftId },
+        { draft: draftData(), model: S25, resolution: "1080p", finalize: true, prompt: "a paper boat", onPending: (rec) => { receipts.push(rec); }, ...over },
         () => {}
       );
+      return { res, receipts, prod };
     } finally {
       globalThis.fetch = realFetch;
     }
-    const args = seen[0];
-    expect(args[0]).toBe("seedance_2_5");
-    expect(args[args.indexOf("--draft-job-id") + 1]).toBe(draftId);
-    expect(args).not.toContain("--prompt");
-    expect(args).not.toContain("--start-image");
-    expect(args).not.toContain("--draft");
-    expect(onGeneration).toHaveBeenCalledWith(expect.objectContaining({ kind: "video", resolution: "1080p" }));
+  }
+
+  it("an upgrade sends the draft's own request again: the draft named, the final resolution, no draft switch, the references as uploads", async () => {
+    const v = upgradeVendor();
+    const { run } = fakeRun(v.handler);
+    const onGeneration = vi.fn();
+    const p = new HiggsfieldCliProvider({ binary: () => "higgsfield", run, recorder: { onGeneration } });
+    const { res, receipts, prod } = await upgrade(p, "prod-upgrade");
+    // The exact request, as proven against the live CLI on 2026-12-11.
+    expect(v.creates).toEqual([[
+      "seedance_2_5",
+      "--prompt", "a paper boat", "--mode", "omni_reference", "--duration", "5", "--resolution", "1080p", "--aspect_ratio", "16:9",
+      "--draft_job_id", DRAFT_ID,
+      "--image-references", "upload-1",
+    ]]);
+    expect(res).toEqual(expect.objectContaining({ jobId: FINAL_ID, resolution: "1080p", adopted: false, estimated: 80 }));
+    expect(fs.existsSync(path.join(prod.meta.folder, res.rel))).toBe(true);
+    // The receipt says which draft the job finalizes, and is withdrawn once landed.
+    expect(receipts).toEqual([
+      expect.objectContaining({ historyId: FINAL_ID, finalizesDraft: DRAFT_ID, resolution: "1080p", durationSec: 5, quotedCredits: 80 }),
+      null,
+    ]);
+    expect(onGeneration).toHaveBeenCalledWith(expect.objectContaining({ kind: "video", resolution: "1080p", credits: 80 }));
   });
 
-  it("a draft finalize that outlives the wait keeps its receipt (a 1080p job, not a draft) for a later Fetch", async () => {
-    const newId = "12121212-2222-3333-4444-555555555555";
-    const draftId = "98989898-8888-7777-6666-555555555555";
-    const { run } = fakeRun(
-      baseHandler({
-        "generate create seedance_2_5": () => ok(JSON.stringify({ job_id: newId })),
-        [`generate wait ${newId}`]: () => ok(JSON.stringify([{ id: newId, status: "running" }])),
-        [`generate get ${newId}`]: () => ok(JSON.stringify({ id: newId, status: "running" })),
-      })
-    );
-    const seen: (PendingVideoGen | null)[] = [];
-    const s = shot();
-    await expect(
-      provider(run).generateVideoClip(
-        prodDir("prod-finalize-slow"),
-        s,
-        { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`, resolution: "1080p", durationSec: 5, prompt: "", draftJobId: draftId, onPending: (rec) => { seen.push(rec); } },
-        () => {}
-      )
-    ).rejects.toThrow(/timed out/i);
-    // Reported once, through the callback, and kept (no null).
-    expect(seen).toEqual([expect.objectContaining({ historyId: newId, resolution: "1080p", durationSec: 5 })]);
-    expect(seen[0]?.draftJobId).toBeUndefined();
-    expect(s.pendingVideoGen).toBeUndefined();
+  it("an upgrade reads nothing from today's settings: the request is the one kept with the draft", async () => {
+    const v = upgradeVendor();
+    const { run } = fakeRun(v.handler);
+    // The caller's prompt (the node's text now) differs from the draft's.
+    await upgrade(provider(run), "prod-upgrade-frozen", { prompt: "a different prompt typed since" });
+    const args = v.creates[0];
+    expect(args[args.indexOf("--prompt") + 1]).toBe("a paper boat");
   });
 
-  it("a video or a draft finalize that fails before it submits reports no receipt and leaves the shot's field as it was", async () => {
+  it("a 4K upgrade is sent as 4k", async () => {
+    const v = upgradeVendor();
+    const { run } = fakeRun(v.handler);
+    const { res } = await upgrade(provider(run), "prod-upgrade-4k", { resolution: "4k" });
+    expect(v.creates[0][v.creates[0].indexOf("--resolution") + 1]).toBe("4k");
+    expect(res).toEqual(expect.objectContaining({ resolution: "4k", estimated: 140 }));
+  });
+
+  it("a draft made before its request was kept is upgraded from the vendor's own record of it", async () => {
+    const v = upgradeVendor({
+      [`generate get ${DRAFT_ID}`]: () => ok(JSON.stringify({
+        id: DRAFT_ID, status: "completed", created_at: "2026-12-11T10:00:00.000Z",
+        params: {
+          prompt: "an older draft", duration: 10, aspect_ratio: "9:16", generate_audio: false, draft: true, resolution: "480p",
+          medias: [
+            { role: "image", data: { id: "upload-a", type: "image", url: "https://example.invalid/a.jpg" } },
+            { role: "video", data: { id: "upload-b", type: "video", url: "https://example.invalid/b.mp4" } },
+          ],
+        },
+      })),
+    });
+    const { run } = fakeRun(v.handler);
+    await upgrade(provider(run), "prod-upgrade-legacy", { draft: draftData({ submitted: undefined }) });
+    expect(v.creates).toEqual([[
+      "seedance_2_5",
+      "--prompt", "an older draft", "--mode", "omni_reference", "--duration", "10", "--aspect_ratio", "9:16", "--generate_audio", "false",
+      "--resolution", "1080p",
+      "--draft_job_id", DRAFT_ID,
+      "--image-references", "upload-a", "--video-references", "upload-b",
+    ]]);
+  });
+
+  it("an upgrade is only sent with a CLI that can send it: the one that comes with Cascade stands in for an older one in use", async () => {
+    const old = upgradeVendor({}, "higgsfield 1.1.25 (aaaaaaa) built 2026-06-01");
+    const bundled = upgradeVendor();
+    const oldRun = fakeRun(old.handler);
+    const bundledRun = fakeRun(bundled.handler);
+    const p = new HiggsfieldCliProvider({
+      binary: () => "C:/path/higgsfield.exe",
+      bundledBinary: () => "C:/cascade/resources/higgsfield/hf.exe",
+      run: oldRun.run,
+      runFor: (binary) => (binary === "C:/cascade/resources/higgsfield/hf.exe" ? bundledRun.run : oldRun.run),
+    });
+    await upgrade(p, "prod-upgrade-bundled");
+    // 1.1.25 refuses this request before it leaves the computer, so the old
+    // copy never sees it; the copy that comes with Cascade sends it.
+    expect(old.creates).toEqual([]);
+    expect(bundled.creates).toHaveLength(1);
+    expect(bundled.creates[0]).toContain("--draft_job_id");
+    // The whole upgrade goes through that one copy: the look in the job list
+    // before paying, the price, the wait and the job's record too.
+    expect(oldRun.calls.filter((c) => c[0] === "generate")).toEqual([]);
+    const sent = bundledRun.calls.filter((c) => c[0] === "generate").map((c) => c.slice(0, 2).join(" "));
+    expect(sent).toEqual(expect.arrayContaining(["generate list", "generate cost", "generate create", "generate wait"]));
+  });
+
+  it("an upgrade is refused at a resolution it cannot be: only a proven one is finalized, and a new take is never a plain 480p (review, 2026-12-11)", async () => {
+    const v = upgradeVendor();
+    const { run } = fakeRun(v.handler);
+    const p = provider(run);
+    // 720p is listed and priced, but no draft has been seen to finalize at it.
+    await expect(upgrade(p, "prod-upgrade-720", { resolution: "720p" })).rejects.toThrow(/cannot be upgraded to 720p.*Nothing was sent/s);
+    // Not a resolution of the model at all: not rounded to the nearest one.
+    await expect(upgrade(p, "prod-upgrade-odd", { resolution: "2k" })).rejects.toThrow(/Nothing was sent/);
+    // A new take at the draft's own resolution would be a second draft, or a
+    // plain 480p job, which Cascade never builds.
+    await expect(upgrade(p, "prod-regen-480", { resolution: "480p", finalize: false })).rejects.toThrow(/Nothing was sent/);
+    expect(v.creates).toEqual([]);
+    // A new take at a resolution that is no upgrade is what "regenerate" is for.
+    await upgrade(p, "prod-regen-720", { resolution: "720p", finalize: false });
+    expect(v.creates).toHaveLength(1);
+    expect(v.creates[0]).not.toContain("--draft_job_id");
+    expect(v.creates[0][v.creates[0].indexOf("--resolution") + 1]).toBe("720p");
+  });
+
+  it("the model the draft was made with is the one kept with it, whatever the take says now (review, 2026-12-11)", async () => {
+    const v = upgradeVendor();
+    const { run } = fakeRun(v.handler);
+    const p = provider(run);
+    // A take recorded under "auto" (the picker's default) is still a Seedance 2.5 draft.
+    const open = await p.draftUpgradeOptions(draftData(), "auto");
+    expect(open.blocked).toBeUndefined();
+    expect(open.finalize.map((c) => c.resolution)).toEqual(["1080p", "4k"]);
+    await upgrade(p, "prod-upgrade-auto", { model: "auto" });
+    expect(v.creates[0][0]).toBe("seedance_2_5");
+  });
+
+  it("a draft whose end cannot be read is treated as ended: nothing is finalized (review, 2026-12-11)", async () => {
+    const v = upgradeVendor();
+    const { run } = fakeRun(v.handler);
+    const p = provider(run);
+    const unreadable = draftData({ expiresAt: "not a date" });
+    const open = await p.draftUpgradeOptions(unreadable, S25);
+    expect(open.expired).toBe(true);
+    expect(open.finalize).toEqual([]);
+    await expect(upgrade(p, "prod-upgrade-unreadable", { draft: unreadable })).rejects.toThrow(/upgrade window has ended.*Nothing was sent/s);
+    expect(v.creates).toEqual([]);
+  });
+
+  it("with no CLI new enough, nothing is sent and the reason is given in plain words", async () => {
+    const old = upgradeVendor({}, "higgsfield 1.1.25 (aaaaaaa) built 2026-06-01");
+    const { run } = fakeRun(old.handler);
+    // In use: 1.1.25. The copy that comes with Cascade: also 1.1.25.
+    const both = new HiggsfieldCliProvider({ binary: () => "old-a", bundledBinary: () => "old-b", run, runFor: () => run });
+    const attempt = upgrade(both, "prod-upgrade-blocked");
+    await expect(attempt).rejects.toBeInstanceOf(DraftUpgradeBlockedError);
+    await expect(attempt).rejects.toThrow(/needs the Higgsfield CLI 1\.2\.3 or newer.*in use here is 1\.1\.25.*comes with Cascade is 1\.1\.25.*draft is unchanged/s);
+    // In use: 1.1.25, and no copy came with Cascade at all.
+    const alone = new HiggsfieldCliProvider({ binary: () => "old-a", bundledBinary: () => null, run, runFor: () => run });
+    await expect(upgrade(alone, "prod-upgrade-blocked-2")).rejects.toThrow(/comes with Cascade was not found/);
+    expect(old.creates).toEqual([]);
+  });
+
+  it("an upgrade the vendor already holds is collected, not sent again", async () => {
+    const v = upgradeVendor();
+    // A job made from this draft is in the vendor's list (read live: a final
+    // carries `params.draft_job_id`).
+    v.state.listed = [
+      { id: "00000000-0000-0000-0000-00000000aaaa", status: "completed", params: { draft_job_id: "another-draft", resolution: "1080p" } },
+      { id: FINAL_ID, status: "in_progress", params: { draft_job_id: DRAFT_ID, resolution: "1080p" } },
+    ];
+    const { run } = fakeRun(v.handler);
+    const { res, receipts } = await upgrade(provider(run), "prod-upgrade-adopt");
+    expect(v.creates).toEqual([]);
+    expect(res).toEqual(expect.objectContaining({ jobId: FINAL_ID, adopted: true, resolution: "1080p" }));
+    expect(receipts).toEqual([expect.objectContaining({ historyId: FINAL_ID, finalizesDraft: DRAFT_ID }), null]);
+  });
+
+  it("a failed earlier upgrade in the vendor's list does not stand in the way of a new one", async () => {
+    const v = upgradeVendor();
+    v.state.listed = [{ id: "00000000-0000-0000-0000-00000000dead", status: "failed", params: { draft_job_id: DRAFT_ID, resolution: "1080p" } }];
+    const { run } = fakeRun(v.handler);
+    const { res } = await upgrade(provider(run), "prod-upgrade-after-failed");
+    expect(v.creates).toHaveLength(1);
+    expect(res.adopted).toBe(false);
+  });
+
+  it("when the vendor's job list cannot be read, nothing is sent", async () => {
+    const v = upgradeVendor({ "generate list --video": () => fail("Error: network unreachable") });
+    const { run } = fakeRun(v.handler);
+    await expect(upgrade(provider(run), "prod-upgrade-nolist")).rejects.toThrow(/could not read Higgsfield's job list.*nothing was sent/is);
+    expect(v.creates).toEqual([]);
+  });
+
+  it("an upgrade whose answer is lost is found in the vendor's list and waited for, never sent twice", async () => {
+    const v = upgradeVendor();
+    let sends = 0;
+    const handler: Handler = (args) => {
+      if (args[0] === "generate" && args[1] === "create") {
+        sends++;
+        // The vendor took the job, but the answer never arrived.
+        v.state.listed = [{ id: FINAL_ID, status: "queued", params: { draft_job_id: DRAFT_ID, resolution: "1080p" } }];
+        return fail("Error: request timed out");
+      }
+      return v.handler(args);
+    };
+    const { run } = fakeRun(handler);
+    const { res, receipts } = await upgrade(provider(run), "prod-upgrade-lost");
+    expect(sends).toBe(1);
+    expect(res).toEqual(expect.objectContaining({ jobId: FINAL_ID, adopted: true }));
+    expect(receipts).toEqual([expect.objectContaining({ historyId: FINAL_ID, finalizesDraft: DRAFT_ID }), null]);
+  });
+
+  it("an upgrade the vendor refuses says what the vendor said, and leaves no receipt", async () => {
+    const v = upgradeVendor({ "generate create seedance_2_5": () => fail("Error: draft job has expired") });
+    const { run } = fakeRun(v.handler);
+    const receipts: (PendingVideoGen | null)[] = [];
+    await expect(upgrade(provider(run), "prod-upgrade-refused", { onPending: (rec) => { receipts.push(rec); } }))
+      .rejects.toThrow(/draft job has expired/);
+    expect(receipts).toEqual([]);
+  });
+
+  it("a second upgrade of the same draft while the first is being sent is refused: one job is made", async () => {
+    const v = upgradeVendor();
+    const { run } = fakeRun(v.handler);
+    const p = provider(run);
+    const first = upgrade(p, "prod-upgrade-double");
+    const second = p.generateFromDraft(prodDir("prod-upgrade-double"), shot(),
+      { draft: draftData(), model: S25, resolution: "1080p", finalize: true, prompt: "a paper boat" }, () => {});
+    await expect(second).rejects.toThrow(/already being upgraded/);
+    await first;
+    expect(v.creates).toHaveLength(1);
+    // Once the first is done the lock is gone (the list check then guards).
+    v.state.listed = [{ id: FINAL_ID, status: "completed", params: { draft_job_id: DRAFT_ID, resolution: "1080p" } }];
+    const again = await upgrade(p, "prod-upgrade-double");
+    expect(again.res.adopted).toBe(true);
+    expect(v.creates).toHaveLength(1);
+  });
+
+  it("a draft past its window is not sent for upgrading", async () => {
+    const v = upgradeVendor();
+    const { run, calls } = fakeRun(v.handler);
+    const expired = draftData({ expiresAt: new Date(Date.now() - 60_000).toISOString() });
+    await expect(upgrade(provider(run), "prod-upgrade-expired", { draft: expired })).rejects.toThrow(/upgrade window has ended.*Nothing was sent/s);
+    expect(calls).toEqual([]);
+  });
+
+  it("an upgrade that outlives the wait keeps its receipt for a later fetch", async () => {
+    const v = upgradeVendor({
+      [`generate wait ${FINAL_ID}`]: () => ok(JSON.stringify([{ id: FINAL_ID, status: "running" }])),
+      [`generate get ${FINAL_ID}`]: () => ok(JSON.stringify({ id: FINAL_ID, status: "running" })),
+    });
+    const { run } = fakeRun(v.handler);
+    const receipts: (PendingVideoGen | null)[] = [];
+    await expect(upgrade(provider(run), "prod-upgrade-slow", { onPending: (rec) => { receipts.push(rec); } })).rejects.toThrow(/timed out/i);
+    // Reported once and kept (no null): a 1080p job that finalizes the draft, not a draft itself.
+    expect(receipts).toEqual([expect.objectContaining({ historyId: FINAL_ID, finalizesDraft: DRAFT_ID, resolution: "1080p" })]);
+    expect(receipts[0]?.draftJobId).toBeUndefined();
+  });
+
+  it("an upgrade the vendor fails drops its receipt, with the reason", async () => {
+    const v = upgradeVendor({
+      [`generate wait ${FINAL_ID}`]: () => ok(JSON.stringify([{ id: FINAL_ID, status: "failed" }])),
+    });
+    const { run } = fakeRun(v.handler);
+    const receipts: (PendingVideoGen | null)[] = [];
+    await expect(upgrade(provider(run), "prod-upgrade-dead", { onPending: (rec) => { receipts.push(rec); } })).rejects.toBeInstanceOf(GenerationFailedError);
+    expect(receipts).toEqual([expect.objectContaining({ historyId: FINAL_ID }), null]);
+  });
+
+  it("a new take from a draft's request is an ordinary generation: no draft named, no draft switch", async () => {
+    const v = upgradeVendor();
+    const { run, calls } = fakeRun(v.handler);
+    const { res, receipts } = await upgrade(provider(run), "prod-regenerate", { resolution: "720p", finalize: false });
+    expect(v.creates).toEqual([[
+      "seedance_2_5",
+      "--prompt", "a paper boat", "--mode", "omni_reference", "--duration", "5", "--resolution", "720p", "--aspect_ratio", "16:9",
+      "--image-references", "upload-1",
+    ]]);
+    expect(res).toEqual(expect.objectContaining({ resolution: "720p", adopted: false, estimated: 35 }));
+    expect(receipts[0]?.finalizesDraft).toBeUndefined();
+    // Not an upgrade, so the vendor's list is not what guards it.
+    expect(calls.some((a) => a[0] === "generate" && a[1] === "list")).toBe(false);
+  });
+
+  it("the Upgrade panel's choices carry the vendor's live price, and finalize is only what was proven", async () => {
+    const v = upgradeVendor();
+    const { run } = fakeRun(v.handler);
+    const p = provider(run);
+    const open = await p.draftUpgradeOptions(draftData(), S25);
+    expect(open.expired).toBe(false);
+    expect(open.blocked).toBeUndefined();
+    // The same take, at the two resolutions a real job proved (2026-12-11).
+    expect(open.finalize).toEqual([{ resolution: "1080p", credits: 80 }, { resolution: "4k", credits: 140 }]);
+    // 720p is only ever a new generation: the vendor prices a 720p
+    // "finalize" too, which proves nothing.
+    expect(open.regenerate).toEqual([{ resolution: "720p", credits: 35 }]);
+    // Each price was asked for the very request that would be sent.
+    const finalize1080 = v.costs.find((a) => a.includes("--draft_job_id") && a[a.indexOf("--resolution") + 1] === "1080p")!;
+    expect(finalize1080[finalize1080.indexOf("--draft_job_id") + 1]).toBe(DRAFT_ID);
+    expect(finalize1080).not.toContain("--draft");
+    expect(v.creates).toEqual([]);
+  });
+
+  it("a model that no longer lists 4k offers no 4K upgrade", async () => {
+    const v = upgradeVendor({ "model get seedance_2_5": () => ok(seedance25Get()) });
+    const { run } = fakeRun(v.handler);
+    const open = await provider(run).draftUpgradeOptions(draftData(), S25);
+    expect(open.finalize.map((c) => c.resolution)).toEqual(["1080p"]);
+  });
+
+  it("a price the vendor will not give leaves that choice unavailable, never a guessed number", async () => {
+    const v = upgradeVendor({ "generate cost seedance_2_5": (args) =>
+      args[args.indexOf("--resolution") + 1] === "4k" ? fail("Error: 4k is not available on your plan") : ok(JSON.stringify({ credits: 80 })) });
+    const { run } = fakeRun(v.handler);
+    const open = await provider(run).draftUpgradeOptions(draftData(), S25);
+    expect(open.finalize).toEqual([
+      { resolution: "1080p", credits: 80 },
+      { resolution: "4k", credits: null, unavailable: expect.stringMatching(/no price/i) },
+    ]);
+  });
+
+  it("past the window the panel offers only new takes", async () => {
+    const v = upgradeVendor();
+    const { run } = fakeRun(v.handler);
+    const expired = draftData({ expiresAt: new Date(Date.now() - 60_000).toISOString() });
+    const open = await provider(run).draftUpgradeOptions(expired, S25);
+    expect(open.expired).toBe(true);
+    expect(open.finalize).toEqual([]);
+    expect(open.regenerate).toEqual([
+      { resolution: "720p", credits: 35 },
+      { resolution: "1080p", credits: 80 },
+      { resolution: "4k", credits: 140 },
+    ]);
+    expect(v.costs.some((a) => a.includes("--draft_job_id"))).toBe(false);
+  });
+
+  it("with a CLI too old to upgrade, the panel says why and still prices new takes", async () => {
+    const v = upgradeVendor({}, "higgsfield 1.1.25 (aaaaaaa) built 2026-06-01");
+    const { run } = fakeRun(v.handler);
+    const p = new HiggsfieldCliProvider({ binary: () => "old", bundledBinary: () => null, run, runFor: () => run });
+    const open = await p.draftUpgradeOptions(draftData(), S25);
+    // The reason is said once, for the panel to show above the choices; each
+    // upgrade line only says it cannot be had here (seen in the built app,
+    // 2026-12-11: the whole reason was repeated inside every line).
+    expect(open.blocked).toMatch(/needs the Higgsfield CLI 1\.2\.3 or newer\. The one in use here is 1\.1\.25/);
+    expect(open.finalize).toEqual([
+      { resolution: "1080p", credits: null, unavailable: "Not available on this computer" },
+      { resolution: "4k", credits: null, unavailable: "Not available on this computer" },
+    ]);
+    expect(open.regenerate).toEqual([{ resolution: "720p", credits: 35 }]);
+    // The old CLI is never asked to price a request it cannot send.
+    expect(v.costs.some((a) => a.includes("--draft_job_id"))).toBe(false);
+  });
+
+  it("a video that fails before it submits reports no receipt and leaves the shot's field as it was", async () => {
     const older: PendingVideoGen = { historyId: "h-vid1", prompt: "older", model: "m", at: "", target: { kind: "videoNode", nodeId: "vid1" } };
     const { run } = fakeRun(
       baseHandler({
-        "generate create seedance_2_5": () => fail("Error: Not found"),
         "generate create seedance_2_0": () => fail("Error: not enough credits"),
       })
     );
     for (const opts of [
-      { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`, resolution: "1080p", durationSec: 5, prompt: "", draftJobId: "expired" },
       { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_0`, resolution: "720p", durationSec: 5, prompt: "animate" },
     ]) {
       const seen: (PendingVideoGen | null)[] = [];
@@ -1684,29 +2207,7 @@ describe("HiggsfieldCliProvider.generateVideoClip", () => {
     }
   });
 
-  it("a draft finalize the vendor fails leaves no receipt", async () => {
-    const newId = "13131313-2222-3333-4444-555555555555";
-    const { run } = fakeRun(
-      baseHandler({
-        "generate create seedance_2_5": () => ok(JSON.stringify({ job_id: newId })),
-        [`generate wait ${newId}`]: () => ok(JSON.stringify([{ id: newId, status: "failed" }])),
-      })
-    );
-    const seen: (PendingVideoGen | null)[] = [];
-    const s = shot();
-    await expect(
-      provider(run).generateVideoClip(
-        prodDir("prod-finalize-dead"),
-        s,
-        { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`, resolution: "1080p", durationSec: 5, prompt: "", draftJobId: "d", onPending: (rec) => { seen.push(rec); } },
-        () => {}
-      )
-    ).rejects.toBeInstanceOf(GenerationFailedError);
-    expect(seen).toEqual([expect.objectContaining({ historyId: newId }), null]);
-    expect(s.pendingVideoGen).toBeUndefined();
-  });
-
-  it("a video or a draft finalize that succeeds reports its receipt, then withdraws it, and leaves the shot's field as it was", async () => {
+  it("a video or a draft that succeeds reports its receipt, then withdraws it, and leaves the shot's field as it was", async () => {
     const jobId = "14141414-2222-3333-4444-555555555555";
     const older: PendingVideoGen = { historyId: "h-vid1", prompt: "older", model: "m", at: "", target: { kind: "videoNode", nodeId: "vid1" } };
     const done = () => ok(JSON.stringify({ job_id: jobId }));
@@ -1725,13 +2226,18 @@ describe("HiggsfieldCliProvider.generateVideoClip", () => {
     }) as unknown as typeof fetch;
     try {
       for (const opts of [
-        { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`, resolution: "1080p", durationSec: 5, prompt: "", draftJobId: "d" },
+        { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`, resolution: "480p", durationSec: 5, prompt: "animate" },
         { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_0`, resolution: "720p", durationSec: 5, prompt: "animate" },
       ]) {
         const seen: (PendingVideoGen | null)[] = [];
         const s = { ...shot(), pendingVideoGen: older };
         await provider(run).generateVideoClip(prodDir("prod-receipt-done"), s, { ...opts, onPending: (rec) => { seen.push(rec); } }, () => {});
         expect(seen, opts.model).toEqual([expect.objectContaining({ historyId: jobId }), null]);
+        // A draft's receipt says it is one, and carries what was sent: a
+        // draft that lands late is recorded like one that landed in its wait.
+        const isDraft = opts.resolution === "480p";
+        expect(seen[0]?.draftJobId, opts.model).toBe(isDraft ? jobId : undefined);
+        expect(!!seen[0]?.draftSubmitted, opts.model).toBe(isDraft);
         expect(s.pendingVideoGen, opts.model).toBe(older);
       }
     } finally {
@@ -1806,6 +2312,193 @@ describe("HiggsfieldCliProvider.generateVideoClip", () => {
     await expect(
       provider(run).recheckPendingVideo({ historyId: jobId, prompt: "p", model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_0`, at: "" })
     ).rejects.toBeInstanceOf(GenerationFailedError);
+  });
+
+  // The real `generate get <id>` prints a table unless it is asked for JSON
+  // (read live 2026-12-11), and only the JSON carries a status Cascade reads.
+  const getLikeTheCli = (jobId: string, status: string, url?: string) => (args: string[]): CliRunResult =>
+    args.includes("--json")
+      ? ok(JSON.stringify({ id: jobId, status, result_url: url ?? null }))
+      : ok(`ID  DATE  MODEL  STATUS  URL\n${jobId}  2026-12-11 22:09  Seedance 2.5  ${status}  ${url ?? "—"}\n`);
+
+  it("a video recheck reads the job as the real CLI prints it: failed is failed", async () => {
+    const jobId = "99999999-aaaa-bbbb-cccc-eeeeeeeeeeee";
+    const { run } = fakeRun(baseHandler({ [`generate get ${jobId}`]: getLikeTheCli(jobId, "failed") }));
+    await expect(
+      provider(run).recheckPendingVideo({ historyId: jobId, prompt: "p", model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`, at: "" })
+    ).rejects.toBeInstanceOf(GenerationFailedError);
+  });
+
+  it("a job the vendor's content filter stopped (status nsfw) is over, and says so", async () => {
+    const jobId = "1c833e03-425f-4958-8936-ee69b16ab668";
+    const { run } = fakeRun(baseHandler({ [`generate get ${jobId}`]: getLikeTheCli(jobId, "nsfw") }));
+    const check = provider(run).recheckPendingVideo({ historyId: jobId, prompt: "p", model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`, at: "" });
+    await expect(check).rejects.toBeInstanceOf(GenerationFailedError);
+    await expect(check).rejects.toThrow(/content filter/i);
+  });
+
+  it("an image recheck reads the job as the real CLI prints it: failed is failed", async () => {
+    const jobId = "99999999-aaaa-bbbb-cccc-ffffffffffff";
+    const { run } = fakeRun(baseHandler({ [`generate get ${jobId}`]: getLikeTheCli(jobId, "failed") }));
+    await expect(
+      provider(run).recheckPendingImage({ historyId: jobId, prompt: "p", model: `${HIGGSFIELD_CLI_ID_PREFIX}nano_banana_pro`, at: "" } as PendingImageGen)
+    ).rejects.toBeInstanceOf(GenerationFailedError);
+  });
+
+  it("a recheck never takes a job's own reference for its result", async () => {
+    // The JSON record of a job lists what it was sent with: a video reference
+    // is an .mp4 address in `params.medias`. A job still rendering has no
+    // result yet, and must read as that, not as its input.
+    const jobId = "99999999-aaaa-bbbb-cccc-000000000001";
+    const record = (status: string, result: string | null) => JSON.stringify({
+      id: jobId, status, result_url: result,
+      params: { medias: [
+        { role: "video", data: { id: "u1", type: "video", url: "https://example.invalid/input-reference.mp4" } },
+        { role: "image", data: { id: "u2", type: "image", url: "https://example.invalid/input-reference.png" } },
+      ] },
+    });
+    let reply = record("in_progress", null);
+    const { run } = fakeRun(baseHandler({ [`generate get ${jobId}`]: () => ok(reply) }));
+    const fetched: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockImplementation(async (url: string) => {
+      fetched.push(String(url));
+      return { ok: true, status: 200, arrayBuffer: async () => Uint8Array.from([4, 4]).buffer as ArrayBuffer };
+    }) as unknown as typeof fetch;
+    try {
+      const p = provider(run);
+      const rec = { historyId: jobId, prompt: "p", model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`, at: "" };
+      expect(await p.recheckPendingVideo(rec)).toBeNull();
+      expect(await p.recheckPendingImage(rec as PendingImageGen)).toBeNull();
+      expect(fetched).toEqual([]);
+      // Once it has a result, that is what is fetched.
+      reply = record("completed", "https://example.invalid/the-result.mp4");
+      expect(await p.recheckPendingVideo(rec)).toEqual(expect.objectContaining({ ext: "mp4" }));
+      expect(fetched).toEqual(["https://example.invalid/the-result.mp4"]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("a finished job's result is fetched, not the video it was given as a reference", async () => {
+    // The job as one JSON object with its inputs listed inside it (the shape
+    // `generate get --json` prints). Reading the inner list as the reply
+    // took the reference's address for the result.
+    const jobId = "99999999-aaaa-bbbb-cccc-000000000003";
+    const done = JSON.stringify({
+      id: jobId, status: "completed", result_url: "https://example.invalid/the-result.mp4",
+      params: { medias: [{ role: "video", data: { id: "u1", type: "video", url: "https://example.invalid/input-reference.mp4" } }] },
+    });
+    const { run } = fakeRun(baseHandler({
+      "generate create seedance_2_0": () => ok(JSON.stringify({ job_id: jobId })),
+      [`generate wait ${jobId}`]: () => ok(done),
+    }));
+    const fetched: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockImplementation(async (url: string) => {
+      fetched.push(String(url));
+      return { ok: true, status: 200, arrayBuffer: async () => Uint8Array.from([6, 6]).buffer as ArrayBuffer };
+    }) as unknown as typeof fetch;
+    try {
+      await provider(run).generateVideoClip(prodDir("prod-result-not-input"), shot(),
+        { model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_0`, resolution: "720p", durationSec: 5, prompt: "animate" }, () => {});
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(fetched).toEqual(["https://example.invalid/the-result.mp4"]);
+  });
+
+  it("a draft that lands late is recorded as a draft, with what was sent", async () => {
+    const jobId = "99999999-aaaa-bbbb-cccc-000000000002";
+    const { run } = fakeRun(baseHandler({
+      [`generate get ${jobId}`]: () => ok(JSON.stringify({
+        id: jobId, status: "completed", result_url: "https://example.invalid/late-draft.mp4",
+        created_at: "2026-12-11T10:00:00.000Z", display_name: "Seedance 2.5",
+        params: { draft: true, medias: [{ role: "image", data: { id: "upload-9", type: "image", url: "https://example.invalid/in.jpg" } }] },
+      })),
+    }));
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true, status: 200, arrayBuffer: async () => Uint8Array.from([5, 5]).buffer as ArrayBuffer,
+    }) as unknown as typeof fetch;
+    try {
+      const p = provider(run);
+      const receipt: PendingVideoGen = {
+        historyId: jobId, prompt: "p", model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`, at: "", resolution: "480p",
+        draftJobId: jobId, quotedCredits: 15,
+        draftSubmitted: { model: "seedance_2_5", args: ["--prompt", "p", "--resolution", "480p", "--draft", "true"], media: [{ flag: "--image-references" }] },
+      };
+      const got = await p.recheckPendingVideo(receipt);
+      expect(got?.draft).toEqual(expect.objectContaining({
+        jobId, createdAt: "2026-12-11T10:00:00.000Z", expiresAt: "2026-12-18T10:00:00.000Z",
+        submitted: expect.objectContaining({ media: [{ flag: "--image-references", uploadId: "upload-9" }] }),
+        credits: { estimated: 15 },
+      }));
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("a job added from Higgsfield's list says what it is: a draft, the final of a draft, or neither", async () => {
+    // Such a job has no receipt of Cascade's own ("Find lost generations"),
+    // so only Higgsfield's record of it can say it is a draft or an upgrade.
+    const draftId = "99999999-aaaa-bbbb-cccc-00000000000d";
+    const finalId = "99999999-aaaa-bbbb-cccc-00000000000f";
+    const plainId = "99999999-aaaa-bbbb-cccc-00000000000e";
+    const record = (id: string, params: Record<string, unknown>): string => JSON.stringify({
+      id, status: "completed", result_url: `https://example.invalid/${id}.mp4`,
+      created_at: "2026-12-11T10:00:00.000Z", display_name: "Seedance 2.5", params,
+    });
+    const { run } = fakeRun(baseHandler({
+      [`generate get ${draftId}`]: () => ok(record(draftId, { draft: true, resolution: "480p" })),
+      [`generate get ${finalId}`]: () => ok(record(finalId, { draft_job_id: draftId, resolution: "1080p" })),
+      [`generate get ${plainId}`]: () => ok(record(plainId, { draft: false, draft_job_id: null, resolution: "720p" })),
+    }));
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true, status: 200, arrayBuffer: async () => Uint8Array.from([5, 5]).buffer as ArrayBuffer,
+    }) as unknown as typeof fetch;
+    try {
+      const p = provider(run);
+      const found = (historyId: string): PendingVideoGen => ({ historyId, prompt: "p", model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`, at: "2026-12-11T10:00:00.000Z" });
+      const draft = await p.recheckPendingVideo(found(draftId));
+      expect(draft?.draft).toEqual(expect.objectContaining({ jobId: draftId, createdAt: "2026-12-11T10:00:00.000Z", expiresAt: "2026-12-18T10:00:00.000Z" }));
+      expect(draft?.finalizesDraft).toBeUndefined();
+      const final = await p.recheckPendingVideo(found(finalId));
+      expect(final?.finalizesDraft).toBe(draftId);
+      expect(final?.draft).toBeUndefined();
+      const plain = await p.recheckPendingVideo(found(plainId));
+      expect(plain?.draft).toBeUndefined();
+      expect(plain?.finalizesDraft).toBeUndefined();
+      // Another model's `draft` switch is not this draft: nothing to upgrade.
+      const other = await p.recheckPendingVideo({ ...found(draftId), model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_0` });
+      expect(other?.draft).toBeUndefined();
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("a draft whose record cannot be read when it lands counts its days from when it was sent", async () => {
+    const jobId = "99999999-aaaa-bbbb-cccc-000000000004";
+    let asked = 0;
+    const { run } = fakeRun(baseHandler({
+      // The first read finds the clip; the read for the draft's facts fails.
+      [`generate get ${jobId}`]: () => (++asked === 1
+        ? ok(JSON.stringify({ id: jobId, status: "completed", result_url: "https://example.invalid/d.mp4" }))
+        : { code: 1, stdout: "", stderr: "Error: network unreachable" }),
+    }));
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true, status: 200, arrayBuffer: async () => Uint8Array.from([5, 5]).buffer as ArrayBuffer,
+    }) as unknown as typeof fetch;
+    try {
+      const got = await provider(run).recheckPendingVideo({
+        historyId: jobId, prompt: "p", model: `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`, at: "2026-12-09T08:00:00.000Z", draftJobId: jobId,
+      });
+      expect(got?.draft).toEqual(expect.objectContaining({ jobId, createdAt: "2026-12-09T08:00:00.000Z", expiresAt: "2026-12-16T08:00:00.000Z" }));
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 
   it("selects omni_reference on seedance_2_5 whenever media is attached", async () => {
@@ -2577,6 +3270,27 @@ describe("HiggsfieldCliProvider.getGenerationCost", () => {
       resolution: "720p", durationSec: 5, aspectRatio: "16:9",
     })).toBe(32.5);
     expect(calls.filter((a) => a[0] === "generate" && a[1] === "cost").length).toBe(1);
+  });
+
+  it("prices Seedance 2.5 at 480p as the draft it will be sent as, and nothing else as one", async () => {
+    const seen: string[][] = [];
+    const { run } = fakeRun(
+      baseHandler({
+        "generate cost seedance_2_5": (args) => {
+          seen.push(args);
+          return ok(JSON.stringify({ credits: args.includes("--draft") ? 15 : 35 }));
+        },
+      })
+    );
+    const p = provider(run);
+    const model = `${HIGGSFIELD_CLI_ID_PREFIX}seedance_2_5`;
+    expect(await p.getGenerationCost({ model, kind: "video", resolution: "480p", durationSec: 5 })).toBe(15);
+    expect(seen[0][seen[0].indexOf("--draft") + 1]).toBe("true");
+    expect(await p.getGenerationCost({ model, kind: "video", resolution: "720p", durationSec: 5 })).toBe(35);
+    expect(seen[1]).not.toContain("--draft");
+    // A draft switch left in saved options changes neither.
+    expect(await p.getGenerationCost({ model, kind: "video", resolution: "720p", durationSec: 5, params: { draft: true } })).toBe(35);
+    expect(seen.at(-1)).not.toContain("--draft");
   });
 
   it("prices an Auto-length edit at the length the submit will ask for", async () => {

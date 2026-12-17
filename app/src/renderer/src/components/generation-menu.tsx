@@ -48,9 +48,12 @@ function targetIsVideo(t: GenerationMenuTarget): boolean {
  * "Save as reference" is offered whenever the caller can act on it; "Delete
  * generation…" appears only where deletion is already wired.
  */
-export function GenerationMenu({ menu, onClose, onSaveAsReference, onDelete, onRefresh, onEditInSuite, selectTag, extra, hideFolder }: {
+export function GenerationMenu({ menu, onClose, onSaveAsReference, onDelete, onRefresh, onEditInSuite, selectTag, onAddToAnimatic, extra, hideFolder }: {
   /** Video takes: tag/untag as an assembly "select". */
   selectTag?: { selected: boolean; onToggle: (rel: string, selected: boolean) => void };
+  /** Video takes of a shot: cut this take into the animatic as a new
+   *  segment after the shot's last one. */
+  onAddToAnimatic?: (rel: string) => void;
   menu: GenerationMenuTarget | null;
   onClose: () => void;
   /** Copy this take into referencesDir as a new reference (via the save popup). */
@@ -97,6 +100,15 @@ export function GenerationMenu({ menu, onClose, onSaveAsReference, onDelete, onR
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
     >
       {extra}
+      {onAddToAnimatic && isVideo && (
+        <button
+          className="ctx-item"
+          title="Add this take to the animatic as a new segment right after the shot's last one (pinned: it keeps playing this take)"
+          onClick={() => { onClose(); onAddToAnimatic(menu.rel); }}
+        >
+          Add to animatic
+        </button>
+      )}
       {selectTag && isVideo && (
         <button className="ctx-item" onClick={() => { selectTag.onToggle(menu.rel, !selectTag.selected); onClose(); }}>
           {selectTag.selected ? "Remove select tag" : "Tag as select (export with assembly)"}

@@ -8,7 +8,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
-import type { CameraGridData, Graph, GraphEditNode, GraphVideoNode, Production, ProductionMeta, ProductionShot, ShotSequence, TweenBlock, UpscaleData }
+import type { CameraGridData, Graph, GraphEditNode, GraphVideoNode, Production, ProductionMeta, ProductionShot, ShotSequence, TimelineClip, TweenBlock, UpscaleData }
 from "../shared/ipc.js";
 import { mergeGraphLayoutPatch } from "../shared/graph/layout.js";
 import { pickGraphShotPatch } from "../shared/graph/shot-patch.js";
@@ -19,7 +19,8 @@ relocateBoardLayout, relocateVideoLayout, migrateReferenceArtwork, syncBoardOutp
 parseScriptMarkdown, parseBoardPromptsMarkdown, adoptBoardFrames, refreshShotVideos, scanBoardImportFolder, importBoards, markBoardsStatus, newRefId, STYLES_DIR, syncShotGraphOutput }
 from "./pipeline.js";
 import * as shotter from "./shotter.js";
-import { normalizeMediaRegistry } from "../shared/media-registry.js";
+import { mediaPathForId, normalizeMediaRegistry } from "../shared/media-registry.js";
+import { numberShotTakes } from "../shared/take-numbers.js";
 import { materializeGraph, type GraphRefView } from "../shared/graph/materialize.js";
 import { normalizeGraph } from "../shared/graph/normalize.js";
 import { setStyleEdge } from "../shared/graph/connect.js";
@@ -196,6 +197,25 @@ function normalize(p: ProductionFile): ProductionFile {
   // `deleted` entries. (The present/missing disk sweep runs in
   // `loadProduction`'s bootstrap, after the migrations settle the paths.)
   p.media = normalizeMediaRegistry(p.media);
+  // A pinned animatic clip names its take by registry id: when a move
+  // re-pointed the take's entry (renumber, the outdated park and restore),
+  // the clip's path follows in the same write, so no reader (export, render)
+  // sees the old path. So does a clip whose shot left the storyboard (deleted,
+  // or parked as outdated): no Frame Output speaks for it any more. Other
+  // clips follow the Frame Output in upkeep.
+  const tl = p.timeline;
+  const liveShots = new Set(p.scenes.flatMap((sc) => sc.shots.map((s) => s.id)));
+  const followsFile = (c: TimelineClip): boolean => !!c.pinned || (!!c.shotId && !liveShots.has(c.shotId));
+  if (tl?.clips.some(followsFile)) {
+    let moved = false;
+    const clips = tl.clips.map((c) => {
+      const at = followsFile(c) ? mediaPathForId(p.media, c.mediaId) : undefined;
+      if (!at || at === c.srcRel) return c;
+      moved = true;
+      return { ...c, srcRel: at };
+    });
+    if (moved) p.timeline = { ...tl, clips };
+  }
   // Color tags replaced the short-lived boolean `complete` marker: a marked
   // shot reads back green-tagged, the legacy key is dropped, and an
   // out-of-set tag value can't poison the border CSS class downstream.
@@ -207,6 +227,11 @@ function normalize(p: ProductionFile): ProductionFile {
     }
     if (s.colorTag !== undefined && !(["green", "yellow", "red"] as string[]).includes(s.colorTag)) delete s.colorTag;
   }
+  // Stable take numbers (T1 = oldest): a take that has none — made before
+  // numbers existed, or just recorded — gets the next one in its list. Runs
+  // on every decode and save, so no write path has to remember it.
+  for (const s of [...p.scenes.flatMap((sc) => sc.shots), ...p.outdatedShots]) numberShotTakes(s);
+  for (const seq of p.shotSequences ?? []) if (seq.graph) numberShotTakes(seq.graph);
   return p;
 }
 
@@ -1020,6 +1045,41 @@ export function applyMagicPromptDelta(
   return out;
 }
 
+/**
+ * Fold ONLY the references a long-running job actually added or changed onto
+ * the fresh on-disk list. The list is edited one reference at a time by the
+ * user while a job runs (a delete or purge to the Trash, a restore, an
+ * import, a reorder), so rebasing a finished job must not copy its whole
+ * snapshot list: that brings back references deleted meanwhile (their files
+ * are in the Trash) and drops ones added or restored meanwhile (their files
+ * are left with no record).
+ *  - a reference the job added is appended;
+ *  - one the job changed takes the job's version (it returns if it was
+ *    deleted meanwhile: the job's result is not silently lost);
+ *  - one the job removed is removed;
+ *  - everything else, and the order, stay as they are on disk.
+ * A list holding an entry with no id can't be matched up and is copied whole,
+ * as before. Pure so the delta is unit-testable.
+ */
+export function applyReferenceDelta<T extends { id: string }>(fresh: readonly T[] | undefined, before: readonly T[] | undefined, after: readonly T[] | undefined): T[] {
+  const lists = [fresh ?? [], before ?? [], after ?? []];
+  if (lists.some((list) => list.some((r) => !r || typeof r.id !== "string" || !r.id))) return [...(after ?? [])];
+  const was = new Map((before ?? []).map((r) => [r.id, r]));
+  const now = new Map((after ?? []).map((r) => [r.id, r]));
+  const changed = (id: string): boolean => JSON.stringify(was.get(id)) !== JSON.stringify(now.get(id));
+  const out: T[] = [];
+  const placed = new Set<string>();
+  for (const r of fresh ?? []) {
+    if (was.has(r.id) && !now.has(r.id)) continue; // the job removed it
+    out.push(now.has(r.id) && changed(r.id) ? now.get(r.id)! : r);
+    placed.add(r.id);
+  }
+  for (const r of after ?? []) {
+    if (!placed.has(r.id) && changed(r.id)) out.push(r); // added by the job, or changed by it after a delete
+  }
+  return out;
+}
+
 /** Reference-image files (workspace-relative) that nothing on the production
  *  claims yet — the input to the references-folder rescan. Characters,
  *  products, and custom references claim their imagePath/mediaPath; everything
@@ -1048,23 +1108,11 @@ function migrateBoardArtwork(p: Production): boolean {
       if (migrateVideoNodes(s)) changed = true;
       if (migrateEditVideoNodes(s)) changed = true;
       if (syncTweenBlocks(p, s)) changed = true;
-      if (s.artwork && migrateBoardArtworkToJpeg(p, s)) changed = true;
+      if (migrateBoardArtworkToJpeg(p, s)) changed = true;
       if (relocateBoardLayout(p, s)) changed = true;
       if (relocateVideoLayout(p, s)) changed = true;
       if (syncBoardOutputToPipe(s)) changed = true;
       if (migrateShotGraph(p, s)) changed = true;
-      if (s.artworkHistory) {
-        const next = s.artworkHistory.map((rel) => rel);
-        let hChanged = false;
-        for (let i = 0; i < next.length; i++) {
-          const fake = { artwork: next[i], number: s.number } as Parameters<typeof migrateBoardArtworkToJpeg>[1];
-          if (migrateBoardArtworkToJpeg(p, fake)) {
-            next[i] = fake.artwork!;
-            hChanged = true;
-          }
-        }
-        if (hChanged) { s.artworkHistory = next; changed = true; }
-      }
     }
   }
   // The legacy flat video folder is no longer part of the layout; drop the

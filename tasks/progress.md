@@ -340,3 +340,86 @@ Append a few lines at the end of every session: completed, blocked, next.
 - Evidence: typecheck exit 0; app `npm test` 4508 passed, 15 skipped (372 files); `npm run ui:verify` failed on the old build ("settings version: shows null, the build is 0.6.5") and passes on the new one; `node scripts/anthropic-verify.mjs` 35/35. Screenshots: `tasks/screenshots/2026-12-10T02-15-55-781Z/first-run-modal.png`, `tasks/screenshots/2026-12-10T02-16-20-373Z-anthropic/03-valid-key-saved-masked-connected.png`.
 - Blocked: nothing.
 - Next: commit when asked. A running dev app needs a restart to show it (the handler is in main).
+
+## 2026-12-11 - Seedance 2.5 at 480p is a draft, marked everywhere, upgraded in place (master, not committed)
+- Asked: Higgsfield Seedance 2.5 at 480p is always sent as a draft; the draft is marked with its days left wherever the take is seen; an Upgrade panel with live prices finalizes the same take in place (4K only if proven); nothing is paid twice; exports warn. Plan S1-S7, decisions D1-D9 and the Review are in tasks/todo.md.
+- Completed: the rule in the provider (`applyDraftRule`); draft data and lineage on the take (`GraphGenItem.draft`, `fromDraft`, `versions`, `size`); `shared/draft.ts`; `generateFromDraft` / `draftUpgradeOptions` / `findUpgradeJob` / the CLI 1.2.3 gate; three channels (`production:draftUpgradeOptions`, `upgradeDraft`, `restoreTakeVersion`); landing in place (`landDraftFinal`, `swapTakeVersion`, `draftByJob`); `production/draft-ui.tsx` on every surface; the export dialog with "Upgrade all". The old finalize path is removed.
+- Found: 4K finalize is real (3840x2160, 140 credits), so it is offered. Higgsfield returns no expiry: `created_at` + 7 days. A finalize must resend the draft's whole request (`Missing required params: prompt` otherwise). The independent review (no `GAB_API_KEY` here) made twelve findings: ten fixed with tests; one written down as a limit with a message to the user (the stitched in-betweener clip after a block's upgrade); one was the missing tests themselves (the `upgradeDraft` handler is still checked by its source text plus tests of the functions it calls). Also a limit: Higgsfield's expiry refusal does not yet mark the take as expired.
+- Evidence: app `npm test` 4999 passed, 15 skipped (383 files). Core 330 passed, check:fast 0 errors. Built app without credits, `node scripts/draft-upgrade-verify.mjs --app _verify-build`: 83/83 at `--scale 1` and `--scale 1.5` on the final build (`tasks/screenshots/2026-12-12T01-52-47-671Z-draft-upgrade-1`, `...T01-56-58-830Z-draft-upgrade-1.5`). Paid: the 4K probe (about 155 credits, `tasks/screenshots/2026-12-11-draft-4k-probe`) and one draft with a reference picture upgraded to 1080p in the built app (95 credits, 1597.5 -> 1502.5, `tasks/screenshots/2026-12-12T00-54-55-873Z-draft-live`).
+- Blocked: nothing. What Higgsfield says for an expired draft cannot be seen before 2026-12-18.
+- Not changed (for Chuck): "Upgrade all" is 1080p only; a reference saved from a draft carries no mark; the classic video dialog still lists no 4k; a draft made with start and end frames or as a video edit has not been finalized for real.
+- Next: commit when asked. A running dev app needs a restart (main and preload changed). No further paid run is approved; `scripts/draft-upgrade-live.mjs --fresh` would spend about 95 credits.
+
+## 2026-12-15 - Bugs #43 (reference card import) and #44 (Cast & Sets text only) (master, not committed)
+- Completed: #43 one main-side `production:setReferenceImage` (validates, safe file name, saves, undo trash), Replace on cards with a picture, errors beside the cards and on the Moodboard. #44 Write saves "text only" on every unmapped, unmarked entry in the same run as the prompts; failed shots are named and a partial run no longer ends on "done". Record in tasks/archive/todo-2026.md.
+- Evidence: app `npm test` 5024 passed, 15 skipped (387 files), typecheck clean. Built app: `scripts/ref-import-verify.mjs` 35/35 and `scripts/cast-text-only-verify.mjs` 30/30, each at `--scale 1` and `--scale 1.5`.
+- Blocked: nothing.
+- Next: commit when asked. A running dev app needs a restart (main, preload contract and renderer changed). Open question: should Write also send unconfirmed model guesses as text only (today it keeps them, as its label says)?
+
+## 2026-12-15 - Magic Sequence Prompt / Scene References toggle on the sequence prompt node (master, not committed)
+- Asked (written spec, "Implement"): a two-option toggle at the top of the sequence prompt node; Magic writes one timecoded prompt for the whole sequence at a length asked in a popup, with general references only; Scene References unchanged; switching non-destructive; Regenerate prefilled; failures keep the previous prompt; model-limit warnings; each mode submits only its own prompt and references; history records the run. Plan S1-S7 and the Review are in tasks/todo.md.
+- Completed: `graphSequence.mode` / `magic` / `parked` (the showing mode is the node itself, the other parked); `shared/sequence-magic.ts` (length parse, timecode check, labels, run caption); `shared/graph/sequence-mode.ts` (switch, landing); `main/sequence-magic.ts` + `production:writeSequenceMagicPrompt` (one retry with the issues, one write per sequence at a time); the toggle, Magic panel, length popup, Sequence-node warnings and history captions; Magic submission references-only. Scene References fixes on the way (chips no longer uploaded twice, framing numbers match upload order, chip-only sequences send again).
+- Found: the built app (not jsdom) showed the prompt box holding stale text after a write (Chromium focuses a contenteditable when a caret is put in it); fixed in `PromptContentEditor` and the node. An independent review made six findings, all fixed with tests; a seventh showed up in the built app (the Sequence node warned against the timeline total mid-write) and is fixed. The Anthropic stub's `delayMs` is per streamed event.
+- Evidence: app `npm test` typecheck clean, 393 files, 5132 passed, 15 skipped. Built app `scripts/sequence-magic-verify.mjs --app _verify-build` 63/63 at `--scale 1` and `--scale 1.5`, no renderer errors (folders since replaced by the follow-up run in the next entry). Each new regression test failed with its fix taken out.
+- Blocked: the project reviewer (`npm run review` needs GAB_API_KEY/CASCADE_API_KEY, not set here); a subagent review stood in.
+- Not changed (for Chuck): reference usage counts ignore sequences; `@[Shot NNNN]` chips typed into Visuals go out as text; a member frame missing on disk shifts later framing numbers; the Scene-mode Sequence node's source line still says "No source frame"; load-time adoption of PNG / out-of-folder frames leaves stale paths (seen while seeding, not investigated).
+- Next: commit when asked. A running dev app needs a restart (main, preload and renderer changed).
+
+## 2026-12-15 - The five issues left from the Magic Sequence Prompt work (master, not committed)
+- Asked: "Please fix the remaining issues you found" (the five listed under "Not changed" in the entry above).
+- Completed: R1 reference usage, delete and rename cover sequence graphs (segment and parked prompts, parked wires and ids). R2 a `@[Shot NNNN]` chip in Scene References' Visuals goes out as "Shot NNNN (reference image K)". R3 main refuses a Scene submission whose member frame can't be read, naming it; nothing sent. R4 the Scene-mode Sequence node says "Made from N scene frames and M references". R5 the PNG-frame migration converts frame and history in one pass and repoints every path in the shot (any node's take, the stored graph) and the media registry; the flat-layout relocation uses the same remap. Record in tasks/todo.md.
+- Found by the built app: the R3 refusal landed in step 3's error line, behind the open canvas, with Electron's "Error invoking remote method …: Error: Error:" in front. Fixed (R6): that line floats over an open shot or sequence canvas, and the sequence Generate errors are cleaned (`errorWords`).
+- Evidence: app `npm test` typecheck clean, 394 files, 5153 passed, 15 skipped. Built app `scripts/sequence-magic-verify.mjs --app _verify-build` 75/75 at `--scale 1` and `--scale 1.5` (12 new checks: PNG frame converted with take and registry on one JPEG, in-use badges, source line, frame chip, missing frame refused over the canvas with nothing sent), no renderer errors (`tasks/screenshots/2026-12-16T00-31-59-555Z-sequence-magic-1`, `...T00-33-03-262Z-sequence-magic-1.5`; `13` is the refusal). Each new regression test failed with its fix taken out.
+- Blocked: the project reviewer (`npm run review` needs GAB_API_KEY/CASCADE_API_KEY, not set here).
+- Not changed (for Chuck): a shot canvas's Generate errors still keep Electron's "Error invoking remote method …" prefix (they now show over the canvas, but only the sequence paths were cleaned); a typed `@[Shot NNNN]` shows as plain text in the Visuals box (the box's chips are references only), though it goes out correctly.
+- Next: commit when asked. A running dev app needs a restart (main and renderer changed).
+
+## 2026-12-15 - animatic: several takes of one shot (P0-P3) + Refresh from Storyboard (Feature #21)
+- Completed:
+  - **P0 export.** Unique names, reels and asset extents per take segment.
+  - **P1 pinned clips.** Normalize, upkeep skip, registry refs, renumber/delete re-point, delete guard. Stable take
+    numbers T1 = oldest, with ★ on selects.
+  - **P2 editor.** The Takes picker (T) with Cut here / Insert after / Swap / Pin, "Add to animatic" in the node graph
+    and history menus, and lettered strip labels.
+  - **P3 Refresh from Storyboard.** A pure planner (`shared/storyboard-refresh.ts`) and a toolbar preview panel. Apply
+    is one undo step.
+  - **Review.** The independent review's 5 planner findings are fixed, with tests.
+  - **Gates.** `npm test` 5244 passed / 0 failed. The built-app script passes 22/22
+    (`tasks/screenshots/2026-12-16T03-14-04-221Z-animatic-takes/`).
+- Blocked: nothing. Not committed (not asked). The working tree also holds the other workstream's uncommitted
+  changes.
+- Next: commit when asked. A running dev app needs a restart, because main and renderer changed.
+
+## 2026-12-16 - Bugs #45 (reference chips keep their places) and #46 (a generator wired into a prompt gets a chip) (master, not committed)
+- Completed:
+  - **#45.** Removing a chip leaves its place empty, shown as a dashed "Empty" socket. No other chip moves, renumbers or takes over another chip's words. The places survive reopening.
+    - `syncRefTags` now matches chips by identity.
+    - Prompt sockets are never compacted (`promptRefSlots`, `withPromptRefWires`, `planPromptWireChange`, `repairPromptRefEdges`).
+    - A wire on the open socket goes after the last place. Magic's re-wire fills the empty places first.
+    - `citePrompt` now numbers ten or more uploads right.
+  - **#46.** Dragging the image generator into the composer or an Edit Image prompt writes its chip at once. The stale `cb.current.references` read after the await is fixed.
+    - Into a video or edit-video prompt, the generator gets a chip named for its node (`@[Image node frame]`), cited by the number its selected take uploads as (`citeWiredGenRefs`, `resolvePromptRefs`' `sent`).
+    - The storyboard's Generate video dialog sends the same take (`production:generateVideo`, `wiredGenChipNames`).
+    - The Genjutsu chips are named after their canvas titles, so the two kinds never collide.
+- Evidence:
+  - Each new test was seen failing on the code before its fix, then passing.
+  - `npm test`: typecheck clean, 405 files, 5284 passed, 0 failed.
+  - Built app `scripts/ref-chip-verify.mjs`: 43/43 at `--scale 1` and `--scale 1.5`; screenshots in `tasks/screenshots/2026-12-16T08-50-34-786Z-ref-chips-1/` and `...08-51-28-514Z-ref-chips-1.5/`.
+  - Independent review: three findings fixed with tests, one reported.
+- Blocked: the project reviewer (`npm run review` needs GAB_API_KEY/CASCADE_API_KEY, not set here); a subagent review was run instead.
+- Not changed: `citePrompt` numbers a video upload among the images ("reference image N"), while the Higgsfield CLI sends videos in their own `--video-references` array. This was already true for saved video references; it now also shows on a wired video-node clip's chip. The fix depends on how each vendor binds a video array, so it is left to decide. An older `app/_verify-build` from 2026-12-15, not made by this session, was left in place.
+- Next: commit when asked. A running dev app needs a restart (main and renderer changed).
+
+## 2026-12-16: Node view: media colors (#35), resizable prompt nodes (#71), Frame output magnifier (#72)
+
+- Done:
+  - #35: nodes are colored by what they output (image blue, video purple, the rest unchanged); wires read the same palette, so the video wire went from fuchsia to the node purple.
+  - #71: prompt nodes resize from edges and corners; the text rewraps and scrolls inside; the size is saved in `graphLayout.sizes` and is one undo step per drag.
+  - #72: Frame output has the magnifier; all nodes now share one `NodeZoomButton`.
+- Evidence:
+  - `npm test`: typecheck clean, 409 files, 5341 passed, 0 failed.
+  - Built app `scripts/node-view-verify.mjs`: 85/85 at `--scale 1` and `--scale 1.5`; screenshots in `tasks/screenshots/2026-12-17T00-53-06-238Z-node-view-1/` and `...00-54-58-619Z-node-view-1.5/`.
+  - Seen failing without their fix: the one-save-per-drag test (3 saves mid-drag) and the Frame output stale-data test.
+  - Independent review (subagent): two findings fixed, three reported in `tasks/todo.md`.
+- Blocked: the project reviewer (`npm run review` needs GAB_API_KEY/CASCADE_API_KEY, not set here); a subagent review was run instead.
+- Next: commit when asked. A running dev app needs a restart (renderer changed).

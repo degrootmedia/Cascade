@@ -68,12 +68,21 @@ describe("generation-finish handlers go through applySnapshot", () => {
     "async function runTweenBlock",
     "async function runImageGenNode",
     "async function runVideoGenNode",
-    "async function upgradeDraftVideo",
     "async function runEditVideoNode",
     "async function runEditGenNode",
     "async function runBoardEdit",
     "async function runVideoGen",
   ];
+  it("a finished draft upgrade, and a restored take version, are applied with the identity guard", () => {
+    // Drafts are upgraded from many surfaces through one provider; what it
+    // gets back goes through `applySnapshot` and nowhere else.
+    expect(workspaceSrc).toContain("<DraftProvider prod={prod} rows={generations?.rows ?? EMPTY_GENERATION_ROWS} onProduction={applySnapshot}>");
+    const draftUi = fs.readFileSync(path.resolve(__dirname, "../src/renderer/src/components/production/draft-ui.tsx"), "utf8");
+    expect(draftUi).toContain("applyRef.current(await window.cascade.upgradeDraft(productionId, req));");
+    expect(draftUi).toContain("applyRef.current(await window.cascade.restoreTakeVersion(productionId, rel, versionRel));");
+    expect(draftUi).not.toMatch(/setProd\(/);
+  });
+
   for (const fn of handlers) {
     it(`${fn} applies its finished snapshot with the identity guard`, () => {
       const block = functionBlock(workspaceSrc, fn);

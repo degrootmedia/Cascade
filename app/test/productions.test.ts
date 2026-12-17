@@ -969,7 +969,9 @@ describe("board frame selection persistence", () => {
       expect(restored.graphImageGenIndex).toBe(selected.graphImageGenIndex);
       expect(restored.graphEditNodes?.map((n) => ({ ...n, gens: n.gens?.map(({ mediaId: _mediaId, ...g }) => g) }))).toEqual(selected.graphEditNodes?.map((n) => ({ ...n, gens: n.gens?.map(({ mediaId: _mediaId2, ...g }) => g) })));
       expect(restored.graphImageGens?.map(({ mediaId: _mediaId, ...g }) => g)).toEqual(selected.graphImageGens);
-      expect(restored.graphVideoNodes?.[0]?.gens?.map(({ mediaId: _mediaId, ...g }) => g)).toEqual(selected.graphVideoGens);
+      // mediaId and takeNo are load-time backfills (registry id, stable take number).
+      expect(restored.graphVideoNodes?.[0]?.gens?.map((g) => g.takeNo)).toEqual([1]);
+      expect(restored.graphVideoNodes?.[0]?.gens?.map(({ mediaId: _mediaId, takeNo: _takeNo, ...g }) => g)).toEqual(selected.graphVideoGens);
       expect(restored.graphVideoNodes?.[0]?.source).toEqual({ kind: "imagegen" });
       expect(boardFrameHistory(restored)).toEqual(history);
       saveProduction(loaded!);

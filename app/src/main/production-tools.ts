@@ -59,6 +59,9 @@ export interface AssemblyReport {
   stills: string[];
   blanks: string[];
   suspiciousStills: string[];
+  /** What the export says about the 480p drafts it carries
+   *  (`exportDraftWarning`); empty when it carries none. */
+  drafts?: string;
 }
 
 /** The host seam: index.ts supplies these from the live app; tests fake them. */
@@ -876,6 +879,7 @@ export function makeProductionAgentTools(host: ProductionToolHost): Record<strin
           `WARNING: shot(s) ${report.suspiciousStills.join(", ")} have a video generation but no registered clip — they render as frozen stills. Reclaim each with cascade_recheck_video (or regenerate it), then assemble again. Do not deliver the render as-is.`
         );
       }
+      if (report.drafts) lines.push(`WARNING: ${report.drafts} Only the user can spend credits on an upgrade: tell them, do not regenerate these clips yourself.`);
       if (report.blanks.length) {
         lines.push(`WARNING: blank slot(s) with no frame or clip: ${report.blanks.join(", ")}.`);
       }

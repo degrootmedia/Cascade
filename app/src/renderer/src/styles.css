@@ -55,6 +55,13 @@
   /* Media wells (stay near-black in every theme for image contrast) */
   --media-bg: #000;
   --graph-media-bg: #0b0b0d;
+  /* Marks drawn over footage (the 480p Draft mark): the same in every theme, so they read over any frame */
+  --mark-ink: #fff;
+  --mark-dark: #0b0d0f;
+  --mark-scrim: rgba(9, 11, 13, 0.84);
+  --mark-hover: #dbe7ff;
+  --mark-warn: #ffcf8a;
+  --mark-fail: #ffb0a8;
   /* Scrollbars + status dots */
   --scrollbar: #3e4a55;
   --scrollbar-hover: #4e5e6e;
@@ -883,6 +890,38 @@ body {
 .prod-category-new { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
 .prod-category-new input { min-width: 150px; }
 .prod-category-list { display: flex; flex-direction: column; gap: 12px; }
+/* Reference panel: Purge / Trash buttons pushed to the row's end, the filters, and the two dialogs. */
+.prod-category-new { flex-wrap: wrap; }
+.prod-ref-tools-gap { flex: 1 1 auto; }
+.prod-ref-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; }
+.prod-ref-filter-label { color: var(--text-dim); font-size: 0.82rem; }
+.prod-ref-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.prod-ref-seg button { border: none; border-radius: 0; background: transparent; color: var(--text-dim); padding: 5px 12px; font-size: 0.82rem; cursor: pointer; }
+.prod-ref-seg button + button { border-left: 1px solid var(--border); }
+.prod-ref-seg button:hover { color: var(--text); }
+.prod-ref-seg button.active { background: var(--accent); color: var(--on-accent); }
+.prod-ref-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.prod-ref-filter-count { color: var(--text-dim); font-size: 0.82rem; }
+.prod-ref-filter-empty { margin: 4px 0 12px; }
+.modal.prod-ref-purge, .modal.prod-ref-trash { width: min(620px, 92vw); outline: none; }
+.prod-ref-purge-summary, .prod-ref-trash-summary { margin: 0 0 8px; }
+.prod-ref-trash-summary code { font-size: 0.85em; }
+.prod-ref-purge-list, .prod-ref-trash-list { list-style: none; margin: 10px 0 0; padding: 0; max-height: min(320px, 40vh); overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.prod-ref-purge-list li, .prod-ref-trash-list li { display: flex; align-items: center; gap: 10px; padding: 7px 10px; }
+.prod-ref-purge-list li + li, .prod-ref-trash-list li + li { border-top: 1px solid var(--border); }
+.prod-ref-purge-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.prod-ref-purge-meta, .prod-ref-purge-why { margin-left: auto; color: var(--text-dim); font-size: 0.82rem; text-align: right; }
+.prod-ref-purge-why { flex: 1 1 50%; }
+.prod-ref-purge-kept { margin-top: 12px; }
+.prod-ref-purge-kept summary { cursor: pointer; color: var(--text-dim); font-size: 0.88rem; }
+.prod-ref-trash-thumb { flex: none; width: 44px; height: 44px; border-radius: 6px; overflow: hidden; background: var(--bg-raised); display: flex; align-items: center; justify-content: center; color: var(--text-dim); font-size: 0.62rem; text-align: center; }
+.prod-ref-trash-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.prod-ref-trash-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.prod-ref-trash-info .prod-ref-purge-meta { margin-left: 0; text-align: left; }
+.prod-ref-trash-list .prod-btn { flex: none; padding: 6px 12px; }
+.prod-ref-trash-warning { margin: 0 0 8px; }
+.modal.prod-ref-trash .modal-actions .danger { margin-right: auto; display: inline-flex; align-items: center; gap: 6px; }
+.modal.prod-ref-trash .modal-actions .danger:disabled { opacity: 0.45; cursor: default; }
 .prod-category { padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-panel); transition: border-color .12s, background .12s; }
 .prod-category.dragover { border-color: var(--accent); background: var(--bg-raised); }
 .prod-category-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
@@ -1941,6 +1980,17 @@ figure.prod-ref figcaption { white-space: normal; overflow: visible; text-overfl
   opacity: 0;
   transition: opacity .12s, border-color .12s, color .12s;
 }
+/* Row tiles: the rail stays inside the picture (14:11, like the media box)
+   and a full column continues in a second one, so no button ever lands on
+   the card's name. The empty part lets the picture keep its clicks/drags. */
+.prod-ref:not(.prod-ref-node) > .prod-ref-actions {
+  right: 4px;
+  aspect-ratio: 14 / 11;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  pointer-events: none;
+}
+.prod-ref:not(.prod-ref-node) > .prod-ref-actions > * { pointer-events: auto; }
 .prod-ref:hover .prod-ref-actions button,
 .prod-ref-actions button:focus { opacity: 1; }
 .prod-ref-actions button:hover { border-color: var(--accent); color: var(--accent); }
@@ -2264,6 +2314,57 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .prod-tl-clip-link { position: absolute; right: 8px; top: 2px; z-index: 2; font-size: 10px; pointer-events: none; }
+/* A pinned segment (plays its own take, not the Frame Output): a pin before its name. */
+.prod-tl-clip-pin { display: inline-block; vertical-align: -2px; margin-right: 3px; color: var(--warn); }
+.prod-tl-clip-pin .prod-tl-icon { width: 11px; height: 11px; }
+
+/* A panel opened from a toolbar button (take picker, refresh preview). */
+.prod-tl-popover {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 40;
+  max-height: 360px; display: flex; flex-direction: column;
+  background: var(--bg-raised); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); overflow: hidden;
+}
+.prod-tl-popover.up { top: auto; bottom: calc(100% + 6px); }
+
+/* Take picker (Takes, T): every video take of the selected segment's shot. */
+.prod-tl-takes-group { position: relative; }
+.prod-tl-takes { width: 440px; }
+.prod-tl-takes-head { display: flex; align-items: baseline; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.prod-tl-takes-title { font-weight: 600; font-size: 0.86rem; }
+.prod-tl-takes-for { color: var(--text-dim); font-size: 0.78rem; flex: 1; }
+.prod-tl-toolbar .prod-tl-takes-close { border: none; background: none; padding: 0 4px; font-size: 1rem; color: var(--text-dim); }
+.prod-tl-takes-empty { padding: 14px 12px; color: var(--text-dim); font-size: 0.82rem; }
+.prod-tl-takes-list { list-style: none; margin: 0; padding: 4px; overflow-y: auto; }
+.prod-tl-take { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 7px; }
+.prod-tl-take:hover { background: var(--bg-panel); }
+.prod-tl-take.current { box-shadow: inset 0 0 0 1px var(--accent); }
+.prod-tl-take-thumb { width: 64px; height: 36px; object-fit: cover; border-radius: 4px; background: var(--bg-panel); flex: none; }
+.prod-tl-take-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.prod-tl-take-name { font-size: 0.84rem; font-weight: 600; white-space: nowrap; }
+.prod-tl-take-star { color: var(--warn); margin-right: 3px; }
+.prod-tl-take-node { margin-left: 6px; font-weight: 400; color: var(--text-dim); font-size: 0.76rem; }
+.prod-tl-take-sub { font-size: 0.74rem; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prod-tl-take-flags { display: flex; gap: 4px; flex-wrap: wrap; }
+.prod-tl-take-flag { font-size: 0.68rem; padding: 0 5px; border-radius: 4px; border: 1px solid var(--border); color: var(--text-dim); }
+.prod-tl-take-flag.cut { border-color: var(--accent); color: var(--text); }
+.prod-tl-take-actions { display: flex; flex-direction: column; gap: 3px; flex: none; }
+.prod-tl-toolbar .prod-tl-take-actions button { padding: 1px 8px; font-size: 0.74rem; }
+
+/* Refresh from Storyboard: a preview of every change, applied as one step. */
+.prod-tl-refresh-anchor { position: relative; display: inline-flex; }
+.prod-tl-refresh { width: 480px; }
+.prod-tl-refresh-body { overflow-y: auto; padding: 6px 10px; display: flex; flex-direction: column; gap: 6px; }
+.prod-tl-refresh-state { font-size: 0.82rem; color: var(--text-dim); margin: 6px 0; }
+.prod-tl-refresh-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.prod-tl-refresh-row { display: flex; align-items: center; gap: 8px; font-size: 0.8rem; padding: 4px 6px; border-radius: 6px; background: var(--bg-panel); }
+.prod-tl-refresh-kind { flex: none; width: 58px; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.03em; color: var(--text-dim); }
+.prod-tl-refresh-row.gone .prod-tl-refresh-kind, .prod-tl-refresh-row.missing .prod-tl-refresh-kind { color: var(--warn); }
+.prod-tl-refresh-text { flex: 1; min-width: 0; }
+.prod-tl-toolbar .prod-tl-refresh-row select { flex: none; font-size: 0.74rem; padding: 1px 4px; }
+.prod-tl-refresh-note { font-size: 0.76rem; color: var(--text-dim); margin: 0; }
+.prod-tl-refresh-foot { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--border); }
+.prod-tl-refresh-hint { flex: 1; font-size: 0.74rem; color: var(--text-dim); }
 .prod-tl-clip-slate {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   background: repeating-linear-gradient(45deg, var(--bg-panel), var(--bg-panel) 8px, var(--bg-raised) 8px, var(--bg-raised) 16px);
@@ -3543,6 +3644,19 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
 .shot-pick-empty { margin: 8px 0; color: var(--text-dim); font-size: 0.85rem; }
 .name-prompt-label { display: block; margin-top: 12px; font-size: 0.85rem; font-weight: 600; }
 .name-prompt-select:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+/* Save-reference popup: "New category…" pinned in the dropdown, and the name field it opens (with Create / Back). */
+.name-prompt-new-option { font-weight: 600; color: var(--accent); }
+.name-prompt-option-rule { color: var(--text-dim); }
+.name-prompt-new-category { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+.name-prompt-new-category .name-prompt-input { flex: 1; min-width: 0; margin-top: 0; }
+.name-prompt-new-category button {
+  flex: none; padding: 8px 12px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--bg-raised);
+  color: var(--text); cursor: pointer;
+}
+.name-prompt-new-category button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.name-prompt-new-category button:disabled { opacity: 0.5; cursor: default; }
+.name-prompt-note { color: var(--text-dim); font-size: 0.82rem; margin: 8px 0 0; }
 
 /* ---------- settings ---------- */
 .settings label { display: block; margin: 16px 0 6px; font-weight: 600; }
@@ -3624,6 +3738,18 @@ summary.default-models-name { cursor: pointer; }
   background: color-mix(in srgb, var(--danger) 12%, var(--bg-raised));
 }
 .prod-error .error-text { flex: 1; }
+/* A node canvas covers the step: the line floats above it, bottom centre
+   (over the canvas overlay at 90, under the video dialog at 100). */
+.prod-error.over-canvas {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 95;
+  width: min(720px, 90vw);
+  margin: 0;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
 .prod-error-clear {
   flex-shrink: 0;
   display: inline-flex;
@@ -4764,6 +4890,8 @@ summary.default-models-name { cursor: pointer; }
 }
 .prod-video-prompt:focus { outline: none; border-color: var(--accent); }
 .prod-video-cost { font-size: 0.8rem; color: var(--text-dim); margin: 4px 0 0; }
+/* Why Generate is held: no frame and no reference to make the video from. */
+.prod-video-refusal { font-size: 0.8rem; color: var(--warn); margin: 4px 0 0; line-height: 1.45; }
 .prod-video-cost strong { color: var(--accent); }
 
 /* ---------- Node graph (visual prompt construction) ---------- */
@@ -5123,6 +5251,19 @@ summary.default-models-name { cursor: pointer; }
   font-size: 0.78rem;
 }
 .prod-graph-node-title { font-weight: 600; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-dim); margin-bottom: 7px; }
+/* Media color: an image node is blue, a video node purple (`--node-media`,
+   set with `data-media` by graph/node-media.ts from the palette the wires
+   use). It shows on the border, a top bar, the title and a faint wash, so a
+   node's type reads at any zoom; a node without `data-media` (text, audio,
+   an empty Frame output) keeps the default look. The top bar takes its 2px
+   out of the padding, so a colored node is the size it was. */
+.prod-graph-node[data-media] {
+  border-color: var(--node-media);
+  border-top-width: 3px;
+  padding-top: 8px;
+  background: color-mix(in srgb, var(--node-media) 7%, var(--bg));
+}
+.prod-graph-node[data-media] > .prod-graph-node-title { color: color-mix(in srgb, var(--node-media) 82%, var(--text)); }
 /* Delete affordance: a small × at the node's top-right, a sibling of the node
    body inside the React Flow wrapper (so it travels with the node and works
    regardless of keyboard focus). Revealed on hover / when the node is selected. */
@@ -5155,6 +5296,31 @@ summary.default-models-name { cursor: pointer; }
   border-color: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 50%, transparent);
 }
+/* Prompt nodes resize from every edge and corner (feature #71). The controls
+   are always there to grab — no need to select the node first — and show
+   while the node is hovered or selected; the bottom-right grip always shows
+   (dimmed until then). React Flow keeps the corner handles from getting
+   smaller on screen when the canvas is zoomed out. An
+   edge line is drawn 1px wide; `::after` widens what can be grabbed. The
+   sockets come later in the node and stay on top of the edge they sit on. */
+.prod-graph-prompt-resize.react-flow__resize-control { --xy-resize-background-color: var(--accent); opacity: 0; transition: opacity 0.12s ease; }
+.prod-graph-prompt-resize.react-flow__resize-control.handle.bottom.right { opacity: 0.5; }
+.react-flow__node:hover > .prod-graph-prompt-resize.react-flow__resize-control,
+.react-flow__node.selected > .prod-graph-prompt-resize.react-flow__resize-control,
+.react-flow__node:hover > .prod-graph-prompt-resize.react-flow__resize-control.handle.bottom.right,
+.react-flow__node.selected > .prod-graph-prompt-resize.react-flow__resize-control.handle.bottom.right { opacity: 1; }
+.prod-graph-prompt-resize.react-flow__resize-control.handle { width: 9px; height: 9px; border-color: var(--bg); border-radius: 2px; }
+.prod-graph-prompt-resize.react-flow__resize-control.handle.bottom.right { width: 11px; height: 11px; }
+/* Where a node's delete × sits on the upper-right corner, that corner is the
+   ×'s alone: no resize handle hides beneath it. */
+.react-flow__node:has(.prod-graph-node-del) > .prod-graph-prompt-resize.react-flow__resize-control.handle.top.right { display: none; }
+.prod-graph-prompt-resize.react-flow__resize-control.line::after { content: ""; position: absolute; }
+.prod-graph-prompt-resize.react-flow__resize-control.line.left::after,
+.prod-graph-prompt-resize.react-flow__resize-control.line.right::after { inset: 0 -4px; }
+.prod-graph-prompt-resize.react-flow__resize-control.line.top::after,
+.prod-graph-prompt-resize.react-flow__resize-control.line.bottom::after { inset: -4px 0; }
+/* A selected node keeps its media bar (the selection ring is the accent). */
+.prod-graph-canvas .react-flow__node.selected .prod-graph-node[data-media] { border-top-color: var(--node-media); }
 .prod-graph-canvas .react-flow__selection {
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   border: 1px solid var(--accent);
@@ -5167,6 +5333,10 @@ summary.default-models-name { cursor: pointer; }
 .prod-graph-node .react-flow__handle.socket-grid { background: var(--graph-socket-grid); }
 /* The always-open reference socket renders hollow until a connection lands. */
 .prod-graph-node .react-flow__handle.socket-ref.open { background: var(--bg); border-color: var(--graph-socket-ref); box-shadow: 0 0 0 1px var(--graph-socket-ref); }
+/* An empty reference place (a removed chip's, kept so the chips after it keep
+   their places): hollow and dashed until a connection is dropped onto it. */
+.prod-graph-node .react-flow__handle.socket-ref.empty { border-style: dashed; box-shadow: none; }
+.prod-graph-socket-label.empty { opacity: 0.6; font-style: italic; }
 .prod-graph-socket-label {
   position: absolute;
   left: 12px;
@@ -5433,6 +5603,9 @@ summary.default-models-name { cursor: pointer; }
 .prod-graph-gen-zoom { position: absolute; top: 6px; left: 6px; background: color-mix(in srgb, var(--bg-raised) 85%, transparent); }
 .prod-graph-gen-cycle { display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--text-dim); font-size: 0.72rem; }
 .prod-graph-gen-hint { font-size: 0.68rem; color: var(--text-dim); }
+/* Nothing for the video node to make its take from yet (no source frame, no
+   prompt reference). */
+.prod-graph-gen-hint.warn { color: var(--warn); }
 .prod-graph-downsample { display: flex; align-items: center; gap: 6px; font-size: 0.68rem; color: var(--text-dim); cursor: pointer; }
 .prod-graph-gen-go { padding: 7px 10px; font-size: 0.78rem; }
 /* A node's generations still rendering at the provider after their wait ran
@@ -5535,7 +5708,9 @@ summary.default-models-name { cursor: pointer; }
 .prod-graph-history-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .prod-graph-history-tile.sel { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
 .prod-graph-history-badge { position: absolute; left: 5px; bottom: 5px; padding: 1px 5px; border-radius: 5px; background: rgba(0, 0, 0, 0.62); color: var(--on-overlay); font-size: 0.66rem; }
-.prod-graph-history-upgrade { position: absolute; right: 5px; bottom: 5px; padding: 2px 6px; border-radius: 5px; background: var(--accent); color: var(--on-accent); font-size: 0.64rem; font-weight: 600; cursor: pointer; }
+.prod-graph-history-cell { position: relative; min-width: 0; }
+.prod-graph-history-cell > .prod-graph-history-tile { display: block; width: 100%; }
+.prod-graph-history-upgrade {position: absolute; right: 5px; bottom: 5px; padding: 2px 6px; border-radius: 5px; background: var(--accent); color: var(--on-accent); font-size: 0.64rem; font-weight: 600; cursor: pointer; }
 .prod-graph-history-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); }
 
 /* Find lost generations (in the take-history dialog's shell): the providers'
@@ -5609,6 +5784,26 @@ summary.default-models-name { cursor: pointer; }
 }
 .prompt-content-editor:focus { outline: none; border-color: var(--accent); }
 .prod-graph-composer .prompt-content-editor { min-height: 180px; }
+/* A prompt node the user sized (feature #71; `sized` is set while the node has
+   a given width and height). The node fills that size and the Content box
+   takes what the title, labels and Style/Brand boxes leave: its text wraps to
+   the box's width as the node is dragged (`white-space: pre-wrap` above —
+   wrapping is drawn, never stored) and scrolls inside the box when it is
+   taller. The scrollbar is the box's own, inside its border, so it stays
+   clear of the sockets and the resize controls on the node's edges. If the
+   rest ever needs more than the chosen height (a Style box attached later),
+   the node grows to fit instead of spilling: `min-height: min-content`. */
+.prod-graph-composer.sized { width: 100%; height: 100%; min-height: min-content; display: flex; flex-direction: column; }
+.prod-graph-composer.sized > .prod-graph-node-title { flex: 0 0 auto; }
+.prod-graph-composer.sized > .prod-ref-prompt-editor { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.prod-graph-composer.sized .prod-prompt-triple { flex: 1 1 auto; min-height: 0; min-width: 0; }
+.prod-graph-composer.sized .prod-prompt-triple > * { flex-shrink: 0; }
+.prod-graph-composer.sized .prompt-content-editor { flex: 1 1 0; min-height: 64px; }
+/* A long unbroken run (a URL, a path, a model id) breaks at the box's edge,
+   and a reference chip longer than the box wraps inside itself, so neither
+   pushes the text sideways. Drawn only: the stored tag is one piece. */
+.prod-graph-composer .prompt-content-editor { overflow-wrap: anywhere; overflow-x: hidden; }
+.prod-graph-composer .prompt-tag-chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 /* Draggable @[Name] reference chips — purple to match the node graph's
    reference color. */
 .prompt-tag-chip {
@@ -6639,6 +6834,12 @@ summary.default-models-name { cursor: pointer; }
   font-size: 0.82rem;
 }
 .prod-moodboard-popout:hover { border-color: var(--accent); }
+/* A failed picture import into a reference card: beside the cards. In the
+   References section it sticks to the top while the cards scroll under it;
+   on the Moodboard it floats over the canvas, left of Pop out. */
+.prod-ref-import-error { position: sticky; top: 0; z-index: 5; margin-bottom: 8px; }
+.prod-ref-import-error.prod-moodboard-error { position: absolute; top: 10px; left: 14px; right: 110px; margin: 0; z-index: 21; }
+.prod-ref-import-error .prod-error { margin: 0; }
 
 
 
@@ -6736,6 +6937,91 @@ summary.default-models-name { cursor: pointer; }
   font-weight: 600;
   color: var(--text);
   text-align: right;
+}
+
+/* Mode switch at the top of the sequence prompt node: Magic Sequence Prompt
+   (one timecoded prompt + general references) or Scene References (a frame
+   and prompt per scene). */
+.prod-graph-seq-mode {
+  display: flex;
+  gap: 2px;
+  margin: 2px 0 8px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.prod-graph-seq-mode-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 4px 6px;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.prod-graph-seq-mode-btn:hover { color: var(--text); }
+.prod-graph-seq-mode-btn.active { color: var(--on-accent); background: var(--accent); border-color: var(--accent); cursor: default; }
+.prod-graph-seq-mode-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+/* Magic mode's panel under the prompt. */
+.prod-graph-seq-magic { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; font-size: 0.72rem; }
+.prod-graph-seq-magic-head { display: flex; align-items: center; gap: 8px; }
+.prod-graph-seq-magic-length { flex: 1; min-width: 0; color: var(--text-dim); }
+.prod-graph-seq-magic-length strong { color: var(--text); }
+.prod-graph-seq-magic-regen { flex: none; padding: 2px 10px; font-size: 0.7rem; }
+.prod-graph-seq-magic-status { color: var(--text-dim); }
+.prod-graph-seq-magic-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--danger);
+  border-radius: 6px;
+  color: var(--danger);
+}
+.prod-graph-seq-magic-error span { flex: 1; min-width: 0; }
+.prod-graph-seq-magic-error .prod-btn { flex: none; padding: 1px 8px; font-size: 0.68rem; }
+.prod-graph-seq-magic-warn { padding: 5px 8px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); }
+.prod-graph-seq-magic-check { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prod-graph-seq-magic-check.ok { color: var(--ok); }
+.prod-graph-seq-magic-check.warn { color: var(--warn); }
+.prod-graph-seq-magic-refs { padding-top: 6px; border-top: 1px solid var(--border); }
+.prod-graph-seq-magic-refs-title { font-weight: 600; color: var(--text-dim); margin-bottom: 3px; }
+.prod-graph-seq-magic-refs ol { margin: 0; padding-left: 18px; }
+.prod-graph-seq-magic-refs li { margin: 1px 0; color: var(--text); }
+.prod-graph-seq-magic-refs li .label { color: var(--text-dim); }
+.prod-graph-seq-magic-refs li.muted { opacity: 0.65; }
+.prod-graph-seq-magic-refs-empty { color: var(--text-dim); }
+/* While the prompt is being written it is read-only. */
+.prod-graph-sequenceprompt.writing .prod-graph-composer-text { pointer-events: none; opacity: 0.55; }
+.prod-graph-seq-length-warn { display: block; }
+
+/* The "How long is the sequence?" popup. */
+.modal.prod-seq-length-dialog { width: min(420px, 92vw); }
+.prod-seq-length-dialog p { margin: 0 0 4px; color: var(--text-dim); font-size: 0.85rem; }
+.prod-seq-length-dialog .prod-seq-length-read { margin-top: 8px; color: var(--text); }
+.prod-seq-length-dialog .prod-seq-length-read.name-prompt-error { color: var(--danger); }
+.prod-seq-length-dialog .prod-seq-length-warn { margin-top: 8px; color: var(--warn); }
+
+/* A sequence take's run record under its history tile. */
+.prod-graph-history-caption {
+  margin-top: 3px;
+  font-size: 0.66rem;
+  line-height: 1.3;
+  color: var(--text-dim);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
 }
 
 .prod-graph-tools.hidden { display: none; }
@@ -6975,3 +7261,126 @@ summary.default-models-name { cursor: pointer; }
 .snippets-context-menu button:hover { background: var(--bg-hover); }
 .suite-prompt-snippets-row { display: flex; justify-content: flex-end; margin-bottom: 6px; }
 @media (prefers-reduced-motion: reduce) { .snippets-toast { transition: none; } }
+
+/* ---- Drafts (Seedance 2.5 at 480p): the mark on a preview and the Upgrade
+   panel (components/production/draft-ui.tsx). The mark sits over media, so it
+   is near-black with white text in every theme, like the media wells: it
+   reads the same over a bright frame and a dark one. Page chrome only. */
+.draft-mark { font-family: inherit; font-size: 11px; line-height: 1; color: var(--mark-ink); user-select: none; -webkit-font-smoothing: antialiased; }
+.draft-bar {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 6;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-height: 22px; padding: 3px 4px 3px 8px;
+  background: var(--mark-scrim);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(6px);
+  pointer-events: auto; cursor: default;
+}
+.draft-bar-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; letter-spacing: 0.01em; text-shadow: 0 1px 1px rgba(0, 0, 0, 0.6); }
+.draft-bar.is-expired .draft-bar-text, .draft-chip.is-expired { color: var(--mark-warn); }
+.draft-bar.is-failed .draft-bar-text, .draft-chip.is-failed { color: var(--mark-fail); }
+.draft-bar-btn {
+  flex: none; font: inherit; font-weight: 600; color: var(--mark-dark); background: var(--mark-ink);
+  border: 0; border-radius: 999px; padding: 3px 9px; cursor: pointer;
+}
+.draft-bar-btn:hover { background: var(--mark-hover); }
+.draft-bar-btn:focus-visible, .draft-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.draft-bar-spin {
+  flex: none; width: 11px; height: 11px; margin-right: 4px; border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.3); border-top-color: var(--mark-ink);
+  animation: draft-spin 0.9s linear infinite;
+}
+@keyframes draft-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .draft-bar-spin { animation: none; } }
+.draft-chip {
+  position: absolute; top: 3px; left: 3px; z-index: 6;
+  display: inline-flex; align-items: center; gap: 4px;
+  max-width: calc(100% - 6px); padding: 2px 5px;
+  font-size: 9.5px; font-weight: 700; letter-spacing: 0.04em; white-space: nowrap;
+  background: var(--mark-scrim); border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 4px;
+  cursor: pointer; pointer-events: auto;
+}
+.draft-chip:hover { border-color: var(--mark-ink); }
+.draft-chip-text { overflow: hidden; text-overflow: ellipsis; }
+.draft-host { position: relative; }
+.prod-tween-preview, .media-lightbox-video-host { position: relative; }
+.media-lightbox-video-host { display: flex; max-width: 100%; }
+/* The large preview's own Close button sits in the bar's right corner: the bar
+   leaves it room, and Close stays on top. */
+.media-lightbox-video-host .draft-bar { padding-right: 38px; }
+.prod-ref-lightbox-card:has(.draft-bar) .media-lightbox-close { z-index: 7; }
+/* On a timeline strip the chip stays clear of the 7px trim handle. */
+.prod-tl-clip .draft-chip { left: 9px; max-width: calc(100% - 18px); }
+.draft-sizer { position: absolute; top: 0; left: 0; right: 0; height: 0; pointer-events: none; visibility: hidden; }
+/* The frame's own top-left button moves below the mark instead of under it. */
+.prod-board-frame:has(.draft-bar) .prod-board-zoom { top: 30px; }
+.prod-board-frame:has(.draft-chip) .prod-board-zoom { top: 26px; }
+/* The Frame output's media (an image or a clip): it also places the node's
+   magnifier, which steps below a Draft bar instead of sitting under it. */
+.prod-graph-output-host { position: relative; width: 100%; flex: 1; min-height: 150px; display: flex; flex-direction: column; }
+.prod-graph-output-host:has(.draft-bar) .prod-graph-gen-zoom { top: 30px; }
+.draft-dot {
+  position: absolute; top: 1px; right: 1px; z-index: 2;
+  min-width: 11px; height: 11px; padding: 0 2px; border-radius: 6px;
+  font-size: 8px; font-weight: 800; line-height: 11px; text-align: center;
+  color: var(--mark-dark); background: var(--mark-ink); border: 1px solid var(--mark-scrim); pointer-events: auto;
+}
+.draft-dot.is-expired { background: var(--mark-warn); }
+.prod-graph-gen-strip button { position: relative; }
+.draft-mark-glyph { flex: none; }
+/* A select-tagged take (the "approved" one): a star in the tile's top-left
+   corner, clear of the draft dot on the right. */
+.prod-take-star {
+  position: absolute; top: 1px; left: 2px; z-index: 2;
+  font-size: 9px; line-height: 1; color: var(--warn); text-shadow: 0 0 2px rgba(0, 0, 0, 0.8); pointer-events: none;
+}
+.prod-graph-history-tile .prod-take-star { top: 4px; left: 5px; font-size: 13px; }
+
+/* The name takes a line of its own, the buttons the next: a history tile is
+   too narrow for both side by side (the name was cut to "Ori…"). */
+.draft-original { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 4px; font-size: 0.74rem; color: var(--text-dim); }
+.draft-original-name { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; }
+.draft-original-btn { flex: none; font: inherit; color: var(--text); background: var(--bg-raised); border: 1px solid var(--border); border-radius: 6px; padding: 1px 7px; cursor: pointer; }
+.draft-original-btn:hover:not(:disabled) { border-color: var(--accent); }
+.draft-original-btn:disabled { opacity: 0.5; cursor: default; }
+
+.draft-panel {
+  z-index: 400; width: 340px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow-y: auto;
+  background: var(--bg-raised); color: var(--text); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5); padding: 12px; font-size: 0.84rem; line-height: 1.35;
+}
+.draft-panel-head { display: flex; gap: 10px; align-items: flex-start; }
+.draft-panel-thumb { flex: none; width: 84px; aspect-ratio: 16 / 9; object-fit: cover; background: var(--media-bg); border-radius: 6px; border: 1px solid var(--border); }
+.draft-panel-id { min-width: 0; }
+.draft-panel-title { font-weight: 700; font-size: 0.95rem; }
+.draft-panel-sub { color: var(--text-dim); margin-top: 2px; }
+.draft-panel-where { margin-top: 3px; font-size: 0.76rem; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.draft-panel-expiry { margin: 10px 0 8px; font-weight: 600; }
+.draft-panel-expiry.is-expired { color: var(--warn); }
+.draft-panel-error { margin: 0 0 8px; padding: 6px 8px; border: 1px solid var(--danger); border-radius: 8px; color: var(--text); background: color-mix(in srgb, var(--danger) 12%, transparent); overflow-wrap: anywhere; }
+.draft-panel-link { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; }
+.draft-panel-final { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel); }
+.draft-panel-checking { color: var(--text-dim); margin-bottom: 6px; }
+.draft-panel-rows { display: flex; flex-direction: column; gap: 4px; }
+.draft-panel-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.draft-panel-row.is-picked { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.draft-panel-row.is-off { opacity: 0.55; cursor: default; }
+.draft-panel-row input { margin: 0; accent-color: var(--accent); }
+.draft-panel-row-what { flex: 1; min-width: 0; }
+.draft-panel-row-cost { flex: none; max-width: 46%; text-align: right; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.draft-panel-section { margin: 10px 0 4px; font-size: 0.74rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-dim); }
+.draft-panel-warn { margin-top: 5px; font-size: 0.76rem; color: var(--warn); }
+.draft-panel-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.draft-panel-cancel, .draft-panel-primary { font: inherit; border-radius: 8px; padding: 6px 12px; cursor: pointer; border: 1px solid var(--border); }
+.draft-panel-cancel { background: none; color: var(--text); }
+.draft-panel-cancel:hover { border-color: var(--accent); }
+.draft-panel-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.draft-panel-primary:disabled { opacity: 0.55; cursor: default; }
+
+/* The question before an export that carries drafts (production/assembly.tsx). */
+.prod-export-drafts { width: min(520px, 94vw); gap: 6px; }
+.prod-export-drafts-list { list-style: none; margin: 0 0 6px; padding: 0; max-height: 30vh; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+.prod-export-drafts-list li { display: flex; justify-content: space-between; gap: 12px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 0.86rem; }
+.prod-export-drafts-note { color: var(--text-dim); text-align: right; overflow-wrap: anywhere; }
+.prod-export-drafts .prod-vision-actions { flex-wrap: wrap; margin-top: 8px; }
+.prod-assembly-drafts { color: var(--warn); }

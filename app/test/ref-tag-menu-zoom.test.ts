@@ -1,6 +1,6 @@
 /**
- * The @ menu's picture zoom (ref-tag-menu.tsx): the wheel over the open menu steps its pictures through 28, 48, 80,
- * 128 and 192 px, one step per notch, clamped; Shift+wheel scrolls it instead. From 80 px it is a grid of tiles, where
+ * The @ menu's picture zoom (ref-tag-menu.tsx): Shift+wheel over the open menu steps its pictures through 28, 48, 80,
+ * 128 and 192 px, one step per notch, clamped; the plain wheel scrolls it instead. From 80 px it is a grid of tiles, where
  * Left/Right move one tile and Up/Down one row. The size is remembered on this computer (localStorage), read each time
  * the menu opens, and a storage that throws changes nothing but that. The menu is measured and placed on screen.
  */
@@ -84,6 +84,8 @@ function wheel(deltaY: number, init: WheelEventInit = {}): WheelEvent {
   });
   return e;
 }
+/** Shift+wheel as Chromium on Windows delivers it: the notch moved onto the horizontal axis, same sign. */
+const zoom = (delta: number): WheelEvent => wheel(0, { shiftKey: true, deltaX: delta });
 
 afterEach(() => {
   for (const h of mounted.splice(0)) {
@@ -95,50 +97,58 @@ afterEach(() => {
 });
 
 describe("the @ menu's picture size", () => {
-  it("wheel up makes the pictures one size bigger, wheel down one smaller, clamped at both ends; the page does not scroll", () => {
+  it("Shift+wheel up makes the pictures one size bigger, down one smaller, clamped at both ends; the page does not scroll", () => {
     const h = renderEditor();
     type(h, "@");
     expect(pic()).toBe(28);
     const seen: number[] = [];
     for (let i = 0; i < 5; i++) {
-      expect(wheel(-100).defaultPrevented).toBe(true);
+      expect(zoom(-100).defaultPrevented).toBe(true);
       seen.push(pic());
     }
     expect(seen).toEqual([48, 80, 128, 192, 192]);
     seen.length = 0;
     for (let i = 0; i < 5; i++) {
-      expect(wheel(100).defaultPrevented).toBe(true);
+      expect(zoom(100).defaultPrevented).toBe(true);
       seen.push(pic());
     }
     expect(seen).toEqual([128, 80, 48, 28, 28]);
+    // A Shift+wheel left on the vertical axis (not every platform moves it) zooms the same way.
+    wheel(-100, { shiftKey: true });
+    expect(pic()).toBe(48);
   });
 
   it("one step per notch: a trackpad's small deltas add up to one step, and a change of direction starts over", () => {
     const h = renderEditor();
     type(h, "@");
-    for (let i = 0; i < 4; i++) wheel(-10);
+    for (let i = 0; i < 4; i++) zoom(-10);
     expect(pic()).toBe(28);
-    wheel(-10);
+    zoom(-10);
     expect(pic()).toBe(48);
     // One big delta is still one step.
-    wheel(-400);
+    zoom(-400);
     expect(pic()).toBe(80);
-    wheel(-40);
-    wheel(10); // the other way: the 40 is dropped
-    wheel(-40);
+    zoom(-40);
+    zoom(10); // the other way: the 40 is dropped
+    zoom(-40);
     expect(pic()).toBe(80);
-    wheel(-10);
+    zoom(-10);
     expect(pic()).toBe(128);
   });
 
-  it("Shift+wheel scrolls the menu (Chromium's horizontal delta too) and leaves the size", () => {
+  it("the plain wheel scrolls the menu and leaves the size; a sideways swipe does neither; the page does not scroll", () => {
     const h = renderEditor();
     type(h, "@");
     let top = 0;
     Object.defineProperty(items(), "scrollTop", { configurable: true, get: () => top, set: (v: number) => (top = v) });
-    expect(wheel(0, { shiftKey: true, deltaX: 120 }).defaultPrevented).toBe(true);
+    expect(wheel(120).defaultPrevented).toBe(true);
     expect(top).toBe(120);
-    wheel(-50, { shiftKey: true });
+    wheel(-50);
+    expect(top).toBe(70);
+    for (let i = 0; i < 5; i++) wheel(-100);
+    expect(pic()).toBe(28);
+    top = 70;
+    expect(wheel(0, { deltaX: 120 }).defaultPrevented).toBe(true);
     expect(top).toBe(70);
     expect(pic()).toBe(28);
   });
@@ -157,10 +167,10 @@ describe("the @ menu's picture size", () => {
     type(h, "@Lo");
     expect(menu().className).toBe("prod-ref-autocomplete");
     expect([...items().querySelectorAll("button")].map((b) => [b.textContent, b.title])).toEqual([["@[Logo]", ""], ["@[Lobby]", ""]]);
-    wheel(-100);
+    zoom(-100);
     expect(menu().className).toBe("prod-ref-autocomplete wide");
     expect(menu().classList.contains("grid")).toBe(false);
-    wheel(-100);
+    zoom(-100);
     expect(menu().className).toBe("prod-ref-autocomplete grid");
     expect([...items().querySelectorAll("button")].map((b) => [b.textContent, b.title])).toEqual([["Logo", "@[Logo]"], ["Lobby", "@[Lobby]"]]);
     // The menu is told how many tiles it has, so a few do not make a wide empty grid.
@@ -178,7 +188,7 @@ describe("the @ menu's picture size", () => {
     const h = renderEditor();
     type(h, "@Lo");
     const hint = menu().querySelector(".prod-ref-autocomplete-hint") as HTMLElement;
-    expect(hint.textContent).toBe("Alt+←→: type · Alt+↑↓: categoryWheel: picture size · Shift+wheel: scroll");
+    expect(hint.textContent).toBe("Alt+←→: type · Alt+↑↓: categoryShift+wheel: picture size");
     expect(hint.closest("button")).toBeNull();
     expect(menu().lastElementChild).toBe(hint);
     key(h, "ArrowDown");
@@ -196,9 +206,9 @@ describe("the @ menu's picture size", () => {
   it("is remembered on this computer: kept over a close and reopen, and in the next prompt box", () => {
     const a = renderEditor();
     type(a, "@");
-    wheel(-100);
-    wheel(-100);
-    wheel(-100);
+    zoom(-100);
+    zoom(-100);
+    zoom(-100);
     expect(pic()).toBe(128);
     expect(window.localStorage.getItem(KEY)).toBe("128");
     key(a, "Escape");
@@ -229,7 +239,7 @@ describe("the @ menu's picture size", () => {
     const h = renderEditor();
     type(h, "@");
     expect(pic()).toBe(28);
-    wheel(-100);
+    zoom(-100);
     expect(pic()).toBe(48);
     key(h, "ArrowDown");
     key(h, "Enter");
@@ -247,7 +257,7 @@ describe("the @ menu's picture size", () => {
       const g = renderEditor();
       type(g, "@");
       expect(pic()).toBe(28);
-      wheel(-100);
+      zoom(-100);
       expect(pic()).toBe(48);
     } finally {
       if (own) Object.defineProperty(window, "localStorage", own);
@@ -310,7 +320,7 @@ describe("the arrows in the @ menu", () => {
       const sel = menu().querySelector("button.selected");
       expect(scrolled.at(-1)).toBe(sel);
       scrolled.length = 0;
-      wheel(-100);
+      zoom(-100);
       expect(scrolled).toEqual([menu().querySelector("button.selected")]);
       expect(selectedName()).toBe("@[City night]");
     } finally {

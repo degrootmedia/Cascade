@@ -22,8 +22,8 @@
  *       makes a new line, Enter sends, and the transcript shows the tag as the reference's chip;
  *   6b. its gallery is the production's 3d folder, served from the production's media host;
  *   6g. the node graph's prompt boxes: @ opens the same reference menu, at the caret, above the zoomed canvas;
- *   6i. the @ menu's pictures: the wheel over the open menu zooms them (a grid from 80 px) and back; the size is kept
- *       for the next menu, and the menu stays in the window (run it with --scale 1.5 too);
+ *   6i. the @ menu's pictures: Shift+wheel over the open menu zooms them (a grid from 80 px) and back; the size is kept
+ *       for the next menu, and the menu stays in the window (run it with --scale 1.5 too); the plain wheel leaves it;
  *   6h. the app's zoom in and out with Mograph Suite in front: its nav button in view, nothing sideways, all reachable;
  *   5g. Pop out: Mograph Suite in a window of its own, this window saying where it went; its events reach the
  *       window; Bring it back here;
@@ -814,8 +814,9 @@ try {
   });
   check("6d", "the attach button offers pictures or a production reference; the latter opens the @ menu of references", JSON.stringify(attachItems) === JSON.stringify(["Pictures from this computer…", "Production reference…"]) && atMenu.includes("@[Logo]"), JSON.stringify({ attachItems, atMenu }));
 
-  /* 6i. the @ menu's pictures (2026-12-08): the wheel over the open menu makes them bigger, a grid from 80 px, and
-     smaller again; the size is kept for the next menu; the menu stays inside the window at the app's scale */
+  /* 6i. the @ menu's pictures (2026-12-08; Shift since 2026-12-18): Shift+wheel over the open menu makes them bigger,
+     a grid from 80 px, and smaller again; the size is kept for the next menu; the menu stays inside the window at the
+     app's scale; the plain wheel leaves the size */
   const atBox = page.locator('.m3-chat [role="textbox"][aria-label="Message to 3D Suite"]');
   const menuNow = () =>
     page.evaluate(() => {
@@ -829,13 +830,15 @@ try {
       const above = r.top < box.top;
       return { pic: img ? Math.round(img.width) : null, grid: m.classList.contains("grid"), inside: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, hint: m.querySelector(".prod-ref-autocomplete-hint")?.textContent ?? null, above, x: r.left + 20, y: above ? r.bottom - 14 : r.top + 14 };
     });
-  const wheelOnMenu = async (notches) => {
+  const wheelOnMenu = async (notches, { shift = true } = {}) => {
     const m = await menuNow();
     await page.mouse.move(m.x, m.y);
+    if (shift) await page.keyboard.down("Shift");
     for (let i = 0; i < Math.abs(notches); i++) {
       await page.mouse.wheel(0, notches < 0 ? -120 : 120);
       await sleep(120);
     }
+    if (shift) await page.keyboard.up("Shift");
     await sleep(200);
   };
   const dpr = await page.evaluate(() => devicePixelRatio);
@@ -852,6 +855,10 @@ try {
   await page.keyboard.type("@");
   await sleep(250);
   const atKept = await menuNow();
+  // The plain wheel leaves the size (it scrolls the menu: one reference here, so nothing to scroll; the unit test
+  // ref-tag-menu-zoom.test.ts checks the scroll).
+  await wheelOnMenu(1, { shift: false });
+  const atScrolled = await menuNow();
   await wheelOnMenu(3);
   const atBack = await menuNow();
   await page.keyboard.press("Escape");
@@ -861,9 +868,9 @@ try {
   });
   check(
     "6i",
-    "the @ menu: the wheel over it zooms its pictures (three notches: 28 to 128 px, a grid) and back; the size is kept for the next menu; the menu stays in the window",
-    (!scale || dpr === Number(scale)) && atSmall?.pic === 28 && !atSmall.grid && atBig?.pic === 128 && atBig.grid && atBig.inside && atKept?.pic === 128 && atBack?.pic === 28 && !atBack.grid && /Wheel: picture size/.test(atSmall.hint ?? ""),
-    JSON.stringify({ scale, devicePixelRatio: dpr, atSmall, atBig, atKept, atBack }),
+    "the @ menu: Shift+wheel over it zooms its pictures (three notches: 28 to 128 px, a grid) and back; the size is kept for the next menu; the menu stays in the window; the plain wheel leaves the size",
+    (!scale || dpr === Number(scale)) && atSmall?.pic === 28 && !atSmall.grid && atBig?.pic === 128 && atBig.grid && atBig.inside && atKept?.pic === 128 && atScrolled?.pic === 128 && atBack?.pic === 28 && !atBack.grid && /Shift\+wheel: picture size/.test(atSmall.hint ?? ""),
+    JSON.stringify({ scale, devicePixelRatio: dpr, atSmall, atBig, atKept, atScrolled, atBack }),
   );
 
   /* 6c. 3D Suite's composer: the same @ tags; Shift+Enter makes a new line; Enter sends */

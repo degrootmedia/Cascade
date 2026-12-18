@@ -1577,7 +1577,7 @@ body {
 .prod-prompt-drawer-panel > .prod-ref-prompt-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .prod-prompt-drawer-panel > .prod-ref-prompt-editor > textarea { flex: 1; min-height: 0; }
 /* In <body>, at the caret: above the node graph (90 main / 200 detached) and its lightbox (280), below confirm
-   dialogs (300). The wheel over it sets the picture size (--ref-pic, 28-192 px; ref-tag-menu.tsx): a list at 28,
+   dialogs (300). Shift+wheel over it sets the picture size (--ref-pic, 28-192 px; ref-tag-menu.tsx): a list at 28,
    a wider list at 48 (.wide), a grid of tiles from 80 (.grid). It is as wide as its content (max-content), so a menu
    at the window's right edge is not squeezed: the hook measures it and moves it on screen. The filters stay on top,
    the items (or the category list, or the empty message) scroll; the hint under them stays. */

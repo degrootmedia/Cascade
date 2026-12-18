@@ -401,7 +401,7 @@ describe("the keyboard", () => {
     renderEditor(REF_TAG_SURFACES.videoDialog);
     type(mounted[0], "@");
     for (const b of menu()!.querySelectorAll<HTMLButtonElement>(".prod-ref-autocomplete-filters button")) expect(b.tabIndex).toBe(-1);
-    expect([...menu()!.querySelectorAll(".prod-ref-autocomplete-hint > span")].map((s) => s.textContent)).toEqual(["Alt+←→: type · Alt+↑↓: category", "Wheel: picture size · Shift+wheel: scroll"]);
+    expect([...menu()!.querySelectorAll(".prod-ref-autocomplete-hint > span")].map((s) => s.textContent)).toEqual(["Alt+←→: type · Alt+↑↓: category", "Shift+wheel: picture size"]);
   });
 });
 

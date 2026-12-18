@@ -51,29 +51,8 @@ export interface ApiProvider {
   validateOnSave?: boolean;
 }
 
+/** In alphabetical order by label: Settings lists them in this order. */
 export const API_PROVIDERS: ApiProvider[] = [
-  {
-    id: "gab",
-    label: "Gab.ai",
-    baseUrl: "https://gab.ai/v1",
-    defaultModel: "arya",
-    balance: { path: "/credits", field: "total_available", unit: "credits" },
-  },
-  {
-    id: "cheaperinference",
-    label: "Cheaper Inference",
-    baseUrl: "https://api.cheaperinference.com/v1",
-    defaultModel: "",
-    // Wallet balance; `available_usd` is what can be spent right now
-    // (balance_usd minus in-flight reservations). Requires the account:read
-    // key scope — an inference/usage-only key gets an HTTP 403.
-    balance: { path: "/account/balance", field: "available_usd", unit: "usd", errorHint: "the API key needs the account:read scope" },
-  },
-  { id: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", defaultModel: "" },
-  // One key for many vendors' models (GPT, Gemini, Llama and others) over the
-  // OpenAI-compatible protocol. Its model list carries prices and tool support
-  // in its own field names; normalizeModelList reads them.
-  { id: "openrouter", label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", defaultModel: "" },
   {
     id: "anthropic",
     label: "Anthropic",
@@ -88,6 +67,28 @@ export const API_PROVIDERS: ApiProvider[] = [
       "Any Anthropic Console API key works (platform.claude.com → API keys). Claude Max includes $100/mo of API credits, available Dec 2, 2026 — claim them by linking a Console organization in claude.ai → Settings → Billing, then use a key from that organization.",
     validateOnSave: true,
   },
+  {
+    id: "cheaperinference",
+    label: "Cheaper Inference",
+    baseUrl: "https://api.cheaperinference.com/v1",
+    defaultModel: "",
+    // Wallet balance; `available_usd` is what can be spent right now
+    // (balance_usd minus in-flight reservations). Requires the account:read
+    // key scope — an inference/usage-only key gets an HTTP 403.
+    balance: { path: "/account/balance", field: "available_usd", unit: "usd", errorHint: "the API key needs the account:read scope" },
+  },
+  {
+    id: "gab",
+    label: "Gab.ai",
+    baseUrl: "https://gab.ai/v1",
+    defaultModel: "arya",
+    balance: { path: "/credits", field: "total_available", unit: "credits" },
+  },
+  { id: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", defaultModel: "" },
+  // One key for many vendors' models (GPT, Gemini, Llama and others) over the
+  // OpenAI-compatible protocol. Its model list carries prices and tool support
+  // in its own field names; normalizeModelList reads them.
+  { id: "openrouter", label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", defaultModel: "" },
 ];
 
 export function getProvider(id: string): ApiProvider | undefined {

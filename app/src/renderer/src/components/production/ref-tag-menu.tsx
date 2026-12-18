@@ -4,9 +4,9 @@
  * its top narrow the list by media type (All / Image / Video / Audio) and by Design-page category; each box names its
  * surface (`REF_TAG_SURFACES`), which says what it can send: a kind it can't is never listed, and its filter button
  * is greyed with the reason. The filters are remembered per surface, the box keeps the focus and the typed `@query`
- * throughout (Alt+arrows change them from the keyboard). The wheel over the open menu sizes its pictures (a list up to
- * 48 px, a grid of tiles from 80 px), remembered on this computer. Also the strip of tag previews under a box, and the
- * clean-up of an `@query` left unfinished when the box loses focus.
+ * throughout (Alt+arrows change them from the keyboard). The wheel over the open menu scrolls it; Shift+wheel sizes its
+ * pictures (a list up to 48 px, a grid of tiles from 80 px), remembered on this computer. Also the strip of tag
+ * previews under a box, and the clean-up of an `@query` left unfinished when the box loses focus.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -130,7 +130,7 @@ function openQuery(content: string, caret: number): { at: number; query: string 
   return /[\s[\]]/.test(query) ? null : { at, query };
 }
 
-/** The menu's picture sizes (px), smallest first: one wheel notch over the menu is one step. */
+/** The menu's picture sizes (px), smallest first: one Shift+wheel notch over the menu is one step. */
 const PIC_SIZES = [28, 48, 80, 128, 192];
 /** From this picture size the menu is a grid of tiles (picture above the name) instead of a list. */
 const GRID_FROM = 80;
@@ -222,8 +222,9 @@ export function useRefTagMenu(references: PromptReference[], contentRef: { curre
   const wheelTravel = useRef(0);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const detachWheel = useRef<(() => void) | null>(null);
-  // The wheel over the open menu steps the picture size; Shift+wheel scrolls the menu. A native non-passive listener:
-  // React's onWheel is passive and could not keep the page under the menu from scrolling as well. Set on the menu
+  // The wheel over the open menu scrolls it; Shift+wheel steps the picture size. A native non-passive listener:
+  // React's onWheel is passive and could not keep the page under the menu from scrolling as well. So the menu is
+  // scrolled by hand, wherever over it the pointer is (its filters and hint do not scroll). Set on the menu
   // element itself (a callback ref), as the portal mounts and unmounts with every open and close.
   const attachMenu = useCallback((el: HTMLDivElement | null) => {
     menuRef.current = el;
@@ -232,15 +233,16 @@ export function useRefTagMenu(references: PromptReference[], contentRef: { curre
     if (!el) return;
     const onWheel = (e: WheelEvent): void => {
       e.preventDefault();
-      if (e.shiftKey) {
-        // Chromium turns Shift+wheel into a horizontal delta, which this menu has no use for: scroll it by hand.
+      if (!e.shiftKey) {
         const items = el.querySelector<HTMLElement>(".prod-ref-autocomplete-items, .prod-ref-autocomplete-cats, .prod-ref-autocomplete-empty");
-        if (items) items.scrollTop += e.deltaY || e.deltaX;
+        if (items) items.scrollTop += e.deltaY;
         return;
       }
-      if (!e.deltaY) return;
+      // Chromium turns Shift+wheel into a horizontal delta (same sign): take whichever axis the notch came on.
+      const delta = e.deltaY || e.deltaX;
+      if (!delta) return;
       // One step per notch: travel adds up until it passes WHEEL_STEP, and starts over when the direction changes.
-      const travel = Math.sign(e.deltaY) === Math.sign(wheelTravel.current) ? wheelTravel.current + e.deltaY : e.deltaY;
+      const travel = Math.sign(delta) === Math.sign(wheelTravel.current) ? wheelTravel.current + delta : delta;
       if (Math.abs(travel) < WHEEL_STEP) {
         wheelTravel.current = travel;
         return;
@@ -529,7 +531,7 @@ export function useRefTagMenu(references: PromptReference[], contentRef: { curre
           {/* Not a choice: no button (a press on it keeps the box focused, at the menu's root). */}
           <div className="prod-ref-autocomplete-hint">
             <span>{single ? "Alt+↑↓: category" : "Alt+←→: type · Alt+↑↓: category"}</span>
-            <span>Wheel: picture size · Shift+wheel: scroll</span>
+            <span>Shift+wheel: picture size</span>
           </div>
         </div>,
         document.body

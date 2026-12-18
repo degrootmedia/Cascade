@@ -6,24 +6,36 @@
  * panel for replay; deleting removes it (and its files, main-side). A right-click
  * offers what the canvas toolbar does, for that image (ResultActions).
  *
+ * Every job is here from the click that queued it: waiting its turn, being made, still rendering at the provider,
+ * failed (with why), or left unsent when Cascade closed (suite-queue.ts). The header counts them.
+ *
  * Thumbnails stream over `cascade-media://…?thumb=1` and `loading="lazy"`, so
  * a long history never decodes full-res images into renderer memory.
  */
 import { useMemo, useState } from "react";
+import type { JobRecord } from "../../../../shared/ipc.js";
 import type { SuiteEntry } from "./suite-types.js";
 import { suiteHistoryGroups } from "./suite-history.js";
+import { SUITE_STATE_WORD, suiteEntryStates, suiteJobRows, suiteQueueCounts, suiteQueueCountsText, type SuiteJobRow } from "./suite-queue.js";
 import { cascadeMedia } from "../../components/production/animatic.js";
 import { GenerationMenu, useGenerationMenu } from "../../components/generation-menu.js";
 import { resultMenuItems, type ResultActionSpec } from "../../components/production/ResultActions.js";
 import { ExampleText, tagOf } from "../../components/production/reference-examples.js";
+
+const NO_JOBS: JobRecord[] = [];
+const kindWord = (kind: unknown): string => (kind === "edit" ? "Edit" : kind === "upscale" ? "Upscale" : "Generate");
 
 export function SuiteHistoryRail({
   prodId,
   entries,
   selectedId,
   busy,
+  jobs = NO_JOBS,
   onSelect,
   onDelete,
+  onJobCancel,
+  onJobRetry,
+  onJobDismiss,
   actionsFor,
   exampleRef,
 }: {
@@ -31,8 +43,16 @@ export function SuiteHistoryRail({
   entries: SuiteEntry[];
   selectedId: string | null;
   busy?: boolean;
+  /** This production's Image Suite jobs in the queue (suite-queue.ts, `imageSuiteJobs`). */
+  jobs?: JobRecord[];
   onSelect: (id: string) => void;
   onDelete: (id: string) => void;
+  /** Take a job that has not been sent out of the queue. */
+  onJobCancel?: (jobId: string) => void;
+  /** Send a job that failed, or was left unsent, again. */
+  onJobRetry?: (jobId: string) => void;
+  /** Take a failed or unsent job off History. */
+  onJobDismiss?: (jobId: string) => void;
   /** What can be done with an image, for its right-click. */
   actionsFor?: (entry: SuiteEntry) => ResultActionSpec;
   /** One of the production's references, named in the empty History ("like Logo"). */
@@ -40,6 +60,11 @@ export function SuiteHistoryRail({
 }) {
   const genMenu = useGenerationMenu();
   const groups = useMemo(() => suiteHistoryGroups(entries), [entries]);
+  const states = useMemo(() => suiteEntryStates(entries, jobs), [entries, jobs]);
+  const jobRows = useMemo(() => suiteJobRows(entries, jobs), [entries, jobs]);
+  const counts = useMemo(() => suiteQueueCountsText(suiteQueueCounts(states, jobRows)), [states, jobRows]);
+  /** A job of this production is shown as being made (else the plain "Generating…" row stands in for it). */
+  const showsRunning = jobRows.some((r) => r.state === "generating") || [...states.values()].includes("generating");
   const menuEntry = genMenu.menu ? entries.find((e) => e.outputPath === genMenu.menu?.rel) : undefined;
   const menuActions = menuEntry && actionsFor ? actionsFor(menuEntry) : null;
   /** Groups folded away (by their head's id). */
@@ -54,28 +79,38 @@ export function SuiteHistoryRail({
   const row = (entry: SuiteEntry, variation: boolean, count = 0) => {
     const selected = entry.id === selectedId;
     const isFolded = folded.has(entry.id);
+    const state = states.get(entry.id) ?? "done";
+    const working = state === "generating" || state === "rendering" || state === "queued";
     return (
-      <div key={entry.id} className={"suite-rail-row" + (variation ? " variation" : "") + (selected ? " selected" : "")} data-entry={entry.id}>
+      <div
+        key={entry.id}
+        className={"suite-rail-row" + (variation ? " variation" : "") + (selected ? " selected" : "")}
+        data-entry={entry.id}
+        data-state={state}
+      >
         <button
           className="suite-rail-thumb"
           onClick={() => onSelect(entry.id)}
           onContextMenu={(e) => {
-            if (!entry.error && entry.outputPath) genMenu.open(e, entry.outputPath, { src: cascadeMedia(prodId, entry.outputPath), media: "image" });
+            if (state === "done") genMenu.open(e, entry.outputPath, { src: cascadeMedia(prodId, entry.outputPath), media: "image" });
           }}
-          title={`${entry.kind === "edit" ? "Edit" : entry.kind === "upscale" ? "Upscale" : "Generate"} · ${entry.model || "auto"} · ${entry.resolution}`}
+          title={`${kindWord(entry.kind)} · ${entry.model || "auto"} · ${entry.resolution}`}
         >
-          {entry.pending ? (
-            <span className="suite-spinner" aria-label="Still rendering" />
-          ) : entry.error ? (
+          {working ? (
+            <span className="suite-spinner" aria-label={SUITE_STATE_WORD[state]} />
+          ) : state === "failed" ? (
             <span className="suite-rail-err" aria-hidden="true">!</span>
           ) : (
             <img src={`${cascadeMedia(prodId, entry.outputPath)}?thumb=1`} alt="" loading="lazy" decoding="async" />
           )}
         </button>
-        <button className="suite-rail-label" onClick={() => onSelect(entry.id)}>
-          <span className="suite-rail-kind">{entry.kind === "edit" ? "Edit" : entry.kind === "upscale" ? "Upscale" : "Generate"}</span>
+        <button className="suite-rail-label" onClick={() => onSelect(entry.id)} title={state === "failed" ? (entry.error ?? undefined) : undefined}>
+          <span className="suite-rail-kind">
+            {kindWord(entry.kind)}
+            {state !== "done" && <span className={`suite-rail-state ${state}`}> · {SUITE_STATE_WORD[state]}</span>}
+          </span>
           <span className="suite-rail-prompt">{entry.prompt || (entry.kind === "upscale" ? "Upscaled image" : "(no prompt)")}</span>
-          <span className="suite-rail-meta">{entry.model || "auto"} · {entry.resolution}</span>
+          <span className="suite-rail-meta">{state === "failed" && entry.error ? entry.error : `${entry.model || "auto"} · ${entry.resolution}`}</span>
         </button>
         <div className="suite-rail-actions">
           {count > 0 && (
@@ -88,7 +123,42 @@ export function SuiteHistoryRail({
               {isFolded ? "▸" : "▾"} {count}
             </button>
           )}
-          <button className="suite-rail-btn danger" title="Delete this image" aria-label="Delete this image" onClick={() => onDelete(entry.id)}>✕</button>
+          {/* An image being made right now cannot go: its job would put it back when it ends. */}
+          {state !== "generating" && (
+            <button className="suite-rail-btn danger" title="Delete this image" aria-label="Delete this image" onClick={() => onDelete(entry.id)}>✕</button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const jobRow = ({ job, state, request }: SuiteJobRow) => {
+    const prompt = typeof request.prompt === "string" && request.prompt.trim() ? request.prompt.trim() : request.kind === "upscale" ? "Upscaled image" : "(no prompt)";
+    const settings = `${typeof request.model === "string" && request.model ? request.model : "auto"} · ${typeof request.resolution === "string" && request.resolution ? request.resolution : "1k"}`;
+    const ended = state === "failed" || state === "interrupted";
+    return (
+      <div key={job.id} className="suite-rail-row suite-rail-job" data-job={job.id} data-state={state} title={ended ? job.error : undefined}>
+        <span className="suite-rail-thumb" aria-hidden="true">
+          {state === "generating" ? <span className="suite-spinner" /> : ended ? <span className="suite-rail-err">!</span> : <span className="suite-rail-wait">…</span>}
+        </span>
+        <div className="suite-rail-label">
+          <span className="suite-rail-kind">
+            {kindWord(request.kind)}
+            <span className={`suite-rail-state ${state}`}> · {SUITE_STATE_WORD[state]}</span>
+          </span>
+          <span className="suite-rail-prompt">{prompt}</span>
+          <span className="suite-rail-meta">{ended && job.error ? job.error : settings}</span>
+        </div>
+        <div className="suite-rail-actions">
+          {state === "queued" && onJobCancel && (
+            <button className="suite-rail-btn" title="Take this out of the queue: it has not been sent" onClick={() => onJobCancel(job.id)}>Cancel</button>
+          )}
+          {ended && onJobRetry && (
+            <button className="suite-rail-btn" title="Send this again" onClick={() => onJobRetry(job.id)}>Retry</button>
+          )}
+          {ended && onJobDismiss && (
+            <button className="suite-rail-btn danger" title="Take this off History" aria-label="Take this off History" onClick={() => onJobDismiss(job.id)}>✕</button>
+          )}
         </div>
       </div>
     );
@@ -98,14 +168,15 @@ export function SuiteHistoryRail({
     <aside className="suite-rail" aria-label="Generation history">
       <div className="suite-rail-head">
         <span>History</span>
+        {counts && <span className="suite-rail-counts" aria-live="polite">{counts}</span>}
         <span className="hint">{entries.length}</span>
       </div>
-      {busy && (
+      {busy && !showsRunning && (
         <div className="suite-rail-row suite-rail-inflight" aria-live="polite">
           <span className="suite-spinner" aria-hidden="true" /> Generating…
         </div>
       )}
-      {entries.length === 0 && !busy && (
+      {entries.length === 0 && jobRows.length === 0 && !busy && (
         <p className="hint suite-rail-empty">
           No images yet: describe one and press Generate.
           {exampleRef && (
@@ -116,6 +187,7 @@ export function SuiteHistoryRail({
         </p>
       )}
       <div className="suite-rail-list">
+        {jobRows.map(jobRow)}
         {groups.map((g) => (
           <div key={g.root.id} className="suite-rail-group">
             {row(g.root, false, g.variations.length)}

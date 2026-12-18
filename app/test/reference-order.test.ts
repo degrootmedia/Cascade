@@ -199,9 +199,9 @@ async function dropFileOnCategory(host: HTMLElement, file: File): Promise<void> 
 describe("uniqueRefName", () => {
   it("leaves a free name untouched and suffixes a taken one", () => {
     expect(uniqueRefName(["Gondola"], "Hero")).toBe("Hero");
-    expect(uniqueRefName(["Gondola"], "Gondola")).toBe("Gondola_001");
-    expect(uniqueRefName(["Gondola", "Gondola_001"], "Gondola")).toBe("Gondola_002");
-    expect(uniqueRefName(["gondola"], "GONDOLA")).toBe("GONDOLA_001");
+    expect(uniqueRefName(["Gondola"], "Gondola")).toBe("Gondola.001");
+    expect(uniqueRefName(["Gondola", "Gondola.001"], "Gondola")).toBe("Gondola.002");
+    expect(uniqueRefName(["gondola"], "GONDOLA")).toBe("GONDOLA.001");
     expect(uniqueRefName([], "")).toBe("Reference");
   });
 });
@@ -293,6 +293,169 @@ describe("design-page multi-select reorder", () => {
   });
 });
 
+/** A production with one tile of each kind the grid draws: pictures (one in use), a video, an empty card. */
+function mixedProd(): Record<string, unknown> {
+  const prod = freshProd();
+  prod.references = [
+    { id: "r1", name: "Ref One", imagePath: "references/one.png", shotIds: [] },
+    { id: "r2", name: "Ref Two", imagePath: "references/two.png", shotIds: ["s1"], purpose: "environment", visualSummary: "A field", aliases: ["Field"] },
+    { id: "r3", name: "Clip", media: "video", mediaPath: "references/clip.mp4", shotIds: [] },
+    { id: "r4", name: "Empty", shotIds: [] },
+    { id: "r5", name: "Ref Five", imagePath: "references/five.png", shotIds: [] },
+  ];
+  return prod;
+}
+
+function tileNamed(host: HTMLElement, name: string): HTMLElement {
+  const input = Array.from(host.querySelectorAll<HTMLInputElement>(".prod-ref .prod-ref-edit-name")).find((i) => i.value === name);
+  expect(input, `tile "${name}"`).toBeTruthy();
+  return input!.closest(".prod-ref") as HTMLElement;
+}
+
+/** Start a drag on `source` and return what it published, and what it named as the picture under the pointer. */
+async function startDragOn(source: Element): Promise<{ primary: string; preview: Element | null }> {
+  const store = new Map<string, string>();
+  let preview: Element | null = null;
+  const ev = new Event("dragstart", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown };
+  ev.dataTransfer = {
+    setData: (t: string, v: string) => { store.set(t, v); },
+    getData: (t: string) => store.get(t) ?? "",
+    setDragImage: (el: Element) => { preview = el; },
+    effectAllowed: "",
+  };
+  await act(async () => { source.dispatchEvent(ev); await new Promise((r) => setTimeout(r, 0)); });
+  return { primary: store.get("application/x-cascade-reference") ?? "", preview };
+}
+
+// The drag gesture itself (a press that becomes a move) only exists in a real
+// browser: `scripts/ref-reorder-verify.mjs` drives it with the mouse in the
+// built app. These pin what that gesture needs from the markup, so the cheap
+// suite fails first when a tile, or something drawn over its picture, stops
+// being a thing a press can pick up (2026-12-17: the hover buttons had grown
+// over the picture and a press on one never became a drag).
+describe("design-page tiles can be picked up", () => {
+  it("by the picture in every state, and by the buttons and the chip lying over it", async () => {
+    disk = mixedProd();
+    savedProds.length = 0;
+    (globalThis as Record<string, unknown>).window = (globalThis as Record<string, unknown>).window ?? {};
+    (globalThis.window as unknown as Record<string, unknown>).cascade = cascadeMock();
+
+    const { host, root } = await renderWorkspace();
+    expect(tileNames(host)).toEqual(["Ref One", "Ref Two", "Clip", "Empty", "Ref Five"]);
+
+    const ids: Record<string, string> = { "Ref One": "r1", "Ref Two": "r2", "Clip": "r3", "Empty": "r4", "Ref Five": "r5" };
+    for (const [name, id] of Object.entries(ids)) {
+      const fig = tileNamed(host, name);
+      const media = fig.firstElementChild as HTMLElement;
+      const rail = fig.querySelector(".prod-ref-actions") as HTMLElement;
+      expect(media.getAttribute("draggable"), `${name}: the picture`).toBe("true");
+      expect(rail.getAttribute("draggable"), `${name}: the button rail`).toBe("true");
+      // A press on a button reaches the rail, the nearest thing that drags.
+      for (const btn of Array.from(rail.querySelectorAll("button"))) {
+        expect(btn.closest('[draggable="true"]'), `${name}: ${btn.className}`).toBe(rail);
+      }
+      // Text stays selectable in the name field and the purpose row.
+      expect(fig.querySelector(".prod-ref-edit-name")!.closest('[draggable="true"]'), `${name}: the name field`).toBeNull();
+      expect(fig.querySelector(".prod-ref-purpose")?.closest('[draggable="true"]') ?? null, `${name}: the purpose box`).toBeNull();
+      expect(fig.getAttribute("draggable"), `${name}: the whole card`).toBeNull();
+
+      // Picked up by the picture: its own id, the default drag picture.
+      const byMedia = await startDragOn(media);
+      expect(byMedia, `${name}: dragged by the picture`).toEqual({ primary: id, preview: null });
+      // Picked up by a button: the same id, and the picture is what travels.
+      const byButton = await startDragOn(rail.querySelector("button")!);
+      expect(byButton.primary, `${name}: dragged by a button`).toBe(id);
+      expect(byButton.preview, `${name}: dragged by a button shows the picture`).toBe(tileNamed(host, name).firstElementChild);
+    }
+
+    // The in-use chip lies over the picture's corner.
+    const chip = tileNamed(host, "Ref Two").querySelector(".prod-ref-inuse") as HTMLElement;
+    expect(chip, "Ref Two carries the in-use chip").toBeTruthy();
+    expect(chip.getAttribute("draggable")).toBe("true");
+    expect((await startDragOn(chip)).primary).toBe("r2");
+
+    // Picking up moved nothing.
+    expect(savedProds.every((p) => (p.references as Array<{ id: string }>).map((r) => r.id).join() === "r1,r2,r3,r4,r5")).toBe(true);
+
+    await act(async () => { root.unmount(); });
+    document.body.removeChild(host);
+  });
+
+  it("a drag begun on a button reorders like one begun on the picture; a click on it still clicks", async () => {
+    disk = mixedProd();
+    savedProds.length = 0;
+    (globalThis.window as unknown as Record<string, unknown>).cascade = cascadeMock();
+
+    const { host, root } = await renderWorkspace();
+    // The empty card, by its Delete button, to the front.
+    const del = tileNamed(host, "Empty").querySelector(".prod-ref-del") as HTMLElement;
+    const picked = await startDragOn(del);
+    await dropPayloadOntoTile(host, { primary: picked.primary, group: "" }, 0, false);
+    expect(refNames()).toEqual(["Empty", "Ref One", "Ref Two", "Clip", "Ref Five"]);
+    expect(tileNames(host)).toEqual(["Empty", "Ref One", "Ref Two", "Clip", "Ref Five"]);
+
+    // The magnifier is still a button.
+    const zoom = tileNamed(host, "Ref One").querySelector(".prod-ref-zoom") as HTMLButtonElement;
+    await act(async () => { zoom.click(); await new Promise((r) => setTimeout(r, 0)); });
+    expect(document.querySelectorAll(".prod-ref-lightbox").length).toBe(1);
+    expect(refNames()).toEqual(["Empty", "Ref One", "Ref Two", "Clip", "Ref Five"]);
+
+    await act(async () => { root.unmount(); });
+    document.body.removeChild(host);
+  });
+});
+
+describe("design-page reference order is kept", () => {
+  it("survives closing and reopening the page, and moves nothing but the place", async () => {
+    disk = mixedProd();
+    savedProds.length = 0;
+    (globalThis.window as unknown as Record<string, unknown>).cascade = cascadeMock();
+    const byId = (list: Array<Record<string, unknown>>) => Object.fromEntries(list.map((r) => [r.id as string, JSON.stringify(r)]));
+    const before = byId(disk.references as Array<Record<string, unknown>>);
+
+    const first = await renderWorkspace();
+    // "Ref Five" from the end to the front; "Ref Two" (the one with a purpose, a card, an alias and a shot) after "Clip".
+    await dragTileOntoTile(first.host, 4, 0, false);
+    await dragTileOntoTile(first.host, 2, 3, true);
+    const order = ["Ref Five", "Ref One", "Clip", "Ref Two", "Empty"];
+    expect(refNames()).toEqual(order);
+    await act(async () => { first.root.unmount(); });
+    document.body.removeChild(first.host);
+
+    // A fresh page reads only what was saved.
+    const second = await renderWorkspace();
+    expect(tileNames(second.host)).toEqual(order);
+    const after = disk!.references as Array<Record<string, unknown>>;
+    expect(after.length).toBe(5);
+    expect(new Set(after.map((r) => r.id)).size).toBe(5);
+    expect(byId(after)).toEqual(before);
+
+    await act(async () => { second.root.unmount(); });
+    document.body.removeChild(second.host);
+  });
+
+  it("reorders with a filter on, leaving the hidden references where they were", async () => {
+    disk = mixedProd();
+    savedProds.length = 0;
+    (globalThis.window as unknown as Record<string, unknown>).cascade = cascadeMock();
+
+    const { host, root } = await renderWorkspace();
+    const images = Array.from(host.querySelectorAll<HTMLButtonElement>('.prod-ref-seg[aria-label="Media type"] button')).find((b) => b.textContent === "Images")!;
+    await act(async () => { images.click(); await new Promise((r) => setTimeout(r, 0)); });
+    expect(tileNames(host)).toEqual(["Ref One", "Ref Two", "Empty", "Ref Five"]);
+
+    // "Ref Five" onto the left half of "Ref One", by the tiles as shown.
+    const payload = await startDragOn(tileNamed(host, "Ref Five").firstElementChild!);
+    await dropPayloadOntoTile(host, { primary: payload.primary, group: "" }, 0, false);
+    expect(tileNames(host)).toEqual(["Ref Five", "Ref One", "Ref Two", "Empty"]);
+    // The video was hidden: it is still between "Ref Two" and "Empty".
+    expect(refNames()).toEqual(["Ref Five", "Ref One", "Ref Two", "Clip", "Empty"]);
+
+    await act(async () => { root.unmount(); });
+    document.body.removeChild(host);
+  });
+});
+
 describe("design-page duplicate-name drop", () => {
   it("suffixes a dropped file whose name already exists", async () => {
     disk = freshProd();
@@ -304,8 +467,8 @@ describe("design-page duplicate-name drop", () => {
     const file = new File(["image-bytes"], "Ref One.png", { type: "image/png" });
     await dropFileOnCategory(host, file);
 
-    expect(refNames()).toEqual(["Ref One", "Ref Two", "Ref Three", "Ref One_001"]);
-    expect(tileNames(host)).toContain("Ref One_001");
+    expect(refNames()).toEqual(["Ref One", "Ref Two", "Ref Three", "Ref One.001"]);
+    expect(tileNames(host)).toContain("Ref One.001");
 
     await act(async () => { root.unmount(); });
     document.body.removeChild(host);

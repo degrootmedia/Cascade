@@ -4,7 +4,7 @@
 //   npx electron-vite build --outDir _verify-build     (leaves a running app's build alone)
 //   put { "name", "version", "main": "main/index.js" } in _verify-build/package.json
 //   node scripts/wired-clip-verify.mjs --app _verify-build --scale 1      and again with   --scale 1.5
-import { spawn, spawnSync, execFileSync } from "node:child_process";
+import { spawnSync, execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import * as crypto from "node:crypto";
@@ -12,6 +12,7 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
+import { spawnCascade } from "./lib/launch.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -121,7 +122,7 @@ const workFiles = () => (fs.existsSync(workDir) ? fs.readdirSync(workDir).sort()
 
 const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port), TEMP: appTemp, TMP: appTemp };
 delete env.ELECTRON_RUN_AS_NODE;
-const child = spawn(require("electron"), [...(scale ? [`--force-device-scale-factor=${scale}`] : []), launchDir], { cwd, env, stdio: "ignore" });
+const child = spawnCascade(require("electron"), [...(scale ? [`--force-device-scale-factor=${scale}`] : []), launchDir], { cwd, env, stdio: "ignore" });
 const exited = new Promise((r) => child.once("exit", r));
 const problems = []; let failed = 0;
 const check = (name, ok, got) => { if (!ok) failed++; console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : `  (got ${JSON.stringify(got)})`}`); };

@@ -67,7 +67,7 @@ describe("cutoutCameraGrid", () => {
     const first = cutoutCameraGrid(base, deps);
     const second = cutoutCameraGrid({ ...base, existingNames: first.refs.map((r) => r.name) }, deps);
     expect(first.refs.map((r) => r.name)).toEqual(["Front", "Angle 2"]);
-    expect(second.refs.map((r) => r.name)).toEqual(["Front_dup", "Angle 2_dup"]);
+    expect(second.refs.map((r) => r.name)).toEqual(["Front.001", "Angle 2.001"]);
     const dupLabels = cutoutCameraGrid({ ...base, labels: ["Front", "front"] }, deps);
     expect(new Set(dupLabels.refs.map((r) => r.name.toLowerCase())).size).toBe(2);
   });

@@ -25,13 +25,13 @@
  *
  * Output: <out>/<timestamp>-cast-text-only-scale<s>/*.png, requests.json and report.json. Exit 1 if a check fails.
  */
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -137,7 +137,7 @@ async function launch() {
   const offline = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost";
   const flags = [offline];
   if (scale) flags.push(`--force-device-scale-factor=${scale}`);
-  const child = spawn(electronPath, [...flags, launchDir], { cwd: scratch, env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawnCascade(electronPath, [...flags, launchDir], { cwd: scratch, env, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", (d) => processOutput.push(d));
   child.stderr.on("data", (d) => processOutput.push(d));
   let browser;

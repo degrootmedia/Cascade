@@ -32,7 +32,6 @@
  *
  * Output: <out>/<timestamp>-team/*.png and report.json. Exit 1 on any failed check or logged error.
  */
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
@@ -41,6 +40,7 @@ import * as https from "node:https";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -159,7 +159,7 @@ async function launch() {
     env.CASCADE_TEAM_SETTINGS_URL = `http://127.0.0.1:${storagePort}/cascade`;
   }
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(program, programArgs, { cwd: packaged ? path.dirname(program) : appDir, env, stdio: "ignore" });
+  const child = spawnCascade(program, programArgs, { cwd: packaged ? path.dirname(program) : appDir, env, stdio: "ignore" });
   let browser;
   for (let i = 0; i < 80 && !browser; i++) {
     try {

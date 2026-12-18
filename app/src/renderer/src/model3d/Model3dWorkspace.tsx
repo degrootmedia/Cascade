@@ -19,6 +19,7 @@ import { Transcript } from "../components/Transcript.js";
 import { XIcon } from "../components/icons.js";
 import type { PromptContentHandle } from "../components/PromptContentEditor.js";
 import type { PromptReference } from "../components/production/references.js";
+import { REF_TAG_SURFACES } from "../components/production/ref-tag-menu.js";
 import { ResultActionBar, resultMenuItems, type ResultActionSpec } from "../components/production/ResultActions.js";
 import { MographVideoPicker } from "../components/production/MographVideoPicker.js";
 import { ShotPicker, type PickableShot } from "../components/production/ShotPicker.js";
@@ -30,7 +31,7 @@ import { applyEvent, clearStreaming } from "../../../shared/chat-events.js";
 import type { ChatAttachment, DisplayItem } from "../../../shared/ipc.js";
 import { MODEL3D_DIR, MODEL3D_MAX_PICTURES, viewableFileOf, blenderUvSteps, fileSize, madeByWords, model3dCostLine, model3dCostMoney, modelNameError, originWords, type Model3dCost, type Model3dExternal, type Model3dAsk, type Model3dMade, type Model3dMode, type Model3dModel, type Model3dOwner, type Model3dServer, type Model3dTexturing, type Model3dTripo, type Model3dViewable } from "../../../shared/model3d.js";
 import type { MographMeta } from "../../../shared/mograph/types.js";
-import { nextNumberedRefName, sanitizeReferenceName } from "../../../shared/ref-names.js";
+import { collisionFreeRefName, sanitizeReferenceName } from "../../../shared/ref-names.js";
 import { SegmentedToggle } from "../components/SegmentedToggle.js";
 import { RefinePanel, useRefineOpenSetup } from "../components/refine/RefinePanel.js";
 import { askedBrief, askedPictures, defaultBrief } from "../components/refine/refine-format.js";
@@ -449,9 +450,10 @@ function ModelDetail({
     const choice = await askReferenceSave({
       title: "Save as reference",
       label: "The model's picture becomes a reference. This name is how prompts cite it (@[name]).",
-      initialName: names.some((n) => n.toLowerCase() === base.toLowerCase()) ? nextNumberedRefName(names, base) : base,
+      initialName: collisionFreeRefName(names, base),
       confirmLabel: "Save reference",
       categories,
+      existingNames: names,
       onCreateCategory: referenceCategoryCreator(productionId),
       onConfirm: async (c) => {
         try {
@@ -1089,6 +1091,7 @@ export function Model3dWorkspace({
             value={text}
             onChange={setText}
             references={references}
+            tagSurface={REF_TAG_SURFACES.model3dChat}
             contentRef={boxRef}
             placeholder={elsewhere ? `3D Suite is working for ${elsewhere.productionName}…` : external ? `The assistant is working for ${external.from}…` : busy ? "The assistant is working…" : "Describe a model or a change. @ tags a reference."}
             ariaLabel="Message to 3D Suite"

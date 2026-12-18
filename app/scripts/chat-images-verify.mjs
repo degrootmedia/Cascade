@@ -21,13 +21,13 @@
  * Output: <out>/<timestamp>-chat-images/*.png and report.json. Exit 1 if a check fails or an error was logged; exit 2
  * when there is no build.
  */
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 import { startArt } from "./mograph-verify-images.mjs";
 
 const require = createRequire(import.meta.url);
@@ -122,7 +122,7 @@ async function launch() {
   delete env.ELECTRON_RUN_AS_NODE;
   const offline = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost";
   // The stand-in CLI runs the file named after its subcommand in the app's working folder.
-  const child = spawn(electronPath, [offline, "--force-device-scale-factor=1", launchDir], { cwd: art.cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawnCascade(electronPath, [offline, "--force-device-scale-factor=1", launchDir], { cwd: art.cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", (d) => processOutput.push(d));
   child.stderr.on("data", (d) => processOutput.push(d));
   let browser;

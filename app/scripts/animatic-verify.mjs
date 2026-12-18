@@ -32,12 +32,13 @@
  *   L7  the labels after the restart.
  * Output: <out>/<timestamp>-animatic/*.png and report.json. Exit 1 on any failed check or logged error.
  */
-import { spawn, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -222,7 +223,7 @@ const savedDoc = () => JSON.parse(fs.readFileSync(docFile, "utf8"));
 async function launch() {
   const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port) };
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(electronPath, [launchDir], { cwd: appDir, env, stdio: "ignore" });
+  const child = spawnCascade(electronPath, [launchDir], { cwd: appDir, env, stdio: "ignore" });
   let browser;
   for (let i = 0; i < 60 && !browser; i++) {
     try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`); } catch { await sleep(500); }

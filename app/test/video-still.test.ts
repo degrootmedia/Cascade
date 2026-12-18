@@ -46,10 +46,11 @@ function fakeDeps(captured: string[][], bytes = "still-jpeg") {
 }
 
 describe("videoStillName", () => {
-  it("starts at Video still_001 and skips taken suffixes (case-insensitive)", () => {
-    expect(videoStillName([])).toBe("Video still_001");
-    expect(videoStillName(["Video still_001"])).toBe("Video still_002");
-    expect(videoStillName(["video STILL_001", "Video still_002"])).toBe("Video still_003");
+  // The one rule for a taken name since 2026-12-18 (it was "Video still_001").
+  it("starts at Video still and numbers from .001, skipping taken numbers (case-insensitive)", () => {
+    expect(videoStillName([])).toBe("Video still");
+    expect(videoStillName(["Video still"])).toBe("Video still.001");
+    expect(videoStillName(["video STILL", "Video still.001"])).toBe("Video still.002");
   });
 });
 
@@ -79,7 +80,7 @@ describe("extractVideoStillFrame", () => {
 });
 
 describe("saveVideoStillAsReference", () => {
-  it("stores the extracted frame as an image reference named Video still_001", async () => {
+  it("stores the extracted frame as an image reference named Video still", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "cascade-still-"));
     try {
       const src = path.join(root, "boards/0100/video/clip.mp4");
@@ -90,8 +91,8 @@ describe("saveVideoStillAsReference", () => {
 
       const ref = await saveVideoStillAsReference(p, "boards/0100/video/clip.mp4", 4.25, fakeDeps(captured));
 
-      expect(ref.name).toBe("Video still_001");
-      expect(ref.imagePath).toBe("references/Video still_001.jpg");
+      expect(ref.name).toBe("Video still");
+      expect(ref.imagePath).toBe("references/Video still.jpg");
       expect(ref.media).toBeUndefined();
       expect(p.references).toHaveLength(1);
       expect(fs.readFileSync(path.join(root, ref.imagePath!), "utf8")).toBe("still-jpeg");
@@ -100,7 +101,7 @@ describe("saveVideoStillAsReference", () => {
 
       // A second still gets the next suffix.
       const ref2 = await saveVideoStillAsReference(p, "boards/0100/video/clip.mp4", 1, fakeDeps(captured));
-      expect(ref2.name).toBe("Video still_002");
+      expect(ref2.name).toBe("Video still.001");
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

@@ -3,14 +3,20 @@
  * generate/edit workspace, rendered in place of the step content (like the
  * Expenses panel).
  *
- * It owns one production's suite session (history + draft, persisted per
- * project under userData/suites/<prodId>.json) and wires the three panes:
+ * It shows one production's suite session (persisted per project under
+ * userData/suites/<prodId>.json) and wires the three panes:
  * history rail | canvas (+compare) | prompt panel. Every submit rides the
  * vendor-blind `suite:generate` IPC.
+ *
+ * Who keeps what: the page keeps what is being composed (the draft) and which entry is open, and saves only those.
+ * History (the entries) is main's: the page reads it when it opens and is told of every change (`suite:changed`),
+ * so a job sent before the page was closed and opened again, or before Cascade was, still shows up here when it
+ * ends. (The page used to save its own copy of the entries, which wiped every one it had not been told of.)
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CliModelSchema,
+  JobRecord,
   OpenArtModelChoice,
   Production,
   SuiteSeed,
@@ -18,6 +24,7 @@ import type {
 import {
   draftFromSuiteEntry,
   emptySuiteSession,
+  newSuiteEntryId,
   normalizeSuiteSession,
   type SuiteGenerateRequest,
   type SuiteSession,
@@ -26,16 +33,17 @@ import { allPromptRefs } from "../../components/production/references.js";
 import { cascadeMedia } from "../../components/production/animatic.js";
 import { primeModelParamDefaults, seedModelOptionValues } from "../../components/production/model-param-defaults.js";
 import { pruneModelOptionValues } from "../../components/ModelOptionsForm.js";
-import { isQuotableCostModel, useGenerationCost } from "../../components/production/generation-cost.js";
+import { useGenerationCost } from "../../components/production/generation-cost.js";
 import { SuiteHistoryRail } from "./SuiteHistoryRail.js";
 import { confirmDestructive } from "../../components/ConfirmDialog.js";
 import { askReferenceSave } from "../../components/NamePromptDialog.js";
 import { referenceCategoryCreator } from "../../components/reference-category-create.js";
-import { nextNumberedRefName } from "../../../../shared/ref-names.js";
+import { collisionFreeRefName } from "../../../../shared/ref-names.js";
 import { SuiteCanvas } from "./SuiteCanvas.js";
 import { SuitePromptPanel } from "./SuitePromptPanel.js";
 import { resolveSuiteCompare, seedSourceFrame } from "./suite-compare.js";
-import { resolveSuiteModel, resolveSuiteSurfacePool, suiteModeRow } from "./suite-models.js";
+import { resolveSuiteModel, resolveSuiteSurfacePool, suiteCostRequest, suiteModeRow } from "./suite-models.js";
+import { imageSuiteJobs, suiteEntryStates, suiteRetryRequest } from "./suite-queue.js";
 import { getMediaDefault } from "../../components/production/media-defaults.js";
 import { applySuiteSeed, openImageSuite } from "./suite-handoff.js";
 import { reconcileSuiteDraftStyle, stripSuiteStyle, suiteDraftForMode } from "./suite-style.js";
@@ -75,7 +83,11 @@ export function ImageSuite({
   onRefreshModels,
   seed,
   onSeedConsumed,
+  jobs,
 }: {
+  /** The queue's jobs (main's job ledger): which of History's entries are being made or waiting, and the jobs that
+   *  have no entry yet. Without it History shows the entries alone. */
+  jobs?: JobRecord[];
   prod: Production;
   /** Adopt a production changed by an export (a new reference). */
   onProdChange: (p: Production) => void;
@@ -122,12 +134,18 @@ export function ImageSuite({
   prodIdRef.current = prodId;
   const loadedRef = useRef(false);
   loadedRef.current = loaded;
+  /** The user changed the draft since it was last sent or taken from an entry: a job that ends must not replace
+   *  what they are composing (the next prompt, or the settings the button's price is for). */
+  const dirtyRef = useRef(false);
+  /** Entry ids of the requests this page has sent and not heard back about. */
+  const sendingRef = useRef(new Set<string>());
 
   // Flush the pending debounced save when the suite closes, so switching away
-  // right after an edit never loses it.
+  // right after an edit never loses it. Only the draft and the selection go: History is main's.
   useEffect(() => () => {
     if (prodIdRef.current && loadedRef.current) {
-      void window.cascade.saveSuiteSession(prodIdRef.current, sessionRef.current).catch(() => {});
+      const { draft, selectedId } = sessionRef.current;
+      void window.cascade.saveSuiteSession(prodIdRef.current, { draft, selectedId }).catch(() => {});
     }
   }, []);
 
@@ -162,16 +180,33 @@ export function ImageSuite({
     setError(null);
     setSchema(null);
     setLoaded(false);
+    dirtyRef.current = false;
+    /** History as main last told it, when that came before the load below answered (the load is then the older). */
+    let told: SuiteEntry[] | null = null;
+    // Every change to History, whoever made it: this page's jobs, the jobs of a page that was closed, a picture
+    // fetched after its wait ran out, another window. The open entry stays open unless it is gone.
+    const off = window.cascade.onSuiteChanged?.((change) => {
+      if (!live || change.productionId !== prodId) return;
+      told = change.entries;
+      setSession((s) => ({
+        ...s,
+        entries: change.entries,
+        selectedId: s.selectedId && change.entries.some((e) => e.id === s.selectedId) ? s.selectedId : null,
+      }));
+    });
     void window.cascade.loadSuiteSession(prodId).then((s) => {
       if (!live) return;
-      const normalized = normalizeSuiteSession(s);
+      const normalized = normalizeSuiteSession(told ? { ...s, entries: told } : s);
       // A pending handoff seed overlays the persisted draft once.
       const pending = seedRef.current;
       seedRef.current = null;
       setSession({ ...normalized, draft: suiteDraftForMode(pending ? applySuiteSeed(normalized.draft, pending) : normalized.draft) });
       setLoaded(true);
     });
-    return () => { live = false; };
+    return () => {
+      live = false;
+      off?.();
+    };
   }, [prodId]);
 
   // Apply a handoff seed (a popup's "Open in Suite"). Identity changes per
@@ -182,6 +217,9 @@ export function ImageSuite({
     if (!seed || seed === lastSeedRef.current) return;
     lastSeedRef.current = seed;
     seedRef.current = seed;
+    // What a handoff sets up ("Edit this image", "Open in Suite") is the user's draft: a job that ends meanwhile
+    // must not put its own prompt and settings in its place.
+    dirtyRef.current = true;
     const isSourceHandoff = seed.mode !== "generate" && !!(seed.sourceRefId || seed.sourcePath);
     setSession((s) => ({
       ...s,
@@ -221,16 +259,20 @@ export function ImageSuite({
     return () => { live = false; };
   }, [draft.model, draft.mode]);
 
-  // Debounced session persistence (only after the initial load).
+  // Debounced persistence of the draft and the selection (only after the initial load). History is not sent:
+  // main keeps it, and a change to it is no reason to save.
   useEffect(() => {
     if (!loaded) return;
     const t = setTimeout(() => {
-      void window.cascade.saveSuiteSession(prodId, sessionRef.current).catch(() => {});
+      const { draft: d, selectedId } = sessionRef.current;
+      void window.cascade.saveSuiteSession(prodId, { draft: d, selectedId }).catch(() => {});
     }, SAVE_DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [session, prodId, loaded]);
+  }, [session.draft, session.selectedId, prodId, loaded]);
 
   const entries = session.entries;
+  const suiteJobs = useMemo(() => imageSuiteJobs(jobs, prodId), [jobs, prodId]);
+  const entryStates = useMemo(() => suiteEntryStates(entries, suiteJobs), [entries, suiteJobs]);
   const selected = useMemo(() => entries.find((e) => e.id === session.selectedId) ?? null, [entries, session.selectedId]);
   useEffect(() => setCanvasStatus(null), [session.selectedId]);
   const shots = useMemo(() => pickableShots(prod), [prod]);
@@ -263,20 +305,20 @@ export function ImageSuite({
 
   // Live quote captured at submit time.
   const effectiveModel = resolveSuiteModel(draft.model, surfacePool, getMediaDefault(suiteModeRow(draft.mode))?.model);
-  const costReq = isQuotableCostModel(effectiveModel)
-    ? {
-        model: effectiveModel,
-        kind: "image" as const,
-        resolution: draft.resolution,
-        aspectRatio: draft.aspectRatio,
-        ...(draft.params && Object.keys(draft.params).length ? { params: { ...draft.params } } : {}),
-      }
-    : null;
+  // The same request the button's price is asked with (suiteCostRequest), so what a job records as its quote is
+  // the number that was on the button when it was clicked.
+  const costReq = useMemo(() => suiteCostRequest(draft, effectiveModel), [draft, effectiveModel]);
   const { cost: quotedCredits } = useGenerationCost(costReq);
 
   const patchDraft = useCallback((patch: Partial<SuiteSession["draft"]>) => {
     setSession((s) => ({ ...s, draft: { ...s.draft, ...patch } }));
   }, []);
+  /** A change the user made in the panel (the page's own corrections of the draft go through `patchDraft`). */
+  const editDraft = useCallback((patch: Partial<SuiteSession["draft"]>) => {
+    const d = sessionRef.current.draft as unknown as Record<string, unknown>;
+    if (Object.entries(patch).some(([k, v]) => JSON.stringify(d[k]) !== JSON.stringify(v))) dirtyRef.current = true;
+    patchDraft(patch);
+  }, [patchDraft]);
 
   // Keep the generate draft's style pick and its Style paragraph in agreement
   // (a handoff, replay, restore, or Design-side style edit can desync them):
@@ -312,6 +354,45 @@ export function ImageSuite({
     if (upscaleUnavailable && session.draft.mode === "upscale") patchDraft({ mode: "generate" });
   }, [upscaleUnavailable, session.draft.mode, patchDraft]);
 
+  /** A job of this page ended with an entry (its picture, or still rendering at the provider): History takes it
+   *  (main has told it already; this is the same entry) and it becomes the open one. The panel then shows the
+   *  prompt and settings that image was made with (whichever entry was picked while it ran), unless the user has
+   *  been changing the draft since: what they are composing is theirs. */
+  const adopt = useCallback((entry: SuiteEntry) => {
+    setSession((s) => ({
+      ...s,
+      entries: s.entries.some((e) => e.id === entry.id) ? s.entries.map((e) => (e.id === entry.id ? entry : e)) : [...s.entries, entry],
+      selectedId: entry.id,
+      ...(dirtyRef.current ? {} : { draft: { ...draftFromSuiteEntry(entry), pendingEntity: s.draft.pendingEntity } }),
+    }));
+  }, []);
+
+  /** Send one request. Main's queue runs a production's suite jobs one at a time, so this never holds one back:
+   *  the button counts what is waiting, and History shows each job from this click on. */
+  const send = useCallback((req: SuiteGenerateRequest) => {
+    const forProd = prodId;
+    if (req.id) sendingRef.current.add(req.id);
+    genQueue.enqueue(genKeys.suite(forProd), async () => {
+      try {
+        const entry = await window.cascade.generateSuiteImage(forProd, req);
+        if (prodIdRef.current === forProd) adopt(entry);
+      } catch (e) {
+        // The job is in History as failed, with this reason and Try again; here it is said beside the button too.
+        if (prodIdRef.current === forProd) setError(errorWords(e));
+      } finally {
+        if (req.id) sendingRef.current.delete(req.id);
+      }
+    });
+  }, [prodId, adopt]);
+
+  /** Try a failed entry again: the same prompt and settings, under the same id, so its result takes its place.
+   *  Once per failure: a second click before the first is shown as queued would be a second job. */
+  const retryEntry = useCallback((entry: SuiteEntry) => {
+    if (sendingRef.current.has(entry.id)) return;
+    setError(null);
+    send(suiteRetryRequest(entry));
+  }, [send]);
+
   const submit = useCallback(() => {
     const d = sessionRef.current.draft;
     // Edit prompts never carry a style — stripped here as the last gate so
@@ -327,6 +408,8 @@ export function ImageSuite({
     // No parent is sent: main files an Edit or Upscale under the suite image it was made from, and a Generate at
     // the top of History, whatever is selected (suiteSourceParentId).
     const req: SuiteGenerateRequest = {
+      // The page names the job's entry, so History's row, the queue's job and this page's own result are one thing.
+      id: newSuiteEntryId(),
       kind: d.mode,
       model,
       resolution: d.resolution,
@@ -339,31 +422,14 @@ export function ImageSuite({
       ...(d.params && Object.keys(d.params).length ? { params: d.params } : {}),
       ...(quotedCredits != null ? { quotedCredits } : {}),
     };
-    // Queue (serial per production) so repeated submits wait their turn and the
-    // button shows the queued count. The draft is captured at click time.
-    genQueue.enqueue(genKeys.suite(prodId), async () => {
-      try {
-        const entry = await window.cascade.generateSuiteImage(prodId, req);
-        // Idempotent: main already appended this entry to the on-disk session
-        // (so a tab switch mid-flight doesn't lose it) — skip a second copy
-        // when the reload already picked it up. The finished entry becomes
-        // the selection, so the draft is re-synced from it: the panel must
-        // show the prompt this generation actually used, not whatever the
-        // draft was edited to (or another entry picked) while it ran.
-        setSession((s) => {
-          const replay = { ...draftFromSuiteEntry(entry), pendingEntity: s.draft.pendingEntity };
-          return s.entries.some((e) => e.id === entry.id)
-            ? { ...s, selectedId: entry.id, draft: replay }
-            : { ...s, entries: [...s.entries, entry], selectedId: entry.id, draft: replay };
-        });
-      } catch (e) {
-        setError(errorWords(e));
-      }
-    });
-  }, [prodId, quotedCredits, models, upscaleModelIds]);
+    // What is in the panel now is what was sent: until the user changes it, the job's result may take its place.
+    dirtyRef.current = false;
+    send(req);
+  }, [quotedCredits, models, upscaleModelIds, send]);
 
   const selectEntry = useCallback((id: string) => {
     const entry = sessionRef.current.entries.find((e) => e.id === id);
+    if (entry) dirtyRef.current = false; // the draft is that entry's now
     // Replay is exact: the whole draft comes from the entry, so nothing from
     // the previously shown draft (aspect, source, params, style pick) leaks
     // into the selected image's prompt or its next submit. Only the Cast &
@@ -388,9 +454,9 @@ export function ImageSuite({
         ...s,
         entries: s.entries.map((e) => (e.id === updated.id ? updated : e)),
         selectedId: updated.id,
-        ...(updated.pending ? {} : { draft: { ...draftFromSuiteEntry(updated), pendingEntity: s.draft.pendingEntity } }),
+        ...(updated.pending || dirtyRef.current ? {} : { draft: { ...draftFromSuiteEntry(updated), pendingEntity: s.draft.pendingEntity } }),
       }));
-      if (updated.pending) setNotice("Still rendering — try Fetch result again in a minute.");
+      if (updated.pending) setNotice("Still rendering. It comes into History by itself when it is ready.");
       else if (updated.error && !updated.outputPath) setError(updated.error);
       else setNotice(null);
     } catch (e) {
@@ -408,7 +474,8 @@ export function ImageSuite({
     if (!(await confirmDestructive({ title: "Delete this image?", body: `${what} and its saved prompt/model will be removed from the suite. It can't be undone.`, confirmLabel: "Delete" }))) return;
     try {
       const next = await window.cascade.deleteSuiteEntry(prodId, id);
-      setSession(next);
+      // History is main's answer; the draft stays the page's (main's copy of it can be a moment old).
+      setSession((s) => ({ ...s, entries: next.entries, selectedId: s.selectedId === id ? next.selectedId : s.selectedId }));
     } catch (e) {
       setError(errorWords(e));
     }
@@ -427,16 +494,17 @@ export function ImageSuite({
 
   const saveAsReference = useCallback(async (entry: SuiteEntry) => {
     // Saving into references creates a named, taggable reference: ask for the
-    // name + category up front (defaulting to "Image Suite Gen_001" and
-    // Uncategorized).
+    // name + category up front (defaulting to "Image Suite Gen", numbered
+    // ".001" when taken, and Uncategorized).
     const choice = await askReferenceSave({
       title: pendingEntity ? `Save as reference for ${pendingEntity}` : "Save as reference",
       label: pendingEntity
         ? `This will depict “${pendingEntity}” in Magic Prompts. The name is how prompts cite it (@[name]).`
         : "This name is how prompts cite the reference (@[name]).",
-      initialName: pendingEntity ?? nextNumberedRefName((prod.references ?? []).map((r) => r.name), "Image Suite Gen"),
+      initialName: pendingEntity ?? collisionFreeRefName((prod.references ?? []).map((r) => r.name), "Image Suite Gen"),
       confirmLabel: "Save reference",
       categories: prod.referenceCategories ?? [],
+      existingNames: (prod.references ?? []).map((r) => r.name),
       onCreateCategory: referenceCategoryCreator(prodId, onProdChange),
     });
     if (choice === null) return;
@@ -481,8 +549,10 @@ export function ImageSuite({
     setCanvasStatus(`${name[0] === "“" ? name : name[0].toUpperCase() + name.slice(1)} is in the assets of the Mograph video “${video.title}” now.`);
   }, [imageName]);
 
-  /** What can be done with an image, the same as in the other suites (ResultActions). A failed or still-rendering one can only go. */
+  /** What can be done with an image, the same as in the other suites (ResultActions). A failed or still-rendering one
+   *  can only go; one being made right now cannot even go (its job would put it back when it ends). */
   const actionsFor = useCallback((entry: SuiteEntry): ResultActionSpec => {
+    if (entryStates.get(entry.id) === "generating") return {};
     const remove = { onClick: () => void deleteEntry(entry.id), title: "Delete this image and its saved prompt", testId: "suite-delete" };
     if (entry.pending || entry.error || !entry.outputPath) return { remove };
     const blocked = shots.length ? null : NO_SHOTS;
@@ -496,7 +566,14 @@ export function ImageSuite({
       folder: { onClick: () => void window.cascade.showInFolder({ productionId: prodId, relPath: entry.outputPath }), title: "Show this image's file in the production folder" },
       remove,
     };
-  }, [prodId, shots.length, deleteEntry, saveAsReference, editInSuite]);
+  }, [prodId, shots.length, deleteEntry, saveAsReference, editInSuite, entryStates]);
+
+  /** A queue job's own buttons in History (a job with no entry yet): what main answers is said beside the button. */
+  const jobAction = useCallback((act: Promise<unknown>) => {
+    setError(null);
+    void act.catch((e) => setError(errorWords(e)));
+  }, []);
+  const selectedState = selected ? entryStates.get(selected.id) : undefined;
 
   return (
     <div className="suite">
@@ -505,6 +582,10 @@ export function ImageSuite({
         entries={entries}
         selectedId={session.selectedId}
         busy={busy}
+        jobs={suiteJobs}
+        onJobCancel={(jobId) => jobAction(window.cascade.jobsCancel(jobId))}
+        onJobRetry={(jobId) => jobAction(window.cascade.jobsRetry(jobId))}
+        onJobDismiss={(jobId) => jobAction(window.cascade.jobsDismiss(jobId))}
         onSelect={selectEntry}
         onDelete={(id) => void deleteEntry(id)}
         actionsFor={actionsFor}
@@ -520,11 +601,13 @@ export function ImageSuite({
         status={canvasStatus}
         onRecheck={() => selected && void recheckEntry(selected.id)}
         rechecking={rechecking}
+        {...(selectedState ? { shownState: selectedState } : {})}
+        onRetry={() => selected && retryEntry(selected)}
       />
       <SuitePromptPanel
         prod={prod}
         draft={draft}
-        onDraftChange={patchDraft}
+        onDraftChange={editDraft}
         models={models}
         upscaleModelIds={upscaleModelIds}
         promptRefs={promptRefs}

@@ -13,5 +13,8 @@ export default defineConfig({
     include: ["test/**/*.test.ts"],
     environment: "node",
     setupFiles: ["test/setup-dom.ts"],
+    // No test here starts Cascade. One that ever does starts it hidden: nothing a test runs may
+    // open a window on the desktop (src/main/test-hidden.ts; test/test-hidden-guards.test.ts).
+    env: { CASCADE_TEST_HIDDEN: "1" },
   },
 });

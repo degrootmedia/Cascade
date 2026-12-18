@@ -9,6 +9,7 @@
  * environment-agnostic (no Electron, no Buffer) so main, renderer, and tests
  * all import the same code.
  */
+import { refLookupKey } from "./ref-names.js";
 
 // ---- reference tags: @[Name] ----------------------------------------------
 
@@ -79,6 +80,22 @@ export function removeRefTag(text: string, name: string): string {
 export function renameRefTag(text: string, oldName: string, newName: string): string {
   if (oldName.trim().toLowerCase() === newName.trim().toLowerCase()) return text;
   return text.replace(refTagPattern(oldName), () => `@[${newName}]`);
+}
+
+/**
+ * Rename several tags at once: `renames` maps each old name, as a tag finds
+ * it (`refLookupKey`), to its new one. Every tag is looked at once and
+ * replaced by what its own name maps to, so names that trade places ("A" →
+ * "B" while "B" → "A") each end up right: renaming one after the other would
+ * fold them into one. A tag is matched the way it is resolved, so one written
+ * loosely ("@[ hero ]") follows the reference it meant.
+ */
+export function renameRefTags(text: string, renames: ReadonlyMap<string, string>): string {
+  if (!renames.size || !text.includes("@[")) return text;
+  return text.replace(/@\[([^\]]+)\]/g, (tag, name: string) => {
+    const to = renames.get(refLookupKey(name));
+    return to === undefined ? tag : `@[${to}]`;
+  });
 }
 
 /** Name of the pinned tag standing for a node's wired source input. */

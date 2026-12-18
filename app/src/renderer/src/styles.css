@@ -913,6 +913,15 @@ body {
 .prod-ref-purge-meta, .prod-ref-purge-why { margin-left: auto; color: var(--text-dim); font-size: 0.82rem; text-align: right; }
 .prod-ref-purge-why { flex: 1 1 50%; }
 .prod-ref-purge-kept { margin-top: 12px; }
+/* The selection's dialogs (reference-bulk.tsx): rename with its old → new list, delete, and the save report. */
+.modal.prod-ref-bulk { width: min(620px, 92vw); outline: none; }
+.prod-ref-bulk .prod-ref-purge-summary code { font-size: 0.85em; word-break: break-all; }
+.prod-ref-bulk-preview li { flex-wrap: wrap; }
+.prod-ref-bulk-old { flex: 0 1 40%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); }
+.prod-ref-bulk-arrow { flex: none; color: var(--text-dim); }
+.prod-ref-bulk-new { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.prod-ref-bulk-flag { margin-left: auto; font-size: 0.8rem; color: var(--warn); }
+.prod-ref-bulk-flag.quiet { color: var(--text-dim); }
 .prod-ref-purge-kept summary { cursor: pointer; color: var(--text-dim); font-size: 0.88rem; }
 .prod-ref-trash-thumb { flex: none; width: 44px; height: 44px; border-radius: 6px; overflow: hidden; background: var(--bg-raised); display: flex; align-items: center; justify-content: center; color: var(--text-dim); font-size: 0.62rem; text-align: center; }
 .prod-ref-trash-thumb img { width: 100%; height: 100%; object-fit: cover; }
@@ -1570,23 +1579,45 @@ body {
 /* In <body>, at the caret: above the node graph (90 main / 200 detached) and its lightbox (280), below confirm
    dialogs (300). The wheel over it sets the picture size (--ref-pic, 28-192 px; ref-tag-menu.tsx): a list at 28,
    a wider list at 48 (.wide), a grid of tiles from 80 (.grid). It is as wide as its content (max-content), so a menu
-   at the window's right edge is not squeezed: the hook measures it and moves it on screen. The items scroll; the
-   hint under them stays. */
-.prod-ref-autocomplete { --ref-pic: 28px; position: fixed; z-index: 290; display: flex; flex-direction: column; width: max-content; min-width: 190px; max-width: 280px; max-height: 210px; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); box-shadow: 0 8px 24px rgba(0,0,0,.4); }
-.prod-ref-autocomplete.wide { max-width: 320px; max-height: 300px; }
+   at the window's right edge is not squeezed: the hook measures it and moves it on screen. The filters stay on top,
+   the items (or the category list, or the empty message) scroll; the hint under them stays. */
+.prod-ref-autocomplete { --ref-pic: 28px; position: fixed; z-index: 290; display: flex; flex-direction: column; width: max-content; min-width: 190px; max-width: 300px; max-height: 260px; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+.prod-ref-autocomplete.wide { max-width: 320px; max-height: 320px; }
 .prod-ref-autocomplete.grid { max-width: min(720px, calc(100vw - 16px)); max-height: min(560px, calc(100vh - 16px)); }
 .prod-ref-autocomplete-items { min-height: 0; overflow: auto; }
 /* As many tile columns as fit (the menu's max width less its 10px padding and border), but no more than there are
    matches (--ref-n): an auto-fill grid's max-content counts its tracks, not its tiles, so a few matches would leave a
    wide empty menu. */
 .prod-ref-autocomplete.grid .prod-ref-autocomplete-items { display: grid; grid-template-columns: repeat(auto-fill, calc(var(--ref-pic) + 12px)); gap: 4px; max-width: min(710px, calc(100vw - 26px), calc(var(--ref-n) * (var(--ref-pic) + 16px) - 4px)); }
-.prod-ref-autocomplete button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 7px; border: 0; border-radius: 5px; background: none; color: var(--text); text-align: left; cursor: pointer; }
-.prod-ref-autocomplete.grid button { flex-direction: column; gap: 5px; min-width: 0; padding: 6px; text-align: center; }
+.prod-ref-autocomplete-items button, .prod-ref-autocomplete-cats button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 7px; border: 0; border-radius: 5px; background: none; color: var(--text); text-align: left; cursor: pointer; }
+.prod-ref-autocomplete.grid .prod-ref-autocomplete-items button { flex-direction: column; gap: 5px; min-width: 0; padding: 6px; text-align: center; }
 .prod-ref-autocomplete.grid .prod-ref-autocomplete-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .74rem; }
-.prod-ref-autocomplete button:hover, .prod-ref-autocomplete button.selected { background: var(--accent); color: var(--on-accent); }
+.prod-ref-autocomplete-items button:hover, .prod-ref-autocomplete-items button.selected, .prod-ref-autocomplete-cats button:hover, .prod-ref-autocomplete-cats button.selected { background: var(--accent); color: var(--on-accent); }
+/* The filters (ref-tag-menu.tsx): a type switch (All / Image / Video / Audio; a type the prompt can't send is greyed,
+   its tooltip says why) and a category button that swaps the items for the category list. None takes the focus. */
+.prod-ref-autocomplete-filters { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: -1px -1px 4px; padding: 0 1px 4px; border-bottom: 1px solid var(--border); }
+.prod-ref-filter-types { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.prod-ref-filter-type { padding: 2px 7px; border: 0; border-left: 1px solid var(--border); background: none; color: var(--text-dim); font-size: .7rem; line-height: 1.4; cursor: pointer; }
+.prod-ref-filter-type:first-child { border-left: 0; }
+.prod-ref-filter-type:hover { background: var(--bg-hover); color: var(--text); }
+.prod-ref-filter-type.on { background: var(--accent); color: var(--on-accent); }
+.prod-ref-filter-type[aria-disabled="true"] { opacity: .4; cursor: not-allowed; }
+.prod-ref-filter-type[aria-disabled="true"]:hover { background: none; color: var(--text-dim); }
+.prod-ref-filter-cat { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 130px; padding: 2px 7px; border: 1px solid var(--border); border-radius: 6px; background: none; color: var(--text-dim); font-size: .7rem; line-height: 1.4; cursor: pointer; }
+.prod-ref-filter-cat:hover, .prod-ref-filter-cat[aria-expanded="true"] { background: var(--bg-hover); color: var(--text); }
+.prod-ref-filter-cat.on { border-color: var(--accent); color: var(--text); }
+.prod-ref-filter-cat-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prod-ref-autocomplete-cats { min-height: 0; overflow: auto; }
+.prod-ref-autocomplete-cats button { font-size: .8rem; }
+.prod-ref-autocomplete-cats button[aria-selected="true"] { font-weight: 600; }
+.prod-ref-filter-count { margin-left: auto; padding-left: 10px; opacity: .7; font-size: .72rem; }
+.prod-ref-autocomplete-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-height: 0; max-width: 280px; overflow: auto; padding: 6px 7px; color: var(--text-dim); font-size: .78rem; white-space: normal; cursor: default; }
+.prod-ref-autocomplete-why { font-size: .72rem; }
+.prod-ref-filter-clear { padding: 3px 9px; border: 0; border-radius: 5px; background: var(--accent); color: var(--on-accent); font-size: .74rem; cursor: pointer; }
 .prod-ref-autocomplete img:not(.cascade-icon) { flex: none; width: var(--ref-pic); height: var(--ref-pic); object-fit: cover; border-radius: 4px; }
 .prod-ref-autocomplete.grid img:not(.cascade-icon) { border-radius: 6px; }
 .prod-ref-autocomplete-hint { flex: none; margin: 3px -4px -4px; padding: 3px 9px 4px; border-top: 1px solid var(--border); color: var(--text-dim); font-size: .66rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; user-select: none; }
+.prod-ref-autocomplete-hint > span { display: block; overflow: hidden; text-overflow: ellipsis; }
 .prod-ref-tag-previews { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
 
 /* Media references (video/audio) have no thumbnail — show a glyph instead. */
@@ -1982,7 +2013,10 @@ figure.prod-ref figcaption { white-space: normal; overflow: visible; text-overfl
 }
 /* Row tiles: the rail stays inside the picture (14:11, like the media box)
    and a full column continues in a second one, so no button ever lands on
-   the card's name. The empty part lets the picture keep its clicks/drags. */
+   the card's name. The empty part lets the picture keep its clicks. On a
+   small tile the buttons cover most of the picture, so the rail is a drag
+   handle itself (`dragProps` in references.tsx): a press on a button that
+   turns into a move drags the tile. */
 .prod-ref:not(.prod-ref-node) > .prod-ref-actions {
   right: 4px;
   aspect-ratio: 14 / 11;
@@ -2007,10 +2041,16 @@ figure.prod-ref figcaption { white-space: normal; overflow: visible; text-overfl
   padding: 6px 10px;
   border: 1px solid var(--accent);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  /* Opaque, and in sight however long the list is: the count is what every action on the selection goes by. */
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-raised));
   font-size: 0.74rem;
   color: var(--text);
+  position: sticky;
+  bottom: 8px;
+  z-index: 3;
 }
+.prod-ref-selection-count { font-weight: 700; }
+.prod-ref-selection-hidden { color: var(--text-dim); }
 .prod-ref-add { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
 .prod-ref-add select {
   background: var(--bg-panel);
@@ -3070,6 +3110,12 @@ button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
 .ctx-sep { height: 1px; background: var(--border); margin: 4px 6px; }
 .ctx-item.danger { color: var(--danger); }
 .ctx-item.danger:hover { background: var(--bg-panel); }
+.ctx-item:disabled { opacity: 0.45; cursor: default; }
+.ctx-item:disabled:hover { background: none; }
+/* The reference tiles' menu (reference-menu.tsx): a row that opens the list of categories. */
+.prod-ref-menu { min-width: 210px; }
+.prod-ref-menu .prod-ref-menu-more { display: flex; justify-content: space-between; gap: 16px; }
+.prod-ref-menu .prod-ref-menu-back { color: var(--text-dim); }
 
 /* A reference named in an example (reference-examples.tsx): the name, marked as the composer's chip would be. */
 .example-tag { color: var(--accent); font-weight: 600; white-space: nowrap; }
@@ -6125,6 +6171,15 @@ summary.default-models-name { cursor: pointer; }
 .suite-rail-fold { background: none; border: 1px solid transparent; color: var(--text-dim); border-radius: 5px; font-size: 0.68rem; padding: 2px 4px; cursor: pointer; white-space: nowrap; }
 .suite-rail-fold:hover { color: var(--text); border-color: var(--border); }
 .suite-rail-inflight { color: var(--text-dim); font-size: 0.8rem; }
+/* Jobs in History: how many of each (head), each row's state beside its kind, and the jobs with no entry yet. */
+.suite-rail-head { gap: 8px; }
+.suite-rail-counts { flex: 1; min-width: 0; text-align: right; font-size: 0.68rem; font-weight: 400; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.suite-rail-state { color: var(--text-dim); }
+.suite-rail-state.failed, .suite-rail-state.interrupted { color: var(--danger-bright); }
+.suite-rail-row[data-state="failed"] .suite-rail-meta, .suite-rail-job[data-state="interrupted"] .suite-rail-meta { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.suite-rail-job .suite-rail-label, .suite-rail-job .suite-rail-thumb { cursor: default; }
+.suite-rail-job[data-state="queued"] { opacity: 0.8; }
+.suite-rail-wait { color: var(--text-dim); font-weight: 700; }
 .suite-rail-thumb { width: 46px; height: 30px; flex: 0 0 auto; border-radius: 5px; overflow: hidden; border: 1px solid var(--border); background: var(--bg); padding: 0; cursor: pointer; display: flex; align-items: center; justify-content: center; }
 .suite-rail-thumb img { width: 100%; height: 100%; object-fit: cover; }
 .suite-rail-err { color: var(--danger-bright); font-weight: 700; }
@@ -6150,6 +6205,13 @@ summary.default-models-name { cursor: pointer; }
 .suite-canvas-figure figcaption { color: var(--text-dim); font-size: 0.78rem; text-align: center; max-width: 90%; }
 .suite-canvas-empty { text-align: center; }
 .suite-canvas-pending { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; padding: 32px 16px; color: var(--text-dim); }
+/* A failed entry, open: why, and Try again. */
+.suite-canvas-failed { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; padding: 32px 16px; max-width: 560px; color: var(--text-dim); }
+.suite-canvas-failed p { margin: 0; }
+.suite-canvas-failed-mark { width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--danger-bright); color: var(--danger-bright); font-weight: 700; display: flex; align-items: center; justify-content: center; }
+.suite-canvas-failed-why { overflow-wrap: anywhere; }
+/* A generate button while a job runs: "Generating… (2 queued) · Queue another" and the price (GenButtonLabel). */
+.gen-queue-another { white-space: nowrap; }
 
 
 .suite-compare { display: flex; flex-direction: column; align-items: center; gap: 10px; width: 100%; }

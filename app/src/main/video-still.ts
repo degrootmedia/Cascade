@@ -13,6 +13,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { collisionFreeRefName } from "../shared/ref-names.js";
 
 /** Injected ffmpeg seam (main wires the real binary; tests fake it). */
 export interface VideoStillDeps {
@@ -24,17 +25,12 @@ export interface VideoStillDeps {
 const VIDEO_STILL_JPEG_QUALITY = 2;
 
 /**
- * The reference name for a saved video still: "Video still_001", then
- * "Video still_002", … — the first suffix no existing reference already uses
- * (case-insensitive). Pure; exposed for tests.
+ * The reference name for a saved video still nobody named: "Video still",
+ * then "Video still.001", "Video still.002", … by the one rule for a taken
+ * name (`collisionFreeRefName`). Pure; exposed for tests.
  */
 export function videoStillName(existingNames: Iterable<string>): string {
-  const taken = new Set<string>();
-  for (const n of existingNames) taken.add(n.trim().toLowerCase());
-  for (let i = 1; ; i++) {
-    const candidate = `Video still_${String(i).padStart(3, "0")}`;
-    if (!taken.has(candidate.toLowerCase())) return candidate;
-  }
+  return collisionFreeRefName(existingNames, "Video still");
 }
 
 /**

@@ -17,7 +17,7 @@ import { LIMIT_RANGES } from "../../../../shared/refine/limits.js";
 import { REFINE_GOAL_MAX, type RefineBackendKind, type RefineGoalPicture, type RefineLimits } from "../../../../shared/refine/types.js";
 import { PromptContentEditor, type PromptContentHandle } from "../PromptContentEditor.js";
 import { cascadeMedia } from "../production/animatic.js";
-import { useRefTagMenu } from "../production/ref-tag-menu.js";
+import { REF_TAG_SURFACES, useRefTagMenu } from "../production/ref-tag-menu.js";
 import type { PromptReference } from "../production/references.js";
 import { BACKEND_WORDS, COST_HOW_WORDS, COST_KINDS } from "../../../../shared/refine/words.js";
 import { formatTokens } from "../../../../shared/usage.js";
@@ -74,7 +74,7 @@ export function RefineSetup({
   /** Names of this form's radio groups and list: two setups on screen never share one. */
   const uid = useId();
   const briefRef = useRef<PromptContentHandle>(null);
-  const tagMenu = useRefTagMenu(references, briefRef);
+  const tagMenu = useRefTagMenu(references, briefRef, REF_TAG_SURFACES.refineBrief);
   const briefNow = useRef(brief);
   briefNow.current = brief;
   /** Goal pictures taken out, and references added with "Add picture…". */

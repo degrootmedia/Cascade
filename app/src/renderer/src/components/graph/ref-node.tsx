@@ -4,7 +4,7 @@
  * reference nodes"). Also owns the ref node's saved-size math, which both
  * canvases persist into `GraphLayout.sizes`.
  */
-import { memo, useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   Handle,
   NodeResizer,
@@ -64,6 +64,8 @@ export interface GraphRef {
    *  sequence's member frame): rendered with a plain name and not deletable or
    *  renameable on the canvas. */
   locked?: boolean;
+  /** Its Design-page category (PromptReference.category), for the @ menu's filter. */
+  category?: { id: string; name: string; rank: number };
 }
 
 /** The reference tile's node payload. */
@@ -103,7 +105,7 @@ export interface RefData extends Record<string, unknown> {
   onToggleCollapse?: (nodeId: string, collapsed: boolean) => void;
   /** Rename the underlying reference; main rewrites its `@[name]` tags across
    *  every prompt store atomically (same as the Design page). */
-  onRename?: (refId: string, name: string) => void;
+  onRename?: (refId: string, name: string) => void | Promise<unknown>;
   /** Open the reference image/video in a lightbox (double-click). */
   onZoom: (name: string, artwork: string, kind?: "image" | "video", rel?: string) => void;
 }
@@ -127,10 +129,16 @@ export const RefNodeView = memo(function RefNodeView({ id, data, selected }: Nod
   // half-typed intermediate would break the graph's tag matching.
   const [nameDraft, setNameDraft] = useState(data.name);
   useEffect(() => { setNameDraft(data.name); }, [data.name]);
+  const nameNow = useRef(data.name);
+  nameNow.current = data.name;
   const commitRename = useCallback(() => {
     const next = nameDraft.trim();
-    if (next && data.refId && data.onRename && next !== data.name) data.onRename(data.refId, next);
-    else setNameDraft(data.name);
+    if (!next || !data.refId || !data.onRename || next === data.name) { setNameDraft(data.name); return; }
+    // Main settles the name (numbered, or left as it was): once it has
+    // answered, a field still showing what was typed shows the name it has.
+    void Promise.resolve(data.onRename(data.refId, next)).catch(() => undefined).then(() => {
+      setTimeout(() => setNameDraft((draft) => (draft.trim() === next ? nameNow.current : draft)), 0);
+    });
   }, [nameDraft, data.refId, data.onRename, data.name]);
   const renameable = !data.missing && !!data.refId && !!data.onRename;
   const collapsed = data.collapsed === true;

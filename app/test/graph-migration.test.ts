@@ -19,7 +19,7 @@ vi.mock("../src/main/scripting.js", () => ({
   isGoogleDocUrl: vi.fn(() => false),
 }));
 
-import { loadProduction, saveProduction } from "../src/main/productions.js";
+import { loadProduction, saveProduction, PRODUCTION_SCHEMA_VERSION } from "../src/main/productions.js";
 import { normalizeGraph } from "../src/shared/graph/normalize.js";
 import { renderShotPrompt } from "../src/shared/graph/render.js";
 
@@ -224,7 +224,7 @@ describe("stored graph: the canvas's sole read path (phase 3)", () => {
       openArt: { model: "auto", resolution: "1k" },
       status: {},
       assets: { scriptMd: "script.md", boardsDir: "boards", voiceoverDir: "voiceover", musicDir: "music", videosDir: "videos", outDir: "out", referencesDir: "references", assemblyDir: "assembly", modelsDir: "models" },
-      schemaVersion: 3,
+      schemaVersion: PRODUCTION_SCHEMA_VERSION,
     } as unknown as Production;
     saveProduction(doc);
     const loaded = loadProduction("pguarantee")!;

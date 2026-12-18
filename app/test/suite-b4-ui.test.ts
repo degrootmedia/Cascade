@@ -20,6 +20,7 @@ import { SuiteCanvas } from "../src/renderer/src/features/suite/SuiteCanvas.js";
 import { SuitePromptPanel } from "../src/renderer/src/features/suite/SuitePromptPanel.js";
 import { ImageSuite } from "../src/renderer/src/features/suite/ImageSuite.js";
 import { ImageGenForm } from "../src/renderer/src/components/production/ImageGenForm.js";
+import { REF_TAG_SURFACES } from "../src/renderer/src/components/production/ref-tag-menu.js";
 
 class ROStub { observe() {} unobserve() {} disconnect() {} }
 (globalThis as any).ResizeObserver = ROStub;
@@ -310,6 +311,7 @@ describe("portrait sizes in the image form", () => {
       prompt: "",
       onPromptChange: () => {},
       promptRefs: [],
+      tagSurface: REF_TAG_SURFACES.imageSuite,
       render: "controls",
     });
   }
@@ -351,6 +353,7 @@ describe("resolutions in the image form", () => {
       prompt: "",
       onPromptChange: () => {},
       promptRefs: [],
+      tagSurface: REF_TAG_SURFACES.imageSuite,
       render: "controls",
     });
   }

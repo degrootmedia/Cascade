@@ -43,7 +43,8 @@ export function trashCountWords(items: readonly Pick<ReferenceTrashItem, "reason
   return refs ? `${plural(refs, "reference")} and ${plural(pictures, "replaced picture")}` : plural(pictures, "replaced picture");
 }
 
-function Backdrop({ label, className, onClose, children }: { label: string; className: string; onClose: () => void; children: React.ReactNode }) {
+/** The frame of the references' dialogs (purge, Trash, and the selection's rename, delete and save). */
+export function Backdrop({ label, className, onClose, children }: { label: string; className: string; onClose: () => void; children: React.ReactNode }) {
   const ref = useRef<HTMLDivElement | null>(null);
   useEffect(() => { ref.current?.focus(); }, []);
   return createPortal(

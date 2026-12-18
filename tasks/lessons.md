@@ -558,3 +558,85 @@ store tests. Each entry below: what happened, what to do instead, how you can te
 - Happened: (2026-12-16, caught on my own second read, before it shipped) the image form's new Resolution box wrote the closest tier back into the draft once the model's options were known. The form is handed `schema` and `model` separately, and the caller clears the schema in an effect, which runs after the child's: for one render after a model change or a session load the schema is the previous model's. A saved 8k pick, loaded while a 4k-only model's options were still on hand, would have been saved as 4k.
 - Do: a control that shows a stand-in for a saved value shows it and leaves the saved value alone (main sends the closest tier anyway, with the same function), unless the options carry the id of the model they were read for. Before adding a write-back effect, list the renders in which its inputs do not belong together.
 - Tell: `useEffect(() => { if (schema && shown !== value) onChange(shown) })` in a child whose parent resets `schema` in an effect of its own. Guard: `app/test/image-resolution-select.test.ts` ("never changes the pick by itself").
+
+## One document, two whole-document writers: the one that knows less wipes what the other wrote
+- Happened: (2026-12-17, reported by a user; the same cause as bug #47) queued Image Suite generations were made, downloaded and saved, then missing from History. Main added the entry to `suites/<id>.json`. The page saved its own copy of the whole session 400 ms after any draft change and on close, and it only learned of an entry from the answer to its own `suite:generate` call. A page opened after the job was sent never heard of it, so its next save wrote the older list over main's. The file stayed in `out/suite` with nothing naming it. The same save wiped the receipt of every running job, so a restart had nothing to fetch.
+- Do: give each part of a stored document one owner. The other side sends only its own part (`suite:saveSession` takes the draft and the selection), and is told every change to the rest (`suite:changed`). Before adding a debounced "save everything I hold", list who else writes that file. Reproduce with the reader unmounted and mounted again mid-job, not only with the page left open.
+- Tell: `save(wholeSession)` from a component that can unmount while a job it started still runs; a list updated only from the reply to one's own call; a file on disk that no record names.
+
+## A paid job is "failed" only on the provider's word
+- Happened: (2026-12-17, found by the independent review, not by a user) the first fix kept failed jobs in History with Try again. A picture that was made but could not be written here (production folder away, disk full) became such a failed entry and its receipt was dropped, so Try again would have paid for it a second time. A call that broke off after the provider accepted the job did the same.
+- Do: once the provider has accepted a job, anything that goes wrong on this computer keeps the receipt and shows "still rendering", with a note. Mark the entry `paid` when its own call already recorded the cost, so the later fetch does not bill again. Only the provider's own FAILED/CANCELLED, or a job never accepted, is "failed" with a retry that sends again. Write the test as "what does Try again cost here?" for every catch block.
+- Tell: `catch (e) { save({ error }); throw e }` around more than the provider call; a retry button on an entry whose job has a provider id.
+
+## A test that breaks a file the store just wrote must give it a time of its own
+- Happened: (2026-12-17, my own flaky test) `fs.writeFileSync(file, "{ not json")` right after a store write passed most runs and failed about one in three. The document store trusts its parsed copy while the file's `mtimeMs` is unchanged, and on Windows two writes in the same clock tick share one. The store then answered from its copy and the "unreadable file" was never seen.
+- Do: after corrupting a store's file in a test, set its time explicitly (`fs.utimesSync`). Run a new test file several times before calling it green.
+- Tell: a test that passes alone and fails "sometimes" around `createStore`; a hand-written file in a test with no `utimesSync`.
+
+## Edit tool only, also for a quick multi-line change
+- Happened: (2026-12-17, my own slip, caught before it did damage) I changed a source file with a Python script to save a few edits. The repo rule is edit tool only, because script rewrites have damaged encodings here before and a test scans for it. The file was checked and was intact.
+- Do: use the edit tool for every text change, however many edits it takes. Restoring a file from a byte-for-byte copy made a minute earlier is a copy, not a rewrite, and is fine.
+- Tell: reaching for `python -c`, `sed -i` or PowerShell `Set-Content` to change a tracked file.
+
+## A control laid over a drag handle takes the press, even where clicks pass through
+- Happened: (2026-12-17, reported by a user as "dragging a reference to reorder no longer works") the hover buttons on a Design reference tile were moved off the name and over the picture (commit `1c47340`), in a box with `pointer-events: none` and the buttons themselves `auto`, and a fifth button was added. The picture was the only draggable part. A press on a button is a press on something not draggable: no drag, and with a move the page selects text instead. At the default size 6 of 20 points on the picture were dead, at the smallest size 14 of 20. The reorder test dispatched `drop` on a tile, so it stayed green.
+- Do: when anything is drawn over a draggable surface, give it the same `draggable` and `onDragStart` (`dragProps` in `references.tsx`), and name the picture with `setDragImage` so the preview does not change. A press without a move is still its click. Keep text fields out. Check with presses spread over the whole surface at the smallest size it can have, in the built app, with the mouse (`scripts/ref-reorder-verify.mjs`, the "anywhere" checks), and count only a `dragstart` that carries the app's own payload: a drag of selected text is a drag too.
+- Tell: "sometimes it drags, sometimes not"; a drag that works on large tiles and not on small ones; text on the page highlighted after a failed drag. Guards: `app/test/reference-order.test.ts` ("can be picked up"), `app/scripts/ref-reorder-verify.mjs`.
+
+## What a check does to the person's desktop is part of the check
+- Happened: (2026-12-17, reported by Chuck) every built-app check opened a normal Cascade window, in front of whatever he was using. 38 scripts did it, each written by copying the one before, and no report ever mentioned it because the agent has no screen to be interrupted on. The cost fell on the one person who could not see why it happened.
+- Do: a Cascade started by a script is hidden (`spawnCascade` in `app/scripts/lib/launch.mjs`, the default; `--visible` only after asking). The same goes for a probe written for one question: make its window with `show: false`. Before reporting a built-app check, ask what it put on the desktop: a window, a dialog, a browser tab, a sound, a process left behind. `node scripts/focus-audit.mjs -- <command>` answers with a recording, not with a guess.
+- Tell: a script that calls `spawn` on Electron itself; `npm run dev` or `npx electron .` in a verification step; a report that says "launched the app" with no word on how.
+- Guards: `app/test/test-hidden-guards.test.ts`, rule 4 in `CASCADE.md`.
+
+## A window that is never shown still has to be given frames, and after the page arrives
+- Happened: (2026-12-17, building hidden test mode) a `show: false` window ran everything (DOM, mouse, drag, WebGL on the GPU, screenshots) but got about 2 animation frames a second, which makes every Playwright click wait and every transition crawl. `beginFrameSubscription` fixes it (56 to 59 a second), but only for the view the page has at that moment: asked for when the window was made, before any page had loaded, it did nothing, and in the real app `Page.captureScreenshot` then never answered. The probe had subscribed after its page loaded, so the probe passed and the app did not.
+- Do: renew the subscription on `did-navigate` and `did-finish-load` (`keepHidden` in `app/src/main/test-hidden.ts`). When a probe and the real app disagree, list what the probe did in a different order before suspecting the app. Measure the frame rate in the real app, not only in the probe.
+- Tell: a hidden run where the first screenshot times out after "fonts loaded", or `requestAnimationFrame` counting 1 to 2 a second.
+
+## "It passes hidden" is not shown by a frame rate: compare each failing check with a run on screen
+- Happened: (2026-12-17, hidden test mode) five scripts failed in the first hidden run. Three were the scripts' own stale expectations (true on screen too). Two were hidden mode, and neither showed in the average frame rate or in my first probe:
+  - four scripts seed `windowState.isMaximized`, and hidden mode ignored `maximize()` (it shows a window), so the page was 1500 px wide instead of the display's width and one resize check ran out of room;
+  - the frame subscription takes its frames through Chromium's capture sampler, which now and then asks for none for about 300 ms; the page then gets no animation frame (its timers run on) and reversed playback froze for as long. A small probe with a stepped video did not show it; the real app did, four times in 90 s.
+- Do: for a check that fails hidden, find a run of it on screen before deciding whose fault it is: the earlier `report.json` files in `tasks/screenshots` hold the same measures (the 2026-12-09 animatic report had 33 ms where hidden had 300). When a number differs, record gaps, not averages, and record timers beside frames: a frame gap with no timer gap is the frame source, with one it is the page. Keep whatever a script asks of the window (size, maximized) true in hidden mode by other means.
+- Tell: a timing check that fails by a round 250 to 350 ms; a layout check that fails only in scripts whose profile asks for a maximized window.
+
+## Never set a field's value in one step and select it in a later frame
+- Happened: (2026-12-17, save-as-reference names) the name popup set its suggestion on render and selected it in a `requestAnimationFrame`. A key pressed in between was appended to the suggestion ("Saved Ref_001Clip take 6"); a selection arriving late replaced what had been typed. Chuck saw it as "custom names weren't always respected".
+- Do: give the form a key per request so it mounts with its value, and select in `useLayoutEffect` (before the browser can deliver a key). Test by typing immediately after opening, with no wait.
+- Tell: "sometimes" in a report about typed text; a test that passes only because it waits before typing.
+
+## When names can pass between items in one step, every store that binds by name has to follow in the same step
+- Happened: (2026-12-17, bulk rename) the first `renameReferences` rewrote `@[tags]` in the prompt stores only, as the single rename does. A single rename leaves the Story Bible (`refName`, `refNames`, `mustCite`), character text and style prompts to the old name's alias. In a batch "Hero 1" and "Hero 2" can trade places: the old name is then another reference's name, a name beats an alias, and the binding moves to the wrong reference (which the purge accounting would then trust). An independent review found it; my own tests had only checked prompts.
+- Do: before writing a batch version of a single action, list what the single one leaves to a fallback (alias, lookup by name) and ask whether the batch can break that fallback. `shared/reference-usage.ts` is the list of places a reference is bound by name.
+- Tell: a batch rename test whose swap case asserts tags only.
+
+## Check-script selectors: a class shared by several sections picks the first, not the one meant
+- Happened: (2026-12-17, `ref-bulk-verify.mjs`) "a click on empty space clears the selection" failed in the built app while the same unit test passed. `document.querySelector(".prod-refs")` is the character builder (four parts of the Design page share the class), so the click landed outside the references. Printing what the click landed on (`div.prod-video-row`) settled it in one run.
+- Do: anchor a script's selector on something only the target has (`.prod-category-list` and `closest`). When a built-app check and its unit test disagree, record the element under the pointer before suspecting the app.
+- Tell: a check that fails with state unchanged after a click that "found" its point.
+
+## New CSS: tokens only, and run `theme-css.test.ts` before a build
+- Happened: (2026-12-17) `color: var(--warn, #d9a441)` failed "no hex color literals outside the token blocks" in the full suite, after two built-app runs had already been made on that build.
+- Do: no fallback colours in `var()`; the tokens exist in every theme. Run `npx vitest run test/theme-css.test.ts` after touching `styles.css`.
+
+## Small facts worth keeping (2026-12-17)
+- The test environment (`test/setup-dom.ts`) has no global `Element`: `x instanceof Element` throws in a document listener. Use `typeof x?.closest === "function"`.
+- "Save image as…" through `webContents.downloadURL` is not covered by hidden test mode and would open a native dialog. Saves go through `dialog.showSaveDialog` / `showOpenDialog`, which hidden mode answers (`CASCADE_TEST_DIALOG_FOLDER` gives the answer a folder).
+- The edit tool writes LF lines into CRLF files; `core.autocrlf` settles it at commit. Not to be "fixed" with a shell rewrite.
+
+## A name that can pass from one thing to another: list everything bound by name first
+- Happened: (2026-12-18, reference names) the rename that lets "Hero.001" take "Hero" from its holder passed its own tests and the built-app check, and the independent review still found four wrong bindings. Until then a renamed reference kept its old name as an alias, and that alias quietly covered every prompt the rename did not rewrite (outdated shots, stashed prompts, the style text) and every stale copy of the list (a job's result merged back). Once the old name is another reference's name, nothing covers them. Also missed: a tag finds a character before a reference of the same name, so a reference that took "Anna" from the character sheet's reference handed its tags to the character.
+- Do: before a name may change hands, read the resolver (`buildRefNameIndex`, and the order of the pools in `collectShotRefs`) and the list of stores that cite a reference (`shared/reference-purge.ts`, step 2), and decide each one: rewritten, or the name is not takeable. Match names the way the resolver does (`refLookupKey`), not with a looser or tighter key of one's own.
+- Tell: a comment that says "the old name stays as an alias, so anything else still finds it". True only while no one else can have that name.
+
+## Small facts worth keeping (2026-12-18)
+- A built-app script comparing two maps with `JSON.stringify` compares their key order too: the page lists tiles by category, the disk by list order. Sort the keys first (`ordered` in `ref-blender-names-verify.mjs`).
+- A prompt chip's `data-tag` is the whole tag (`@[Hero]`), not the name.
+- Blender's rename, measured headless (`ID.rename(name, mode="SAME_ROOT")`, Blender 5.3): a taken name is taken from its holder only when both names share a root; the holder then gets the lowest free number. The probe is quick to rerun (`blender -b --factory-startup --python <script>`).
+
+## A popup that takes keys: stop them too, and list the page's own key listeners before calling it done
+- Happened: (2026-12-18, @ menu filters) the menu called `preventDefault` on the keys it took and passed its own tests and the built-app check, all on surfaces with no key listener of their own. The independent review found that the node view listens for Escape on `document` and blurs the focused box. Esc meant to close only the category list also blurred the box, and 120 ms later the box dropped the unfinished `@query`. The same Esc cleared the Design page's selection (`references.tsx`, a window listener). `preventDefault` stops neither.
+- Do: a popup that handles a key also calls `stopPropagation` (React 17+ stops the native event at the root, before `document` and `window`). Before calling it done, grep each host for `addEventListener("keydown"` on `document`/`window` and check each one with the popup open. A press on the popup's root, and not only on its buttons, keeps the focus (padding, gaps and scrollbars blur too).
+- Tell: a key handler that returns "handled" after `preventDefault` alone, inside a page with global shortcuts.

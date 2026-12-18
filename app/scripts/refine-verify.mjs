@@ -43,13 +43,14 @@
  * Output: <out>/<timestamp>-refine-scale<s>/*.png and report.json. Exit 1 if a check fails or an error was logged; exit
  * 2 when there is no build or no Forma.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 import { openNew, typeIn } from "./mograph-verify-objects.mjs";
 
 const require = createRequire(import.meta.url);
@@ -247,7 +248,7 @@ async function launch() {
   delete env.ELECTRON_RUN_AS_NODE;
   const offline = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost";
   const args = [offline, ...(scale ? [`--force-device-scale-factor=${scale}`] : []), launchDir];
-  const child = spawn(electronPath, args, { cwd: scratch, env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawnCascade(electronPath, args, { cwd: scratch, env, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", (d) => processOutput.push(String(d)));
   child.stderr.on("data", (d) => processOutput.push(String(d)));
   let browser;

@@ -19,12 +19,12 @@
  * Output: <out>/<timestamp>-<scenario>-<label>.json with every tool call,
  * approval decision and the final answer.
  */
-import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -107,7 +107,7 @@ fs.cpSync(skillsSrc, path.join(userData, "skills"), { recursive: true });
 
 const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port) };
 delete env.ELECTRON_RUN_AS_NODE;
-const child = spawn(electronPath, ["."], { cwd: appDir, env, stdio: "ignore" });
+const child = spawnCascade(electronPath, ["."], { cwd: appDir, env, stdio: "ignore" });
 const exited = new Promise((r) => child.once("exit", r));
 
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");

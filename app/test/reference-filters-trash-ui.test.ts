@@ -343,9 +343,16 @@ describe("the reference panel's filters", () => {
     await click(tileNamed(host, "Drone test"), "tile");
     expect(host.querySelector(".prod-ref-selection")?.textContent).toContain("1 selected");
     await click(radio(host, "Media type", "Images"));
-    expect(host.querySelector(".prod-ref-selection")).toBeNull();
+    // Nothing is selected any more, and the bar says where the selection went
+    // (2026-12-17: a selection never shrinks without a word).
+    expect(host.querySelector(".prod-ref.selected")).toBeNull();
+    expect(host.querySelector(".prod-ref-selection-count")).toBeNull();
+    expect(host.querySelector(".prod-ref-selection")?.textContent).toContain("1 reference left the selection because it is no longer shown.");
     // Showing it again does not bring a stale selection back.
     await click(radio(host, "Media type", "All"));
+    expect(host.querySelector(".prod-ref.selected")).toBeNull();
+    expect(host.querySelector(".prod-ref-selection-count")).toBeNull();
+    await click(host.querySelector(".prod-ref-selection button"), "Dismiss");
     expect(host.querySelector(".prod-ref-selection")).toBeNull();
   });
 
@@ -994,7 +1001,7 @@ describe("the Design page over the real purge and Trash", () => {
     expect(dialog("Trash")!.querySelector(".prod-ref-trash-summary")!.textContent).toContain("1 replaced picture");
     expect(dialog("Trash")!.querySelector(".prod-ref-trash-list li")!.textContent).toContain("picture replaced");
     await click(dialog("Trash")!.querySelector(".prod-ref-trash-list button"), "Restore");
-    await waitFor("the picture to come back", () => tileNames(host).includes("Spare_dup"));
+    await waitFor("the picture to come back", () => tileNames(host).includes("Spare.001"));
     expect(read("references/spare.png")).toBe("SPARE");
     expect(fs.readFileSync(abs(now)).equals(RED_PNG), "the card keeps the picture it has now").toBe(true);
     expect(trashFolders()).toEqual([]);

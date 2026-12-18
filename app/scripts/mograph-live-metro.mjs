@@ -30,13 +30,14 @@
  * Output: tasks/screenshots/<stamp>-mograph-live-metro/ (report.json, summary.md, stills, storyboards, spec).
  * Exit 1 on any failed FAIL check or a run that broke off; 2 when the preflight refuses.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 import { boardLength, failed, formatChecks, judgeSpec, liveChecks, loadMographLib, markdownTable, verdict } from "./mograph-judge.mjs";
 import { composerBox, liveProduction, openInProduction, typeIn } from "./mograph-verify-objects.mjs";
 
@@ -181,7 +182,7 @@ console.log(`Spending ${EXPECTED_COST}. Output: ${outDir}`);
 const env = { ...process.env, CASCADE_DEBUG_PORT: port };
 const drop = new Set(["ELECTRON_RUN_AS_NODE", "CASCADE_USER_DATA", "CASCADE_ANTHROPIC_BASE_URL", "CASCADE_ELEVENLABS_BASE_URL"]);
 for (const k of Object.keys(env)) if (drop.has(k.toUpperCase())) delete env[k];
-const child = spawn(require("electron"), [launchDir], { env, stdio: "ignore" });
+const child = spawnCascade(require("electron"), [launchDir], { env, stdio: "ignore", realProfile: true });
 const exited = new Promise((r) => child.once("exit", r));
 process.once("SIGINT", () => {
   child.kill();

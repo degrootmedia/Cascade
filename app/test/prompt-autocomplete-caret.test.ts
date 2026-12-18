@@ -8,6 +8,7 @@ import { createElement, useRef, useState, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { act } from "react-dom/test-utils";
 import { ReferencePromptEditor } from "../src/renderer/src/components/production/prompt-panel.js";
+import { REF_TAG_SURFACES } from "../src/renderer/src/components/production/ref-tag-menu.js";
 import type { PromptReference } from "../src/renderer/src/components/production/references.js";
 
 const REFS: PromptReference[] = [{ id: "r1", name: "Gandalf", artwork: "" }];
@@ -34,6 +35,7 @@ function renderEditor(initial: string, refs: PromptReference[] = REFS): H {
       includeBrand: false,
       onChange: (next: string) => setV(next),
       references: refs,
+      tagSurface: REF_TAG_SURFACES.graphVideoPrompt,
       className: "prod-prompt-drawer-text",
       rows: 12,
       placeholder: "type @",
@@ -74,7 +76,7 @@ describe("side-panel @ autocomplete keeps the caret after the block", () => {
       setCaret(h.box.firstChild as Node, 1);
       h.box.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    const menuBtn = document.querySelector(".prod-ref-autocomplete button") as HTMLButtonElement;
+    const menuBtn = document.querySelector(".prod-ref-autocomplete-items button") as HTMLButtonElement;
     expect(menuBtn).toBeTruthy();
     act(() => {
       menuBtn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
@@ -98,7 +100,7 @@ describe("side-panel @ autocomplete keeps the caret after the block", () => {
     act(() => {
       h.box.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    const menuBtn = document.querySelector(".prod-ref-autocomplete button") as HTMLButtonElement;
+    const menuBtn = document.querySelector(".prod-ref-autocomplete-items button") as HTMLButtonElement;
     expect(menuBtn).toBeTruthy();
     act(() => {
       menuBtn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
@@ -127,7 +129,7 @@ describe("@ tag list keyboard navigation keeps the highlight visible (Item 5)", 
         setCaret(h.box.firstChild as Node, 1);
         h.box.dispatchEvent(new Event("input", { bubbles: true }));
       });
-      const buttons = Array.from(document.querySelectorAll(".prod-ref-autocomplete button"));
+      const buttons = Array.from(document.querySelectorAll(".prod-ref-autocomplete-items button"));
       expect(buttons).toHaveLength(12);
       expect(buttons[0].className).toContain("selected");
 
@@ -136,12 +138,12 @@ describe("@ tag list keyboard navigation keeps the highlight visible (Item 5)", 
       });
       // Move well past the menu's visible window.
       for (let i = 0; i < 8; i++) arrow("ArrowDown");
-      const nowSelected = document.querySelector(".prod-ref-autocomplete button.selected");
+      const nowSelected = document.querySelector(".prod-ref-autocomplete-items button.selected");
       expect(nowSelected?.textContent).toContain("Hero09");
       expect(scrolled[scrolled.length - 1]).toBe(nowSelected);
 
       arrow("ArrowUp");
-      const upSelected = document.querySelector(".prod-ref-autocomplete button.selected");
+      const upSelected = document.querySelector(".prod-ref-autocomplete-items button.selected");
       expect(upSelected?.textContent).toContain("Hero08");
       expect(scrolled[scrolled.length - 1]).toBe(upSelected);
 

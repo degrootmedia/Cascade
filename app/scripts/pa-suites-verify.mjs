@@ -33,12 +33,12 @@
  *       result on a shot; Edit starts from the image shown and its picker is grouped and searchable.
  * Output: <out>/<timestamp>-pa-suites/*.png and report.json. Exit 1 on any failed check or logged error.
  */
-import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -76,7 +76,7 @@ async function launch() {
   const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port) };
   delete env.ELECTRON_RUN_AS_NODE;
   const args = [launchDir, ...(scale ? [`--force-device-scale-factor=${scale}`] : [])];
-  const child = spawn(electronPath, args, { cwd: appDir, env, stdio: "ignore" });
+  const child = spawnCascade(electronPath, args, { cwd: appDir, env, stdio: "ignore" });
   let browser;
   for (let i = 0; i < 60 && !browser; i++) {
     try {
@@ -303,7 +303,7 @@ try {
   await mgBox.click();
   await page.keyboard.type("Animate @Lo");
   await sleep(200);
-  const mgMenu = (await page.locator(".prod-ref-autocomplete button").allTextContents()).map((t) => t.trim());
+  const mgMenu = (await page.locator(".prod-ref-autocomplete-items button").allTextContents()).map((t) => t.trim());
   await page.keyboard.press("Enter");
   await sleep(200);
   const mgChip = await mgBox.locator(".prompt-tag-chip").allTextContents();
@@ -806,7 +806,7 @@ try {
   await shot(page, "05d-3d-attach-menu");
   await page.locator('.attach-menu [role="menuitem"]', { hasText: "Production reference…" }).click();
   await sleep(200);
-  const atMenu = (await page.locator(".prod-ref-autocomplete button").allTextContents()).map((t) => t.trim());
+  const atMenu = (await page.locator(".prod-ref-autocomplete-items button").allTextContents()).map((t) => t.trim());
   await page.keyboard.press("Escape");
   await page.locator('.m3-chat [role="textbox"][aria-label="Message to 3D Suite"]').evaluate((el) => {
     el.textContent = "";
@@ -900,7 +900,7 @@ try {
     const mr = m.getBoundingClientRect(), br = box.getBoundingClientRect(), z = getComputedStyle(m).zIndex;
     const top = document.elementFromPoint(mr.left + mr.width / 2, mr.top + 12);
     return {
-      items: [...m.querySelectorAll("button")].map((b) => b.textContent.trim()),
+      items: [...m.querySelectorAll(".prod-ref-autocomplete-items button")].map((b) => b.textContent.trim()),
       inBody: m.parentElement === document.body,
       onTop: !!top && m.contains(top),
       nearBox: mr.left >= br.left - 4 && mr.left <= br.right && mr.top >= br.top && mr.top <= br.bottom + 40,
@@ -924,7 +924,7 @@ try {
   await page.keyboard.press("End");
   await page.keyboard.type(" @Tri");
   await sleep(250);
-  const leftMenu = await page.locator(".prod-ref-autocomplete button").allTextContents();
+  const leftMenu = await page.locator(".prod-ref-autocomplete-items button").allTextContents();
   const pane = await page.locator(".react-flow__pane").boundingBox();
   await page.mouse.click(pane.x + 40, pane.y + pane.height - 40);
   await sleep(500);

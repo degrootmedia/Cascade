@@ -10,7 +10,7 @@ import { useState } from "react";
 import type { Production } from "../../../../shared/ipc.js";
 import { askReferenceSave } from "../NamePromptDialog.js";
 import { referenceCategoryCreator } from "../reference-category-create.js";
-import { nextNumberedRefName } from "../../../../shared/ref-names.js";
+import { collisionFreeRefName } from "../../../../shared/ref-names.js";
 
 export function SaveVideoStillButton({
   productionId,
@@ -52,8 +52,9 @@ export function SaveVideoStillButton({
         title: "Save this frame as reference",
         label: "This name is how prompts cite the reference (@[name]).",
         confirmLabel: "Save reference",
-        initialName: nextNumberedRefName(existingNames, "Video still"),
+        initialName: collisionFreeRefName(existingNames, "Video still"),
         categories,
+        existingNames,
         onCreateCategory: referenceCategoryCreator(productionId),
       });
       if (!choice) return;

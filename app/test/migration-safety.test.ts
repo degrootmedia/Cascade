@@ -50,7 +50,7 @@ describe("legacy load migration", () => {
     fs.writeFileSync(docFile("legacy1"), JSON.stringify(legacyDoc("legacy1")), "utf8");
 
     const first = loadProduction("legacy1");
-    expect(first?.schemaVersion).toBe(3);
+    expect(first?.schemaVersion).toBe(4);
     const shot = first?.scenes[0].shots[0];
     expect(shot?.graph?.nodes.length).toBeGreaterThan(0);
 

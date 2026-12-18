@@ -12,9 +12,10 @@
  * — from silently falling through to the production's Step-3 model (a
  * different surface, possibly a foreign vendor id) at the provider layer.
  */
-import type { OpenArtModelChoice } from "../../../../shared/ipc.js";
+import type { GenerationCostRequest, OpenArtModelChoice } from "../../../../shared/ipc.js";
 import { isImageModel, modelOnSurface } from "../../../../shared/ipc.js";
-import type { SuiteMode } from "./suite-types.js";
+import { costAspect, isQuotableCostModel } from "../../components/production/generation-cost.js";
+import type { SuiteDraft, SuiteMode } from "./suite-types.js";
 
 /** The models the suite's current mode offers, in catalog order. */
 export function resolveSuiteSurfacePool(
@@ -41,4 +42,21 @@ export function suiteModeRow(mode: SuiteMode): "edit" | "upscale" | "reference" 
 export function resolveSuiteModel(draftModel: string, pool: OpenArtModelChoice[], preferred = ""): string {
   if (pool.some((m) => m.id === draftModel)) return draftModel;
   return pool.some((m) => m.id === preferred) ? preferred : (pool[0]?.id ?? "");
+}
+
+/**
+ * What the draft would cost to send, as a quote request (null when the model has no live quote). One request for
+ * the button's price and for the estimate a job records (`quotedCredits`): asked two ways (they once differed in
+ * the aspect ratio), the number on the button and the number on the queued job could differ.
+ */
+export function suiteCostRequest(draft: Pick<SuiteDraft, "resolution" | "aspectRatio" | "params">, effectiveModel: string): GenerationCostRequest | null {
+  if (!isQuotableCostModel(effectiveModel)) return null;
+  return {
+    model: effectiveModel,
+    kind: "image",
+    resolution: draft.resolution,
+    // The ratio the job is sent with (the draft's own), else the one in the model's options, else 16:9.
+    aspectRatio: draft.aspectRatio ?? costAspect(draft.params),
+    ...(draft.params && Object.keys(draft.params).length ? { params: { ...draft.params } } : {}),
+  };
 }

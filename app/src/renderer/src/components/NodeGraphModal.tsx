@@ -58,6 +58,7 @@ import { mediaRev, bumpMediaRev } from "./production/media-rev.js";
 import { RefNodeView, refSizeStyle, REF_COLLAPSED_WIDTH, REF_DEFAULT_WIDTH, type GraphRef, type RefData, type RefFlowNode } from "./graph/ref-node.js";
 import { refDragIds, type PromptReference } from "./production/references.js";
 import { ReferencePromptEditor } from "./production/prompt-panel.js";
+import { REF_TAG_SURFACES, type RefTagSurface } from "./production/ref-tag-menu.js";
 import { VideoPreview } from "./graph/video-preview.js";
 import { GraphLodProvider, GRAPH_CULL_NODE_LIMIT, GRAPH_PREVIEW_EDGE, GRAPH_TILE_EDGE, type GraphLodHandle } from "./graph/lod.js";
 import { RefShelf } from "./graph/ref-shelf.js";
@@ -71,10 +72,10 @@ import { OpenInSuiteButton } from "./common/OpenInSuiteButton.js";
 import { MediaLightbox } from "./common/MediaLightbox.js";
 import { stepLightbox, type ZoomNav } from "./graph/lightbox-nav.js";
 import { openImageSuite } from "../features/suite/suite-handoff.js";
-import { genQueue, genKeys, genButtonLabel, useGenStatus } from "./production/gen-queue.js";
+import { genQueue, genKeys, useGenStatus } from "./production/gen-queue.js";
 import { ArrivedTakesChip, PendingRowsControl, generationRowsKey, rowsByNode, shotRowNode } from "./production/generation-rows.js";
 import { costAspect, isQuotableCostModel } from "./production/generation-cost.js";
-import { GenerationCostSuffix } from "./production/generation-cost-label.js";
+import { GenButtonLabel, GenerationCostSuffix } from "./production/generation-cost-label.js";
 import { seedModelOptionValues } from "./production/model-param-defaults.js";
 import { useImageContextMenu } from "./image-context-menu.js";
 import { graphEdgesToFlow, promptSocketTitle, promptSockets, type PromptSocket } from "./graphFlow.js";
@@ -1157,6 +1158,7 @@ const ComposerNodeView = memo(function ComposerNodeView({ id, data }: NodeProps<
         value={localValue}
         includeBrand={data.includeBrand}
         references={promptRefs}
+        tagSurface={REF_TAG_SURFACES.graphFramePrompt}
         styleReadOnly
         brandReadOnly
         placeholder="Describe the frame — connect references, type @, or edit the boxes"
@@ -1357,7 +1359,7 @@ const ImageGenNodeView = memo(function ImageGenNodeView({ id, data }: NodeProps<
         title={busy ? "Generating… click to queue another" : "Generate this frame"}
         onClick={() => { void run(); }}
       >
-        {busy ? genButtonLabel({ running: true, pending: gen.pending }, "Generate") : <>Generate<GenerationCostSuffix req={imageCostReq} /></>}
+        <GenButtonLabel status={{ running: busy, pending: gen.pending }} idle="Generate" req={imageCostReq} />
       </button>
       <GenerationMenu menu={genMenu.menu} onClose={genMenu.close} onSaveAsReference={data.onSaveAsRef} onDelete={data.onDeleteGen} onRefresh={data.onRefreshGen} onEditInSuite={data.onEditInSuite} />
       </div>
@@ -1889,7 +1891,7 @@ const EditGenNodeView = memo(function EditGenNodeView({ id, data }: NodeProps<Ed
         title={busy ? "Generating… click to queue another" : "Run this edit"}
         onClick={() => { void run(); }}
       >
-        {busy ? genButtonLabel({ running: true, pending: gen.pending }, "Generate") : <>Generate<GenerationCostSuffix req={editCostReq} /></>}
+        <GenButtonLabel status={{ running: busy, pending: gen.pending }} idle="Generate" req={editCostReq} />
       </button>
       <OpenInSuiteButton
         productionId={data.productionId}
@@ -1920,7 +1922,7 @@ const EditGenNodeView = memo(function EditGenNodeView({ id, data }: NodeProps<Ed
 /** The body PromptNodeView renders — shared by every prompt node kind. */
 type PromptBodyData = PromptNodeData;
 
-const PromptNodeView = memo(function PromptNodeView({ id, data, title, placeholder, containerClass, contentLabel, header, afterContent, sockets: socketsProp }: { id: string; data: PromptBodyData; title: string; placeholder: string; containerClass: string; contentLabel?: string; header?: ReactNode; afterContent?: ReactNode | ((draft: string) => ReactNode); sockets?: PromptSocket[] }) {
+const PromptNodeView = memo(function PromptNodeView({ id, data, title, placeholder, containerClass, contentLabel, header, afterContent, sockets: socketsProp, tagSurface }: { id: string; data: PromptBodyData; title: string; placeholder: string; containerClass: string; contentLabel?: string; header?: ReactNode; afterContent?: ReactNode | ((draft: string) => ReactNode); sockets?: PromptSocket[]; /** What the node's generator sends, for the @ menu. */ tagSurface: RefTagSurface }) {
   const updateNodeInternals = useUpdateNodeInternals();
   useEffect(() => { updateNodeInternals(id); }, [id, data.refHandles.length, updateNodeInternals]);
   // Plain prose stays local until blur; only tag reorders publish live (see
@@ -1950,6 +1952,7 @@ const PromptNodeView = memo(function PromptNodeView({ id, data, title, placehold
         value={localValue}
         includeBrand={data.includeBrand}
         references={promptRefs}
+        tagSurface={tagSurface}
         styleReadOnly
         brandReadOnly
         contentLabel={contentLabel}
@@ -1983,6 +1986,7 @@ const VideoPromptNodeView = memo((props: NodeProps<VideoPromptFlowNode>) => {
       title={`Video prompt${videoNodeLabel(data.nodeId)}`}
       placeholder="Motion prompt — connect references, type @, or edit the boxes"
       containerClass="prod-graph-videoprompt"
+      tagSurface={REF_TAG_SURFACES.graphVideoPrompt}
     />
   );
 });
@@ -2218,6 +2222,7 @@ const SequencePromptNodeView = memo((props: NodeProps<SequencePromptFlowNode>) =
       header={<SequenceModeToggle mode={data.mode} onMode={data.onMode} />}
       afterContent={magic ? (draft: string) => <SequenceMagicPanel data={data} draft={draft} /> : <SequenceSegmentList data={data} />}
       sockets={sockets}
+      tagSurface={REF_TAG_SURFACES.graphSequencePrompt}
     />
   );
 });
@@ -2241,6 +2246,7 @@ const EditPromptNodeView = memo((props: NodeProps<EditPromptFlowNode>) => {
       title={`Edit prompt ${editNodeLabel(data.nodeId)}`}
       placeholder="Edit instructions — connect references, type @, or edit the boxes"
       containerClass="prod-graph-editprompt"
+      tagSurface={REF_TAG_SURFACES.graphEditPrompt}
     />
   );
 });
@@ -2264,6 +2270,7 @@ const EditVideoPromptNodeView = memo((props: NodeProps<EditVideoPromptFlowNode>)
       title={`${editFamilyVariant(data.mode).promptTitle}${editVideoNodeLabel(data.nodeId)}`}
       placeholder={editFamilyVariant(data.mode).placeholder}
       containerClass="prod-graph-editvideoprompt"
+      tagSurface={editFamilyVariant(data.mode).genjutsu ? REF_TAG_SURFACES.graphGenjutsuPrompt : REF_TAG_SURFACES.graphEditVideoPrompt}
     />
   );
 });
@@ -2425,7 +2432,7 @@ const CameraGridNodeView = memo(function CameraGridNodeView({ id, data }: NodePr
           onClick={generate}
           title={busy ? "Generating… click to queue another" : `Generate or regenerate the ${data.cols}×${data.rows} sheet`}
         >
-          {busy ? genButtonLabel({ running: true, pending: gen.pending }, "Generate") : <>{data.sheetUrl ? "Regenerate" : "Generate"}<GenerationCostSuffix req={costReq} /></>}
+          <GenButtonLabel status={{ running: busy, pending: gen.pending }} idle={data.sheetUrl ? "Regenerate" : "Generate"} req={costReq} />
         </button>
       </div>
       <PendingRowsControl rows={data.pendingRows} busy={busy} result="sheet" onFetchRows={data.onFetchRows} onStopRow={data.onStopRow} onLayout={relayout} />
@@ -2567,7 +2574,7 @@ const UpscaleNodeView = memo(function UpscaleNodeView({ id, data }: NodeProps<Up
         title={busy ? "Upscaling… click to queue another" : "Upscale this image"}
         onClick={run}
       >
-        {busy ? genButtonLabel({ running: true, pending: gen.pending }, "Upscale") : <>Upscale<GenerationCostSuffix req={costReq} /></>}
+        <GenButtonLabel status={{ running: busy, pending: gen.pending }} idle="Upscale" req={costReq} />
       </button>
       <OpenInSuiteButton
         productionId={data.productionId}
@@ -3158,7 +3165,7 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
    *  Resolves to the created reference so the graph can place its node. (Paste
    *  prefers onPasteFiles; this is its fallback.) */
   onDropFile: (file: File) => Promise<GraphRef | null> | void;
-  /** A batch of pasted files. The parent prompts for each (defaults auto-numbered, Ref_001…)
+  /** A batch of pasted files. The parent prompts for each (defaults auto-numbered: Ref, Ref.001, …)
    *  so clipboard pastes never collide, and resolves to the created refs so the
    *  graph places a node for each. Falls back to onDropFile when absent. */
   onPasteFiles?: (files: File[]) => Promise<GraphRef[]> | void;
@@ -3301,7 +3308,7 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
   sequenceMagic?: SequenceMagicHost;
   /** Rename a reference from its canvas node (main rewrites its `@[name]` tags
    *  across every prompt store atomically, like the Design page). */
-  onRenameRef?: (refId: string, name: string) => void;
+  onRenameRef?: (refId: string, name: string) => void | Promise<unknown>;
   /** Persist an audio reference's waveform color (right-click swatch menu). */
   onWaveformColorRef?: (refId: string, colorId: string) => void;
   /** Merge shot-level graph fields (video prompt text, cycle index, pipes). */
@@ -6817,7 +6824,7 @@ export function NodeGraphModal({ prod, shot, bust, prompt, references, styles, s
 
   // Ctrl+V with an image creates a reference AND places its node on the
   // canvas — same as dropping the file, but at the viewport center. Pasted
-  // files prompt via the parent with auto-numbered defaults (Ref_001…) so a batch never collides
+  // files prompt via the parent with auto-numbered defaults (Ref, Ref.001, …) so a batch never collides
   // on a generic clipboard file name. Text pastes are untouched.
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {

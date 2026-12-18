@@ -7,15 +7,18 @@ import { addRefTag, refTagNames, stripRefTags } from "../../../../shared/prompt-
 import { inferReferencePurpose } from "../../../../shared/magic-refs.js";
 import { getMediaDefault, rememberMediaDefault, rememberedModel } from "./media-defaults.js";
 import { isQuotableCostModel } from "./generation-cost.js";
-import { GenerationCostSuffix } from "./generation-cost-label.js";
+import { GenButtonLabel } from "./generation-cost-label.js";
 import { seedModelOptionValues } from "./model-param-defaults.js";
 import { cascadeMedia } from "./animatic.js";
 import { importableImageDataUrl } from "./image-downsample.js";
 import { ReferencePromptEditor } from "./prompt-panel.js";
+import { REF_TAG_SURFACES } from "./ref-tag-menu.js";
 import type { PromptContentHandle } from "../TriplePrompt.js";
 import { EditIcon, FilmStripIcon, ImportIcon, MagnifyIcon, NodesIcon, PlusIcon, RegenerateIcon, TrashIcon, XIcon } from "../icons.js";
 import { formatReferenceUsage, type ReferenceUsage } from "../../../../shared/reference-usage.js";
+import { collisionFreeRefName } from "../../../../shared/ref-names.js";
 import { useImageContextMenu } from "../image-context-menu.js";
+import { ReferenceMenu, type ReferenceMenuTarget } from "./reference-menu.js";
 import { usePersistedCollapsed } from "./persisted-state.js";
 import { refThumbUrl } from "./thumb-url.js";
 import { formatBytes } from "./reference-trash.js";
@@ -26,7 +29,7 @@ import { ImageResolutionSelect } from "./ImageResolutionSelect.js";
 import { OpenInSuiteButton } from "../common/OpenInSuiteButton.js";
 import { MediaLightbox } from "../common/MediaLightbox.js";
 import { useCtrlWheelZoom, zoomedSliderValue } from "../common/ctrl-wheel-zoom.js";
-import { genQueue, genKeys, genButtonLabel, useGenStatus } from "./gen-queue.js";
+import { genQueue, genKeys, useGenStatus } from "./gen-queue.js";
 
 interface RefItem {
   id: string;
@@ -69,19 +72,13 @@ export function hasRefDrag(types: readonly string[] | DOMStringList): boolean {
   return Array.from(types).includes(REF_DRAG_MIME) || Array.from(types).includes(REFS_DRAG_MIME);
 }
 
-/** Resolve a dragged-in reference's name against the existing ones: a base
- *  name that is already taken gets a numbered suffix ("Gondola" → "Gondola_001",
- *  then "Gondola_002", …). Matching is case-insensitive; the base is
- *  trimmed and falls back to "Reference" when empty. */
+/** Resolve a new reference's name against the existing ones: a base name that
+ *  is already taken is numbered ("Gondola" → "Gondola.001", then
+ *  "Gondola.002", …), by the rule main uses too (`collisionFreeRefName`).
+ *  Matching is case-insensitive; the base is trimmed and falls back to
+ *  "Reference" when empty. */
 export function uniqueRefName(existingNames: Iterable<string>, base: string): string {
-  const trimmed = base.trim() || "Reference";
-  const taken = new Set<string>();
-  for (const n of existingNames) taken.add(n.trim().toLowerCase());
-  if (!taken.has(trimmed.toLowerCase())) return trimmed;
-  for (let n = 1; ; n++) {
-    const candidate = `${trimmed}_${String(n).padStart(3, "0")}`;
-    if (!taken.has(candidate.toLowerCase())) return candidate;
-  }
+  return collisionFreeRefName(existingNames, base.trim() || "Reference");
 }
 
 /** Move `draggedId` to sit immediately before/after `targetId`, preserving
@@ -320,7 +317,18 @@ function CustomRefSection({ items, onAdd, onAttach, onRemoveImage, onRemove, onU
   );
 }
 
-export function ReferenceCategorySection({ prodId, categories, items, usage, describingRefId, uncategorizedTileSize, onAddCategory, onSetCategoryTileSize, onRenameCategory, onAddReference, onAddMediaFile, onAttach, onRemove, onRename, onMove, onReorder, onGenerate, onEditRef, onRescan, onVideoStillSaved, onSetPurpose, onDescribe, onPurge, trash, onOpenTrash }: {
+const NO_IDS: ReadonlySet<string> = new Set();
+
+export function ReferenceCategorySection({ prodId, categories, items, usage, describingRefId, uncategorizedTileSize, onAddCategory, onSetCategoryTileSize, onRenameCategory, onAddReference, onAddMediaFile, onAttach, onRemove, onRename, onMove, onReorder, onGenerate, onEditRef, onRescan, onVideoStillSaved, onSetPurpose, onDescribe, onPurge, trash, onOpenTrash, onSaveToDisk, onRenameMany, onDeleteMany, onMoveToNewCategory }: {
+  /** The tiles' right-click menu, acting on the selection (ids in page order).
+   *  Save: write the files to disk under the references' names. */
+  onSaveToDisk?: (ids: string[]) => void;
+  /** Rename several at once (one is renamed in its tile's own field). */
+  onRenameMany?: (ids: string[]) => void;
+  /** Delete several with one question (one goes through `onRemove`). */
+  onDeleteMany?: (ids: string[]) => void;
+  /** Ask for a new category's name, make it, and move these into it. */
+  onMoveToNewCategory?: (ids: string[]) => void;
   prodId: string;
   categories: ReferenceCategory[];
   items: CustomRef[];
@@ -342,7 +350,7 @@ export function ReferenceCategorySection({ prodId, categories, items, usage, des
   onAddMediaFile?: (file: File, categoryId?: string) => void;
   onAttach: (id: string) => void;
   onRemove: (id: string) => void;
-  onRename: (id: string, name: string) => void;
+  onRename: (id: string, name: string) => void | Promise<unknown>;
   /** Move one or more references into a category (multi-select drag). */
   onMove: (ids: string[], categoryId?: string) => void;
   /** Drop one tile before/after another to reorder (and, if they sit in
@@ -379,11 +387,23 @@ export function ReferenceCategorySection({ prodId, categories, items, usage, des
   );
   // Which tiles are multi-selected. Selection is UI-only (never persisted) and
   // scoped to this section: click selects one, Ctrl/Cmd toggles, Shift extends
-  // from the last click. The anchor is the last plainly-clicked tile so a
-  // Shift-click can build a contiguous range within a category's order.
+  // from the last click, Ctrl+A takes every tile shown. The anchor is the last
+  // plainly-clicked tile; a Shift-click selects from it to the clicked tile
+  // in the order the page shows them (`shownRefIds`), across categories.
+  //
+  // The selection only ever holds references that are on the page: one a
+  // filter hides or a collapsed category folds away leaves it (and the bar
+  // says how many did), so nothing that acts on the selection can reach a
+  // reference the person can't see.
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const anchorRef = useRef<string | null>(null);
-  const select = useCallback((id: string, mode: "single" | "toggle" | "range", order: string[]) => {
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const sectionRef = useRef<HTMLDivElement | null>(null);
+  // The selected references that went out of sight since the selection was last made (the bar says how many).
+  const [hiddenFromSelection, setHiddenFromSelection] = useState<ReadonlySet<string>>(NO_IDS);
+  const select = useCallback((id: string, mode: "single" | "toggle" | "range") => {
+    const order = shownRefIds(listRef.current);
+    setHiddenFromSelection(NO_IDS);
     setSelectedIds((prev) => {
       if (mode === "toggle") {
         const next = new Set(prev);
@@ -406,12 +426,60 @@ export function ReferenceCategorySection({ prodId, categories, items, usage, des
       return new Set([id]);
     });
   }, []);
-  const clearSelection = useCallback(() => { anchorRef.current = null; setSelectedIds((prev) => (prev.size ? new Set() : prev)); }, []);
+  const clearSelection = useCallback(() => { anchorRef.current = null; setHiddenFromSelection(NO_IDS); setSelectedIds((prev) => (prev.size ? new Set() : prev)); }, []);
+  const selectAllShown = useCallback(() => {
+    const ids = shownRefIds(listRef.current);
+    setHiddenFromSelection(NO_IDS);
+    if (ids.length) setSelectedIds(new Set(ids));
+  }, []);
+  // The selection as the page shows it, top to bottom: what every action on it is given.
+  const selectionInPageOrder = useCallback(() => shownRefIds(listRef.current).filter((id) => selectedIds.has(id)), [selectedIds]);
+  // Keep only what is on the page. `stillExists` says which of the ones that
+  // left are merely out of sight (a filter, a collapsed category) rather than
+  // gone (deleted): only those are worth telling the person about.
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const selectedRef = useRef(selectedIds);
+  selectedRef.current = selectedIds;
+  const keepSelectionOnPage = useCallback(() => {
+    if (!selectedRef.current.size) return;
+    const live = new Set(shownRefIds(listRef.current));
+    const gone = Array.from(selectedRef.current).filter((id) => !live.has(id));
+    if (!gone.length) return;
+    // Several panels may report in one pass: each step below gives the same answer when repeated.
+    const hidden = gone.filter((id) => itemsRef.current.some((r) => r.id === id));
+    if (hidden.length) setHiddenFromSelection((prev) => new Set([...prev, ...hidden]));
+    if (anchorRef.current && !live.has(anchorRef.current)) anchorRef.current = null;
+    setSelectedIds((prev) => {
+      const next = new Set(Array.from(prev).filter((id) => live.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, []);
+  // The tiles' right-click menu (reference-menu.tsx). It acts on the
+  // selection; a right-click on a tile outside it selects that tile alone
+  // first, so what the menu acts on is always what is highlighted.
+  const [tileMenu, setTileMenu] = useState<ReferenceMenuTarget | null>(null);
+  const closeTileMenu = useCallback(() => setTileMenu(null), []);
+  const openTileMenu = useCallback((e: ReactMouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    // An enlarged view is drawn outside the list (a portal) but its events
+    // still come up through the tile: it keeps its own menu.
+    if (!e.currentTarget.contains(target)) return;
+    // Text fields keep the text menu (copy, paste).
+    if (target.closest("input, textarea, select")) return;
+    const id = target.closest<HTMLElement>("figure[data-ref-id]")?.dataset.refId;
+    if (!id) return;
+    e.preventDefault();
+    e.stopPropagation();
+    let ids = [id];
+    if (selectedIds.has(id)) ids = selectionInPageOrder();
+    else { anchorRef.current = id; setHiddenFromSelection(NO_IDS); setSelectedIds(new Set([id])); }
+    setTileMenu({ x: e.clientX, y: e.clientY, ids });
+  }, [selectedIds, selectionInPageOrder]);
   // Which reference is enlarged. Held here (not in the tile) so Left/Right in
   // the enlarged view can hand it to a neighbour, the way the storyboard
   // steps between shots. It never touches the selection above.
   const [zoomId, setZoomId] = useState<string | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
   const zoomNavigate = useCallback((id: string, dir: -1 | 1) => {
     const next = adjacentZoomableRef(listRef.current, id, dir);
     if (next) setZoomId(next);
@@ -429,16 +497,9 @@ export function ReferenceCategorySection({ prodId, categories, items, usage, des
   }, [shown]);
   // Drop ids whose reference disappeared (deleted, adopted elsewhere, or
   // filtered out of view) so a stale or unseen id can never be dragged into
-  // a move/reorder.
-  useEffect(() => {
-    setSelectedIds((prev) => {
-      if (!prev.size) return prev;
-      const live = new Set(shown.map((r) => r.id));
-      const next = new Set<string>();
-      for (const id of prev) if (live.has(id)) next.add(id);
-      return next.size === prev.size ? prev : next;
-    });
-  }, [shown]);
+  // a move/reorder, or reached by a menu action. A category panel calls the
+  // same thing when it folds (`onShownChange`).
+  useEffect(() => { keepSelectionOnPage(); }, [shown, keepSelectionOnPage]);
   // Escape clears the selection from anywhere in the page.
   useEffect(() => {
     if (!selectedIds.size) return;
@@ -446,6 +507,54 @@ export function ReferenceCategorySection({ prodId, categories, items, usage, des
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [selectedIds.size, clearSelection]);
+  // Ctrl+A and Delete belong to the references only while the person is
+  // working in them: the last press of the mouse was inside this section (a
+  // press on a menu or a dialog, which are drawn outside the page, does not
+  // count either way). Never while typing, while a reference is enlarged, or
+  // while the menu or a dialog has the keyboard.
+  const activeRef = useRef(false);
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Element | null;
+      if (target && sectionRef.current?.contains(target)) activeRef.current = true;
+      else if (typeof target?.closest === "function" && target.closest(".prod-workspace")) activeRef.current = false;
+    };
+    document.addEventListener("mousedown", onDown, true);
+    return () => document.removeEventListener("mousedown", onDown, true);
+  }, []);
+  const deleteSelection = useCallback(() => {
+    const ids = selectionInPageOrder();
+    if (!ids.length) return;
+    // The key always asks first, also for one: a stray press must not delete.
+    if (onDeleteMany) onDeleteMany(ids);
+    else for (const id of ids) onRemove(id);
+  }, [selectionInPageOrder, onDeleteMany, onRemove]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const selectAll = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "a";
+      const del = e.key === "Delete" && !e.ctrlKey && !e.metaKey && !e.altKey;
+      if ((!selectAll && !del) || e.defaultPrevented || !activeRef.current || zoomId || tileMenu) return;
+      const focus = document.activeElement as HTMLElement | null;
+      if (focus && focus !== document.body) {
+        if (focus.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(focus.tagName)) return;
+        if (!sectionRef.current?.contains(focus)) return; // a dialog, or another part of the page
+      }
+      if (selectAll) { e.preventDefault(); selectAllShown(); return; }
+      if (!selectedIds.size) return;
+      e.preventDefault();
+      deleteSelection();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [zoomId, tileMenu, selectedIds.size, selectAllShown, deleteSelection]);
+  // A click on empty space in the section clears the selection. Tiles select
+  // themselves; fields, buttons and sliders keep their own click.
+  const clearOnEmptyClick = useCallback((e: ReactMouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    if (!e.currentTarget.contains(target)) return; // a dialog or an enlarged view, drawn outside
+    if (target.closest("figure[data-ref-id], input, button, textarea, select, a, label, .prod-ref-selection")) return;
+    clearSelection();
+  }, [clearSelection]);
   const rescan = useCallback(async () => {
     if (rescanning) return;
     setRescanning(true);
@@ -470,8 +579,26 @@ export function ReferenceCategorySection({ prodId, categories, items, usage, des
     () => (filtering ? groups.filter((g) => (itemsByCategory.get(g.id)?.length ?? 0) > 0) : groups),
     [filtering, groups, itemsByCategory],
   );
+  // What the open menu acts on: its references that are still on the page.
+  const menuRefs = useMemo(
+    () => (tileMenu ? tileMenu.ids.map((id) => shown.find((r) => r.id === id)).filter((r): r is CustomRef => !!r) : []),
+    [tileMenu, shown],
+  );
+  // One reference is renamed where its name is: in the tile's own field.
+  const renameFromMenu = useCallback((ids: string[]) => {
+    if (ids.length > 1) { onRenameMany?.(ids); return; }
+    const field = Array.from(listRef.current?.querySelectorAll<HTMLElement>("figure[data-ref-id]") ?? [])
+      .find((el) => el.dataset.refId === ids[0])
+      ?.querySelector<HTMLInputElement>(".prod-ref-edit-name");
+    field?.focus();
+    field?.select();
+  }, [onRenameMany]);
+  const deleteFromMenu = useCallback((ids: string[]) => {
+    if (ids.length > 1 && onDeleteMany) onDeleteMany(ids);
+    else for (const id of ids) onRemove(id);
+  }, [onDeleteMany, onRemove]);
   return (
-    <div className="prod-refs">
+    <div className="prod-refs" ref={sectionRef} onClick={clearOnEmptyClick}>
       <label className="prod-label">Reference images</label>
       <div className="prod-category-new">
         <input className="prod-ref-new-name" value={categoryName} placeholder="New category name" onChange={(e) => setCategoryName(e.target.value)} />
@@ -511,15 +638,37 @@ export function ReferenceCategorySection({ prodId, categories, items, usage, des
         )}
       </div>
       {filtering && shown.length === 0 && <p className="hint prod-ref-filter-empty">No references match these filters.</p>}
-      <div className="prod-category-list" ref={listRef}>
+      <div className="prod-category-list" ref={listRef} onContextMenu={openTileMenu}>
         {shownGroups.map((category) => (
-          <CategoryPanel key={category.id || "uncategorized"} prodId={prodId} category={category} items={itemsByCategory.get(category.id) ?? []} usage={usage} describingRefId={describingRefId} selectedIds={selectedIds} onSelect={select} zoomId={zoomId && (itemsByCategory.get(category.id) ?? []).some((r) => r.id === zoomId) ? zoomId : null} onZoomChange={zoomChange} onZoomNavigate={zoomNavigate} onSetCategoryTileSize={onSetCategoryTileSize} onAddReference={onAddReference} onAddMediaFile={onAddMediaFile} onAttach={onAttach} onRemove={onRemove} onRename={onRename} onRenameCategory={onRenameCategory} onMove={onMove} onReorder={onReorder} onGenerate={onGenerate} onEditRef={onEditRef} onVideoStillSaved={onVideoStillSaved} onSetPurpose={onSetPurpose} onDescribe={onDescribe} />
+          <CategoryPanel key={category.id || "uncategorized"} prodId={prodId} category={category} items={itemsByCategory.get(category.id) ?? []} usage={usage} describingRefId={describingRefId} selectedIds={selectedIds} onSelect={select} onShownChange={keepSelectionOnPage} zoomId={zoomId && (itemsByCategory.get(category.id) ?? []).some((r) => r.id === zoomId) ? zoomId : null} onZoomChange={zoomChange} onZoomNavigate={zoomNavigate} onSetCategoryTileSize={onSetCategoryTileSize} onAddReference={onAddReference} onAddMediaFile={onAddMediaFile} onAttach={onAttach} onRemove={onRemove} onRename={onRename} onRenameCategory={onRenameCategory} onMove={onMove} onReorder={onReorder} onGenerate={onGenerate} onEditRef={onEditRef} onVideoStillSaved={onVideoStillSaved} onSetPurpose={onSetPurpose} onDescribe={onDescribe} />
         ))}
       </div>
-      {selectedIds.size > 0 && (
-        <div className="prod-ref-selection">
-          <span>{selectedIds.size} selected — drag to reorder or move, Esc to clear.</span>
-          <button className="prod-btn ghost" onClick={clearSelection}>Clear</button>
+      <ReferenceMenu
+        menu={tileMenu}
+        prodId={prodId}
+        refs={menuRefs}
+        categories={categories}
+        onClose={closeTileMenu}
+        onSave={(ids) => onSaveToDisk?.(ids)}
+        onRename={renameFromMenu}
+        onMove={onMove}
+        onMoveToNewCategory={onMoveToNewCategory}
+        onDelete={deleteFromMenu}
+      />
+      {(selectedIds.size > 0 || hiddenFromSelection.size > 0) && (
+        <div className="prod-ref-selection" role="status">
+          <span>
+            {selectedIds.size > 0 && (
+              <>
+                <strong className="prod-ref-selection-count">{selectedIds.size} selected</strong>
+                {" — right-click for actions, drag to reorder or move, Esc to clear."}
+              </>
+            )}
+            {hiddenFromSelection.size > 0 && (
+              <span className="prod-ref-selection-hidden">{selectedIds.size > 0 ? " " : ""}{hiddenFromSelection.size === 1 ? "1 reference left the selection because it is" : `${hiddenFromSelection.size} references left the selection because they are`} no longer shown.</span>
+            )}
+          </span>
+          <button className="prod-btn ghost" onClick={clearSelection}>{selectedIds.size > 0 ? "Clear" : "Dismiss"}</button>
         </div>
       )}
       <div className="prod-ref-new form">
@@ -539,6 +688,15 @@ export function ReferenceCategorySection({ prodId, categories, items, usage, des
  *  top to bottom and each grid left to right, and leaves out what the page
  *  is not showing (a collapsed category) or cannot enlarge (audio, a card
  *  with no picture). */
+/** The references the Design page is showing, in the page's own order: every
+ *  category top to bottom, each grid left to right. What a filter hides or a
+ *  collapsed category folds away is not on the page, so it is not here: the
+ *  selection and everything that acts on it are read from this list, and can
+ *  never reach a reference the person can't see. */
+export function shownRefIds(list: ParentNode | null): string[] {
+  return Array.from(list?.querySelectorAll<HTMLElement>("figure[data-ref-id]") ?? []).map((el) => el.dataset.refId ?? "").filter(Boolean);
+}
+
 export function adjacentZoomableRef(list: ParentNode | null, id: string, dir: -1 | 1): string | null {
   const ids = Array.from(list?.querySelectorAll<HTMLElement>("[data-ref-zoom]") ?? []).map((el) => el.dataset.refZoom ?? "");
   const at = ids.indexOf(id);
@@ -552,7 +710,7 @@ export function adjacentZoomableRef(list: ParentNode | null, id: string, dir: -1
  *  Perf 1.5: memoized with a data-only comparator — the parent passes fresh
  *  inline callbacks every render, so function identity is ignored and only
  *  prodId + category fields + per-item data decide re-render. */
-const CategoryPanel = memo(function CategoryPanel({ prodId, category, items, usage, describingRefId, selectedIds, onSelect, zoomId, onZoomChange, onZoomNavigate, onSetCategoryTileSize, onAddReference, onAddMediaFile, onAttach, onRemove, onRename, onRenameCategory, onMove, onReorder, onGenerate, onEditRef, onVideoStillSaved, onSetPurpose, onDescribe }: {
+const CategoryPanel = memo(function CategoryPanel({ prodId, category, items, usage, describingRefId, selectedIds, onSelect, onShownChange, zoomId, onZoomChange, onZoomNavigate, onSetCategoryTileSize, onAddReference, onAddMediaFile, onAttach, onRemove, onRename, onRenameCategory, onMove, onReorder, onGenerate, onEditRef, onVideoStillSaved, onSetPurpose, onDescribe }: {
   prodId: string;
   category: ReferenceCategory;
   items: CustomRef[];
@@ -560,7 +718,10 @@ const CategoryPanel = memo(function CategoryPanel({ prodId, category, items, usa
   /** Reference whose vision card draft is in flight; see the section prop. */
   describingRefId?: string | null;
   selectedIds: Set<string>;
-  onSelect: (id: string, mode: "single" | "toggle" | "range", order: string[]) => void;
+  /** Identity-stable, as the two below: the comparator ignores functions. */
+  onSelect: (id: string, mode: "single" | "toggle" | "range") => void;
+  /** This panel folded or unfolded: its tiles left or joined the page. */
+  onShownChange?: () => void;
   /** The enlarged reference when it is one of this panel's, else null. */
   zoomId: string | null;
   /** Both must be identity-stable: the comparator below ignores functions. */
@@ -572,7 +733,7 @@ const CategoryPanel = memo(function CategoryPanel({ prodId, category, items, usa
   onAddMediaFile?: (file: File, categoryId?: string) => void;
   onAttach: (id: string) => void;
   onRemove: (id: string) => void;
-  onRename: (id: string, name: string) => void;
+  onRename: (id: string, name: string) => void | Promise<unknown>;
   onRenameCategory: (id: string, name: string) => void;
   onMove: (ids: string[], categoryId?: string) => void;
   onReorder: (draggedIds: string[], targetId: string, after: boolean) => void;
@@ -598,9 +759,8 @@ const CategoryPanel = memo(function CategoryPanel({ prodId, category, items, usa
     tileSizeRef.current = next;
     onSetCategoryTileSize(category.id, next);
   } : null);
-  // The panel's item order is the axis a Shift range selects along.
-  const order = useMemo(() => items.map((r) => r.id), [items]);
-  const handleSelect = useCallback((id: string, mode: "single" | "toggle" | "range") => onSelect(id, mode, order), [onSelect, order]);
+  // A folded panel's tiles are not on the page: the section drops them from the selection.
+  useEffect(() => { onShownChange?.(); }, [collapsed, onShownChange]);
   return (
     <section ref={panelZoomRef} className="prod-category" onDragOver={(e) => { e.preventDefault(); e.currentTarget.classList.add("dragover"); }} onDragLeave={(e) => e.currentTarget.classList.remove("dragover")} onDrop={(e) => {
       e.preventDefault(); e.currentTarget.classList.remove("dragover");
@@ -634,7 +794,7 @@ const CategoryPanel = memo(function CategoryPanel({ prodId, category, items, usa
       {open && (
         <div className="prod-ref-grid" style={{ "--ref-tile-min": `${tileSize}px` } as CSSProperties}>
           {items.map((r) => (
-            <RefFigure key={r.id} prodId={prodId} refItem={r} describing={describingRefId === r.id} inUseTitle={inUseTitleFor(usage, r.id)} categoryName={category.name} categoryKind={category.kind} selected={selectedIds.has(r.id)} selectedIds={selectedIds} onSelect={handleSelect} zoomed={zoomId === r.id} onZoomChange={onZoomChange} onZoomNavigate={onZoomNavigate} onAttach={onAttach} onRemove={onRemove} onRename={onRename} onReorder={onReorder} onEditRef={onEditRef} onVideoStillSaved={onVideoStillSaved} onSetPurpose={onSetPurpose} onDescribe={onDescribe} />
+            <RefFigure key={r.id} prodId={prodId} refItem={r} describing={describingRefId === r.id} inUseTitle={inUseTitleFor(usage, r.id)} categoryName={category.name} categoryKind={category.kind} selected={selectedIds.has(r.id)} selectedIds={selectedIds} onSelect={onSelect} zoomed={zoomId === r.id} onZoomChange={onZoomChange} onZoomNavigate={onZoomNavigate} onAttach={onAttach} onRemove={onRemove} onRename={onRename} onReorder={onReorder} onEditRef={onEditRef} onVideoStillSaved={onVideoStillSaved} onSetPurpose={onSetPurpose} onDescribe={onDescribe} />
           ))}
           {!items.length && <span className="hint">Drop references here.</span>}
         </div>
@@ -694,9 +854,13 @@ function areRefItemsEqual(a: CustomRef, b: CustomRef): boolean {
  *  character sheets, moodboard, node-editor shelf): a small node icon shown
  *  while the reference is tag-cited or wired into a node, so it isn't
  *  deleted by accident. Renders nothing without a title. */
-export function RefInUseBadge({ title }: { title?: string }) {
+export function RefInUseBadge({ title, drag }: {
+  title?: string;
+  /** Design tiles: the chip lies over the picture, so a press on it picks the tile up as the picture does. */
+  drag?: { draggable: boolean; onDragStart: (e: DragEvent<HTMLElement>) => void } | null;
+}) {
   if (!title) return null;
-  return <span className="prod-ref-inuse" title={title}><NodesIcon size={11} /></span>;
+  return <span className="prod-ref-inuse" title={title} {...drag}><NodesIcon size={11} /></span>;
 }
 
 /** Tooltip for a tile's in-use badge, or undefined when the ref is unused. */
@@ -768,7 +932,7 @@ export const RefFigure = memo(function RefFigure({ prodId, refItem, describing =
   onZoomNavigate?: (id: string, dir: -1 | 1) => void;
   onAttach: (id: string) => void;
   onRemove: (id: string) => void;
-  onRename: (id: string, name: string) => void;
+  onRename: (id: string, name: string) => void | Promise<unknown>;
   onReorder: (draggedIds: string[], targetId: string, after: boolean) => void;
   onEditRef?: (ref: CustomRef) => void;
   /** A video lightbox's saved still comes back here (the workspace applies it). */
@@ -859,22 +1023,45 @@ export const RefFigure = memo(function RefFigure({ prodId, refItem, describing =
   // intermediate. The draft keeps typing snappy and local to this tile.
   const [nameDraft, setNameDraft] = useState(r.name);
   useEffect(() => { setNameDraft(r.name); }, [r.name]);
+  const nameNow = useRef(r.name);
+  nameNow.current = r.name;
   const commitRename = useCallback(() => {
     const next = nameDraft.trim();
-    if (next && next !== r.name) onRename(r.id, next);
-    else setNameDraft(r.name);
+    if (!next || next === r.name) { setNameDraft(r.name); return; }
+    // Main settles the name: it may number it, or leave the reference called
+    // what it was (a character's name stays with the character's reference).
+    // Once it has answered and the page has drawn, a field still showing what
+    // was typed shows the name the reference has.
+    void Promise.resolve(onRename(r.id, next)).catch(() => undefined).then(() => {
+      setTimeout(() => setNameDraft((draft) => (draft.trim() === next ? nameNow.current : draft)), 0);
+    });
   }, [nameDraft, onRename, r.id, r.name]);
   const handleEditRef = useCallback(() => onEditRef?.(r), [onEditRef, r]);
   // Dragging a selected tile carries the whole selection; dragging an
   // unselected one carries just itself and selects it first, so the drop
   // always sees the intended group.
-  const handleDragStart = useCallback((e: DragEvent) => {
+  const handleDragStart = useCallback((e: DragEvent<HTMLElement>) => {
     const multi = selected && selectedIds && selectedIds.size > 1;
     if (!selected) onSelect?.(r.id, "single");
     e.dataTransfer.setData(REF_DRAG_MIME, r.id);
     if (multi) e.dataTransfer.setData(REFS_DRAG_MIME, JSON.stringify(Array.from(selectedIds!)));
     e.dataTransfer.effectAllowed = "copyMove";
+    // Picked up by something lying over the picture (a hover button, the
+    // in-use chip): the picture is still what travels with the pointer.
+    const media = e.currentTarget.closest("figure")?.firstElementChild;
+    if (media && media !== e.currentTarget && typeof e.dataTransfer.setDragImage === "function") {
+      const box = media.getBoundingClientRect();
+      e.dataTransfer.setDragImage(media, e.clientX - box.left, e.clientY - box.top);
+    }
   }, [r.id, selected, selectedIds, onSelect]);
+  // What a press can pick the tile up by: the picture in every state it has
+  // (image, video, its placeholder and poster, audio, the empty card) and
+  // everything drawn over it. The hover buttons cover most of a small tile,
+  // so a press on one that turns into a move must drag the tile too; without
+  // a move it is the button's click, as before. The name field and the
+  // purpose row stay out: text has to be selectable there. The board (node
+  // variant) moves its tiles itself.
+  const dragProps = isNode ? null : { draggable: true, onDragStart: handleDragStart };
   // Tile-level drop: dropping another reference tile on an edge inserts it
   // (or the whole selection) before/after this one. stopPropagation keeps the
   // category panel from also treating the drop as a plain move-to-category.
@@ -909,7 +1096,7 @@ export const RefFigure = memo(function RefFigure({ prodId, refItem, describing =
   // Poster fallback for a failed row preview: the middle-frame still over the
   // film glyph (same treatment as the canvas node); a click retries the video.
   const videoPosterWithRetry = (
-    <div className="prod-ref-video-thumb" title="Video preview unavailable — click to retry, or use the magnifier to play" onClick={retryVideo}>
+    <div className="prod-ref-video-thumb" title="Video preview unavailable — click to retry, or use the magnifier to play" onClick={retryVideo} {...dragProps}>
       <span className="prod-ref-video-placeholder"><FilmStripIcon size={14} /></span>
       {!posterGaveUp && videoUrl && (
         <img
@@ -931,6 +1118,7 @@ export const RefFigure = memo(function RefFigure({ prodId, refItem, describing =
       className={"prod-ref" + (isNode ? " prod-ref-node" : "") + (selected && !isNode ? " selected" : "") + (dropSide ? ` drop-${dropSide}` : "")}
       style={isNode ? undefined : { contentVisibility: "auto", containIntrinsicSize: "220px 240px" }}
       aria-selected={isNode ? undefined : selected}
+      data-ref-id={isNode ? undefined : r.id}
       data-ref-zoom={!isNode && (hasImage || isVideo) ? r.id : undefined}
       onClick={isNode ? undefined : handleSelectClick}
       onDragOver={isNode ? undefined : handleTileDragOver}
@@ -938,7 +1126,7 @@ export const RefFigure = memo(function RefFigure({ prodId, refItem, describing =
       onDrop={isNode ? undefined : handleTileDrop}
     >
       {hasImage
-        ? <img src={displayUrl} alt={r.name} decoding="async" draggable={!isNode} onDragStart={isNode ? undefined : handleDragStart} onContextMenu={menu.onContextMenu} />
+        ? <img src={displayUrl} alt={r.name} decoding="async" draggable={false} {...dragProps} onContextMenu={isNode ? menu.onContextMenu : undefined} />
         : isVideo
           ? (isNode
             ? <div className="prod-ref-video-thumb" title="Video reference — use the magnifier to play">
@@ -960,13 +1148,13 @@ export const RefFigure = memo(function RefFigure({ prodId, refItem, describing =
             : (videoFailed
               ? videoPosterWithRetry
               : videoActive
-              ? <video className="prod-ref-video" src={videoUrl} poster={videoUrl ? refThumbUrl(videoUrl) : undefined} muted loop playsInline preload="metadata" autoPlay onLoadedMetadata={(e) => { try { if (e.currentTarget.currentTime < 0.05) e.currentTarget.currentTime = 0.05; } catch {} }} onMouseEnter={(e) => { try { void e.currentTarget.play().catch(() => {}); } catch {} }} onMouseLeave={(e) => { try { e.currentTarget.pause(); } catch {} }} onError={() => setVideoFailed(true)} draggable onDragStart={handleDragStart} />
-              : <div className="prod-ref-blank" title="Hover to load video preview" onMouseEnter={activateVideo} onClick={activateVideo}><FilmStripIcon size={12} /></div>))
+              ? <video className="prod-ref-video" src={videoUrl} poster={videoUrl ? refThumbUrl(videoUrl) : undefined} muted loop playsInline preload="metadata" autoPlay onLoadedMetadata={(e) => { try { if (e.currentTarget.currentTime < 0.05) e.currentTarget.currentTime = 0.05; } catch {} }} onMouseEnter={(e) => { try { void e.currentTarget.play().catch(() => {}); } catch {} }} onMouseLeave={(e) => { try { e.currentTarget.pause(); } catch {} }} onError={() => setVideoFailed(true)} {...dragProps} />
+              : <div className="prod-ref-blank" title="Hover to load video preview" onMouseEnter={activateVideo} onClick={activateVideo} {...dragProps}><FilmStripIcon size={12} /></div>))
           : isAudio && audioUrl
-            ? <div className="prod-ref-audio" draggable={!isNode} onDragStart={isNode ? undefined : handleDragStart}><AudioRefTile url={audioUrl} name={r.name} colorId={r.waveformColor} /></div>
-            : <div className="prod-ref-blank">＋</div>}
-      <RefInUseBadge title={inUseTitle} />
-      <div className="prod-ref-actions">
+            ? <div className="prod-ref-audio" {...dragProps}><AudioRefTile url={audioUrl} name={r.name} colorId={r.waveformColor} /></div>
+            : <div className="prod-ref-blank" {...dragProps}>＋</div>}
+      <RefInUseBadge title={inUseTitle} drag={dragProps} />
+      <div className="prod-ref-actions" {...dragProps}>
         {(hasImage || isVideo) && <button className="prod-ref-zoom" title={isVideo ? "Play this reference full size" : "Enlarge this reference"} onClick={handleZoom}><MagnifyIcon size={12} /></button>}
         {!imgUrl && !isVideo && !isAudio && <button className="prod-ref-addimg" title="Import a reference image" onClick={handleAttach}><ImportIcon size={12} /></button>}
         {/* A card with a picture (a broken one too) can take a new one: same import, same card. */}
@@ -1039,6 +1227,15 @@ export interface PromptReference {
   mediaPath?: string;
   /** Waveform palette id for an audio reference (CustomRef.waveformColor). */
   waveformColor?: string;
+  /** Its category on the Design page, for the @ menu's category filter. Absent: Uncategorized. */
+  category?: PromptRefCategory;
+}
+
+/** A Design-page category as the @ menu lists it: `rank` is its place on that page (Uncategorized, id "", first). */
+export interface PromptRefCategory {
+  id: string;
+  name: string;
+  rank: number;
 }
 
 /** Three-box prompt editor (Style / Content / Brand) with human-readable
@@ -1061,10 +1258,34 @@ export function allPromptRefs(prod: Production): PromptReference[] {
     seen.add(key);
     out.push(r);
   };
-  for (const r of prod.characters) if (r.name && (r.artwork || r.imagePath)) push({ id: r.id, name: r.name, aliases: r.aliases, artwork: img(r) });
-  for (const pr of prod.products) if (pr.name && (pr.artwork || pr.imagePath)) push({ id: pr.id, name: pr.name, aliases: pr.aliases, artwork: img(pr) });
-  for (const r of prod.references ?? []) if (r.name && (r.artwork || r.imagePath || r.media)) push({ id: r.id, name: r.name, aliases: r.aliases, artwork: img(r), media: r.media, mediaPath: r.mediaPath, waveformColor: r.waveformColor });
+  const category = promptRefCategories(prod);
+  for (const r of prod.characters) if (r.name && (r.artwork || r.imagePath)) push({ id: r.id, name: r.name, aliases: r.aliases, artwork: img(r), category: category.ofSheet(r.name, "Characters") });
+  for (const pr of prod.products) if (pr.name && (pr.artwork || pr.imagePath)) push({ id: pr.id, name: pr.name, aliases: pr.aliases, artwork: img(pr), category: category.ofSheet(pr.name, "Products") });
+  for (const r of prod.references ?? []) if (r.name && (r.artwork || r.imagePath || r.media)) push({ id: r.id, name: r.name, aliases: r.aliases, artwork: img(r), media: r.media, mediaPath: r.mediaPath, waveformColor: r.waveformColor, category: category.of(r.categoryId) });
   return out;
+}
+
+/** The Design page's categories, for `allPromptRefs`: a reference's by its id (Uncategorized when it has none or an
+ *  unknown one), and a character's or product's by name. A character sheet is mirrored into a reference of the same
+ *  name, so it takes that reference's category; one with no mirror goes under a category of its kind's name (the
+ *  production's own when it has one, else a group of its own listed last). */
+function promptRefCategories(prod: Production): { of(id: string | undefined): PromptRefCategory; ofSheet(name: string, kind: "Characters" | "Products"): PromptRefCategory } {
+  const cats = prod.referenceCategories ?? [];
+  const uncategorized: PromptRefCategory = { id: "", name: "Uncategorized", rank: 0 };
+  const byId = new Map(cats.map((c, i): [string, PromptRefCategory] => [c.id, { id: c.id, name: c.name, rank: i + 1 }]));
+  const of = (id: string | undefined): PromptRefCategory => (id && byId.get(id)) || uncategorized;
+  const mirrors = new Map((prod.references ?? []).map((r) => [r.name.trim().toLowerCase(), r]));
+  const groups = new Map<string, PromptRefCategory>();
+  const ofSheet = (name: string, kind: "Characters" | "Products"): PromptRefCategory => {
+    const mirror = mirrors.get(name.trim().toLowerCase());
+    if (mirror) return of(mirror.categoryId);
+    const own = cats.find((c) => c.name.trim().toLowerCase() === kind.toLowerCase());
+    if (own) return of(own.id);
+    let group = groups.get(kind);
+    if (!group) groups.set(kind, (group = { id: `@${kind.toLowerCase()}`, name: kind, rank: cats.length + (kind === "Characters" ? 1 : 2) }));
+    return group;
+  };
+  return { of, ofSheet };
 }
 
 /** Id → citable name for EVERY character/product/custom reference, including
@@ -1263,6 +1484,7 @@ export function CharacterBuilderSection({ prodId, characters, usage, models, ref
             contentLabel="Description"
             contentRef={descRef}
             references={references}
+            tagSurface={REF_TAG_SURFACES.characterDescription}
             placeholder="Describe the character — appearance, outfit, distinguishing features… type @ to add a reference"
             onChange={setDescription}
           />
@@ -1305,7 +1527,7 @@ export function CharacterBuilderSection({ prodId, characters, usage, models, ref
         />
         {error && <p className="error-text">{error}</p>}
         <button className="prod-btn" disabled={!canSubmit} title={busy ? "Generating… click to queue another" : undefined} onClick={submit}>
-          {busy ? genButtonLabel({ running: true, pending: gen.pending }, "＋ Build character sheet") : <>＋ Build character sheet<GenerationCostSuffix req={charCostReq} /></>}
+          <GenButtonLabel status={{ running: busy, pending: gen.pending }} idle="＋ Build character sheet" req={charCostReq} />
         </button>
       </div>
       <div className="prod-char-sheets">
@@ -1502,6 +1724,7 @@ export function RefGenModal({ prodId, models, editModels, categories, references
           prompt={prompt}
           onPromptChange={setPrompt}
           promptRefs={promptRefs}
+          tagSurface={REF_TAG_SURFACES.referenceImage}
           promptLabel={mode === "edit" ? "Edit prompt" : "Generation prompt"}
           promptPlaceholder={mode === "edit" ? 'Describe the edit, e.g. "make it darker, add warm candlelight" — type @ to reuse another reference' : 'Describe the reference image, e.g. "a red velvet gondola interior, cinematic light" — type @ to reuse another reference'}
           onPromptKeyDown={(e) => {
@@ -1545,7 +1768,7 @@ export function RefGenModal({ prodId, models, editModels, categories, references
         </p>
         {error && <p className="error-text">{error}</p>}
         <button className="prod-btn prod-edit-go" disabled={!canSubmit} title={busy ? "Generating… click to queue another" : mode === "edit" ? "Edit reference (Ctrl+Enter)" : "Generate reference (Ctrl+Enter)"} onClick={submit}>
-          {busy ? genButtonLabel({ running: true, pending: gen.pending }, mode === "edit" ? "Edit reference" : "Generate reference") : <>{mode === "edit" ? "Edit reference" : "Generate reference"}<GenerationCostSuffix req={refCostReq} /></>}
+          <GenButtonLabel status={{ running: busy, pending: gen.pending }} idle={mode === "edit" ? "Edit reference" : "Generate reference"} req={refCostReq} />
         </button>
       </div>
     </div>

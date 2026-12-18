@@ -36,6 +36,7 @@ import * as path from "node:path";
 import type { CustomRef, Production, ReferencePurgePreview, ReferenceTrashItem, ReferenceTrashListing } from "../shared/ipc.js";
 import { isEmptyCard, pictureNamesIn, referencePurgeAccounting, stringsIn, type ExternalUsageSource } from "../shared/reference-purge.js";
 import { comparablePath, referenceUsage } from "../shared/reference-usage.js";
+import { legacyDupBase, sanitizeAliases } from "../shared/ref-names.js";
 import { assetPath, deleteReference, mediaFiles, newRefId, productionMediaRefs, uniqueReferenceName, type EmitFn } from "./pipeline.js";
 
 /** Where a project's trashed references live (relative to the project folder). */
@@ -65,6 +66,10 @@ interface TrashItemDoc {
   /** The reference's record exactly as it was. */
   ref: CustomRef;
   files: TrashFile[];
+  /** Written since 2026-12-18, when a taken name stopped being given "_dup":
+   *  a name here that ends in "_dup" was typed by a person and is kept on
+   *  restore. An item without the mark may hold a name the old rule made. */
+  numberedNames?: true;
 }
 
 const itemDir = (itemId: string): string => `${referenceTrashDir()}/${itemId}`;
@@ -202,7 +207,7 @@ function moveToTrash(p: Production, ref: CustomRef, reason: TrashItemDoc["reason
     files.push({ field, original: rel, name });
   }
   const id = createItemDir(p);
-  const item: TrashItemDoc = { version: 1, id, refId: ref.id, deletedAt: new Date().toISOString(), reason, ref: structuredClone(ref), files };
+  const item: TrashItemDoc = { version: 1, id, refId: ref.id, deletedAt: new Date().toISOString(), reason, ref: structuredClone(ref), files, numberedNames: true };
   const moved: TrashFile[] = [];
   try {
     fs.writeFileSync(assetPath(p, `${itemDir(id)}/${ITEM_DOC}`), JSON.stringify(item, null, 2), "utf8");
@@ -332,6 +337,36 @@ export function trashReferences(p: Production, refIds: readonly string[], emit: 
     emit(`Moved reference "${ref.name}" to the Trash.`);
   }
   return { rollback, trashed: items.map((i) => ({ refId: i.refId, name: i.ref.name, itemId: i.id })) };
+}
+
+/**
+ * Delete several references in one step ("Delete N references" on the Design
+ * page): each goes to the Trash exactly as a single delete sends it. One
+ * whose file can't be moved stays where it is, named with the reason, and does
+ * not stop the others. An id that is no longer a reference is passed over: it
+ * is already gone. The caller saves `p` once (one undo step) and calls
+ * `rollback()` if that save fails.
+ */
+export function trashReferencesEach(
+  p: Production,
+  refIds: readonly string[],
+  emit: EmitFn
+): { deleted: Array<{ id: string; name: string }>; failed: Array<{ id: string; name: string; reason: string }>; rollback: Rollback } {
+  const deleted: Array<{ id: string; name: string }> = [];
+  const failed: Array<{ id: string; name: string; reason: string }> = [];
+  const rollbacks: Rollback[] = [];
+  for (const id of [...new Set(refIds)]) {
+    const ref = (p.references ?? []).find((r) => r.id === id);
+    if (!ref) continue;
+    try {
+      rollbacks.push(trashReferences(p, [id], () => {}).rollback);
+      deleted.push({ id, name: ref.name });
+    } catch (e) {
+      failed.push({ id, name: ref.name, reason: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  if (deleted.length) emit(`Moved ${deleted.length} reference${deleted.length === 1 ? "" : "s"} to the Trash: ${deleted.map((d) => `"${d.name}"`).join(", ")}.`);
+  return { deleted, failed, rollback: () => [...rollbacks].reverse().flatMap((r) => r()) };
 }
 
 /**
@@ -469,7 +504,16 @@ export function restoreReferenceFromTrash(p: Production, itemId: string, emit: E
     throw new Error(`${e instanceof Error ? e.message : String(e)} ${left.join(". ")}.`);
   }
   if (!live) {
-    ref.name = uniqueReferenceName(p, ref.id, ref.name);
+    // A name the old rule made ("Hero_dup"), in an item trashed before the
+    // project's names were upgraded, comes back as today's rule names it; the
+    // name it had stays as an alias, so a prompt that says it still finds it.
+    const was = ref.name;
+    const oldRule = item.numberedNames ? null : legacyDupBase(was);
+    ref.name = uniqueReferenceName(p, ref.id, oldRule ?? was);
+    if (ref.name !== was && oldRule) {
+      const aliases = sanitizeAliases([...(ref.aliases ?? []), was], ref.name);
+      if (aliases.length) ref.aliases = aliases;
+    }
     if (ref.categoryId && !(p.referenceCategories ?? []).some((c) => c.id === ref.categoryId)) ref.categoryId = undefined;
     const shotIds = new Set([...p.scenes.flatMap((s) => s.shots), ...(p.outdatedShots ?? [])].map((s) => s.id));
     if (ref.shotIds?.length) ref.shotIds = ref.shotIds.filter((id) => shotIds.has(id));

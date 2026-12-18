@@ -86,8 +86,9 @@ describe("saveSequenceVideoAsReference", () => {
       const s2 = withClip(root, { id: "s2", name: "Sequence 01", shotIds: ["b"] }, "out/sequences/s2/sequence-t.mp4");
       const r1 = saveSequenceVideoAsReference(p, s1)!;
       const r2 = saveSequenceVideoAsReference(p, s2)!;
-      expect(r2.name).toBe("Sequence 01 (2)");
-      expect(r2.mediaPath).toBe("references/Sequence 01 (2).mp4");
+      // The name follows the one rule for a taken name (it was "Sequence 01 (2)").
+      expect(r2.name).toBe("Sequence 01.001");
+      expect(r2.mediaPath).toBe("references/Sequence 01.001.mp4");
       expect(r1.categoryId).toBe(r2.categoryId);
       expect(p.referenceCategories).toHaveLength(1);
     } finally {

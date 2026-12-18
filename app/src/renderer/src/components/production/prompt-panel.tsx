@@ -3,15 +3,18 @@ import { composePromptBoxes, parsePromptBoxes } from "../../../../shared/prompt-
 import type { ProductionStyle } from "../../../../shared/ipc.js";
 import { TriplePrompt, type PromptContentHandle } from "../TriplePrompt.js";
 import type { PromptReference } from "./references.js";
-import { RefTagPreviews, useRefTagMenu } from "./ref-tag-menu.js";
+import { REF_TAG_SURFACES, RefTagPreviews, useRefTagMenu, type RefTagSurface } from "./ref-tag-menu.js";
 import { NodesIcon, RegenerateIcon } from "../icons.js";
 import { SnippetsButton } from "../snippets/SnippetsShelf.js";
+import { GenButtonLabel } from "./generation-cost-label.js";
 
-export function ReferencePromptEditor({ value, includeBrand, onChange, references, className, rows, resizable, autoFocus, placeholder, contentLabel, contentRef: externalContentRef, styleControl, brandControl, afterContent, styleReadOnly, brandReadOnly, sideRows = 2, tagPreviews = true, onKeyDown, onFocus, onBlur }: {
+export function ReferencePromptEditor({ value, includeBrand, onChange, references, tagSurface, className, rows, resizable, autoFocus, placeholder, contentLabel, contentRef: externalContentRef, styleControl, brandControl, afterContent, styleReadOnly, brandReadOnly, sideRows = 2, tagPreviews = true, onKeyDown, onFocus, onBlur }: {
   value: string;
   includeBrand: boolean;
   onChange: (value: string) => void;
   references: PromptReference[];
+  /** What this box makes, for the @ menu: the kinds of reference it can send, and where its filters are remembered. */
+  tagSurface: RefTagSurface;
   className: string;
   rows?: number;
   resizable?: boolean;
@@ -40,7 +43,7 @@ export function ReferencePromptEditor({ value, includeBrand, onChange, reference
 }) {
   const internalContentRef = useRef<PromptContentHandle>(null);
   const contentRef = externalContentRef ?? internalContentRef;
-  const tagMenu = useRefTagMenu(references, contentRef);
+  const tagMenu = useRefTagMenu(references, contentRef, tagSurface);
   // A live mirror for the deferred blur clean-up: a stale closure there once re-composed from an old value and
   // stripped a just-inserted reference block.
   const valueRef = useRef(value);
@@ -116,6 +119,7 @@ export function PromptSidePanel({ shotNumber, value, includeBrand, styles, style
           value={value}
           includeBrand={includeBrand}
           references={references}
+          tagSurface={REF_TAG_SURFACES.framePrompt}
           placeholder="Generation prompt — type @ to add a reference"
           onChange={onChange}
           onBlur={onBlur}
@@ -155,9 +159,8 @@ export function PromptSidePanel({ shotNumber, value, includeBrand, styles, style
           title={submitting ? "Click to queue another generation for this frame" : undefined}
           onClick={onSubmit}
         >
-          {submitting
-            ? (queued ? `Generating… (${queued} queued)` : "Generating…")
-            : <>Submit frame{submitSuffix}</>}
+          {/* A click while the frame generates queues another, so the price stays on the button. */}
+          <GenButtonLabel status={{ running: submitting, pending: queued ?? 0 }} idle="Submit frame" cost={submitSuffix ?? null} />
         </button>
         {onOpenSuite && (
           <button className="prod-btn ghost" title="Open this prompt in the Image Suite" onClick={onOpenSuite}>Open in Suite</button>

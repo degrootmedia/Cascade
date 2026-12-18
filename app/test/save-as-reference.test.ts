@@ -39,10 +39,11 @@ function makeProduction(folder: string, shots: ProductionShot[], references: Pro
 }
 
 describe("savedRefName", () => {
-  it("starts at Saved Ref_001 and skips taken suffixes (case-insensitive)", () => {
-    expect(savedRefName([])).toBe("Saved Ref_001");
-    expect(savedRefName(["Saved Ref_001"])).toBe("Saved Ref_002");
-    expect(savedRefName(["saved ref_001", "Saved Ref_002"])).toBe("Saved Ref_003");
+  // The one rule for a taken name since 2026-12-18 (it was "Saved Ref_001").
+  it("starts at Saved Ref and numbers from .001, skipping taken numbers (case-insensitive)", () => {
+    expect(savedRefName([])).toBe("Saved Ref");
+    expect(savedRefName(["Saved Ref"])).toBe("Saved Ref.001");
+    expect(savedRefName(["saved ref", "Saved Ref.001"])).toBe("Saved Ref.002");
   });
 });
 
@@ -58,8 +59,8 @@ describe("saveGenerationAsReference", () => {
 
       const ref = saveGenerationAsReference(p, "boards/0100/shot-0100-tag.jpg");
 
-      expect(ref.name).toBe("Saved Ref_001");
-      expect(ref.imagePath).toBe("references/Saved Ref_001.jpg");
+      expect(ref.name).toBe("Saved Ref");
+      expect(ref.imagePath).toBe("references/Saved Ref.jpg");
       expect(ref.media).toBeUndefined();
       expect(p.references).toHaveLength(1);
       expect(fs.readFileSync(path.join(root, ref.imagePath!), "utf8")).toBe("frame-bytes");
@@ -68,7 +69,7 @@ describe("saveGenerationAsReference", () => {
 
       // A second save gets the next suffix.
       const ref2 = saveGenerationAsReference(p, "boards/0100/shot-0100-tag.jpg");
-      expect(ref2.name).toBe("Saved Ref_002");
+      expect(ref2.name).toBe("Saved Ref.001");
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -85,7 +86,7 @@ describe("saveGenerationAsReference", () => {
       const ref = saveGenerationAsReference(p, "boards/0100/video/clip.mp4");
 
       expect(ref.media).toBe("video");
-      expect(ref.mediaPath).toBe("references/Saved Ref_001.mp4");
+      expect(ref.mediaPath).toBe("references/Saved Ref.mp4");
       expect(ref.imagePath).toBeUndefined();
       expect(fs.readFileSync(path.join(root, ref.mediaPath!), "utf8")).toBe("clip-bytes");
     } finally {
@@ -104,10 +105,10 @@ describe("saveGenerationAsReference", () => {
 
       const ref = saveGenerationAsReference(p, "boards/0100/shot.jpg", { name: "Hero [pose]", categoryId: "cat-1" });
       // Brackets are tag-hostile (sanitized away); the name then collides
-      // with the existing reference and is de-duplicated.
-      expect(ref.name).toBe("Hero pose_dup");
+      // with the existing reference and is numbered (the one rule: .001).
+      expect(ref.name).toBe("Hero pose.001");
       expect(ref.categoryId).toBe("cat-1");
-      expect(ref.imagePath).toBe("references/Hero pose_dup.jpg");
+      expect(ref.imagePath).toBe("references/Hero pose.001.jpg");
 
       // An unknown category falls back to uncategorized.
       const ref2 = saveGenerationAsReference(p, "boards/0100/shot.jpg", { name: "Second", categoryId: "nope" });

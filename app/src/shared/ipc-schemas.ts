@@ -8,7 +8,7 @@
  * NUL-byte / length guard via `validateIpcArgs`.
  */
 
-import { isProductionRelative, type SuiteSession } from "./ipc/suite.js";
+import { isProductionRelative, SUITE_ENTRY_ID, type SuiteSessionState } from "./ipc/suite.js";
 import { normalizeCanvasBusy } from "./ipc/window.js";
 import { normalizeGraphSource } from "./ipc/camera-grid.js";
 import { isGraphShotPatchField } from "./graph/shot-patch.js";
@@ -614,20 +614,17 @@ const validators: Record<string, (args: unknown[]) => void> = {
   "suite:loadSession": (args) => {
     checkPathString(args[0], "productionId", 256);
   },
+  // A page saves its draft and its selection, never History: main reads nothing else of the payload, so an entry
+  // (and its path) cannot come in this way. The draft's own source path is checked here.
   "suite:saveSession": (args) => {
     checkPathString(args[0], "productionId", 256);
-    const s = args[1] as SuiteSession | undefined;
-    if (s && Array.isArray(s.entries)) {
-      for (const e of s.entries) {
-        if (!e || typeof e !== "object") continue;
-        // A pending entry carries "" (no file yet — its vendor receipt is
-        // the durable handle); any real path must stay production-relative.
-        const pendingOnly = e.outputPath === "" && !!e.pending;
-        if (!pendingOnly && typeof e.outputPath === "string" && !isProductionRelative(e.outputPath)) {
-          throw new Error("IPC validation: suite entry outputPath must be production-relative (no '..')");
-        }
-      }
+    const s = args[1] as Partial<SuiteSessionState> | undefined;
+    if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("IPC validation: suite:saveSession expects the draft and the selection");
+    const source = (s.draft as { sourcePath?: unknown } | undefined)?.sourcePath;
+    if (source !== undefined && source !== "" && !isProductionRelative(source)) {
+      throw new Error("IPC validation: the suite draft's sourcePath must be production-relative (no '..')");
     }
+    if (s.selectedId !== undefined && s.selectedId !== null) checkPathString(s.selectedId, "selectedId", 256);
   },
   "suite:deleteEntry": (args) => {
     checkPathString(args[0], "productionId", 256);
@@ -687,6 +684,34 @@ const validators: Record<string, (args: unknown[]) => void> = {
     checkArgCount(args, 2, "referenceDeleteReasons");
     checkPathString(args[0], "productionId", 256);
     checkPathString(args[1], "refId", 256);
+  },
+  "production:saveReferencesAs": (args) => {
+    if (args.length < 2 || args.length > 3) throw new Error("IPC validation: saveReferencesAs expects 2 or 3 arguments");
+    checkPathString(args[0], "productionId", 256);
+    checkIdList(args[1], "refIds");
+    if (args[2] !== undefined) checkPathString(args[2], "folder", 1024);
+  },
+  "production:referencesDeleteReasons": (args) => {
+    checkArgCount(args, 2, "referencesDeleteReasons");
+    checkPathString(args[0], "productionId", 256);
+    checkIdList(args[1], "refIds");
+  },
+  "production:deleteReferences": (args) => {
+    checkArgCount(args, 2, "deleteReferences");
+    checkPathString(args[0], "productionId", 256);
+    checkIdList(args[1], "refIds");
+  },
+  "production:renameReferences": (args) => {
+    checkArgCount(args, 2, "renameReferences");
+    checkPathString(args[0], "productionId", 256);
+    const list = args[1];
+    if (!Array.isArray(list) || list.length > 5000) throw new Error("IPC validation: renames must be a list of at most 5000 entries");
+    for (const entry of list) {
+      const o = entry as { id?: unknown; name?: unknown } | null;
+      if (!o || typeof o !== "object") throw new Error("IPC validation: each rename must be an object");
+      checkPathString(o.id, "rename id", 256);
+      if (typeof o.name !== "string" || o.name.length > 128) throw new Error("IPC validation: rename name must be a string of at most 128 chars");
+    }
   },
   "production:referencePurgePreview": (args) => {
     checkArgCount(args, 1, "referencePurgePreview");
@@ -760,6 +785,9 @@ const validators: Record<string, (args: unknown[]) => void> = {
   },
   "suite:generate": (args) => {
     checkPathString(args[0], "productionId", 256);
+    // The entry id the sender chose is a key in the session file and on the queue's job.
+    const id = (args[1] as { id?: unknown } | undefined)?.id;
+    if (id !== undefined && (typeof id !== "string" || !SUITE_ENTRY_ID.test(id))) throw new Error("IPC validation: a suite job's id must be 1 to 80 letters, digits, dots, dashes or underscores");
   },
   // Detached canvas (Spec 03): the target must be one of the canvases and
   // the production id a real id — the main handler re-validates before sending.

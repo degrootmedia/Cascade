@@ -22,6 +22,7 @@ import { closestResolution, resolutionsForSchema } from "../resolution.js";
 import { ImageResolutionSelect } from "./ImageResolutionSelect.js";
 import { promptRefsForShot } from "./references.js";
 import { ReferencePromptEditor } from "./prompt-panel.js";
+import { REF_TAG_SURFACES } from "./ref-tag-menu.js";
 import { cascadeMedia } from "./animatic.js";
 import { AutoTextarea } from "../AutoTextarea.js";
 import { DragHandleIcon, EditIcon, FilmStripIcon, ImportIcon, MagnifyIcon, NodesIcon, PlusIcon, RegenerateIcon } from "../icons.js";
@@ -1043,6 +1044,7 @@ export function VideoGenModal({ shot, prod, models, prompt: externalPrompt, onSh
           value={prompt}
           includeBrand={false}
           references={references}
+          tagSurface={REF_TAG_SURFACES.videoDialog}
           placeholder="Motion prompt — type @ to add a reference"
           onChange={handlePromptChange}
           onFocus={() => setFocused(true)}

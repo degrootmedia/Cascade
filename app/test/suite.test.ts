@@ -21,9 +21,23 @@ import {
   pruneSuiteSession,
   SUITE_ENTRY_CAP,
   suiteSourceParentId,
+  suiteEntryState,
+  newSuiteEntryId,
+  SUITE_ENTRY_ID,
   type SuiteEntry,
 } from "../src/shared/ipc/suite.js";
-import { loadSuiteSession, saveSuiteSession, removeSuiteEntry, upsertSuiteEntry, uniqueSuiteRel, imageExtFor } from "../src/main/suite.js";
+import {
+  loadSuiteSession,
+  saveSuiteSession,
+  saveSuitePageState,
+  removeSuiteEntry,
+  upsertSuiteEntry,
+  uniqueSuiteRel,
+  imageExtFor,
+  assertSuiteSessionWritable,
+  onSuiteEntriesChanged,
+  SuiteSessionUnreadableError,
+} from "../src/main/suite.js";
 import { validateIpcArgs } from "../src/shared/ipc-schemas.js";
 
 function entry(id: string, overrides: Partial<SuiteEntry> = {}): SuiteEntry {
@@ -206,6 +220,34 @@ describe("pending suite entries", () => {
     expect(back.entries[0].pending?.historyId).toBe("hist-123");
     expect(back.entries[0].outputPath).toBe("");
   });
+
+  // Found by review, 2026-12-17: the receipt's options were dropped on the way to disk, so a picture fetched
+  // later was priced as the model's defaults (a 4-image job recorded as one).
+  it("the options the job was sent with stay on the receipt: a later fetch is priced with them", () => {
+    const params = { batch_size: "4", seed: 7, hd: true, tags: ["a", "b"], nested: { no: 1 }, nothing: null };
+    saveSuiteSession("prod-params", {
+      version: 1,
+      entries: [entry("9", { outputPath: "", pending: { ...receipt, params } as never })],
+      selectedId: null,
+      draft: emptySuiteSession().draft,
+    });
+    expect(loadSuiteSession("prod-params").entries[0].pending?.params).toEqual({ batch_size: "4", seed: 7, hd: true, tags: ["a", "b"] });
+  });
+
+  it("'already paid' is kept beside a receipt only: a finished or failed entry never carries it", () => {
+    const s = normalizeSuiteSession({
+      version: 1,
+      entries: [
+        entry("held", { outputPath: "", pending: receipt, paid: true }),
+        entry("done", { paid: true }),
+        entry("dead", { outputPath: "", error: "no", paid: true }),
+        entry("odd", { outputPath: "", pending: receipt, paid: "yes" as never }),
+      ],
+      selectedId: null,
+      draft: emptySuiteSession().draft,
+    });
+    expect(s.entries.map((e) => [e.id, e.paid])).toEqual([["held", true], ["done", undefined], ["dead", undefined], ["odd", undefined]]);
+  });
 });
 
 describe("pruneSuiteSession", () => {
@@ -299,17 +341,98 @@ describe("suite session store", () => {
     let s = loadSuiteSession("p7");
     expect(s.entries).toHaveLength(1);
     expect(s.entries[0].pending?.historyId).toBe("hist-7");
-    expect(s.selectedId).toBe("7");
+    // A receipt leaves the selection where it is: the picture that lands is what gets shown.
+    expect(s.selectedId).toBeNull();
     const done = entry("7");
     upsertSuiteEntry("p7", done);
     s = loadSuiteSession("p7");
     expect(s.entries).toHaveLength(1);
     expect(s.entries[0].outputPath).toBe("out/suite/7.png");
     expect(s.entries[0].pending).toBeUndefined();
+    expect(s.selectedId).toBe("7");
   });
 
   it("returns an empty session for an unknown production", () => {
     expect(loadSuiteSession("missing")).toEqual(emptySuiteSession());
+  });
+});
+
+// 2026-12-17: queued generations went missing from History. Main put each job's entry in the session file; the
+// page saved its own copy of the whole session 400 ms after any change to the draft and when it closed, and that
+// copy only held the entries the page had been told of. A job sent before the suite was closed and opened again
+// (or a receipt saved while its job ran) was wiped by the next save: the picture stayed in out/suite, in no History.
+describe("History is main's: a page saves its draft and its selection, never the entries", () => {
+  it("a page's save keeps every entry on disk, the ones the page never heard of included", () => {
+    upsertSuiteEntry("q1", entry("1"));
+    // The page loaded here: it knows entry 1. Then two jobs it did not send ended, one with a receipt only.
+    upsertSuiteEntry("q1", entry("2"));
+    upsertSuiteEntry("q1", entry("3", { outputPath: "", pending: { historyId: "hist-3", prompt: "a test image", model: "m", at: "2026-12-17T00:00:00.000Z" } }));
+    saveSuitePageState("q1", { draft: { ...emptySuiteSession().draft, prompt: "the next idea" }, selectedId: "1" });
+    const s = loadSuiteSession("q1");
+    expect(s.entries.map((e) => e.id)).toEqual(["1", "2", "3"]);
+    expect(s.entries[2]?.pending?.historyId).toBe("hist-3");
+    expect(s.draft.prompt).toBe("the next idea");
+    expect(s.selectedId).toBe("1");
+  });
+
+  it("entries a page sends along are not written (an old page, or anything else on the channel)", () => {
+    upsertSuiteEntry("q2", entry("1"));
+    upsertSuiteEntry("q2", entry("2"));
+    const stale = { version: 1, entries: [entry("1")], selectedId: "1", draft: emptySuiteSession().draft };
+    saveSuitePageState("q2", stale as never);
+    expect(loadSuiteSession("q2").entries.map((e) => e.id)).toEqual(["1", "2"]);
+  });
+
+  it("a selection that names no saved entry is dropped", () => {
+    upsertSuiteEntry("q3", entry("1"));
+    saveSuitePageState("q3", { draft: emptySuiteSession().draft, selectedId: "gone" });
+    expect(loadSuiteSession("q3").selectedId).toBeNull();
+  });
+
+  it("a failed job stays in History, with the reason (no picture, no receipt)", () => {
+    upsertSuiteEntry("q4", entry("1"));
+    upsertSuiteEntry("q4", entry("2", { outputPath: "", error: "Higgsfield generation failed: content policy" }));
+    const s = loadSuiteSession("q4");
+    expect(s.entries.map((e) => e.id)).toEqual(["1", "2"]);
+    expect(s.entries[1]?.error).toBe("Higgsfield generation failed: content policy");
+    expect(suiteEntryState(s.entries[1]!)).toBe("failed");
+    // A failure is not what the page should jump to.
+    expect(s.selectedId).toBe("1");
+    // An entry with neither a picture, a receipt nor a reason is still not an entry.
+    expect(normalizeSuiteSession({ version: 1, entries: [entry("9", { outputPath: "" })], selectedId: null, draft: emptySuiteSession().draft }).entries).toEqual([]);
+  });
+
+  it("a session file that cannot be read is never written over: every change is refused, and it says so", () => {
+    upsertSuiteEntry("q5", entry("1"));
+    const file = `${dataDir}/suites/q5.json`;
+    fs.writeFileSync(file, "{ not json", "utf8");
+    // The store trusts its parsed copy while the file's time is unchanged; a write in the same clock tick as the
+    // store's own would go unseen. Give the broken file a time of its own.
+    fs.utimesSync(file, new Date("2026-12-17T13:00:00.000Z"), new Date("2026-12-17T13:00:00.000Z"));
+    expect(() => assertSuiteSessionWritable("q5")).toThrow(/could not read Image Suite's history/);
+    expect(() => upsertSuiteEntry("q5", entry("2"))).toThrow(SuiteSessionUnreadableError);
+    expect(() => saveSuitePageState("q5", { draft: emptySuiteSession().draft, selectedId: null })).toThrow(SuiteSessionUnreadableError);
+    expect(() => removeSuiteEntry("q5", "1")).toThrow(SuiteSessionUnreadableError);
+    expect(fs.readFileSync(file, "utf8")).toBe("{ not json");
+    // No file at all is an empty History, and can be written.
+    expect(() => assertSuiteSessionWritable("q5-new")).not.toThrow();
+  });
+
+  it("every change to History is told, with the entries as saved; a page's save is not one", () => {
+    const told: string[][] = [];
+    const off = onSuiteEntriesChanged((productionId, entries) => {
+      if (productionId === "q6") told.push(entries.map((e) => e.id));
+    });
+    try {
+      upsertSuiteEntry("q6", entry("1"));
+      upsertSuiteEntry("q6", entry("2"));
+      saveSuitePageState("q6", { draft: emptySuiteSession().draft, selectedId: "2" });
+      removeSuiteEntry("q6", "1");
+      removeSuiteEntry("q6", "not there");
+    } finally {
+      off();
+    }
+    expect(told).toEqual([["1"], ["1", "2"], ["2"]]);
   });
 });
 
@@ -327,27 +450,31 @@ describe("suite output helpers", () => {
 });
 
 describe("suite IPC validation", () => {
-  it("rejects a saveSession payload with a traversal path", () => {
-    const payload = { version: 1, entries: [entry("1", { outputPath: "../evil.png" })], selectedId: null, draft: emptySuiteSession().draft };
+  // A page's save is its draft and its selection (History is main's): those are what is checked.
+  it("rejects a saveSession draft whose source path leaves the production", () => {
+    const payload = { draft: { ...emptySuiteSession().draft, sourcePath: "../evil.png" }, selectedId: null };
     expect(() => validateIpcArgs("suite:saveSession", ["p1", payload])).toThrow(/production-relative/);
+    expect(() => validateIpcArgs("suite:saveSession", ["p1", { draft: { ...emptySuiteSession().draft, sourcePath: "out/suite/a.png" }, selectedId: null }])).not.toThrow();
   });
-  it("accepts a pending entry's empty outputPath but not a finished entry's", () => {
-    const pendingPayload = {
-      version: 1,
-      entries: [entry("1", { outputPath: "", pending: { historyId: "h1", prompt: "", model: "", at: "2026-10-16T00:00:00.000Z" } })],
-      selectedId: "1",
-      draft: emptySuiteSession().draft,
-    };
-    expect(() => validateIpcArgs("suite:saveSession", ["p1", pendingPayload])).not.toThrow();
-    const barePayload = { version: 1, entries: [entry("1", { outputPath: "" })], selectedId: null, draft: emptySuiteSession().draft };
-    expect(() => validateIpcArgs("suite:saveSession", ["p1", barePayload])).toThrow(/production-relative/);
+  it("rejects a saveSession with no state, or a selection that is not an id", () => {
+    expect(() => validateIpcArgs("suite:saveSession", ["p1", undefined])).toThrow();
+    expect(() => validateIpcArgs("suite:saveSession", ["p1", [emptySuiteSession().draft]])).toThrow();
+    expect(() => validateIpcArgs("suite:saveSession", ["p1", { draft: emptySuiteSession().draft, selectedId: 42 }])).toThrow();
     expect(() => validateIpcArgs("suite:recheckEntry", ["p1", "e1"])).not.toThrow();
     expect(() => validateIpcArgs("suite:recheckEntry", ["p1", 42])).toThrow();
   });
 
   it("accepts a well-formed saveSession payload", () => {
-    const payload = { version: 1, entries: [entry("1")], selectedId: "1", draft: emptySuiteSession().draft };
-    expect(() => validateIpcArgs("suite:saveSession", ["p1", payload])).not.toThrow();
+    expect(() => validateIpcArgs("suite:saveSession", ["p1", { draft: emptySuiteSession().draft, selectedId: "1" }])).not.toThrow();
+    expect(() => validateIpcArgs("suite:saveSession", ["p1", { draft: emptySuiteSession().draft, selectedId: null }])).not.toThrow();
+  });
+
+  it("a job's entry id, when the page sends one, is a plain key", () => {
+    expect(() => validateIpcArgs("suite:generate", ["p1", { kind: "generate", prompt: "x" }])).not.toThrow();
+    expect(() => validateIpcArgs("suite:generate", ["p1", { id: newSuiteEntryId(), kind: "generate", prompt: "x" }])).not.toThrow();
+    expect(() => validateIpcArgs("suite:generate", ["p1", { id: "../../jobs", kind: "generate", prompt: "x" }])).toThrow(/id/);
+    expect(() => validateIpcArgs("suite:generate", ["p1", { id: 7, kind: "generate", prompt: "x" }])).toThrow(/id/);
+    expect(SUITE_ENTRY_ID.test(newSuiteEntryId())).toBe(true);
   });
 });
 

@@ -2,6 +2,8 @@
  * Cascade main process: window creation, IPC wiring, agent lifecycle.
  * All privileged work (API key, file tools, shell) stays in this process.
  */
+// First, before anything else of the app runs: the profile, and hidden test mode (see test-hidden-boot.ts).
+import { TEST_HIDDEN_NOTE, testWindowOptions } from "./test-hidden-boot.js";
 import { GENERATION_CHANNELS, generationBlocked } from "../shared/graph/frames.js";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, net, session, shell, Menu, nativeImage, protocol, screen } from "electron";
 import * as fs from "node:fs";
@@ -21,14 +23,15 @@ import * as productions from "./productions.js";
 import { taggableRefs, type TaggableRef } from "./reference-tags.js";
 import { installProductionHistory, undoProduction, redoProduction, historyState, setNextHistoryMeta } from "./production-history.js";
 import type { HistoryCommitMeta } from "../shared/production-history.js";
-import { nextNumberedRefName, sanitizeReferenceName, suggestSuiteRefName } from "../shared/ref-names.js";
+import { sanitizeReferenceName } from "../shared/ref-names.js";
 import { parseStylePreset, STYLE_PRESET_SEEDS, type StylePreset } from "../shared/style-presets.js";
 import * as shotter from "./shotter.js";
 import { ingestScript, refineStylePrompt, refineCharacterDescription, generateStyleSet, stylePromptFromImage, assetPath, scriptMarkdown, generateBoards, planAnimatic, exportBoardPrompts, importBoards, importBoardDataUrl, importBoardVideo, pipeVideoFileToShot, pipeImageFileToShot,renameReference, assignReferenceAlias, dismissCitedRefName, describeReference, applyMagicRefDecision, deleteGeneration, saveGenerationAsReference, saveVideoStillAsReference, createReferenceCategory, validReferenceCategoryId, newRefId, uniqueReferenceName, scanBoardImportFolder, effectivePrompt, shotReferences, refArtworkDataUrl, refMediaDataUrl, recordBoardArtwork, recordGraphImageGen, recordGraphVideoGen, completeImageGeneration, setTakeJob, takeAtPath, ensureEditNode, newClassicEditNode, applyJobShotChanges, completeVideoGeneration, completeEditGeneration, completeUpscaleGeneration, swapTakeVersion, setTakeDraft, findTakeByJob, landPendingVideo, recordGraphEditGen, hookImageGenToOutput, hookVideoGenToOutput, writeBoardFrame, writeStyleFrame, brandPrompt, archiveAsset, generateMagicPrompts, composeVideoPrompt, stripMagicLeakage, originalForJpegRel, regenerateBoardJpeg, relocateBoardsForRenumber, refreshBoardLinks, boardRefreshLines, refreshShotVideos, restoreOutdatedShot, removeOutdatedShot, deleteShotBoards, scanBoardRelinks, applyBoardRelinks, rehomeJobFilesAfterRenumber, characterSheetPrompt, upsertCharacterSheetRef, recordTweenBlockGen, tweenSelectedClips, tweenClampGap, syncTweenBlocks, buildTweenConcatList, unstitchTween, removeShotSequence, removeShotsFromSequences, relocateClipToSequence, deleteSequenceTake, effectiveShotStyle, styleFrameDataUrl } from "./pipeline.js";
-import { create720pReference, pipedReferencePictureChanges, referencePictures, setReferenceImage, undoTrashDir } from "./pipeline.js";
-import { collectExternalUsage, dropTrashItem, emptyReferenceTrash, listReferenceTrash, planReferencePurge, purgeReferences, reservedReferencePaths, restoreReferenceFromTrash, saveOrRollBack, trashReferences, trashReplacedPicture } from "./reference-trash.js";
-import { referenceDeleteReasons, type ExternalUsageSource } from "../shared/reference-purge.js";
-import type { ReferencePurgePreview, ReferencePurgeResult, ReferenceRestoreResult, ReferenceTrashEmptied, ReferenceTrashListing } from "../shared/ipc.js";
+import { create720pReference, pipedReferencePictureChanges, referencePictures, renameReferences, setReferenceImage, undoTrashDir } from "./pipeline.js";
+import { collectExternalUsage, dropTrashItem, emptyReferenceTrash, listReferenceTrash, planReferencePurge, purgeReferences, reservedReferencePaths, restoreReferenceFromTrash, saveOrRollBack, trashReferences, trashReferencesEach, trashReplacedPicture } from "./reference-trash.js";
+import { referenceDeleteReasons, referencesDeleteReasons, type ExternalUsageSource } from "../shared/reference-purge.js";
+import type { ReferenceBulkDeleteResult, ReferenceBulkRenameResult, ReferencePurgePreview, ReferencePurgeResult, ReferenceRestoreResult, ReferenceSaveResult, ReferenceTrashEmptied, ReferenceTrashListing } from "../shared/ipc.js";
+import { referenceSaveDialogDefaults, saveReferenceToFile, saveReferencesToFolder } from "./reference-export.js";
 import { createGenerationLog } from "./generation-log.js";
 import { createGenerationService } from "./generations.js";
 import { createLostThumbs, findLostGenerations, trackFoundJob } from "./lost-generations.js";
@@ -43,7 +46,7 @@ import { formatSequenceLength } from "../shared/sequence-magic.js";
 import type { SequenceRun } from "../shared/ipc.js";
 import { resolveProductionFile, classifyCopyImageSource, mediaMenuTargets, type CopyImageTarget } from "./media-menu.js";import { recordBoardEdit, selectBoardFrame, rebaseGenIndex, mergeJobShotNodes, buildEditGenPrompt, getEditNode, editNodeSelection, recordGraphUpscaleGen, shotVideoDir, shotVideoRelPath, writeShotVideo, resolveOutputRef, applyRefToOutput, refreshRefCopyFromFile, setShotSelectedOutput, syncShotGraphOutput, getVideoNode, mediaFiles } from "./pipeline.js";
 import { findGeneration } from "../shared/generations.js";
-import { createJobLedger, currentJobControls, recordProviderTask, resumeRecoveredJobs, runWithJobLedger } from "./jobs.js";
+import { createJobLedger, currentJobControls, recordProviderTask, resumeRecoveredJobs, runWithJobLedger, type ResumePoll } from "./jobs.js";
 import { createSuiteJobs } from "./suite-jobs.js";
 import { capabilitiesFor, providerFromModel } from "./providers/capabilities.js";
 import { externalEditorLabel } from "../shared/editor-label.js";
@@ -101,16 +104,17 @@ import { createModelLists, namesModel } from "./default-models.js";
 import { isTrustedSender } from "./ipc/handle.js";
 import { DetachedCanvasController } from "./detached-window.js";
 import { pathToFileURL } from "node:url";
-import { dataUrlToBytes, parsePromptBoxes, refTagNames, stripReferenceClause, addStyleParagraph } from "../shared/prompt-grammar.js";
+import { dataUrlToBytes, parsePromptBoxes, stripReferenceClause, addStyleParagraph } from "../shared/prompt-grammar.js";
 import { appendNoMusicInstruction } from "../shared/no-music.js";
 import type { OpenArtModelChoice, RefSwap, Retry720pAction, GenerationRow, GenerationSnapshot, LostGenerationJob, LostGenerationsResult } from "../shared/ipc.js";
 import { stripSharedSections } from "../shared/graph/render.js";
 import { cleanApiKey, extractModelList, getProvider, normalizeModelList, rawModelsFromAnthropic, tokenRates } from "../shared/providers.js";
-import { loadSuiteSession, saveSuiteSession, removeSuiteEntry, upsertSuiteEntry, suiteDirRel, uniqueSuiteRel, imageExtFor, unlinkSuiteFile } from "./suite.js";
+import { loadSuiteSession, saveSuitePageState, removeSuiteEntry, onSuiteEntriesChanged, uniqueSuiteRel, unlinkSuiteFile } from "./suite.js";
+import { createSuiteGenerations, suiteEntryBase, suiteJobEntryId, suiteRequestEntryId } from "./suite-generations.js";
 import { cutoutCameraGrid } from "./camera-grid.js";
 import { shrinkImageToJpeg, imageDataUrlToBuffer } from "./image-downsample.js";
 import { IMAGE_IMPORT_LIMIT_BYTES, OVERSIZE_IMAGE_MESSAGE, OVERSIZE_IMAGE_CONVERT_LABEL } from "../shared/image-import.js";
-import { emptySuiteSession, imageAspectRatio, normalizeSuiteSession, suiteSourceParentId, type SuiteSession, type SuiteGenerateRequest, type SuiteEntry, type SuiteExportTarget, type SuiteExportResult, type SuiteFrameResult } from "../shared/ipc.js";
+import { emptySuiteSession, imageAspectRatio, suiteEntryState, type SuiteSession, type SuiteSessionState, type SuiteChanged, type SuiteGenerateRequest, type SuiteEntry, type JobRecord, type ReceiptSink, type SuiteExportTarget, type SuiteExportResult, type SuiteFrameResult } from "../shared/ipc.js";
 import type { AgentEventIpc, ApprovalDecisionIpc, VerificationDecisionIpc, VerifyCommandIpc, SandboxModeIpc, Production, ProductionEvent, ReferencesExternalUpdate, ProductionShot, ShotSequence, VideoGenOptions, VideoModelOptions, ImageModelOptions, GenerationCostRequest, GenParams, CliModelSchema, ModelParamExposure, ModelParamDefaultValue, ModelProbeResult, HiggsfieldCliStatus, OpenArtCliStatus, ReferenceImageGenOptions, CustomRef, ReferenceSaveOptions, ReferenceCategoryCreated, CharacterSheetGenOptions, CharacterSheetView, CharacterSheetBuilder, LedgerView, ExpensePriceRule, MediaModelLadder, CanvasBusySnapshot, DetachedCanvasContext, CameraGridCutoutRequest, CameraGridCutoutResult, CameraGridGenOptions, CameraGridImportResult, ImageGenAspectRatio, WorkspaceState, ActiveProductionInfo, GraphGenItem, GraphLayoutPatch, JobSnapshot, PendingImageGen, PendingImageTarget, PendingVideoGen, PendingVideoTarget } from "../shared/ipc.js";
 import type { SelectGraphTakeRequest } from "../shared/selected-output.js";
 import type { McpStatusIpc } from "../shared/ipc.js";
@@ -210,10 +214,10 @@ function reportCrash(kind: string, err: unknown): void {
   }
 }
 
-// UI-verification hooks (scripts/ui-verify.mjs). Both are opt-in via env and
-// inert in normal use: an isolated profile dir, and a local-only CDP port that
-// Playwright attaches to.
-if (process.env.CASCADE_USER_DATA) app.setPath("userData", process.env.CASCADE_USER_DATA);
+// UI-verification hooks (scripts/ui-verify.mjs). All are opt-in via env and
+// inert in normal use: an isolated profile dir (CASCADE_USER_DATA) and hidden
+// test mode (CASCADE_TEST_HIDDEN), both applied in test-hidden-boot.ts before
+// this file runs, and a local-only CDP port that Playwright attaches to.
 // Cascade's own Node answers `node`, `npm` and `npx` for whatever Cascade starts (MCP servers, skill scripts, the
 // agent's commands) on a computer without one; a Node the person installed stays first (bundled.ts).
 process.env.PATH = withBundledNode(process.env.PATH);
@@ -1578,6 +1582,10 @@ function registerIpc() {
     }
   };
   jobLedger.subscribe(broadcastJobs);
+  /** Set where Image Suite's jobs are wired (below, with its handlers); the resume step runs after all of this. */
+  let resumeSuiteJob: (job: JobRecord) => Promise<ResumePoll> = async () => {
+    throw new Error("Image Suite is not ready yet.");
+  };
   // Restart recovery: the ledger was reconciled at construction (before any
   // handler exists). Resumable jobs are polled by task id through the existing
   // recheck handlers - never resubmitted - which fetch, save and apply the
@@ -1586,6 +1594,9 @@ function registerIpc() {
     if (!jobLedger.resumable.length) return;
     void resumeRecoveredJobs(jobLedger, {
       async poll(job) {
+        // An Image Suite job keeps its receipt on its History entry (no shot): asked about by the provider's id,
+        // landed by the one fetch every door uses. Its entry gone means the user deleted it: nothing to land.
+        if (job.channel === "suite:generate") return resumeSuiteJob(job);
         const video = ["video", "videoNode", "editVideoNode", "sequenceVideo", "sequenceEditVideo", "recheckVideo", "tweenBlock", "fetchVideos"].includes(job.kind);
         const channel = job.kind === "styleFrame" || job.kind === "recheckStyleFrame" ? "production:recheckStyleFrame"
           : video ? "production:recheckVideo" : "production:recheckBoard";
@@ -1652,6 +1663,8 @@ function registerIpc() {
   on("production:jobsChanged", () => {});
   // The generation log's broadcast, same pattern (generations.ts).
   on("production:generationsChanged", () => {});
+  // Image Suite's History, same pattern (suite.ts tells; suite-generations.ts is what changes it).
+  on("suite:changed", () => {});
   // Same broadcast pattern for undo/redo availability (main emits on
   // every history change; renderers only subscribe).
   on("production:historyChanged", () => {});
@@ -4701,20 +4714,95 @@ function registerIpc() {
     return loadSuiteSession(id);
   });
 
-  handle("suite:saveSession", (_e, id: string, session: SuiteSession): void => {
-    // Re-normalize at the boundary: the renderer may send any shape, and this
-    // is the same validator the on-disk read path uses.
-    saveSuiteSession(id, normalizeSuiteSession(session));
+  // The page keeps what the user is composing and which entry is open. History is main's (suite.ts): a page that
+  // saved its own copy of the entries wiped every picture and receipt it had not been told of.
+  handle("suite:saveSession", (_e, id: string, state: SuiteSessionState): void => {
+    saveSuitePageState(id, state);
   });
 
+  /** A fetched picture's cost in Expenses, as its own job would have recorded it (that job's wait ran out before its
+   *  recorder), from the settings kept on the receipt. */
+  async function billFetchedSuiteImage(productionId: string, entry: SuiteEntry, pending: PendingImageGen): Promise<void> {
+    const model = pending.model || entry.model;
+    const params = pending.params && Object.keys(pending.params).length ? { params: { ...pending.params } } : {};
+    const credits = await mediaFor(model || undefined).getGenerationCost?.({
+      model, kind: "image",
+      ...(pending.resolution ? { resolution: pending.resolution } : {}),
+      ...(pending.aspectRatio ? { aspectRatio: pending.aspectRatio } : {}),
+      ...(pending.quality ? { quality: pending.quality } : {}),
+      ...params,
+    }) ?? undefined;
+    ledger.recordGeneration({
+      kind: "image", model, resolution: pending.resolution ?? entry.resolution, aspectRatio: pending.aspectRatio,
+      ...params, credits, at: Date.now(), productionId,
+    }, settings.getHiggsfieldCreditUsd());
+  }
+  /** One ask about an Image Suite job Cascade closed on (the restart resume, `resumeRecoveredJobs`). Never sends. */
+  resumeSuiteJob = async (job) => {
+    // Every receipt in History is asked about from the moment Cascade starts (the collector below), so all the
+    // queue's job has left to do is make sure its receipt is there. It ends here: History shows the entry as still
+    // rendering until its picture is in, and the button is not held "Generating…" by a job that only waits.
+    const entry = suiteJobEntry(job);
+    if (entry?.pending) void suiteGenerations.recheck(job.productionId, entry.id).catch(() => { /* the collector asks again */ });
+    return "done";
+  };
+  /** The History entry of a queue job of Image Suite, made again from the job's own record when the provider accepted
+   *  it and its receipt was never written (suite-generations.ts, `entryOfJob`). Null: never accepted, no entry. */
+  function suiteJobEntry(job: JobRecord): SuiteEntry | null {
+    const p = productions.loadProduction(job.productionId);
+    return suiteGenerations.entryOfJob(job, (styleId) => (p?.styles ?? []).some((s) => s.id === styleId));
+  }
+  // One job's life, from sent to in History, and the fetching of pictures that outlived their wait (suite-generations.ts).
+  const suiteGenerations = createSuiteGenerations({
+    loadProduction: (id) => productions.loadProduction(id),
+    provider: (model) => mediaFor(model),
+    // The provider accepted the job: its id goes on the queue job that is running, so a restart resumes it by id.
+    onAccepted: (jobId, model) => recordProviderTask(jobId, providerFromModel(model), model),
+    bill: billFetchedSuiteImage,
+    // The queue row of the job whose wait ran out (or that Cascade closed on) said failed or interrupted: its picture
+    // is in now, so the row goes.
+    onLanded(productionId, entry, jobId) {
+      for (const job of jobLedger.snapshot(productionId).jobs) {
+        if (job.state !== "failed" && job.state !== "interrupted") continue;
+        if ((jobId && job.taskId === jobId) || suiteJobEntryId(job) === entry.id) jobLedger.dismiss(job.id);
+      }
+    },
+    emit: (id, text, level) => productionEmit(id, text, level),
+    log: (line) => mainLog(line),
+  });
+  // Every change to History goes to every window: a page shows the jobs of a page that is gone, and of the last run.
+  onSuiteEntriesChanged((productionId, entries) => {
+    const change: SuiteChanged = { productionId, entries };
+    for (const w of BrowserWindow.getAllWindows()) {
+      try {
+        if (!w.isDestroyed()) w.webContents.send("suite:changed", change);
+      } catch { /* a destroyed window must not break the broadcast */ }
+    }
+  });
+  // Pictures still rendering when their wait ran out are fetched without a click, from the moment Cascade starts.
+  const stopSuiteCollector = suiteGenerations.startCollector();
+  app.once("before-quit", stopSuiteCollector);
+
   handle("suite:deleteEntry", (_e, id: string, entryId: string): SuiteSession => {
+    // Its own job would put it back when it ends; deleted first, that picture would be paid for and never shown.
+    if (suiteGenerations.isWaiting(id, entryId)) throw new Error("This picture is being made right now. It can be deleted once it is in History.");
     const session = loadSuiteSession(id);
-    const entry = session.entries.find((e) => e.id === entryId);
+    // What History could not be written with (suite-generations.ts, `unsaved`) is the entry as it is: nothing held
+    // for a deleted entry is written back, and a picture it names goes with it.
+    const held = suiteGenerations.forget(id, entryId);
+    const entry = held ?? session.entries.find((e) => e.id === entryId);
     const p = productions.loadProduction(id);
     if (p && entry) {
       unlinkSuiteFile(p.meta.folder, entry.outputPath);
     }
-    return removeSuiteEntry(id, entryId);
+    const next = removeSuiteEntry(id, entryId);
+    // Its queue rows go with it: a resumed job stops asking, a failed or interrupted row has nothing left to retry.
+    for (const job of jobLedger.snapshot(id).jobs) {
+      if (suiteJobEntryId(job) !== entryId && !(entry?.pending?.historyId && job.taskId === entry.pending.historyId)) continue;
+      if (isActiveJobState(job.state)) jobLedger.cancel(job.id);
+      else jobLedger.dismiss(job.id);
+    }
+    return next;
   });
 
   handle("suite:exportEntry", (_e, id: string, entryId: string, target: SuiteExportTarget, name?: string, categoryId?: string): SuiteExportResult => {
@@ -4723,12 +4811,14 @@ function registerIpc() {
     if (target !== "references") throw new Error("A suite picture can only be exported to the production's references.");
     const entry = loadSuiteSession(id).entries.find((e) => e.id === entryId);
     if (!entry) throw new Error("That suite entry wasn't found.");
+    // A failed or still-rendering entry has no picture yet.
+    if (!entry.outputPath) throw new Error("That entry has no image to save yet.");
     const src = assetPath(p, entry.outputPath);
     if (!fs.existsSync(src)) throw new Error("The suite entry's file is missing on disk.");
     const ext = (path.extname(entry.outputPath) || ".png").replace(/^\./, "");
     const asked = typeof name === "string" ? sanitizeReferenceName(name) : "";
     const refId = `ref-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-    const base = asked ? uniqueReferenceName(p, refId, asked) : nextNumberedRefName((p.references ?? []).map((r) => r.name), "Image Suite Gen");
+    const base = uniqueReferenceName(p, refId, asked || "Image Suite Gen");
     const dir = p.assets.referencesDir;
     fs.mkdirSync(assetPath(p, dir), { recursive: true });
     const rel = uniqueSuiteRel(dir, base, ext, (r) => fs.existsSync(assetPath(p, r)));
@@ -4742,7 +4832,7 @@ function registerIpc() {
       ...(validCategoryId ? { categoryId: validCategoryId } : {}),
     };
     p.references = [...(p.references ?? []), ref];
-    productions.saveProduction(p);
+    saveJobResult(p); // broadcast: the workspace showing this production holds its own copy of the list
     productionEmit(id, `Saved suite entry to references → ${rel}.`, "done");
     return { path: rel, ref, production: p };
   });
@@ -4774,6 +4864,40 @@ function registerIpc() {
     if (!text && kind !== "upscale") {
       throw new Error('Describe what to generate or edit first (e.g. "a red gondola interior, moody light").');
     }
+    // The job's entry, from the request alone: whatever happens from here on, the job is in History as something
+    // (its picture, still rendering, or failed with the reason). The page chooses the id, so it knows its own job's
+    // entry among the changes it is told of; a request sent again with the id of a picture that is in History, or
+    // that the provider still has, is refused before anything is sent (suite-generations.ts, `refusal`).
+    const entryId = suiteRequestEntryId(req);
+    const base = suiteEntryBase(req, {
+      id: entryId,
+      createdAt: new Date().toISOString(),
+      entries: loadSuiteSession(id).entries,
+      hasStyle: (styleId) => (p.styles ?? []).some((s) => s.id === styleId),
+    });
+    // This request replaces the earlier tries of the same entry: their queue rows go (the new job is on the queue
+    // already, recorded before this handler ran).
+    for (const job of jobLedger.snapshot(id).jobs) {
+      if ((job.state !== "failed" && job.state !== "interrupted") || suiteJobEntryId(job) !== entryId) continue;
+      // A row that carries the provider's id is a job the provider accepted. Before it goes, its receipt is made
+      // sure of (`entryOfJob`): if the entry only shows an older failure, it becomes "still rendering", and `run`
+      // below answers with that entry instead of sending the job, and paying for it, again.
+      if (job.taskId) suiteJobEntry(job);
+      if (!suiteGenerations.isUnsaved(id, entryId)) jobLedger.dismiss(job.id);
+    }
+    return suiteGenerations.run({ productionId: id, entry: base, make: (onReceipt) => makeSuiteImage(p, id, req, kind, text, onReceipt) });
+  });
+
+  /** Send one Image Suite job and wait for its picture (the provider's own wait). `onReceipt`: the provider's
+   *  receipt sink. Resolves to the picture and the name its file takes. */
+  async function makeSuiteImage(
+    p: Production,
+    id: string,
+    req: SuiteGenerateRequest,
+    kind: "generate" | "edit" | "upscale",
+    text: string,
+    onReceipt: ReceiptSink<PendingImageGen>
+  ): Promise<{ buf: Buffer; name: string }> {
     // A request that names no model takes the mode's default (Settings → Default Models), if there is one.
     const modelId = namesModel(req?.model) ? req.model.trim() : await defaultModelFor(kind === "edit" ? "edit" : kind === "upscale" ? "upscale" : "reference");
     const resolution = typeof req?.resolution === "string" && req.resolution.trim() ? req.resolution.trim() : undefined;
@@ -4790,7 +4914,6 @@ function registerIpc() {
     // a production reference or a production-relative frame path (a node-graph
     // frame / shot board frame). Generate: only the cited references ride along.
     let sourceRef: CustomRef | undefined;
-    let sourcePath: string | undefined;
     let sourceLabel = "Suite";
     let sourceDataUrl: string | undefined;
     if (kind === "edit" || kind === "upscale") {
@@ -4803,7 +4926,6 @@ function registerIpc() {
       } else if (typeof req.sourcePath === "string" && req.sourcePath) {
         const abs = assetPath(p, req.sourcePath);
         if (!fs.existsSync(abs)) throw new Error("The source image isn't on disk.");
-        sourcePath = req.sourcePath;
         sourceLabel = path.basename(req.sourcePath).replace(/\.[^.]+$/, "") || "source";
         sourceDataUrl = `data:${mediaMimeForPath(req.sourcePath)};base64,${fs.readFileSync(abs).toString("base64")}`;
       } else {
@@ -4867,145 +4989,17 @@ function registerIpc() {
         refs.push({ name: r.name, dataUrl });
       }
     }
-    const params = sanitizeGenParams(req?.params);
+    // The provider's receipt goes to `onReceipt` the moment the job is accepted (suite-generations.ts keeps it on
+    // the job's entry), so a wait that runs out, or a picture that would not download, is fetched later and never
+    // paid for twice.
+    const buf = await gen(promptText, refs, undefined, sanitizeGenParams(req?.params), onReceipt);
+    return { buf, name: sourceLabel };
+  }
 
-    // Pending-job parity with the storyboard: the entry is built up front
-    // (minus its file) so the provider's pending sink can persist the
-    // vendor receipt the moment the job is submitted. If the wait then
-    // outlives the call — or the finished image can't be downloaded — the
-    // entry survives with its receipt and the result is reclaimable via
-    // suite:recheckEntry instead of being paid for twice. (Previously the
-    // suite passed no sink at all, so a timed-out wait orphaned the job.)
-    const entryId = `suite-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-    const createdAt = new Date().toISOString();
-    // The suite image this one is made from (an Edit's or Upscale's source), never what happened to be selected.
-    const parentId = suiteSourceParentId({ id: entryId, kind, ...(sourcePath ? { sourcePath } : {}) }, loadSuiteSession(id).entries);
-    const buildEntry = (outputPath: string, pending?: PendingImageGen, error?: string): SuiteEntry => ({
-      id: entryId,
-      parentId,
-      kind,
-      createdAt,
-      model: typeof req?.model === "string" ? req.model : "",
-      resolution: resolution ?? req?.resolution ?? "1k",
-      ...(aspectRatio !== "16:9" ? { aspectRatio } : {}),
-      prompt: text,
-      promptRefs: refTagNames(text),
-      outputPath,
-      ...(pending ? { pending } : {}),
-      ...(sourceRef ? { sourceRefId: sourceRef.id } : {}),
-      ...(sourcePath ? { sourcePath } : {}),
-      refIds: Array.isArray(req?.refIds) ? req.refIds.filter((r): r is string => typeof r === "string") : [],
-      ...(style ? { styleId: style.id } : {}),
-      ...(params ? { params: params as GenParams } : {}),
-      ...(typeof req?.quotedCredits === "number" && Number.isFinite(req.quotedCredits) ? { quotedCredits: req.quotedCredits } : {}),
-      ...(error ? { error } : {}),
-    });
-    let lastPending: PendingImageGen | null = null;
-    let pendingPersisted = false;
-    const sink = (rec: PendingImageGen | null): void => {
-      lastPending = rec;
-      if (!rec) return;
-      try {
-        upsertSuiteEntry(id, buildEntry("", rec));
-        pendingPersisted = true;
-      } catch { /* the returned entry is the renderer's fallback */ }
-    };
-
-    let buf: Buffer;
-    try {
-      buf = await gen(promptText, refs, undefined, params, sink);
-    } catch (e) {
-      if (lastPending) {
-        // The job is alive server-side (or its bytes couldn't be fetched):
-        // hand the renderer a pending entry it can Fetch later — never a
-        // dead-end error for a generation the user already paid for.
-        const entry = buildEntry("", lastPending, String(e).replace(/^Error:\s*/, ""));
-        try { upsertSuiteEntry(id, entry); } catch { /* returned entry still reaches the renderer */ }
-        productionEmit(id, `Suite ${kind}: the vendor job outlived the wait — saved as pending; use “Fetch result” in the suite to reclaim it.`, "info");
-        return entry;
-      }
-      // The job died (or never submitted): drop the placeholder receipt.
-      if (pendingPersisted) { try { removeSuiteEntry(id, entryId); } catch { /* best effort */ } }
-      throw e;
-    }
-
-    const dir = suiteDirRel(p.assets.outDir);
-    fs.mkdirSync(assetPath(p, dir), { recursive: true });
-    const rel = uniqueSuiteRel(dir, sourceLabel, imageExtFor(buf), (r) => fs.existsSync(assetPath(p, r)));
-    fs.writeFileSync(assetPath(p, rel), buf);
-    productionEmit(id, `Suite ${kind === "edit" ? "edit" : kind === "upscale" ? "upscale" : "generation"} → ${rel}.`, "done");
-
-    const entry = buildEntry(rel);
-    // Persist the finished entry main-side so the job survives the suite panel
-    // unmounting (tab switch) mid-flight: the file is already on disk, and the
-    // timeline entry is now durable too — reopening the suite loads it. A
-    // persistence failure must not fail the generation itself (the renderer
-    // still appends the returned entry to its in-memory session).
-    try {
-      upsertSuiteEntry(id, entry);
-    } catch {
-      /* the renderer-side append is the fallback */
-    }
-    return entry;
-  });
-
-  // Recheck a suite entry whose vendor job outlived the submit call: re-poll
-  // the receipt and, when the result lands, write the file and complete the
-  // entry in place. Still-rendering returns the entry unchanged; a dead job
-  // clears the receipt and keeps the entry as failed history. Never
-  // resubmits — reclaiming must not spend credits twice.
-  handle("suite:recheckEntry", async (_e, id: string, entryId: string): Promise<SuiteEntry> => {
-    const p = productions.loadProduction(id);
-    if (!p) throw new Error("Production not found.");
-    const entry = loadSuiteSession(id).entries.find((e) => e.id === entryId);
-    if (!entry) throw new Error("That suite entry wasn't found.");
-    if (!entry.pending) return entry;
-    const pending = entry.pending;
-    let got: Buffer | null;
-    try {
-      got = await mediaFor(pending.model || entry.model || undefined).recheckPendingImage(pending);
-    } catch (e) {
-      // Only a job the vendor reports FAILED/CANCELLED is dead. Any other
-      // error (network, CLI, a download that failed) keeps the receipt: the
-      // entry stays pending and the error reaches the Fetch button's caller.
-      if (!(e instanceof GenerationFailedError)) throw e;
-      const dead: SuiteEntry = { ...entry, error: e.message };
-      delete dead.pending;
-      try { upsertSuiteEntry(id, dead); } catch { /* returned entry still reaches the renderer */ }
-      return dead;
-    }
-    if (!got) return entry; // still rendering (or still unfetchable) — Fetch again later
-    const dir = suiteDirRel(p.assets.outDir);
-    fs.mkdirSync(assetPath(p, dir), { recursive: true });
-    const rel = uniqueSuiteRel(dir, suggestSuiteRefName(entry.prompt) || "Suite", imageExtFor(got), (r) => fs.existsSync(assetPath(p, r)));
-    fs.writeFileSync(assetPath(p, rel), got);
-    // The original submit never reached its generation recorder (the wait
-    // timed out), so bill the reclaim once, like a board recheck.
-    try {
-      const credits = await mediaFor(pending.model || entry.model || undefined).getGenerationCost?.({
-        model: pending.model || entry.model, kind: "image",
-        ...(pending.resolution ? { resolution: pending.resolution } : {}),
-        ...(pending.aspectRatio ? { aspectRatio: pending.aspectRatio } : {}),
-        ...(pending.quality ? { quality: pending.quality } : {}),
-        ...(pending.params && Object.keys(pending.params).length ? { params: { ...pending.params } } : {}),
-      }) ?? undefined;
-      ledger.recordGeneration({
-        kind: "image",
-        model: pending.model || entry.model,
-        resolution: pending.resolution ?? entry.resolution,
-        aspectRatio: pending.aspectRatio,
-        ...(pending.params && Object.keys(pending.params).length ? { params: { ...pending.params } } : {}),
-        credits,
-        at: Date.now(),
-        productionId: id,
-      }, settings.getHiggsfieldCreditUsd());
-    } catch { /* billing is best-effort — the reclaim itself succeeded */ }
-    const done: SuiteEntry = { ...entry, outputPath: rel, error: null };
-    delete done.pending;
-    try { upsertSuiteEntry(id, done); } catch { /* returned entry still reaches the renderer */ }
-    productionEmit(id, `Suite ${entry.kind}: reclaimed the pending generation → ${rel}.`, "done");
-    return done;
-  });
+  // Ask the provider about an entry whose picture outlived its job's wait, and land it (suite-generations.ts,
+  // `recheck`): still rendering answers with the entry unchanged, a job the provider calls failed keeps the entry as
+  // failed. Never sends anything, so fetching cannot be paid for twice.
+  handle("suite:recheckEntry", (_e, id: string, entryId: string): Promise<SuiteEntry> => suiteGenerations.recheck(id, entryId));
 
   // Settings → Models & expenses: probe both vendors and bake every model's
   // pricing ladder (resolution ladder + video length range).
@@ -5248,7 +5242,9 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       if (!shot) throw new Error("Shot not found.");
     }
     const ref = saveGenerationAsReference(p, rel, opts);
-    productions.saveProduction(p);
+    // Broadcast: a window still holding the reference list as it was (the
+    // detached canvas) would write that older list back with its next save.
+    saveJobResult(p);
     productionEmit(id, `Saved "${ref.name}" as a reference.`, "done");
     return p;
   });
@@ -5293,7 +5289,7 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
       resolveBin: resolveFfmpeg,
       run: (bin, argv) => runFfmpeg(bin, argv),
     }, opts);
-    productions.saveProduction(p);
+    saveJobResult(p); // broadcast, as above
     productionEmit(id, `Saved "${ref.name}" as a reference.`, "done");
     return p;
   });
@@ -6642,7 +6638,26 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
   handle("production:jobsRetry", (_e, jobId: string): void => {
     const old = jobLedger.get(jobIdArg(jobId));
     if (!old || isActiveJobState(old.state)) throw new Error("This job can't be retried.");
-    if (old.taskId && old.state === "interrupted") {
+    // Image Suite keeps a job's outcome on its History entry. A job whose picture is in History, or that the
+    // provider accepted, is never sent again: the row goes, and a picture still at the provider is fetched (its
+    // entry is made again from the job's own record when its receipt was never written).
+    if (old.channel === "suite:generate") {
+      const entry = suiteJobEntry(old);
+      if (entry && suiteEntryState(entry) !== "failed") {
+        // The row is the receipt's only copy on disk while History cannot be written with it: it stays until then.
+        if (!suiteGenerations.isUnsaved(old.productionId, entry.id)) jobLedger.dismiss(old.id);
+        if (entry.pending) {
+          productionEmit(old.productionId, "Image Suite: the provider already has this job. Its picture is fetched; the job is not sent, or paid for, again.");
+          void suiteGenerations.recheck(old.productionId, entry.id).catch(() => { /* the collector asks again */ });
+        }
+        return;
+      }
+      const entryId = entry?.id ?? suiteJobEntryId(old);
+      const refusal = entryId ? suiteGenerations.refusal(old.productionId, entryId) : null;
+      if (refusal) throw new Error(refusal);
+      // What is left is a job that was never accepted, or one the provider itself called failed (its entry says
+      // so): sending it again is what Retry is for.
+    } else if (old.taskId && old.state === "interrupted") {
       throw new Error("This job was already accepted by the provider and may still finish there. Check the shot for a pending result (recheck) instead of retrying, to avoid paying twice.");
     }
     // A wait that ran out ends the queue job as failed, but the provider has
@@ -7132,6 +7147,89 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     return referenceDeleteReasons(p, externalReferenceUsage(id), refId);
   });
 
+  handle("production:referencesDeleteReasons", (_e, id: string, refIds: string[]): Record<string, string[]> => {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    return referencesDeleteReasons(p, externalReferenceUsage(id), refIds);
+  });
+
+  // "Delete N references": each to the Trash as a single delete sends it,
+  // one save, so one Undo brings them all back. One that can't move stays
+  // and is reported; the rest still go.
+  handle("production:deleteReferences", (_e, id: string, refIds: string[]): ReferenceBulkDeleteResult => {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    const done = trashReferencesEach(p, refIds, (m, l) => productionEmit(id, m, l));
+    if (done.deleted.length) saveReferenceChange(p, done.rollback);
+    return { production: p, deleted: done.deleted, failed: done.failed, trash: listReferenceTrash(p) };
+  });
+
+  // "Rename N references…": one save, so one Undo puts every name back.
+  handle("production:renameReferences", (_e, id: string, renames: Array<{ id: string; name: string }>): ReferenceBulkRenameResult => {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    const renamed = renameReferences(p, renames, (m, l) => productionEmit(id, m, l));
+    if (renamed.length) saveJobResult(p);
+    return { production: p, renamed };
+  });
+
+  // Save references to disk, named after the reference (not after the file it
+  // is stored in, which keeps the name it was first written under). One
+  // reference: the save dialog. Several: a folder. See reference-export.ts.
+  /** Folders the person picked in "Save N references to a folder" during this run (resolved, lower case). */
+  const referenceSaveFolders = new Set<string>();
+  handle("production:saveReferencesAs", async (_e, id: string, refIds: string[], folder?: string): Promise<ReferenceSaveResult> => {
+    const p = productions.loadProduction(id);
+    if (!p) throw new Error("Production not found.");
+    const ids = [...new Set(refIds)];
+    if (!ids.length) return { folder: null, items: [] };
+    const report = (result: ReferenceSaveResult): ReferenceSaveResult => {
+      const saved = result.items.filter((i) => i.status === "saved").length;
+      const already = result.items.filter((i) => i.status === "already").length;
+      const failed = result.items.filter((i) => i.status === "failed");
+      const parts = [
+        saved ? `saved ${saved}` : "",
+        already ? `${already} already there` : "",
+        failed.length ? `${failed.length} not saved (${failed.map((i) => `${i.name || "a reference"}: ${i.reason}`).join("; ")})` : "",
+      ].filter(Boolean);
+      productionEmit(id, `References to ${result.folder}: ${parts.join(", ")}.`, failed.length ? "error" : "done");
+      return result;
+    };
+    // A folder is only written to without asking when the person chose it in
+    // the folder dialog earlier in this run (the retry of a save that partly
+    // failed): the page cannot name a folder of its own.
+    if (folder) {
+      if (!referenceSaveFolders.has(path.resolve(folder).toLowerCase())) throw new Error("That folder was not chosen in the save dialog. Save the references again to choose one.");
+      return report({ folder, items: saveReferencesToFolder(p, ids, folder) });
+    }
+    // The dialogs below can stay open a long time: what is saved is the
+    // project as it is when the person answers, not as it was when they asked.
+    const now = (): Production => {
+      const fresh = productions.loadProduction(id);
+      if (!fresh) throw new Error("Production not found.");
+      return fresh;
+    };
+    if (ids.length === 1) {
+      const offer = referenceSaveDialogDefaults(p, ids[0]);
+      const res = await dialog.showSaveDialog(win!, {
+        title: offer.video ? "Save video as" : "Save image as",
+        defaultPath: offer.fileName,
+        filters: offer.ext ? [{ name: offer.video ? "Video" : "Image", extensions: [offer.ext] }] : [],
+      });
+      if (res.canceled || !res.filePath) return { folder: null, items: [] };
+      return report({ folder: path.dirname(res.filePath), items: [saveReferenceToFile(now(), ids[0], res.filePath)] });
+    }
+    const res = await dialog.showOpenDialog(win!, {
+      title: `Save ${ids.length} references to a folder`,
+      buttonLabel: "Save here",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    const chosen = res.canceled ? undefined : res.filePaths[0];
+    if (!chosen) return { folder: null, items: [] };
+    referenceSaveFolders.add(path.resolve(chosen).toLowerCase());
+    return report({ folder: chosen, items: saveReferencesToFolder(now(), ids, chosen) });
+  });
+
   handle("production:referencePurgePreview", (_e, id: string): ReferencePurgePreview => {
     const p = productions.loadProduction(id);
     if (!p) throw new Error("Production not found.");
@@ -7181,7 +7279,9 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
     const p = productions.loadProduction(id);
     if (!p) throw new Error("Production not found.");
     renameReference(p, refId, name, (m, l) => productionEmit(id, m, l));
-    productions.saveProduction(p);
+    // Broadcast: a window still holding the old name (the detached canvas)
+    // would write it back with its next save, undoing the rename.
+    saveJobResult(p);
     return p;
   });
 
@@ -7317,14 +7417,17 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
         sourceRef.artwork = undefined;
         emit(`Reference "${sourceRef.name}" edited → ${rel}.`, "done");
       } else {
+        const newId = `ref-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+        // A name another reference has is numbered (".001"), as on every other path.
+        const name = uniqueReferenceName(p, newId, base);
         p.references = [...(p.references ?? []), {
-          id: `ref-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
-          name: base,
+          id: newId,
+          name,
           imagePath: rel,
           categoryId: typeof opts?.categoryId === "string" && opts.categoryId ? opts.categoryId : undefined,
           shotIds: [],
         }];
-        emit(`Added reference "${base}" → ${rel}.`, "done");
+        emit(`Added reference "${name}" → ${rel}.`, "done");
       }
     })
   );
@@ -7611,9 +7714,12 @@ handle("production:boardThumbnail", (_e, id: string, shotId: string, framePath?:
         if (kind) { empty.media = kind; empty.mediaPath = rel; } else empty.imagePath = rel;
         empty.artwork = undefined;
       } else {
+        // A card with that name that already has its picture: the file is a
+        // second one of the name, numbered (".001") like any other.
+        const newId = `ref-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
         p.references = [...(p.references ?? []), {
-          id: `ref-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
-          name,
+          id: newId,
+          name: uniqueReferenceName(p, newId, name),
           ...(kind ? { media: kind, mediaPath: rel } : { imagePath: rel }),
           shotIds: [],
         }];
@@ -8433,7 +8539,7 @@ function createWindow() {
     : saved
       ? { width: saved.width, height: saved.height }
       : { width: 1100, height: 780 };
-  win = new BrowserWindow({
+  win = new BrowserWindow(testWindowOptions({
     ...restored,
     minWidth: 720,
     minHeight: 500,
@@ -8446,7 +8552,7 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
     },
-  });
+  }));
   if (saved?.isMaximized) win.maximize();
 
   // Capture renderer errors/warnings into main.log — the renderer's console is
@@ -8551,6 +8657,7 @@ function createWindow() {
 
 app.whenReady().then(async () => {
   mainLog(`app ready — electron ${process.versions.electron}, chrome ${process.versions.chrome}, node ${process.versions.node}`);
+  if (TEST_HIDDEN_NOTE) mainLog(TEST_HIDDEN_NOTE);
   // First chat inherits the default folder.
   const s = sessions.newSessionFile(settings.getWorkspace(), null, settings.getFollowProduction(), settings.getAutonomousByDefault());
   sessions.saveSession(s); // persist so the active chat shows in the sidebar
@@ -8585,7 +8692,7 @@ app.whenReady().then(async () => {
   detached = new DetachedCanvasController({
     preload: path.join(__dirname, "../preload/index.js"),
     createWindow: (opts) => {
-      const bw = new BrowserWindow(opts as Electron.BrowserWindowConstructorOptions);
+      const bw = new BrowserWindow(testWindowOptions(opts as Electron.BrowserWindowConstructorOptions));
       // Same navigation hardening as the main window: external links open in the
       // default browser, and the renderer can never navigate off the app origin.
       bw.webContents.setWindowOpenHandler(({ url }) => {

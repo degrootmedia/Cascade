@@ -12,14 +12,14 @@ import { DEFAULT_ASPECT_RATIO, UPSCALE_UNAVAILABLE_HINT, isImageModel, resolveAs
 import { SUITE_CUSTOM_STYLE_VALUE, stripSuiteStyle, suiteStyleSelectValue, withSuiteStyle } from "./suite-style.js";
 import { ImageGenForm } from "../../components/production/ImageGenForm.js";
 import type { PromptReference } from "../../components/production/references.js";
+import { REF_TAG_SURFACES } from "../../components/production/ref-tag-menu.js";
 import { getMediaDefault, rememberMediaDefault } from "../../components/production/media-defaults.js";
 import { cascadeMedia } from "../../components/production/animatic.js";
 import { refThumbUrl } from "../../components/production/thumb-url.js";
 import { SnippetsButton } from "../../components/snippets/SnippetsShelf.js";
 import { MediaLightbox } from "../../components/common/MediaLightbox.js";
-import { GenerationCostSuffix } from "../../components/production/generation-cost-label.js";
-import { costAspect, isQuotableCostModel } from "../../components/production/generation-cost.js";
-import { resolveSuiteModel, resolveSuiteSurfacePool, suiteModeRow } from "./suite-models.js";
+import { GenButtonLabel } from "../../components/production/generation-cost-label.js";
+import { resolveSuiteModel, resolveSuiteSurfacePool, suiteCostRequest, suiteModeRow } from "./suite-models.js";
 import type { SuiteDraft, SuiteEntry, SuiteMode } from "./suite-types.js";
 import { chosenSource, suiteSources } from "./suite-sources.js";
 import { SuiteSourcePicker } from "./SuiteSourcePicker.js";
@@ -45,7 +45,6 @@ export function SuitePromptPanel({
   onRefreshModels,
   entries,
   shown,
-  productionQuality,
   onSubmit,
 }: {
   prod: Production;
@@ -75,7 +74,6 @@ export function SuitePromptPanel({
   entries: SuiteEntry[];
   /** The result on the canvas now: switching to Edit or Upscale with no image chosen takes it. */
   shown?: SuiteEntry | null;
-  productionQuality?: string;
   onSubmit: () => void;
 }) {
   // The production's Design styles — the suite's generate flow applies one per
@@ -143,16 +141,8 @@ export function SuitePromptPanel({
         };
   const submitTitle = submitting ? "Click to queue another generation" : noModelWords ?? undefined;
 
-  const costReq = isQuotableCostModel(effectiveModel)
-    ? {
-        model: effectiveModel,
-        kind: "image" as const,
-        resolution: draft.resolution,
-        aspectRatio: costAspect(draft.params),
-        ...(productionQuality ? { quality: productionQuality } : {}),
-        ...(draft.params && Object.keys(draft.params).length ? { params: { ...draft.params } } : {}),
-      }
-    : null;
+  // The price on the button: the same request the page records as the job's estimate (suiteCostRequest).
+  const costReq = suiteCostRequest(draft, effectiveModel);
 
   return (
     <section className="suite-prompt" aria-label="Suite controls">
@@ -232,6 +222,7 @@ export function SuitePromptPanel({
         prompt={draft.prompt}
         onPromptChange={(p) => onDraftChange({ prompt: p })}
         promptRefs={promptRefs}
+        tagSurface={REF_TAG_SURFACES.imageSuite}
         styleControl={
           draft.mode === "generate" ? (
             <select
@@ -276,9 +267,8 @@ export function SuitePromptPanel({
         title={submitTitle}
         onClick={() => void onSubmit()}
       >
-        {submitting
-          ? (queued ? `Generating… (${queued} queued)` : "Generating…")
-          : <>{draft.mode === "edit" ? "Edit" : draft.mode === "upscale" ? "Upscale" : "Generate"}<GenerationCostSuffix req={costReq} /></>}
+        {/* While a job runs the button still queues another, so it still says what that one costs. */}
+        <GenButtonLabel status={{ running: submitting, pending: queued ?? 0 }} idle={MODE_LABEL[draft.mode]} req={costReq} />
       </button>
       <p className="hint">
         {draft.mode === "edit"

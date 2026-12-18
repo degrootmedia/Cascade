@@ -283,9 +283,22 @@ export function purgeableReferences(prod: Production, external: readonly Externa
  * otherwise every reason the wider check found.
  */
 export function referenceDeleteReasons(prod: Production, external: readonly ExternalUsageSource[], refId: string): string[] {
-  const all = referencePurgeAccounting(prod, external).get(refId) ?? [];
-  const usage = referenceUsage(prod).get(refId);
-  if (!usage || !all.length) return all;
-  const inDocument = new Set(referencePurgeAccounting(prod).get(refId) ?? []);
-  return [formatReferenceUsage(usage), ...all.filter((reason) => !inDocument.has(reason))];
+  return referencesDeleteReasons(prod, external, [refId])[refId] ?? [];
+}
+
+/** `referenceDeleteReasons` for several references at once (one delete of a
+ *  selection asks one question): the same answer for each, keyed by id. */
+export function referencesDeleteReasons(prod: Production, external: readonly ExternalUsageSource[], refIds: readonly string[]): Record<string, string[]> {
+  const everywhere = referencePurgeAccounting(prod, external);
+  const inDocument = referencePurgeAccounting(prod);
+  const icon = referenceUsage(prod);
+  const out: Record<string, string[]> = {};
+  for (const refId of refIds) {
+    const all = everywhere.get(refId) ?? [];
+    const usage = icon.get(refId);
+    if (!usage || !all.length) { out[refId] = all; continue; }
+    const known = new Set(inDocument.get(refId) ?? []);
+    out[refId] = [formatReferenceUsage(usage), ...all.filter((reason) => !known.has(reason))];
+  }
+  return out;
 }

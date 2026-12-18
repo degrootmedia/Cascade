@@ -88,8 +88,10 @@ export async function verifyDrops({ page, check, shot, sleep, project, scratch, 
     const over = await lit(".mg-side");
     await shot(page, "46-generated-picture-held-over-assets");
     await drop();
-    const inView = await tile(rel).evaluate((t) => { const r = t.getBoundingClientRect(); const p = t.closest(".mg-side-body").getBoundingClientRect(); return r.top >= p.top - 1 && r.bottom <= p.bottom + 1; });
-    check("14", "a picture the assistant made can be dragged from the chat to Assets: it is there, in view, and not added twice", over && inView && JSON.stringify(await rels()) === JSON.stringify(before), `${pictures} pictures in the chat; dragged ${rel}`);
+    const where = await tile(rel).evaluate((t) => { const r = t.getBoundingClientRect(); const p = t.closest(".mg-side-body").getBoundingClientRect(); return { inView: r.top >= p.top - 1 && r.bottom <= p.bottom + 1, tile: [Math.round(r.top), Math.round(r.bottom)], panel: [Math.round(p.top), Math.round(p.bottom)] }; });
+    const inView = where.inView;
+    const after = await rels();
+    check("14", "a picture the assistant made can be dragged from the chat to Assets: it is there, in view, and not added twice", over && inView && JSON.stringify(after) === JSON.stringify(before), `${pictures} pictures in the chat; dragged ${rel}; panel lit while held: ${over}; tile top/bottom ${where.tile} in panel ${where.panel}; assets before ${before.length}, after ${after.length}`);
   } else check("14", "a picture the assistant made can be dragged from the chat to Assets", false, "the chat shows no pictures");
 
   // What was dropped goes into the video: onto the timeline, at the moment it was let go.

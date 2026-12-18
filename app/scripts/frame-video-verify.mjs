@@ -3,12 +3,13 @@
 //   npx electron-vite build --outDir _verify-build     (leaves a running app's build alone)
 //   put { "main": "main/index.js" } in _verify-build/package.json
 //   node scripts/frame-video-verify.mjs <label>        storyboard; UI=1 drives the node view
-import { spawn, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
+import { spawnCascade } from "./lib/launch.mjs";
 const require = createRequire("D:/Cascade/app/package.json");
 const { chromium } = require("playwright-core");
 const ffmpeg = require("ffmpeg-static");
@@ -60,7 +61,7 @@ fs.writeFileSync(doc, JSON.stringify({
 
 const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port) };
 delete env.ELECTRON_RUN_AS_NODE;
-const child = spawn(require("electron"), ["D:/Cascade/app/_verify-build"], { cwd, env, stdio: "ignore" });
+const child = spawnCascade(require("electron"), ["D:/Cascade/app/_verify-build"], { cwd, env, stdio: "ignore" });
 const problems = []; let failed = 0;
 const check = (name, ok, got) => { if (!ok) failed++; console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : `  (got ${JSON.stringify(got)})`}`); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

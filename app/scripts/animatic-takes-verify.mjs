@@ -28,12 +28,13 @@
  *   X2  the package built after the refresh lists 0200's segments after the moved shot, in order
  * Output: <out>/<timestamp>-animatic-takes/*.png and report.json. Exit 1 on any failed check or logged error.
  */
-import { spawn, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -142,7 +143,7 @@ let run = null;
 async function launch() {
   const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port), CASCADE_HIGGSFIELD_BUNDLED: "none" };
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(electronPath, [...(scale ? [`--force-device-scale-factor=${scale}`] : []), launchDir], { cwd: appDir, env, stdio: "ignore" });
+  const child = spawnCascade(electronPath, [...(scale ? [`--force-device-scale-factor=${scale}`] : []), launchDir], { cwd: appDir, env, stdio: "ignore" });
   let browser;
   for (let i = 0; i < 80 && !browser; i++) {
     try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`); } catch { await sleep(500); }

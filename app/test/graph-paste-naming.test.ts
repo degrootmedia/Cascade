@@ -1,6 +1,6 @@
 /**
  * Pasting images into the node editor must auto-number the created references
- * (Ref_001, Ref_002, …) exactly like the Design page — clipboard files usually
+ * (Ref, Ref.001, …) exactly like the Design page — clipboard files usually
  * share a generic name ("image.png"), so naming them from the file would make
  * every paste collide on one reference.
  */
@@ -173,8 +173,9 @@ describe("node-editor paste reference naming", () => {
 
     const last = savedProds[savedProds.length - 1];
     const names = ((last?.references as Array<Record<string, unknown>> | undefined) ?? []).map((r) => r.name);
-    expect(names).toContain("Ref_005");
-    expect(names).toContain("Ref_006");
+    // "Ref", then "Ref.001": the one rule for a taken name (they were "Ref_005", "Ref_006").
+    expect(names).toContain("Ref");
+    expect(names).toContain("Ref.001");
     expect(names).not.toContain("image");
 
     await act(async () => { root.unmount(); });

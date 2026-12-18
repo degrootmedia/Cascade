@@ -9,6 +9,7 @@
 import { SuiteCompare } from "./SuiteCompare.js";
 import type { SuiteFrame } from "./suite-compare.js";
 import type { SuiteEntry } from "./suite-types.js";
+import type { SuiteRowState } from "./suite-queue.js";
 import { cascadeMedia } from "../../components/production/animatic.js";
 import { GenerationMenu, useGenerationMenu } from "../../components/generation-menu.js";
 import { ResultActionBar, resultMenuItems, type ResultActionSpec } from "../../components/production/ResultActions.js";
@@ -23,6 +24,8 @@ export function SuiteCanvas({
   status,
   onRecheck,
   rechecking,
+  shownState,
+  onRetry,
 }: {
   prodId: string;
   entry: SuiteEntry | null;
@@ -37,6 +40,10 @@ export function SuiteCanvas({
   /** Fetch a pending entry's finished result from the vendor. */
   onRecheck?: () => void;
   rechecking?: boolean;
+  /** The shown entry's state in History (suite-queue.ts): whether its job is in Cascade's queue right now. */
+  shownState?: SuiteRowState;
+  /** Send a failed entry again (same prompt and settings, same place in History). */
+  onRetry?: () => void;
 }) {
   const genMenu = useGenerationMenu();
   /** Open the right-click menu for whichever frame was clicked. The result
@@ -62,19 +69,37 @@ export function SuiteCanvas({
       )}
 
       <div className="suite-canvas-body">
-        {busy && (
+        {busy && !(entry && !entry.outputPath) && (
           <div className="suite-canvas-busy" aria-live="polite">
             <span className="suite-spinner" aria-hidden="true" /> Generating…
           </div>
         )}
-        {entry?.pending ? (
-          <div className="suite-canvas-pending" aria-live="polite">
+        {entry && (shownState === "generating" || shownState === "queued") ? (
+          // Its job is in Cascade's queue now (a first try whose receipt is in, or a failed one being tried again):
+          // it lands by itself, so there is nothing to fetch.
+          <div className="suite-canvas-pending" data-state={shownState} aria-live="polite">
             <span className="suite-spinner" aria-hidden="true" />
-            <p>Still rendering on the vendor — the job is saved, so you can fetch the finished image without paying again.</p>
+            <p>{shownState === "queued" ? "Queued: this is sent when the job before it ends." : "Generating: the image shows here when it is ready."}</p>
+          </div>
+        ) : entry?.pending ? (
+          <div className="suite-canvas-pending" data-state="rendering" aria-live="polite">
+            <span className="suite-spinner" aria-hidden="true" />
+            <p>Still rendering on the vendor — the job is saved, so the finished image comes into History by itself, and you can fetch it now without paying again.</p>
             {entry.error && <p className="hint">{entry.error}</p>}
             <button className="prod-btn" disabled={rechecking} onClick={() => onRecheck?.()}>
               {rechecking ? "Fetching…" : "Fetch result"}
             </button>
+          </div>
+        ) : entry && !entry.outputPath ? (
+          <div className="suite-canvas-failed" role="alert">
+            <span className="suite-canvas-failed-mark" aria-hidden="true">!</span>
+            <p>This {entry.kind === "edit" ? "edit" : entry.kind === "upscale" ? "upscale" : "generation"} failed. No image was made.</p>
+            <p className="error-text suite-canvas-failed-why">{entry.error || "The provider gave no reason."}</p>
+            {onRetry && (
+              <button className="prod-btn" onClick={() => onRetry()} title="Send this again with the same prompt and settings. The result takes this entry's place in History.">
+                Try again
+              </button>
+            )}
           </div>
         ) : compare ? (
           <SuiteCompare a={compare.a} b={compare.b} onFrameContextMenu={openFrameMenu} />
@@ -102,7 +127,8 @@ export function SuiteCanvas({
             />
             <figcaption>{entry.prompt || (entry.kind === "upscale" ? "Upscaled image" : "")}</figcaption>
           </figure>
-        ) : (
+        ) : busy ? null : (
+          // Not under "Generating…": the two lines were drawn over each other.
           <p className="hint suite-canvas-empty">Select a history entry, or generate one from the prompt panel.</p>
         )}
       </div>

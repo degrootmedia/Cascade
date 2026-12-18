@@ -8,7 +8,7 @@
 //   npx electron-vite build --outDir _verify-build     (leaves a running app's build alone)
 //   put { "name", "version", "main": "main/index.js" } in _verify-build/package.json
 //   node scripts/sequence-magic-verify.mjs --app _verify-build --scale 1      and again with   --scale 1.5
-import { spawn, spawnSync, execFileSync } from "node:child_process";
+import { spawnSync, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
+import { spawnCascade } from "./lib/launch.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -180,7 +181,7 @@ const processOutput = [];
 
 async function launch() {
   const offline = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost";
-  child = spawn(require("electron"), [offline, ...(scale ? [`--force-device-scale-factor=${scale}`] : []), launchDir], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+  child = spawnCascade(require("electron"), [offline, ...(scale ? [`--force-device-scale-factor=${scale}`] : []), launchDir], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", (d) => processOutput.push(d));
   child.stderr.on("data", (d) => processOutput.push(d));
   const exited = new Promise((r) => child.once("exit", r));
@@ -494,7 +495,9 @@ try {
   await page.keyboard.type(" Open on @[Shot 0200].");
   await sleep(300);
   await page.keyboard.press("Escape");
-  await until(() => vid0().prompt.includes("@[Shot 0200]"), 5000);
+  // Wait for the whole sentence: the chip is saved as soon as it forms and the full stop a moment later, so a
+  // look between the two saw the prompt without its last character (two runs in three at 120 frames a second).
+  await until(() => vid0().prompt === `${VISUALS} Open on @[Shot 0200].`, 5000);
   check("13. the chip is saved in the Visuals", vid0().prompt === `${VISUALS} Open on @[Shot 0200].`, vid0().prompt);
   n = await node();
   check("13. the Sequence node still says 2 scene frames and 2 references (the frame chip is not a third)", n?.source?.text === "Made from 2 scene frames and 2 references", n?.source);

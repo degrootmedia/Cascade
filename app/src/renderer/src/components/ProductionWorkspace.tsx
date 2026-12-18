@@ -21,7 +21,7 @@ import { confirmDestructive } from "./ConfirmDialog.js";
 import { importableImageDataUrl, beginImportableImageDataUrl } from "./production/image-downsample.js";
 import { askReferenceSave, type ReferenceSaveChoice } from "./NamePromptDialog.js";
 import { referenceCategoryCreator } from "./reference-category-create.js";
-import { nextNumberedRefName } from "../../../shared/ref-names.js";
+import { collisionFreeRefName } from "../../../shared/ref-names.js";
 import { NodeGraphModal, type GraphRef } from "./NodeGraphModal.js";
 import { filterTweenModels } from "./TweenTimelineModal.js";
 import { TriplePrompt, type PromptContentHandle } from "./TriplePrompt.js";
@@ -39,6 +39,7 @@ import { pickableShots } from "./production/ShotPicker.js";
 import { SequenceBarChrome, SequenceBarLayer, SequenceCreateStrip, type SequenceBarTarget } from "./production/sequence-bar.js";
 import { SequenceGraphModal, errorWords, type SequenceVideoGenOpts, type SequenceEditVideoGenOpts } from "./production/sequence-graph.js";
 import { PurgePreviewDialog, ReferenceTrashDialog } from "./production/reference-trash.js";
+import { useReferenceBulk } from "./production/reference-bulk.js";
 import type { ReferencePurgePreview, ReferencePurgeResult, ReferenceTrashListing } from "../../../shared/ipc.js";
 import { ModelOptionsForm, pruneModelOptionValues, type ModelOptionValues } from "./ModelOptionsForm.js";
 import { AssemblyPanel } from "./production/assembly.js";
@@ -56,13 +57,13 @@ import { getMediaDefault, primeMediaDefaults, rememberMediaDefault, rememberedMo
 import { bumpMediaRev } from "./production/media-rev.js";
 import { StyleParamsForm } from "./production/style-params.js";
 import { ImageResolutionSelect, ModelImageResolutionSelect } from "./production/ImageResolutionSelect.js";
-import { GenerationCostSuffix } from "./production/generation-cost-label.js";
+import { GenButtonLabel, GenerationCostSuffix } from "./production/generation-cost-label.js";
 import { isQuotableCostModel } from "./production/generation-cost.js";
 import { primeModelParamDefaults, seedModelOptionValues } from "./production/model-param-defaults.js";
 import { getPromptTemplate, primePromptTemplates } from "./production/prompt-templates.js";
 import { SnippetsShelfHost } from "./snippets/SnippetsShelf.js";
 import { primePromptSnippets } from "./snippets/snippet-store.js";
-import { countByShot, genQueue, genKeys, genButtonLabel, nextRegenRound } from "./production/gen-queue.js";
+import { countByShot, genQueue, genKeys, nextRegenRound } from "./production/gen-queue.js";
 import { renderShotPrompt, renderPromptText, promptRefsFor, promptContent, wiredPromptTarget, stripSharedSections, reconcileRefTags, classicVideoPromptText, classicVideoPromptPatch } from "../../../shared/graph/render.js";
 import { editVideoGenNodeId, videoGenNodeId } from "../../../shared/ipc/graph.js";
 import { setBrandEdge, setStyleEdge } from "../../../shared/graph/connect.js";
@@ -1983,6 +1984,36 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
       setRefTrashBusy(null);
     }
   }
+  // What the reference tiles' right-click menu does to the selection: save
+  // to disk (a copy named after the reference), rename, delete. The state,
+  // the calls to main and the dialogs are in reference-bulk.tsx; a rename or
+  // a delete comes back as the project main saved, which is what is shown.
+  const currentProduction = useCallback(() => prodRef.current, []);
+  const refBulkChanged = useCallback((next: Production) => { applySnapshot(next); bustAll(); void refreshList(); }, [applySnapshot, bustAll, refreshList]);
+  const refBulk = useReferenceBulk({ production: currentProduction, onChanged: refBulkChanged, onError: setErr });
+  /** The menu's "Move to ▸ New category…": the name is asked, main makes the
+   *  category (or finds the one already called that) and saves it, and the
+   *  selection moves in. Cancelling the name changes nothing. */
+  async function moveRefsToNewCategory(ids: string[]) {
+    const current = prodRef.current;
+    if (!current || !ids.length) return;
+    const name = await askName({
+      title: ids.length === 1 ? "Move to a new category" : `Move ${ids.length} references to a new category`,
+      label: "Category name",
+      initial: "",
+      confirmLabel: "Create and move",
+    });
+    if (!name?.trim() || prodRef.current?.meta.id !== current.meta.id) return;
+    setErr(null);
+    try {
+      const res = await window.cascade.createReferenceCategory(current.meta.id, name.trim());
+      if (prodRef.current?.meta.id !== current.meta.id) return;
+      applySnapshot(res.production);
+      moveReference(ids, res.category.id);
+    } catch (e) {
+      setErr(String(e).replace(/^Error:\s*/, ""));
+    }
+  }
   /** Rename a custom reference in place. Main rewrites the reference's
    *  `@[name]` tags across every prompt store in the same atomic op, so its
    *  node graph follows the new name instead of disconnecting. */
@@ -2194,7 +2225,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
   function approveSuggestion(suggestion: SuggestedReference) {
     if (!prod) return;
     saveField({
-      references: [...(prod.references ?? []), { id: uid("ref"), name: suggestion.name, shotIds: [] }],
+      references: [...(prod.references ?? []), { id: uid("ref"), name: uniqueRefName((prod.references ?? []).map((r) => r.name), suggestion.name), shotIds: [] }],
       suggestedReferences: (prod.suggestedReferences ?? []).filter((s) => s.id !== suggestion.id),
     });
   }
@@ -2411,15 +2442,11 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     }
   }
 
-  /** Next auto-generated reference name (Ref_001, Ref_002, …). Continues
-   *  after the highest existing Ref number (legacy "Ref-001" counts too). */
+  /** The name suggested for a reference that has none yet (a pasted or picked
+   *  picture): "Ref", then "Ref.001", "Ref.002", … by the one rule for a
+   *  taken name. */
   function nextRefName(): string {
-    let max = 0;
-    for (const r of prodRef.current?.references ?? []) {
-      const m = /^Ref[-_](\d+)$/.exec(r.name);
-      if (m) max = Math.max(max, Number(m[1]));
-    }
-    return `Ref_${String(max + 1).padStart(3, "0")}`;
+    return collisionFreeRefName((prodRef.current?.references ?? []).map((r) => r.name), "Ref");
   }
 
   /** The save-reference popup: name + category for a brand-new reference.
@@ -2433,6 +2460,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
       confirmLabel: "Save reference",
       initialName,
       categories: current.referenceCategories ?? [],
+      existingNames: (current.references ?? []).map((r) => r.name),
       defaultCategoryId: opts?.defaultCategoryId,
       onConfirm: opts?.onConfirm,
       busyLabel: opts?.busyLabel,
@@ -4727,10 +4755,10 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
     return `Added to the animatic as ${segmentTakeLabel(shot, added, shotSegmentLetters(r.timeline), take)} — undo with Ctrl+Z.`;
   }
 
-  /** The next "Saved Ref_001"-style default for the save popup, mirroring
-   *  main's `savedRefName` (main re-resolves it authoritatively). */
+  /** The save popup's suggestion ("Saved Ref", then "Saved Ref.001", …),
+   *  mirroring main's `savedRefName` (main re-resolves it authoritatively). */
   function nextSavedRefName(): string {
-    return nextNumberedRefName((prodRef.current?.references ?? []).map((r) => r.name), "Saved Ref");
+    return collisionFreeRefName((prodRef.current?.references ?? []).map((r) => r.name), "Saved Ref");
   }
 
   /** Step 3/4: copy any generated image or clip into the production as a new
@@ -5185,6 +5213,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
             onRefreshModels={() => void loadSuiteMedia(true)}
             seed={suiteSeed}
             onSeedConsumed={() => setSuiteSeed(null)}
+            jobs={ledgerJobs}
           />
         ) : panel === "expenses" ? (
           <ExpensesPanel productionId={prod.meta.id} />
@@ -5288,9 +5317,10 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                               ? "Generating… click to queue another"
                               : "Generate a neutral look plate from this style's prompt (16:9) — reused on every shot"}
                           >
-                            {genQueue.status(genKeys.styleFrame(s.id)).running
-                              ? genButtonLabel({ running: true, pending: genQueue.status(genKeys.styleFrame(s.id)).pending }, "Generate frame")
-                              : <>{s.imagePath && s.frameSource === "generated" ? "Regenerate frame" : "Generate frame"}<GenerationCostSuffix req={(() => {
+                            <GenButtonLabel
+                              status={genQueue.status(genKeys.styleFrame(s.id))}
+                              idle={s.imagePath && s.frameSource === "generated" ? "Regenerate frame" : "Generate frame"}
+                              req={(() => {
                               const liveModel = s.model && s.model !== "auto" && imageMasterModels.some((m) => m.id === s.model)
                                 ? s.model
                                 : prod.openArt?.model ?? "auto";
@@ -5306,7 +5336,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                                 aspectRatio: "16:9",
                                 ...(sp && Object.keys(sp).length ? { params: { ...sp } } : {}),
                               } : null;
-                            })()} /></>}
+                            })()} />
                           </button>
                           {s.pendingImageGen && (
                             <button
@@ -5516,8 +5546,12 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                 onAddMediaFile={(file, categoryId) => void addDroppedMediaReference(file, categoryId)}
                 onAttach={(id) => void attachRefArtwork(id)}
                 onRemove={removeRef}
-                onRename={(id, name) => void updateRef(id, name)}
+                onRename={(id, name) => updateRef(id, name)}
                 onMove={moveReference}
+                onSaveToDisk={refBulk.save}
+                onRenameMany={refBulk.rename}
+                onDeleteMany={refBulk.remove}
+                onMoveToNewCategory={(ids) => void moveRefsToNewCategory(ids)}
                 onReorder={reorderReference}
                 onGenerate={(categoryId) => setRefGen({ categoryId })}
                 onEditRef={(ref) => setRefGen({ refId: ref.id })}
@@ -5530,6 +5564,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                 trash={refTrash ? { count: refTrash.items.length, bytes: refTrash.totalBytes } : null}
                 onOpenTrash={() => { setRefTrashErr(null); setRefTrashOpen(true); refreshRefTrash(prod.meta.id); }}
               />
+              {refBulk.dialogs}
               {refPurge && (
                 <PurgePreviewDialog
                   preview={refPurge.preview}
@@ -5949,7 +5984,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                   onSaveGenerationAsReference={(rel, name) => graphShotId ? saveGenerationAsReferenceRef(graphShotId, rel, name) : Promise.resolve(null)}
                   onVideoStillSaved={(next) => { applySnapshot(next); void refreshList(); }}
                   onEditNodePrompt={(nodeId, text) => { if (graphShotId) setEditNodePrompt(graphShotId, nodeId, text); }}
-                  onRenameRef={(id, name) => void updateRef(id, name)}
+                  onRenameRef={(id, name) => updateRef(id, name)}
                   onWaveformColorRef={(id, colorId) => setRefWaveformColor(id, colorId)}
                   onGraphField={(patch, meta) => { if (graphShotId) saveGraphShotFields(graphShotId, patch, meta); }}
                   onDocUndo={doDocUndo}
@@ -6004,7 +6039,7 @@ export function ProductionWorkspace({ onOpenSettings, detached = null, onDetache
                   onGenerateEditVideo={(opts) => runSequenceEditVideoGen(seqCanvasId, opts)}
                   onDropFile={(file) => addFileReference(seq.shotIds[0] ?? seq.id, file)}
                   onPasteFiles={(files) => addPastedReferences(seq.shotIds[0] ?? seq.id, files)}
-                  onRenameRef={(refId, name) => { void updateRef(refId, name); }}
+                  onRenameRef={(refId, name) => updateRef(refId, name)}
                   onWaveformColorRef={(refId, colorId) => setRefWaveformColor(refId, colorId)}
                   onSaveGenerationAsReference={(rel) => saveSequenceGenerationAsReference(seqCanvasId, rel)}
                   onVideoStillSaved={(next) => { applySnapshot(next); void refreshList(); }}

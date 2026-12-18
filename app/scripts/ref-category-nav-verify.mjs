@@ -28,12 +28,13 @@
  *
  * Output: <out>/<timestamp>-ref-category-nav-<scale>/*.png and report.json. Exit 1 if a check fails.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -145,7 +146,7 @@ delete env.ELECTRON_RUN_AS_NODE;
 let page;
 async function launch() {
   const offline = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost";
-  const child = spawn(electronPath, [offline, ...(scale ? [`--force-device-scale-factor=${scale}`] : []), launchDir], { cwd: scratch, env, stdio: "ignore" });
+  const child = spawnCascade(electronPath, [offline, ...(scale ? [`--force-device-scale-factor=${scale}`] : []), launchDir], { cwd: scratch, env, stdio: "ignore" });
   let browser;
   for (let i = 0; i < 80 && !browser; i++) {
     try {
@@ -462,13 +463,13 @@ try {
     await pressSave();
     await waitPopupClosed();
     await sleep(600);
-    const ref = refNamed("Ref_001");
+    const ref = refNamed("Ref");
     check("76", "Save finishes in the same popup: the image reference lands in the new category, on disk", !!ref && ref.categoryId === props?.id && fs.existsSync(fileOf(ref)) && cats().length === before.cats + 1 && !!catNamed("Props"), ref);
     const propsPanel = (await panels()).find((p) => p.name === "Props");
     await page.evaluate(() => [...document.querySelectorAll(".prod-category")].find((p) => p.querySelector(".prod-category-name")?.value === "Props")?.scrollIntoView({ block: "center" }));
     await sleep(400);
     await shot("76-05-design-shows-new-category");
-    check("76", "the Design page shows the new category with the reference in it", propsPanel?.count === "(1)" && JSON.stringify(propsPanel.refs) === '["Ref_001"]', propsPanel);
+    check("76", "the Design page shows the new category with the reference in it", propsPanel?.count === "(1)" && JSON.stringify(propsPanel.refs) === '["Ref"]', propsPanel);
 
     // Renaming a category that was already on the page must not write an older list over the new one.
     const setsName = page.locator(".prod-category", { has: page.locator(`figure.prod-ref[data-ref-zoom="b1"]`) }).locator(".prod-category-name");
@@ -477,7 +478,7 @@ try {
     const renamed = cats().map((c) => c.name);
     await setsName.fill("Sets");
     await sleep(900);
-    check("76", "renaming another category afterwards keeps the new one and its reference", renamed.includes("Set pieces") && renamed.includes("Props") && !!catNamed("Sets") && catNamed("Props")?.id === props?.id && refNamed("Ref_001")?.categoryId === props?.id, { renamed, now: cats().map((c) => c.name) });
+    check("76", "renaming another category afterwards keeps the new one and its reference", renamed.includes("Set pieces") && renamed.includes("Props") && !!catNamed("Sets") && catNamed("Props")?.id === props?.id && refNamed("Ref")?.categoryId === props?.id, { renamed, now: cats().map((c) => c.name) });
   }
 
   /* A duplicate name, then Cancel */
@@ -549,7 +550,7 @@ try {
     await shot("76-08-save-this-frame-popup-over-video");
     check("76", "over an enlarged video, arrows and Escape typed in the popup stay in the popup (the view neither steps nor closes)", inName === "Car pass" && typed.field?.value === "Sti" && typed.field.focused && afterEsc.popup && afterEsc.state.field === null && afterEsc.view === "Car pass", { inName, typed: typed.field, afterEsc });
     const state = await saveIntoNew("Stills", "Create");
-    const ref = refs().find((r) => /^Video still_/.test(r.name));
+    const ref = refs().find((r) => /^Video still(\.\d{3})?$/.test(r.name));
     check("76", "Save this frame: the still lands in a category made with the Create button", state.selectedText === "Stills" && !!ref && ref.categoryId === catNamed("Stills")?.id && fs.existsSync(fileOf(ref)), { state: state.selectedText, ref });
     if (await view()) await key("Escape");
   }

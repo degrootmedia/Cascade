@@ -14,13 +14,13 @@
  * Output: <out>/<timestamp>-chat-images-live/: the picture, the approval card and the chat as screenshots, report.json.
  * Exit 1 if a check fails; exit 2 when there is no build.
  */
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -99,7 +99,7 @@ const stub = await startAnthropicStub({ validKey: KEY, respond });
 /* ---------- the app ---------- */
 const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port), CASCADE_ANTHROPIC_BASE_URL: stub.url };
 delete env.ELECTRON_RUN_AS_NODE;
-const child = spawn(electronPath, ["--force-device-scale-factor=1", launchDir], { cwd: scratch, env, stdio: "ignore" });
+const child = spawnCascade(electronPath, ["--force-device-scale-factor=1", launchDir], { cwd: scratch, env, stdio: "ignore" });
 const exited = new Promise((r) => child.once("exit", r));
 const card = (page) => page.locator('[data-testid="approval-card"]');
 const CHAT = ".transcript:not(.mg-chat .transcript)";

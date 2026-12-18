@@ -84,7 +84,7 @@ function type(box: HTMLElement, text: string): void {
   });
 }
 
-const menuNames = (): string[] => [...document.querySelectorAll(".prod-ref-autocomplete button")].map((b) => b.textContent ?? "");
+const menuNames = (): string[] => [...document.querySelectorAll(".prod-ref-autocomplete-items .prod-ref-autocomplete-name")].map((b) => b.textContent ?? "");
 
 describe("@ in the node graph's prompt boxes", () => {
   it("the frame prompt: @ opens the menu in <body>, filtered as you type; a pick is a chip that reaches the prompt at once", () => {
@@ -95,7 +95,7 @@ describe("@ in the node graph's prompt boxes", () => {
     expect(menu.parentElement).toBe(document.body);
     expect(node.contains(menu)).toBe(false);
     act(() => {
-      document.querySelector(".prod-ref-autocomplete button")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      document.querySelector(".prod-ref-autocomplete-items button")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
     });
     expect(box.textContent).toBe("A hero holds @[Logo]");
     expect(box.querySelector(".prompt-tag-chip")?.textContent).toContain("Logo");
@@ -136,6 +136,20 @@ describe("@ in the node graph's prompt boxes", () => {
     });
     expect(box.textContent).toBe("Mail lo@lobby");
     expect([...new Set(published)]).toEqual(["Mail lo@lobby"]);
+  });
+
+  it("each node's menu offers what its generator sends: the frame prompt no video or sound, the video prompt all three", () => {
+    const media: PromptReference[] = [...REFS, { id: "v1", name: "Lobby pan", artwork: "", media: "video" }, { id: "a1", name: "Lobby hum", artwork: "", media: "audio" }];
+    const frame = renderNode("composer", media);
+    type(frame.box, "@Lob");
+    expect(menuNames()).toEqual(["@[Lobby]"]);
+    expect(document.querySelector(".prod-ref-autocomplete")?.getAttribute("data-surface")).toBe("graph-frame-prompt");
+    act(() => root?.unmount());
+    host?.remove();
+    const video = renderNode("videoprompt", media);
+    type(video.box, "@Lob");
+    expect(menuNames()).toEqual(["@[Lobby]", "@[Lobby pan]", "@[Lobby hum]"]);
+    expect(document.querySelector(".prod-ref-autocomplete")?.getAttribute("data-surface")).toBe("graph-video-prompt");
   });
 
   it("outside a graph host (no references given) @ stays plain text", () => {

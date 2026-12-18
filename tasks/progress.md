@@ -423,3 +423,84 @@ Append a few lines at the end of every session: completed, blocked, next.
   - Independent review (subagent): two findings fixed, three reported in `tasks/todo.md`.
 - Blocked: the project reviewer (`npm run review` needs GAB_API_KEY/CASCADE_API_KEY, not set here); a subagent review was run instead.
 - Next: commit when asked. A running dev app needs a restart (renderer changed).
+
+## 2026-12-17: Image Suite queue: finished generations missing from History; the button hid the cost of queueing another
+
+- Done:
+  - Root cause: main and the Image Suite page each wrote the whole session file; a page opened after a job was sent wrote its older list over main's entry. Shared with bug #47 (receipts wiped by the same save; nothing fetched a suite picture without a click).
+  - History is main's (`suite:changed`, `saveSuitePageState`); one job's life in `main/suite-generations.ts`; a collector fetches late pictures; nothing the provider accepted is sent again; failed jobs stay in History with their reason and Try again.
+  - History shows queued, generating, still rendering, failed and not sent, with counts.
+  - Every generate button that queues while running keeps its live price (`GenButtonLabel`).
+- Evidence:
+  - Unfixed build `scripts/suite-queue-verify.mjs`: 4 pass, 15 fail (`tasks/screenshots/2026-12-17T15-38-50-317Z-suite-queue-1/unfixed-build-run.log`).
+  - Fixed build: 26 of 26 at `--scale 1` and `--scale 1.5`; screenshots in `tasks/screenshots/2026-12-17T16-53-40-132Z-suite-queue-1/` and `...16-54-16-335Z-suite-queue-1.5/`.
+  - `npm test` (app): 415 files, 5642 passed, exit 0. `core`: `check:fast` exit 0, 330 tests passed.
+  - Protections out: 20 and 4 tests fail.
+  - Two independent reviews (subagent): their confirmed findings fixed with tests; the rest listed under Left in `tasks/todo.md`.
+- Blocked: the project reviewer (`npm run review` needs GAB_API_KEY/CASCADE_API_KEY, not set here).
+- Next: commit when asked. A running app needs a restart (main and renderer changed). Decide whether to put `out/suite/Angle 12.png` of production `mvzku671-kpq0mz` back into History (lost to this bug before the fix; the file is on disk).
+
+## 2026-12-17: Design page: dragging a reference to reorder it (regression from `1c47340`) (master, not committed)
+
+- Done:
+  - How it failed: the drag never started when the press landed on a hover button or the in-use chip. `1c47340` spread the button rail over the whole picture (two or three columns) and added a fifth button; only the picture was draggable. At the smallest tile size 14 of 20 points on a picture were dead. Empty cards could never be picked up.
+  - Fix in `RefFigure` (`dragProps`): the rail, the chip and the picture in every state pick the tile up; a drag begun on a button shows the picture. Reorder rule, saved data, filters, lightbox: untouched.
+  - New built-app check `app/scripts/ref-reorder-verify.mjs` (real mouse); new tests in `app/test/reference-order.test.ts`.
+- Evidence:
+  - Unfixed build: 37 of 44 (`tasks/screenshots/2026-12-17T18-56-53-146Z-ref-reorder-1/unfixed-build-run.log`).
+  - Fixed build: 44 of 44 at `--scale 1` and `--scale 1.5` (`tasks/screenshots/2026-12-17T19-02-07-297Z-ref-reorder-1/`, `...19-03-37-406Z-ref-reorder-1.5/`).
+  - Fix taken out: 2 of the new unit tests fail.
+  - `npm test` (app): typecheck clean, 415 files, 5646 passed, exit 0. `scripts/ref-category-nav-verify.mjs` (#76/#77) on the fixed build: 43 of 43.
+- Next: commit when asked. A running app needs a restart (renderer changed).
+
+## 2026-12-17: Hidden test mode: tests and checks no longer open Cascade windows over what Chuck is doing (master, not committed)
+
+- Done:
+  - Cause: `npm test` starts no Electron; the windows came from the 38 built-app scripts in `app/scripts`, each of which spawned Electron with a normal window.
+  - `src/main/test-hidden.ts` and `test-hidden-boot.ts` (first import of `index.ts`): with `CASCADE_TEST_HIDDEN=1` or `--test-hidden` every window is `show: false` and stays so, no taskbar button, dialogs, menus, browser, Explorer, notifications and sound are logged instead of shown, the profile is never the real one, and the app leaves when its script is gone.
+  - `scripts/lib/launch.mjs` (`spawnCascade`): the one way a script starts Cascade. Hidden by default, `--visible` to watch, a profile of the run's own required, the process tree ended with the script, a build from before hidden mode refused. All 38 scripts use it; `npm test` runs with the flag.
+  - `scripts/focus-audit.mjs` (records the foreground window and every window that appears while a command runs) and `scripts/hidden-mode-verify.mjs` (the mode itself, on the built app).
+  - Standing rule 4 and "Hidden test mode" in `CASCADE.md`.
+  - Two faults of the hidden window itself, found by running every check hidden and fixed: a maximized window was not maximized in size; the page's animation frames stopped for about 300 ms now and then.
+  - `sequence-magic-verify.mjs` check 13 waited for less than it compared; fixed.
+- Evidence: the table in `tasks/todo.md` (Review). In short: app 5696 tests and core 330 pass; 29 of 33 built-app checks exit 0 hidden; every run 0 windows, 0 foreground changes, 0 processes left; the real profile's newest file is from before the work.
+- Not hidden mode, left as found: `ref-import-verify` (1 check), `assets-menu-verify` (3) and `mograph-verify` (2) expect what the app did before `1c47340`, `0ec8296` and the Refine tab.
+- `--visible` confirmed on screen once, with Chuck's yes: the window opened and came to the front, and the audit reported exactly that (exit 3).
+- Next: commit when asked. A running app needs a restart to have the mode (main changed); the installed Cascade does not have it until the next build.
+
+## 2026-12-17: References: custom names on save, and bulk actions on the Design page (master, not committed)
+
+- Done:
+  - Custom names. The save popup lost or doubled the typed name when typing started in the frame between "suggestion set" and "suggestion selected" (`NamePromptHost`); now one keyed form selecting in a layout effect. One collision rule everywhere (`Hero.001`, `collisionFreeRefName` in `shared/ref-names.ts`; was `_dup` in main and `_001` in the page), and the popup says the final name before Save. "Save image as…" / "Save video as…" on a reference offer the reference's name (`production:saveReferencesAs`, `main/reference-export.ts`).
+  - Bulk actions. Selection across categories (Ctrl+click, Shift range in page order, Ctrl+A for what is shown, Esc or empty space clears, Delete key asks). References' own right-click menu with counts (`reference-menu.tsx`): Save N, Rename N, Move N to (with New category…), Delete N. Dialogs in `reference-bulk.tsx`. Main: `renameReferences` (pipeline), `trashReferencesEach` (reference-trash), four new IPC channels. Rename and delete are one save each, so one Undo; save copies files out and changes nothing in the project.
+  - Hidden test mode gained `CASCADE_TEST_DIALOG_FOLDER`: the patched folder and save dialogs answer with the check's folder instead of "cancelled"; still nothing shown.
+  - Independent review (subagent) of the main changes; four findings fixed, listed in `tasks/todo.md` (Review).
+- Evidence: `tasks/todo.md` (Review). `npm test` 422 files, 5783 passed. Built app: `ref-save-name-verify` 28 of 28, `ref-bulk-verify` 37 of 37 at `--scale 1` and `1.5` (focus audit: clean), `ref-reorder-verify` 44 of 44, `ref-category-nav-verify` 43 of 43, `ref-trash-verify` 64 of 64.
+- Blocked: nothing. `npm run review` not run (no API key); the subagent review stood in.
+- Next: commit when asked. A running app needs a restart (main and renderer changed).
+
+## 2026-12-18: Reference names: Blender's .001 everywhere, the rename that makes room, `_dup` names migrated (master, not committed)
+
+- Done:
+  - Rename: a name held by a reference of the same family is taken from it and the holder gets the lowest free number ("Hero.001" to "Hero": the old "Hero" becomes "Hero.001"); any other taken name numbers the renamed one. Blender 5.3's rule, measured headless. Single and bulk rename share one plan (`planReferenceRenames`) and one rewrite (`applyReferenceRenames`); the bulk preview lists the reference that makes room.
+  - Every path that names a reference is on the one rule, the automatic names too (`Saved Ref`, then `Saved Ref.001`); `normalize` numbers a repeat on every read and save.
+  - `_dup` names are migrated once on open (schema 4, backup in `pre-migration/`), old name kept as an alias; a trashed one on restore.
+  - Independent review (subagent): seven findings fixed (a character's name is not takeable, outdated shots and stashed prompts follow a rename, a job's result keeps a rename made meanwhile, names matched as tags match them, only a video's 720p copy follows, typed `_dup` names survive the Trash, two migration edge cases).
+  - New check `scripts/ref-blender-names-verify.mjs`; `ref-save-name-verify` and `ref-category-nav-verify` expect the new automatic names.
+- Evidence: `tasks/todo.md` (Review). `npm test` 423 files, 5833 passed; core 330 passed. Built app hidden: `ref-blender-names-verify` 36 of 36 at `--scale 1` and `1.5` (focus audit: clean); `ref-save-name` 28, `ref-category-nav` 43, `ref-bulk` 37, `ref-trash` 64, `ref-reorder` 44, `ref-chip` 43, all passing.
+- Blocked: nothing. `npm run review` not run (no API key); the subagent review stood in.
+- Left as found, listed in the Review: a character sheet finds its reference by name; a rename does not reach Image Suite, 3D, Mograph sessions or queued jobs.
+- Next: commit when asked. A running app needs a restart (main and renderer changed).
+
+## 2026-12-18: The @ menu gets type and category filters; the Image Suite never offers a video (master, not committed)
+
+- Done:
+  - One menu (`useRefTagMenu`), one rule table (`REF_TAG_SURFACES`). Every host names its prompt kind and the media it can send. Picture prompts (Image Suite, Generate reference, character description, frame prompts, node frame and edit-image prompts) offer pictures only, with Video and Audio greyed and the reason. Video prompts offer all three; Genjutsu greys Video; 3D and Refine grey Audio.
+  - Filter bar: All/Image/Video/Audio and a category picker (Design-page order, counts). Combined with the typed text; the box keeps the focus and the `@query`. Alt+arrows for both filters, Esc closes the list first, then the menu. An empty result names the filters, with Clear filters.
+  - Remembered per prompt kind (`localStorage`, session copy when storage refuses); a type the prompt can't take is never restored.
+  - `PromptReference.category` from `allPromptRefs`.
+  - Independent review (subagent): six findings fixed. The worst was Esc in the node view blurring the box and then closing the node view.
+  - New check `scripts/ref-tag-filter-verify.mjs`. `pa-suites-verify` and `ref-blender-names-verify` read the references, not the filter buttons.
+- Evidence: `tasks/todo.md` (Review). `npm test` 424 files, 5860 passed. Built app hidden: `ref-tag-filter-verify` 28 of 28 at `--scale 1` and `1.5` (focus audit clean); `pa-suites` 51, `ref-blender-names` 36.
+- Blocked: nothing. `npm run review` not run (no API key); the subagent review stood in.
+- Next: commit when asked. A running app needs a restart (renderer changed).

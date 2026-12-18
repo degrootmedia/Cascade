@@ -150,7 +150,7 @@ export function SequenceGraphModal({ prod, seq, imageModels, videoModels, endFra
   onGenerateEditVideo?: (opts: SequenceEditVideoGenOpts) => void;
   onDropFile: (file: File) => Promise<GraphRef | null> | void;
   onPasteFiles?: (files: File[]) => Promise<GraphRef[]>;
-  onRenameRef?: (refId: string, name: string) => void;
+  onRenameRef?: (refId: string, name: string) => void | Promise<unknown>;
   onWaveformColorRef?: (refId: string, colorId: string) => void;
   onSaveGenerationAsReference?: (rel: string) => Promise<GraphRef | null>;
   /** A video lightbox's saved still comes back here (the workspace applies it). */

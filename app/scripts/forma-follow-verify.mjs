@@ -17,12 +17,13 @@
  *
  * Exit 1 on any failed check.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -76,7 +77,7 @@ function formaProcesses() {
 async function launch() {
   const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port) };
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(require("electron"), [launchDir], { cwd: appDir, env, stdio: "ignore" });
+  const child = spawnCascade(require("electron"), [launchDir], { cwd: appDir, env, stdio: "ignore" });
   let browser;
   for (let i = 0; i < 80 && !browser; i++) {
     try {

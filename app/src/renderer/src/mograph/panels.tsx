@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { AssistantComposer, type ComposerCost } from "../components/AssistantComposer.js";
 import type { PromptContentHandle } from "../components/PromptContentEditor.js";
 import type { PromptReference } from "../components/production/references.js";
+import { REF_TAG_SURFACES } from "../components/production/ref-tag-menu.js";
 import { Transcript } from "../components/Transcript.js";
 import { confirmDestructive } from "../components/ConfirmDialog.js";
 import { showImageMenuAt } from "../components/image-context-menu.js";
@@ -21,7 +22,7 @@ import { GenerationMenu, useGenerationMenu } from "../components/generation-menu
 import { askReferenceSave } from "../components/NamePromptDialog.js";
 import { referenceCategoryCreator } from "../components/reference-category-create.js";
 import { openImageSuite } from "../features/suite/suite-handoff.js";
-import { nextNumberedRefName, sanitizeReferenceName } from "../../../shared/ref-names.js";
+import { collisionFreeRefName, sanitizeReferenceName } from "../../../shared/ref-names.js";
 import { ExampleText, exampleRefNames, mographExamples } from "../components/production/reference-examples.js";
 
 const EXAMPLES = [
@@ -75,6 +76,7 @@ export function StartCard({ model, references, notice, onStart }: { model: strin
           value={text}
           onChange={setText}
           references={references}
+          tagSurface={REF_TAG_SURFACES.mographChat}
           contentRef={boxRef}
           placeholder="Describe the video. @ tags a reference."
           ariaLabel="Message to Mograph Suite"
@@ -188,6 +190,7 @@ export function ChatPanel({ ctl, model, references, onAttach, onReviewStoryboard
         value={text}
         onChange={setText}
         references={references}
+        tagSurface={REF_TAG_SURFACES.mographChat}
         contentRef={boxRef}
         placeholder={ctl.busy ? "The assistant is working…" : "Describe a video or a change. @ tags a reference."}
         ariaLabel="Message to Mograph Suite"
@@ -456,9 +459,10 @@ export function ExportPanel({
     await askReferenceSave({
       title: "Save as reference",
       label: `${/\.mp4$/i.test(file) ? "The video" : "The frame"} becomes a reference. This name is how prompts cite it (@[name]).`,
-      initialName: names.some((n) => n.toLowerCase() === base.toLowerCase()) ? nextNumberedRefName(names, base) : base,
+      initialName: collisionFreeRefName(names, base),
       confirmLabel: "Save reference",
       categories,
+      existingNames: names,
       onCreateCategory: referenceCategoryCreator(productionId),
       onConfirm: async (c) => {
         try {

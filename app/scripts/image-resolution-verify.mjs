@@ -26,7 +26,7 @@
  *
  * Output: <out>/<timestamp>-image-resolution-<scale>/*.png and report.json. Exit 1 on any failed check or logged error.
  */
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as http from "node:http";
@@ -34,6 +34,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -194,7 +195,7 @@ const savedConfig = () => JSON.parse(fs.readFileSync(docFile, "utf8")).openArt;
 async function launch() {
   const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port), CASCADE_ANTHROPIC_BASE_URL: stub.url };
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(require("electron"), [...(scale ? [`--force-device-scale-factor=${scale}`] : []), launchDir], { cwd: cliDir, env, stdio: "ignore" });
+  const child = spawnCascade(require("electron"), [...(scale ? [`--force-device-scale-factor=${scale}`] : []), launchDir], { cwd: cliDir, env, stdio: "ignore" });
   let browser;
   for (let i = 0; i < 80 && !browser; i++) {
     try {

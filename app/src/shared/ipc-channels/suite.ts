@@ -7,4 +7,6 @@ export const suiteChannels = {
   "suite:useAsFrame": { method: "useSuiteEntryAsFrame", kind: "invoke" },
   "suite:generate": { method: "generateSuiteImage", kind: "invoke" },
   "suite:recheckEntry": { method: "recheckSuiteEntry", kind: "invoke" },
+  /** main → renderer: a production's History changed (a job was accepted, landed, failed, or was deleted). */
+  "suite:changed": { method: "onSuiteChanged", kind: "send" },
 } as const;

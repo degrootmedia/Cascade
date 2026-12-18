@@ -139,7 +139,7 @@ describe("paste after dismissing a suggestion", () => {
 
     // The paste created a reference, but the dismissed suggestion stays gone.
     const last = savedProds[savedProds.length - 1];
-    expect((last?.references as Array<Record<string, unknown>> | undefined)?.some((r) => r.name === "Ref_001")).toBe(true);
+    expect((last?.references as Array<Record<string, unknown>> | undefined)?.some((r) => r.name === "Ref")).toBe(true);
     expect((last?.suggestedReferences as unknown[] | undefined)?.length ?? 0).toBe(0);
     expect(host.querySelectorAll(".prod-suggestion").length).toBe(0);
 

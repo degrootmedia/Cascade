@@ -144,7 +144,7 @@ describe("lesson: new migration needs a schema-version bump (2026-09-14)", () =>
     const names = [...src.matchAll(/^(?:export )?function (migrate\w+)/gm)].map((m) => m[1]).sort();
     const version = Number(src.match(/PRODUCTION_SCHEMA_VERSION = (\d+)/)?.[1]);
     // Adding/removing a migrate* function? Bump PRODUCTION_SCHEMA_VERSION and update this pair.
-    expect({ names, version }).toEqual({ names: ["migrateBoardArtwork", "migrateGraphPipes", "migrateShotGraph"], version: 3 });
+    expect({ names, version }).toEqual({ names: ["migrateBoardArtwork", "migrateGraphPipes", "migrateReferenceDupNames", "migrateShotGraph"], version: 4 });
   });
 });
 

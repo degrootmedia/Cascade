@@ -11,6 +11,7 @@ import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Production } from "../../../../shared/ipc.js";
 import { isMagicCitablePurpose, magicCastNeeds, magicRefRoster, type MagicCastNeed, type MagicRefRosterEntry } from "../../../../shared/magic-refs.js";
+import { compareRefNames } from "../../../../shared/ref-names.js";
 import { allPromptRefs } from "./references.js";
 
 const KIND_LABEL: Record<string, string> = {
@@ -66,7 +67,7 @@ export function MagicCastReview({ prod, busy, onMap, onConfirm, onTextOnly, onCr
     const wantedPurpose = need.kind === "location" ? "environment" : "subject";
     return roster
       .filter((e) => isMagicCitablePurpose(e.purpose))
-      .sort((a, b) => Number(b.purpose === wantedPurpose) - Number(a.purpose === wantedPurpose) || a.name.localeCompare(b.name));
+      .sort((a, b) => Number(b.purpose === wantedPurpose) - Number(a.purpose === wantedPurpose) || compareRefNames(a.name, b.name));
   };
   const notCastable = roster.filter((e) => !isMagicCitablePurpose(e.purpose));
 

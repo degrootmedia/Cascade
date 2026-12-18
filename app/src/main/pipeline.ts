@@ -30,6 +30,7 @@ import {
   removeRefTag,
   replaceSourceTag,
   renameRefTag,
+  renameRefTags,
   stripBrandParagraph,
   stripReferenceClause,
   stripStyleParagraph,
@@ -44,7 +45,7 @@ import { CHARACTER_SHEET_TEMPLATE, EDIT_IMAGE_TEMPLATE, renderPromptTemplate } f
 import { isBrandAttached, promptRefsFor, renderPromptText, renderShotPrompt, stripSharedSections, styleEdgePresent } from "../shared/graph/render.js";
 import { videoNodesFor } from "../shared/graph/materialize.js";
 import { resolveSelectedOutput, resolveShotDisplay } from "../shared/selected-output.js";
-import { buildRefNameIndex, canonicalRefName, nextNumberedRefName, refAliasConflict, refLookupKey, sanitizeAliases, sanitizeReferenceName } from "../shared/ref-names.js";
+import { buildRefNameIndex, canonicalRefName, collisionFreeRefName, copiesThatFollow, legacyDupBase, planReferenceRenames, refAliasConflict, refLookupKey, referenceNameError, sanitizeAliases, sanitizeReferenceName, type PlannedRename } from "../shared/ref-names.js";
 import type { ReferenceCategory, ReferenceSaveOptions } from "../shared/ipc/production.js";
 import { cleanReferenceCategoryName, findReferenceCategoryByName, referenceCategoryNameError } from "../shared/ref-categories.js";
 import { createMediaService, type MediaService } from "./media.js";
@@ -3121,11 +3122,11 @@ export function deleteGeneration(p: Production, shot: ProductionShot, rel: strin
 /** Extensions treated as video (not image) when a saved reference is stored. */
 const VIDEO_REF_EXTS = new Set([".mp4", ".mov", ".webm", ".m4v", ".mkv", ".avi"]);
 
-/** The reference name for a "Save as reference" action: "Saved Ref_001",
- *  then "Saved Ref_002", … — the first suffix no existing reference already
- *  uses (case-insensitive). Pure; exposed for tests. */
+/** The reference name for a "Save as reference" action nobody named: "Saved
+ *  Ref", then "Saved Ref.001", "Saved Ref.002", … by the one rule for a taken
+ *  name (`collisionFreeRefName`). Pure; exposed for tests. */
 export function savedRefName(existingNames: Iterable<string>): string {
-  return nextNumberedRefName(existingNames, "Saved Ref");
+  return collisionFreeRefName(existingNames, "Saved Ref");
 }
 
 /** A popup-chosen category id, kept only when the production still has that
@@ -3183,7 +3184,7 @@ export function saveGenerationAsReference(p: Production, rel: string, opts?: Ref
 /**
  * Save the frame a video is paused on as a new image reference: extract the
  * exact `timeSec` frame via ffmpeg and store it in referencesDir as
- * `Video still_001.jpg` (then _002, …), appended as a `CustomRef`. The reference
+ * `Video still.jpg` (then `Video still.001`, …), appended as a `CustomRef`. The reference
  * is NOT tagged into any prompt — attaching it is an explicit action. Returns
  * the created reference. Callers save the production.
  */
@@ -3336,9 +3337,7 @@ export function saveSequenceVideoAsReference(p: Production, seq: ShotSequence): 
   if (!fs.existsSync(src) || !fs.statSync(src).isFile()) return null;
   const ext = path.extname(rel).toLowerCase() || ".mp4";
   const base = (seq.name || "Shot Sequence").trim().slice(0, 80) || "Shot Sequence";
-  const taken = new Set((p.references ?? []).map((r) => r.name.trim().toLowerCase()));
-  let name = base;
-  for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${base} (${i})`;
+  const name = collisionFreeRefName((p.references ?? []).map((r) => r.name), base);
   const dir = p.assets.referencesDir;
   fs.mkdirSync(assetPath(p, dir), { recursive: true });
   const safe = name.replace(/[\\/:*?"<>|]/g, "_");
@@ -6080,7 +6079,7 @@ export function importBoardDataUrl(
   fs.writeFileSync(assetPath(p, rel), bytes);
   mediaFiles.register(p, rel, "image", "imported");
   const refId = `ref-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-  p.references = [...(p.references ?? []), { id: refId, name: stem, imagePath: rel, shotIds: [] }];
+  p.references = [...(p.references ?? []), { id: refId, name: uniqueReferenceName(p, refId, stem), imagePath: rel, shotIds: [] }];
   // Board frame from the same bytes — mirrors the image branch of
   // `applyGraphRefOutput` (reference piped to output renders the frame).
   const { jpegRel } = writeBoardFrame(p, shot, bytes, ext);
@@ -6147,7 +6146,7 @@ export function importBoardVideo(
  * output), so Animatic plays it and Assembly takes it. The export is copied
  * into References once: using it again, on this shot or another, pipes the
  * reference the first use made (same file name and size). The reference is
- * named after the video, numbered when a reference already has that name.
+ * named after the video, numbered (".001") when a reference already has that name.
  */
 export function pipeVideoFileToShot(p: Production, shotId: string, src: string, name: string, emit: EmitFn): { shotNumber: string; refName: string } {
   const shot = p.scenes.flatMap((s) => s.shots).find((s) => s.id === shotId);
@@ -6162,10 +6161,7 @@ export function pipeVideoFileToShot(p: Production, shotId: string, src: string, 
   if (!ref) {
     const rel = freeReferencePath(p, base);
     fs.copyFileSync(src, assetPath(p, rel));
-    const clean = sanitizeReferenceName(name) || "Mograph video";
-    const names = (p.references ?? []).map((r) => r.name);
-    const free = !names.some((n) => n.trim().toLowerCase() === clean.toLowerCase());
-    const refId = addClipReference(p, rel, free ? clean : nextNumberedRefName(names, clean));
+    const refId = addClipReference(p, rel, sanitizeReferenceName(name) || "Mograph video");
     ref = (p.references ?? []).find((r) => r.id === refId)!;
   }
   pipeClipToOutput(shot, ref.id, ref.mediaPath!);
@@ -6203,12 +6199,13 @@ function freeReferencePath(p: Production, base: string): string {
   return rel;
 }
 
-/** Register a video written at `rel` (in References) and add it as a reference video: its id. */
+/** Register a video written at `rel` (in References) and add it as a reference
+ *  video: its id. A name another reference has is numbered (".001"). */
 function addClipReference(p: Production, rel: string, name: string): string {
   mediaFiles.register(p, rel, "video", "imported");
   queueVideoFilePostProcess(assetPath(p, rel));
   const refId = newRefId();
-  p.references = [...(p.references ?? []), { id: refId, name, media: "video" as const, mediaPath: rel, shotIds: [] }];
+  p.references = [...(p.references ?? []), { id: refId, name: uniqueReferenceName(p, refId, name), media: "video" as const, mediaPath: rel, shotIds: [] }];
   return refId;
 }
 
@@ -6440,19 +6437,14 @@ export function deleteReference(p: Production, refId: string, emit: EmitFn, disp
 }
 
 /**
- * Resolve a rename target against the production's other references: a name
- * another reference already owns gets `_dup` appended ("Hero" → "Hero_dup",
- * then "Hero_dup_dup", …) so two references can never share a name. Matching is
- * case-insensitive and ignores the reference being renamed.
+ * Resolve a wanted name against the production's other references: a name
+ * another reference already owns is numbered ("Hero" → "Hero.001", then
+ * "Hero.002", …; see `collisionFreeRefName`, the one rule main and the page
+ * share) so two references can never share a name. Matching is
+ * case-insensitive and ignores the reference being named (`refId`).
  */
 export function uniqueReferenceName(p: Production, refId: string, base: string): string {
-  const taken = new Set<string>();
-  for (const r of p.references ?? []) {
-    if (r.id !== refId) taken.add(r.name.trim().toLowerCase());
-  }
-  let candidate = base;
-  while (taken.has(candidate.toLowerCase())) candidate = `${candidate}_dup`;
-  return candidate;
+  return collisionFreeRefName((p.references ?? []).filter((r) => r.id !== refId).map((r) => r.name), base);
 }
 
 /**
@@ -6467,8 +6459,8 @@ export function uniqueReferenceName(p: Production, refId: string, base: string):
 /** Apply a text transform across all prompt stores that can cite a
  *  reference (composer, video, edit, edit-video, edit nodes, tween blocks,
  *  magic prompts). Shared by rename, alias assignment, and dismissal. */
-function mapPromptStores(p: Production, rename: (text: string) => string): void {
-  for (const shot of promptHolders(p)) {
+function mapPromptStores(p: Production, rename: (text: string) => string, shots: ProductionShot[] = promptHolders(p)): void {
+  for (const shot of shots) {
     if (shot.graphSequence) shot.graphSequence = mapSequencePrompts(shot.graphSequence, rename);
     if (Array.isArray(shot.graphEditNodes)) {
       shot.graphEditNodes = shot.graphEditNodes.map((n) => {
@@ -6508,26 +6500,174 @@ function mapPromptStores(p: Production, rename: (text: string) => string): void 
   }
 }
 
+/** The names of the project's characters and products. A tag finds one of
+ *  them before a reference of the same name, so a rename never takes such a
+ *  name from the reference that has it (`planReferenceRenames`, `fixed`). */
+export function castNames(p: Pick<Production, "characters" | "products">): string[] {
+  return [...(p.characters ?? []), ...(p.products ?? [])].map((e) => e?.name).filter((n): n is string => typeof n === "string" && !!n.trim());
+}
+
 /** Rewrite every `@[from]` tag to `@[to]` across all prompt stores. */
 function rewriteRefTagEverywhere(p: Production, from: string, to: string): void {
   mapPromptStores(p, (text) => renameRefTag(text, from, to));
 }
 
+/**
+ * The Design page's rename of one reference (a tile's name field, a node's):
+ * the name as typed, settled by `planReferenceRenames`, the plan a bulk
+ * rename uses. A name another reference of the same family holds is taken
+ * from it, and that reference is numbered to make room ("Hero.001" renamed to
+ * "Hero": the old "Hero" becomes "Hero.001"), as Blender does; any other name
+ * in use numbers this one ("Villain" renamed to "Hero" becomes "Hero.001").
+ * Both changes are one step in the document, so no two references ever share
+ * a name, and everything bound by name follows (`applyReferenceRenames`).
+ */
 export function renameReference(p: Production, refId: string, newName: string, emit: EmitFn): Production {
-  const ref = (p.references ?? []).find((r) => r.id === refId);
+  const refs = p.references ?? [];
+  const ref = refs.find((r) => r.id === refId);
   if (!ref) throw new Error("Reference not found.");
-  const trimmed = newName.trim();
-  if (!trimmed) throw new Error("Reference name can't be empty.");
-  const oldName = ref.name;
-  const name = uniqueReferenceName(p, refId, trimmed);
-  if (oldName === name) return p;
-  // Keep the old name resolvable: external/older prompts citing `@[oldName]`
-  // still upload this reference via its alias even after the tag rewrite below.
-  const aliases = sanitizeAliases([...(ref.aliases ?? []), oldName], name);
-  p.references = (p.references ?? []).map((r) => (r.id === refId ? { ...r, name, aliases: aliases.length ? aliases : undefined } : r));
-  rewriteRefTagEverywhere(p, oldName, name);
-  emit(`Renamed reference "${oldName}" to "${name}".`);
+  if (!newName.trim()) throw new Error("Reference name can't be empty.");
+  const changed = planReferenceRenames(refs, [{ id: refId, name: newName }], { asTyped: true, fixed: castNames(p) }).filter((c) => c.from !== c.to);
+  if (!changed.length) {
+    // Asked for another name and kept its own: the name is a character's or a
+    // product's, and the reference that has it stays with it (`castNames`).
+    const asked = newName.trim();
+    if (refLookupKey(asked) !== refLookupKey(ref.name)) {
+      const whose = (p.characters ?? []).some((c) => refLookupKey(c.name ?? "") === refLookupKey(asked)) ? "a character" : "a product";
+      const holder = refs.find((r) => r.id !== refId && refLookupKey(r.name) === refLookupKey(asked));
+      emit(`Reference "${ref.name}" keeps its name: "${asked}" is the name of ${whose}, and the reference called "${holder?.name ?? asked}" stays with it.`);
+    }
+    return p;
+  }
+  applyReferenceRenames(p, changed);
+  const [own, ...room] = [...changed.filter((c) => c.id === refId), ...changed.filter((c) => c.id !== refId)];
+  const said = (c: PlannedRename): string => `"${c.from}" to "${c.to}"`;
+  // A rename that asked for the name it has, with a twin of that name in the
+  // list, only moves the twin.
+  if (own?.id !== refId) emit(`Renamed reference ${said(own)}: "${own.from}" is another reference's name.`);
+  else emit(`Renamed reference ${said(own)}.${room.map((c) => ` The reference that was called "${c.from}" is now "${c.to}".`).join("")}`);
   return p;
+}
+
+/**
+ * Rename several references in one step, to the names `planReferenceRenames`
+ * gives (the same plan the dialog previews, so what it showed is what happens). Nothing changes unless every one can
+ * be renamed (each id is a reference, each name is usable). Returns what
+ * changed, a reference that only made room for another included; the caller
+ * saves `p` once (one undo step).
+ */
+export function renameReferences(p: Production, renames: ReadonlyArray<{ id: string; name: string }>, emit: EmitFn): Array<{ id: string; from: string; to: string }> {
+  const refs = p.references ?? [];
+  for (const r of renames) {
+    const ref = refs.find((x) => x.id === r.id);
+    if (!ref) throw new Error("Reference not found.");
+    const problem = referenceNameError(r.name ?? "");
+    if (problem) throw new Error(`"${ref.name}" can't be renamed: ${problem}`);
+  }
+  const changed = planReferenceRenames(refs, renames, { fixed: castNames(p) }).filter((c) => c.from !== c.to);
+  if (!changed.length) return [];
+  applyReferenceRenames(p, changed);
+  emit(`Renamed ${changed.length} reference${changed.length === 1 ? "" : "s"}: ${changed.map((c) => `"${c.from}" → "${c.to}"`).join(", ")}.`);
+  return changed.map(({ id, from, to: name }) => ({ id, from, to: name }));
+}
+
+/**
+ * Give references new names, all in one step: the one place a reference's
+ * name changes (a single rename, a bulk rename, the `_dup` migration). The
+ * names must already be settled so that no two references end with the same
+ * one (`planReferenceRenames`). Ids, order, files, categories and wiring are
+ * not touched: only the name, and what is bound by it. All the `@[name]`
+ * tags are rewritten together, so names that trade places stay with their own
+ * reference. Each reference keeps its old name as an alias (stale or outside
+ * prompts citing `@[oldName]` still find it), except where another reference
+ * now goes by that name.
+ */
+function applyReferenceRenames(p: Production, changed: ReadonlyArray<{ id: string; from: string; to: string }>): void {
+  const refs = p.references ?? [];
+  const to = new Map(changed.map((c) => [c.id, c.to]));
+  const namesAfter = new Set(refs.map((r) => refLookupKey(to.get(r.id) ?? r.name ?? "")));
+  p.references = refs.map((r) => {
+    const name = to.get(r.id);
+    if (name === undefined) return r;
+    const kept = namesAfter.has(refLookupKey(r.name ?? "")) ? (r.aliases ?? []) : [...(r.aliases ?? []), r.name];
+    const aliases = sanitizeAliases(kept, name);
+    return { ...r, name, aliases: aliases.length ? aliases : undefined };
+  });
+  // A tag that already finds the new name (it differs in letter case or spacing only) is left as typed, as a single rename leaves it.
+  const tags = new Map(changed.filter((c) => refLookupKey(c.from) !== refLookupKey(c.to)).map((c) => [refLookupKey(c.from), c.to]));
+  const retag = (text: string): string => renameRefTags(text, tags);
+  // A name can pass to another reference in the same step ("Hero.001" taking
+  // "Hero" from its holder, "Hero 1" and "Hero 2" trading places), and a name
+  // beats an alias, so the old name kept as an alias cannot be what keeps a
+  // prompt pointing at its reference: every prompt the project holds follows
+  // the rename. That is the shots and sequences, the shots set aside as
+  // outdated (one can be restored), the prompts stashed for a re-read of the
+  // script, the style text, character and style text, and the Story Bible,
+  // which binds by plain name.
+  mapPromptStores(p, retag, [...promptHolders(p), ...(p.outdatedShots ?? [])]);
+  if (p.promptOverrides && typeof p.promptOverrides === "object") {
+    p.promptOverrides = Object.fromEntries(Object.entries(p.promptOverrides).map(([number, text]) => [number, typeof text === "string" ? retag(text) : text]));
+  }
+  if (typeof p.visualStyle === "string") p.visualStyle = retag(p.visualStyle);
+  p.characters = (p.characters ?? []).map((c) => {
+    const key = typeof c.key === "string" ? retag(c.key) : c.key;
+    const description = typeof c.builder?.description === "string" ? retag(c.builder.description) : undefined;
+    if (key === c.key && (description === undefined || description === c.builder?.description)) return c;
+    return { ...c, key, ...(c.builder && description !== undefined ? { builder: { ...c.builder, description } } : {}) };
+  });
+  p.styles = (p.styles ?? []).map((s) => {
+    const prompt = typeof s.prompt === "string" ? retag(s.prompt) : s.prompt;
+    return prompt === s.prompt ? s : { ...s, prompt };
+  });
+  if (p.magicBible) {
+    const named = new Map(changed.map((c) => [refLookupKey(c.from), c.to]));
+    const rename = (name: string): string => (typeof name === "string" ? named.get(refLookupKey(name)) ?? name : name);
+    const unique = (names: string[]): string[] => names.filter((n, i) => names.indexOf(n) === i);
+    p.magicBible = {
+      ...p.magicBible,
+      entities: (p.magicBible.entities ?? []).map((e) => ({
+        ...e,
+        ...(e.refName !== undefined ? { refName: rename(e.refName) } : {}),
+        ...(Array.isArray(e.refNames) ? { refNames: unique(e.refNames.map(rename)) } : {}),
+      })),
+      shotPlans: (p.magicBible.shotPlans ?? []).map((sp) => (Array.isArray(sp.mustCite) ? { ...sp, mustCite: unique(sp.mustCite.map(rename)) } : sp)),
+    };
+  }
+}
+
+/**
+ * One-time upgrade of names the rule before 2026-12-17 made: "Hero_dup" and
+ * "Hero_dup_dup" become what today's rule gives a second and third "Hero"
+ * ("Hero.001", "Hero.002"; plain "Hero" when nothing goes by that name any
+ * more). Each is a rename like any other (`applyReferenceRenames`): the
+ * reference keeps its id, card, category, files and wiring, the prompts that
+ * cited `@[Hero_dup]` cite the new name, and the old name stays as an alias
+ * for anything outside the project that still says it. A new name is never
+ * one that a reference, character or product already answers to (name or
+ * alias), so the upgrade itself cannot make two names meet or move a tag to
+ * another reference. Returns what was renamed.
+ */
+export function upgradeLegacyDupNames(p: Production): Array<{ id: string; from: string; to: string }> {
+  const refs = p.references ?? [];
+  const legacy = refs.filter((r) => typeof r.name === "string" && legacyDupBase(r.name) !== null);
+  if (!legacy.length) return [];
+  const upgrading = new Set(legacy.map((r) => r.id));
+  const spoken = (pool: ReadonlyArray<{ name: string; aliases?: string[] }>): string[] => pool.flatMap((e) => [e.name, ...(e.aliases ?? [])]);
+  const taken = new Set(
+    [...spoken(p.characters ?? []), ...spoken(p.products ?? []), ...spoken(refs.filter((r) => !upgrading.has(r.id))), ...legacy.flatMap((r) => r.aliases ?? [])]
+      .filter((n): n is string => typeof n === "string")
+      .map(refLookupKey),
+  );
+  const changed: Array<{ id: string; from: string; to: string }> = [];
+  for (const r of legacy) {
+    const name = collisionFreeRefName(taken, legacyDupBase(r.name)!);
+    taken.add(refLookupKey(name));
+    changed.push({ id: r.id, from: r.name, to: name });
+  }
+  // A video's 720p copy is found by its source's name: it is renamed with it.
+  changed.push(...copiesThatFollow(refs, changed, taken).map(({ id, from, to }) => ({ id, from, to })));
+  applyReferenceRenames(p, changed);
+  return changed;
 }
 
 /**

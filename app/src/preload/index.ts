@@ -141,6 +141,11 @@ function buildApi(): CascadeApi {
     ipcRenderer.on("production:jobsChanged", listener);
     return () => ipcRenderer.removeListener("production:jobsChanged", listener);
   };
+  api.onSuiteChanged = (cb: (e: import("../shared/ipc.js").SuiteChanged) => void) => {
+    const listener = (_e: unknown, e: import("../shared/ipc.js").SuiteChanged) => cb(e);
+    ipcRenderer.on("suite:changed", listener);
+    return () => ipcRenderer.removeListener("suite:changed", listener);
+  };
   api.onGenerationsChanged = (cb: (snapshot: import("../shared/ipc.js").GenerationSnapshot) => void) => {
     const listener = (_e: unknown, snapshot: import("../shared/ipc.js").GenerationSnapshot) => cb(snapshot);
     ipcRenderer.on("production:generationsChanged", listener);

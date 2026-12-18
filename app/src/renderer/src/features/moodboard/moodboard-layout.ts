@@ -17,6 +17,7 @@ import type {
   MoodboardNote,
 } from "../../../../shared/ipc.js";
 import { THUMB_TIERS, thumbTierFor, settledThumbTierFor } from "../../components/production/thumb-url.js";
+import { compareRefNames } from "../../../../shared/ref-names.js";
 
 export const MOODBOARD_VERSION = 1 as const;
 
@@ -415,7 +416,7 @@ export function nextZ(nodes: MoodboardNodeLayout[]): number {
 /** Deterministic shelf packing: category then name, `MB_SHELF_COLS` columns. */
 export function autoLayoutNodes(refs: MoodboardRefKey[], startY = 0): MoodboardNodeLayout[] {
   const sorted = [...refs].sort(
-    (a, b) => (a.categoryId ?? "").localeCompare(b.categoryId ?? "") || a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+    (a, b) => (a.categoryId ?? "").localeCompare(b.categoryId ?? "") || compareRefNames(a.name, b.name) || a.id.localeCompare(b.id),
   );
   return sorted.map((r, i) => ({
     refId: r.id,

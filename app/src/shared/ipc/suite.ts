@@ -19,7 +19,8 @@ export type SuiteMode = "generate" | "edit" | "upscale";
 
 /** One immutable generation/edit result in the suite timeline. */
 export interface SuiteEntry {
-  /** Stable uuid (renderer-generated). */
+  /** Stable id. The page that sends a job chooses it (`SuiteGenerateRequest.id`), so the page, the queue's job and
+   *  History all name the same job from the moment it is queued; main makes one when none is given. */
   id: string;
   /**
    * The suite image this one was made from: an Edit's or Upscale's source, when that source is a suite image
@@ -58,8 +59,46 @@ export interface SuiteEntry {
   params?: GenParams;
   /** Live credit quote captured at submit time (display only). */
   quotedCredits?: number;
-  /** Failure message when the submit failed (the entry is kept for history). */
+  /** Why the job failed, in the provider's words when it gave any. With no `outputPath` and no `pending` the entry is
+   *  a failed job kept in History (Try again, Delete). Beside a `pending` receipt it is only why the wait ended: the
+   *  job is still fetched. */
   error?: string | null;
+  /** Beside a `pending` receipt: the job's cost is in Expenses already (its own call recorded it and got the
+   *  picture; only saving the picture failed), so the fetch that lands it must not record it again. */
+  paid?: true;
+}
+
+/** What History shows an entry as. `rendering`: the provider has the job and its result is fetched when it is ready
+ *  (the wait that sent it is over, or Cascade was closed meanwhile). Whether a job of this window's queue is still
+ *  waiting for it ("generating") is the queue's knowledge, not the entry's. */
+export type SuiteEntryState = "done" | "rendering" | "failed";
+
+export function suiteEntryState(entry: Pick<SuiteEntry, "outputPath" | "pending" | "error">): SuiteEntryState {
+  if (entry.pending) return "rendering";
+  return entry.outputPath ? "done" : "failed";
+}
+
+/** The page's own part of a session: what is being typed and which picture is shown. History (`entries`) is main's
+ *  and is never written from a page: a page's copy of it is older than main's the moment a job it did not send, or
+ *  sent before it was reopened, finishes (2026-12-17: pictures were made, saved, and then dropped from History by the
+ *  page's next save). */
+export interface SuiteSessionState {
+  draft: SuiteDraft;
+  selectedId: string | null;
+}
+
+/** Told to every window when main changes a production's History (`suite:changed`). */
+export interface SuiteChanged {
+  productionId: string;
+  entries: SuiteEntry[];
+}
+
+/** An entry id a page may choose: short, and safe as a file-free key. */
+export const SUITE_ENTRY_ID = /^[A-Za-z0-9._-]{1,80}$/;
+
+/** A fresh entry id (the page's, or main's for a request that names none). */
+export function newSuiteEntryId(): string {
+  return `suite-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
 /** The prompt-panel draft, persisted so it survives tab switches and restarts. */
@@ -102,6 +141,10 @@ export type SuiteExportTarget = "references";
  *  the active `MediaProvider` resolves (or "auto"/empty for the house
  *  default). */
 export interface SuiteGenerateRequest {
+  /** The id of the History entry this job makes (`SUITE_ENTRY_ID`), chosen by the sender. A request sent again with
+   *  the id of a job that failed replaces that entry (Try again, the queue's Retry); one whose entry is in History or
+   *  still rendering at the provider is refused, so a replayed request is never paid for twice. */
+  id?: string;
   kind: SuiteMode;
   model: string;
   resolution: string;
@@ -215,7 +258,7 @@ function normalizeSuiteMode(v: unknown): SuiteMode {
   return v === "edit" ? "edit" : v === "upscale" ? "upscale" : "generate";
 }
 
-function normalizeDraft(raw: unknown): SuiteDraft {
+export function normalizeSuiteDraft(raw: unknown): SuiteDraft {
   const d = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const draft: SuiteDraft = {
     mode: normalizeSuiteMode(d.mode),
@@ -257,6 +300,16 @@ function normalizePending(raw: unknown): PendingImageGen | undefined {
   if (refHashes.length) pending.refHashes = refHashes;
   const refUrls = stringList(r.refUrls).filter((u) => /^https?:\/\//.test(u)).slice(0, 32);
   if (refUrls.length) pending.refUrls = refUrls;
+  // The options the job was sent with: a fetched picture is priced with them, as its own call would have been.
+  // (They were dropped here, so a fetch recorded the cost of the model's defaults.)
+  if (r.params && typeof r.params === "object" && !Array.isArray(r.params)) {
+    const params: NonNullable<PendingImageGen["params"]> = {};
+    for (const [k, val] of Object.entries(r.params as Record<string, unknown>).slice(0, 64)) {
+      if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") params[k] = val;
+      else if (Array.isArray(val) && val.every((x) => typeof x === "string")) params[k] = val as string[];
+    }
+    if (Object.keys(params).length) pending.params = params;
+  }
   return pending;
 }
 
@@ -265,9 +318,10 @@ function normalizeEntry(raw: unknown): SuiteEntry | null {
   const e = raw as Record<string, unknown>;
   if (typeof e.id !== "string" || !e.id) return null;
   const pending = normalizePending(e.pending);
-  // A finished entry must name a real output file; a pending entry has no
-  // file yet (its receipt is the durable handle), so it may carry "".
-  if (!pending && (typeof e.outputPath !== "string" || !isProductionRelative(e.outputPath))) return null;
+  const failed = typeof e.error === "string" && !!e.error;
+  // A finished entry must name a real output file. A pending entry has no file yet (its receipt is the durable
+  // handle) and a failed one never gets one (its reason is what History shows), so those may carry "".
+  if (!pending && !failed && (typeof e.outputPath !== "string" || !isProductionRelative(e.outputPath))) return null;
   if (typeof e.outputPath === "string" && e.outputPath && !isProductionRelative(e.outputPath)) return null;
   const entry: SuiteEntry = {
     id: e.id,
@@ -291,6 +345,7 @@ function normalizeEntry(raw: unknown): SuiteEntry | null {
   if (params) entry.params = params;
   if (typeof e.quotedCredits === "number" && Number.isFinite(e.quotedCredits)) entry.quotedCredits = e.quotedCredits;
   if (typeof e.error === "string" && e.error) entry.error = e.error.slice(0, 2000);
+  if (pending && e.paid === true) entry.paid = true;
   return entry;
 }
 
@@ -303,7 +358,7 @@ export function normalizeSuiteSession(raw: unknown): SuiteSession {
     ? s.entries.map(normalizeEntry).filter((e): e is SuiteEntry => e !== null)
     : [];
   const selectedId = typeof s.selectedId === "string" && entries.some((e) => e.id === s.selectedId) ? s.selectedId : null;
-  return { version: 1, entries, selectedId, draft: normalizeDraft(s.draft) };
+  return { version: 1, entries, selectedId, draft: normalizeSuiteDraft(s.draft) };
 }
 
 /** True when `rel` is a safe production-relative path: non-empty, no NUL, and

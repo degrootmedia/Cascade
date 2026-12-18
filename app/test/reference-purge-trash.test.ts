@@ -347,6 +347,37 @@ describe("the project Trash", () => {
     expect(s.refIds ?? []).toEqual([]);
   });
 
+  // 2026-12-18: the old rule's names ("Hero_dup") are migrated when a project
+  // loads; one that was in the Trash at the time is migrated when it comes back.
+  it("a reference trashed under an old _dup name comes back under today's rule, and the old name still finds it", () => {
+    commit((p) => { p.references!.find((r) => r.id === "ref-clip")!.name = "Hero_dup"; });
+    const { trashed } = commit((p) => trashReferences(p, ["ref-clip"], noEmit));
+    // As a build from before the upgrade wrote the item: with no mark of today's naming.
+    const itemFile = path.join(doc().meta.folder, referenceTrashDir(), trashed[0].itemId, "item.json");
+    const item = JSON.parse(fs.readFileSync(itemFile, "utf8")) as Record<string, unknown>;
+    expect(item.numberedNames).toBe(true);
+    delete item.numberedNames;
+    fs.writeFileSync(itemFile, JSON.stringify(item), "utf8");
+    const restored = commit((p) => restoreReferenceFromTrash(p, trashed[0].itemId, noEmit));
+    dropTrashItem(doc(), trashed[0].itemId);
+
+    expect(restored.ref.name).toBe("Hero.001");
+    expect(restored.ref.aliases).toEqual(["Hero_dup"]);
+    expect(doc().references!.map((r) => r.name).filter((n) => /_dup/.test(n))).toEqual([]);
+    expect(doc().references!.find((r) => r.id === "ref-clip")?.mediaPath).toBe("references/car-pass.mp4");
+    expect(read("references/car-pass.mp4")).toBe("CAR-PASS-CLIP-BYTES");
+  });
+
+  it("a name ending in _dup that a person typed since comes back from the Trash as typed", () => {
+    commit((p) => { p.references!.find((r) => r.id === "ref-clip")!.name = "Backup_dup"; });
+    const { trashed } = commit((p) => trashReferences(p, ["ref-clip"], noEmit));
+    const restored = commit((p) => restoreReferenceFromTrash(p, trashed[0].itemId, noEmit));
+    dropTrashItem(doc(), trashed[0].itemId);
+
+    expect(restored.ref.name).toBe("Backup_dup");
+    expect(restored.ref.aliases).toBeUndefined();
+  });
+
   it("restore brings the record and the file back, and the item leaves the Trash", () => {
     const before = structuredClone(doc().references!.find((r) => r.id === "ref-clip")!);
     const { trashed } = commit((p) => trashReferences(p, ["ref-clip"], noEmit));
@@ -383,7 +414,7 @@ describe("the project Trash", () => {
       p.references = p.references.map((r) => ({ ...r, categoryId: undefined }));
     });
     const restored = commit((p) => restoreReferenceFromTrash(p, trashed[0].itemId, noEmit));
-    expect(restored.ref.name).toBe("Hero_dup");
+    expect(restored.ref.name).toBe("Hero.001");
     expect(restored.ref.categoryId).toBeUndefined();
     expect(restored.ref.purpose).toBe("subject");
     expect(restored.ref.visualSummary).toBe("The lead.");
@@ -717,7 +748,7 @@ describe("a picture replaced on a card goes to the Trash, not away", () => {
     const item = listReferenceTrash(doc()).items[0];
     const done = commit((p) => restoreReferenceFromTrash(p, item.id, noEmit));
     dropTrashItem(doc(), item.id);
-    expect(refNames()).toEqual(["Hero", "Car pass", "Spare", "Spare_dup"]);
+    expect(refNames()).toEqual(["Hero", "Car pass", "Spare", "Spare.001"]);
     expect(done.ref.id).not.toBe("ref-spare");
     expect(pictureOf("ref-spare")).toBe(rel);
     expect(bytes(rel).equals(RED)).toBe(true);
@@ -1031,7 +1062,7 @@ describe("a picture replaced on a card goes to the Trash, not away", () => {
     redoProduction(id);
     redoProduction(id);
 
-    expect(refNames()).toEqual(["Hero", "Car pass", "Spare", "Spare_dup"]);
+    expect(refNames()).toEqual(["Hero", "Car pass", "Spare", "Spare.001"]);
     expect(bytes(pictureOf("ref-spare")!).equals(RED)).toBe(true);
     expect(pictureOf("ref-spare")).toBe(rel);
     const copy = pictureOf(done.ref.id)!;
@@ -1346,10 +1377,10 @@ describe("restoring an item whose reference is still in the project", () => {
     dropTrashItem(doc(), done.trashed[0].itemId);
     expect(read("references/spare.png"), "the record's own picture is untouched").toBe("A NEWER PICTURE");
     expect(restored.ref.id).not.toBe("ref-spare");
-    expect(restored.ref.name).toBe("Spare_dup");
+    expect(restored.ref.name).toBe("Spare.001");
     expect(restored.ref.imagePath).toBe("references/spare (2).png");
     expect(read("references/spare (2).png"), "the trashed picture, byte for byte").toBe("SPARE");
-    expect(refNames()).toEqual(["Hero", "Car pass", "Spare", "Spare_dup"]);
+    expect(refNames()).toEqual(["Hero", "Car pass", "Spare", "Spare.001"]);
     expect((doc().references ?? []).find((r) => r.id === "ref-spare")!.imagePath).toBe("references/spare.png");
     expect(trashFolders(), "nothing left behind, nothing deleted").toEqual([]);
   });
@@ -1451,6 +1482,22 @@ describe("a job that finishes after the reference list changed (applyReferenceDe
   });
   it("removes what the job removed, and only that", () => {
     expect(applyReferenceDelta([A, B, C], [A, B], [A])).toEqual([A, C]);
+  });
+  // 2026-12-18: a job holds the list as it was when it started. Two references
+  // that traded names while it ran ("Hero.001" renamed to "Hero") must not get
+  // the old names back with the job's result: the prompts already say the new ones.
+  it("a rename made while it ran stands: the job's result lands under the name the reference has now", () => {
+    const before = [{ id: "h", name: "Hero" }, { id: "h1", name: "Hero.001", aliases: ["Night"] }];
+    const fresh = [{ id: "h", name: "Hero.001" }, { id: "h1", name: "Hero", aliases: ["Night"] }];
+    const after = [{ id: "h", name: "Hero", imagePath: "references/h.png" }, before[1]];
+    expect(applyReferenceDelta(fresh, before, after)).toEqual([{ id: "h", name: "Hero.001", imagePath: "references/h.png" }, fresh[1]]);
+    // A reference renamed meanwhile kept its old name as an alias: that stays too.
+    const renamed = [{ id: "h", name: "Lead", aliases: ["Hero"] }, before[1]];
+    expect(applyReferenceDelta(renamed, before, after)).toEqual([{ id: "h", name: "Lead", aliases: ["Hero"], imagePath: "references/h.png" }, before[1]]);
+  });
+  it("a job that renames a reference itself still does", () => {
+    const before = [{ id: "h", name: "Hero" }];
+    expect(applyReferenceDelta([{ id: "h", name: "Hero" }], before, [{ id: "h", name: "Anna", imagePath: "references/h.png" }])).toEqual([{ id: "h", name: "Anna", imagePath: "references/h.png" }]);
   });
   it("with nothing changed meanwhile it is simply the job's list", () => {
     expect(applyReferenceDelta([A, B], [A, B], [A, B, N])).toEqual([A, B, N]);

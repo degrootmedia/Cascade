@@ -150,7 +150,7 @@ describe("image paste with a text field focused (Design page)", () => {
     await confirmSavePopup();
 
     const last = savedProds[savedProds.length - 1];
-    expect((last?.references as Array<Record<string, unknown>> | undefined)?.some((r) => r.name === "Ref_001")).toBe(true);
+    expect((last?.references as Array<Record<string, unknown>> | undefined)?.some((r) => r.name === "Ref")).toBe(true);
 
     await act(async () => { root.unmount(); });
     document.body.removeChild(host);

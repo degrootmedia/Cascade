@@ -10,6 +10,7 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { AssistantComposer } from "../components/AssistantComposer.js";
 import type { PromptReference } from "../components/production/references.js";
+import { REF_TAG_SURFACES } from "../components/production/ref-tag-menu.js";
 import { formatTime } from "../../../shared/mograph/playback.js";
 import { COLOR_TAGS, own, type MographSpec } from "../../../shared/mograph/spec.js";
 import { builtToApproved, currentRevision, diffStoryboards, reorderShots, storyboardLength, storyboardStatusLabel, storyboardWarnings, validateStoryboard, type StoryboardDraft } from "../../../shared/mograph/storyboard.js";
@@ -295,6 +296,7 @@ export function StoryboardPanel({ ctl, spec, onSeek, onOpenChat, references, mod
           value={text}
           onChange={setText}
           references={references}
+          tagSurface={REF_TAG_SURFACES.mographStoryboard}
           placeholder={ctl.busy ? "The assistant is working…" : "What should change? For example: make the last shot longer"}
           ariaLabel="Changes to the storyboard"
           busy={ctl.busy}

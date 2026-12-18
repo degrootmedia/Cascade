@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { referenceNameError } from "../../../shared/ref-names.js";
+import { collisionFreeRefName, referenceNameError, sanitizeReferenceName } from "../../../shared/ref-names.js";
 import { REFERENCE_CATEGORY_NAME_MAX, cleanReferenceCategoryName, findReferenceCategoryByName, referenceCategoryNameError } from "../../../shared/ref-categories.js";
 
 /**
@@ -42,6 +42,10 @@ export interface AskReferenceSaveOptions {
   categories: { id: string; name: string }[];
   /** Pre-selected category (e.g. the panel a file was dropped on). */
   defaultCategoryId?: string;
+  /** The names the production's references have now. With them the popup
+   *  says, before Save, what a name that is taken will be saved as
+   *  (`collisionFreeRefName`: "Hero" → "Hero.001"). */
+  existingNames?: readonly string[];
   label?: string;
   confirmLabel?: string;
   cancelLabel?: string;
@@ -79,17 +83,20 @@ export interface ReferenceSaveChoice {
   categoryId?: string;
 }
 
-type Pending =
+type Pending = { seq: number } & (
   | ({ kind: "name" } & AskNameOptions & { resolve: (name: string | null) => void })
-  | ({ kind: "referenceSave" } & AskReferenceSaveOptions & { resolve: (choice: ReferenceSaveChoice | null) => void });
+  | ({ kind: "referenceSave" } & AskReferenceSaveOptions & { resolve: (choice: ReferenceSaveChoice | null) => void })
+);
 
 let hostQueue: Pending[] = [];
 let hostWake: (() => void) | null = null;
+/** One number per dialog asked for: what makes each one a form of its own. */
+let hostSeq = 0;
 
 export function askName(opts: AskNameOptions): Promise<string | null> {
   if (!hostWake) return Promise.resolve(null);
   return new Promise((resolve) => {
-    hostQueue.push({ kind: "name", ...opts, resolve });
+    hostQueue.push({ seq: ++hostSeq, kind: "name", ...opts, resolve });
     hostWake?.();
   });
 }
@@ -99,31 +106,13 @@ export function askName(opts: AskNameOptions): Promise<string | null> {
 export function askReferenceSave(opts: AskReferenceSaveOptions): Promise<ReferenceSaveChoice | null> {
   if (!hostWake) return Promise.resolve(null);
   return new Promise((resolve) => {
-    hostQueue.push({ kind: "referenceSave", ...opts, resolve });
+    hostQueue.push({ seq: ++hostSeq, kind: "referenceSave", ...opts, resolve });
     hostWake?.();
   });
 }
 
 export function NamePromptHost() {
   const [current, setCurrent] = useState<Pending | null>(null);
-  const [value, setValue] = useState("");
-  const [categoryId, setCategoryId] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  // What is in flight: the reference commit, or a new category being made.
-  const [busy, setBusy] = useState<"save" | "category" | null>(null);
-  // The new-category name field: null while the dropdown shows.
-  const [newCategory, setNewCategory] = useState<string | null>(null);
-  const [categoryError, setCategoryError] = useState<string | null>(null);
-  const [categoryNote, setCategoryNote] = useState<string | null>(null);
-  // Categories made from this dialog (its `categories` were read when it opened).
-  const [madeCategories, setMadeCategories] = useState<{ id: string; name: string }[]>([]);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const selectRef = useRef<HTMLSelectElement | null>(null);
-  const newCategoryRef = useRef<HTMLInputElement | null>(null);
-  // Synchronous mirrors for the settle guards: state alone can't stop a
-  // double-submit dispatched before the busy render lands.
-  const busyRef = useRef(false);
-  const settledRef = useRef<Pending | null>(null);
 
   useEffect(() => {
     const pump = () => setCurrent((c) => c ?? hostQueue.shift() ?? null);
@@ -134,32 +123,62 @@ export function NamePromptHost() {
     };
   }, []);
 
-  useEffect(() => {
-    if (current) {
-      setValue(current.kind === "name" ? current.initial : current.initialName);
-      setCategoryId(
-        current.kind === "referenceSave" && current.defaultCategoryId && current.categories.some((c) => c.id === current.defaultCategoryId)
-          ? current.defaultCategoryId
-          : "",
-      );
-      setError(null);
-      setBusy(null);
-      setNewCategory(null);
-      setCategoryError(null);
-      setCategoryNote(null);
-      setMadeCategories([]);
-      busyRef.current = false;
-      if (settledRef.current !== current) settledRef.current = null;
-      // Focus + select the suggestion so typing replaces it wholesale.
-      requestAnimationFrame(() => {
-        // A frame can come late (a busy or covered window). If the New
-        // category field is already open by then, focus stays where it is.
-        if (newCategoryRef.current) return;
-        inputRef.current?.focus();
-        inputRef.current?.select();
-      });
-    }
-  }, [current]);
+  if (!current) return null;
+  // One form per dialog (the key): each starts with its own suggestion
+  // already in the field, and nothing of the dialog before it.
+  return <NamePromptForm key={current.seq} current={current} onSettled={() => setCurrent(hostQueue.shift() ?? null)} />;
+}
+
+function NamePromptForm({ current, onSettled }: { current: Pending; onSettled: () => void }) {
+  const [value, setValue] = useState(() => (current.kind === "name" ? current.initial : current.initialName));
+  const [categoryId, setCategoryId] = useState(() =>
+    current.kind === "referenceSave" && current.defaultCategoryId && current.categories.some((c) => c.id === current.defaultCategoryId)
+      ? current.defaultCategoryId
+      : "",
+  );
+  const [error, setError] = useState<string | null>(null);
+  // What is in flight: the reference commit, or a new category being made.
+  const [busy, setBusy] = useState<"save" | "category" | null>(null);
+  // The new-category name field: null while the dropdown shows.
+  const [newCategory, setNewCategory] = useState<string | null>(null);
+  const [categoryError, setCategoryError] = useState<string | null>(null);
+  const [categoryNote, setCategoryNote] = useState<string | null>(null);
+  // Categories made from this dialog (its `categories` were read when it opened).
+  const [madeCategories, setMadeCategories] = useState<{ id: string; name: string }[]>([]);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const selectRef = useRef<HTMLSelectElement | null>(null);
+  const newCategoryRef = useRef<HTMLInputElement | null>(null);
+  // Synchronous mirrors for the settle guards: state alone can't stop a
+  // double-submit dispatched before the busy render lands.
+  const busyRef = useRef(false);
+  const settledRef = useRef<Pending | null>(null);
+  // The person has typed in the name field: its text is theirs from then on.
+  const typedRef = useRef(false);
+
+  // Focus the name and select the suggestion, so typing replaces it whole.
+  // Done as the form appears, with the suggestion already in the field. It
+  // used to be two steps (the suggestion set in one render, the selection made
+  // in an animation frame): when the frame ran first the selection was made on
+  // the field as it was before and was lost once the suggestion arrived, so
+  // the typed name was added to the end of the suggestion ("Saved Ref_001My
+  // name"); when the frame ran late it selected what the person had typed so
+  // far, and the next key replaced it.
+  useLayoutEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+    // Something may take the focus back as the surface that asked closes (a
+    // menu, a lightbox). One look a frame later returns it, and only then:
+    // never once the person has typed, clicked into the field, or moved to
+    // another field of this form.
+    const frame = requestAnimationFrame(() => {
+      const field = inputRef.current;
+      if (!field || typedRef.current || formRef.current?.contains(document.activeElement)) return;
+      field.focus();
+      field.select();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
 
   // The name field takes focus when it opens (and again once a failed create
   // re-enables it); the dropdown takes it back when the field closes.
@@ -171,7 +190,9 @@ export function NamePromptHost() {
     wasEnteringRef.current = entering;
   }, [entering, busy]);
 
-  if (!current) return null;
+  // A name another reference has is numbered on save: say which name it will be.
+  const wantedName = current.kind === "referenceSave" ? sanitizeReferenceName(value) : "";
+  const savedAs = current.kind === "referenceSave" && current.existingNames && wantedName ? collisionFreeRefName(current.existingNames, wantedName) : wantedName;
 
   const categories = current.kind === "referenceSave"
     ? [...current.categories, ...madeCategories.filter((m) => !current.categories.some((c) => c.id === m.id))]
@@ -237,8 +258,7 @@ export function NamePromptHost() {
     if (pending.kind === "name") pending.resolve(result as string | null);
     else pending.resolve(result as ReferenceSaveChoice | null);
     busyRef.current = false;
-    setBusy(null);
-    setCurrent(hostQueue.shift() ?? null);
+    onSettled();
   };
   const settleNull = () => {
     if (busyRef.current) return; // a commit in flight is never dismissed
@@ -297,7 +317,7 @@ export function NamePromptHost() {
         if (e.target === e.currentTarget) settleNull();
       }}
     >
-      <form className="modal" role="dialog" aria-modal="true" aria-label={current.title} aria-busy={busy !== null} onSubmit={submit}>
+      <form ref={formRef} className="modal" role="dialog" aria-modal="true" aria-label={current.title} aria-busy={busy !== null} onSubmit={submit}>
         <h3>{current.title}</h3>
         {current.label && <p>{current.label}</p>}
         <input
@@ -306,10 +326,15 @@ export function NamePromptHost() {
           type="text"
           value={value}
           disabled={busy !== null}
-          onChange={(e) => { setValue(e.target.value); if (error) setError(null); }}
+          onChange={(e) => { typedRef.current = true; setValue(e.target.value); if (error) setError(null); }}
           onKeyDown={(e) => { if (e.key === "Escape") settleNull(); }}
           aria-label={current.title}
         />
+        {savedAs !== wantedName && (
+          <p className="name-prompt-note name-prompt-taken" role="status">
+            A reference named “{wantedName}” already exists, so this one will be saved as “{savedAs}”.
+          </p>
+        )}
         {current.kind === "referenceSave" && (
           <>
             <label className="name-prompt-label" htmlFor={entering ? "name-prompt-new-category" : "name-prompt-category"}>

@@ -7,7 +7,7 @@ import { describe, it, expect } from "vitest";
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { act } from "react";
-import { sanitizeReferenceName, referenceNameError, suggestSuiteRefName, nextNumberedRefName, canonicalRefName, refAliasConflict, resolveRefByTagName, sanitizeAliases } from "../src/shared/ref-names.js";
+import { sanitizeReferenceName, referenceNameError, suggestSuiteRefName, collisionFreeRefName, canonicalRefName, refAliasConflict, resolveRefByTagName, sanitizeAliases } from "../src/shared/ref-names.js";
 import { askName, askReferenceSave, NamePromptHost, type ReferenceSaveChoice } from "../src/renderer/src/components/NamePromptDialog.js";
 
 describe("reference name helpers", () => {
@@ -24,11 +24,15 @@ describe("reference name helpers", () => {
     expect(referenceNameError("Hero pose")).toBeNull();
   });
 
-  it("numbered names start at _001 and take the first free suffix", () => {
-    expect(nextNumberedRefName([], "Ref")).toBe("Ref_001");
-    expect(nextNumberedRefName(["Ref_001"], "Ref")).toBe("Ref_002");
-    expect(nextNumberedRefName(["ref_001", "Ref_002"], "Ref")).toBe("Ref_003");
-    expect(nextNumberedRefName(["Image Suite Gen_001"], "Image Suite Gen")).toBe("Image Suite Gen_002");
+  // The automatic names follow the one rule since 2026-12-18 (they were
+  // "Ref_001", "Ref_002", …): the plain name first, then ".001".
+  it("automatic names start plain and take the first number free", () => {
+    expect(collisionFreeRefName([], "Ref")).toBe("Ref");
+    expect(collisionFreeRefName(["Ref"], "Ref")).toBe("Ref.001");
+    expect(collisionFreeRefName(["ref", "Ref.001"], "Ref")).toBe("Ref.002");
+    expect(collisionFreeRefName(["Image Suite Gen"], "Image Suite Gen")).toBe("Image Suite Gen.001");
+    // A name an earlier build gave is just another name.
+    expect(collisionFreeRefName(["Ref_001"], "Ref")).toBe("Ref");
   });
 
   it("suggestion comes from the prompt's first line, else Suite", () => {

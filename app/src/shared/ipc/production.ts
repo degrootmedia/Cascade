@@ -466,6 +466,42 @@ export interface ReferencePurgeResult {
   trash: ReferenceTrashListing;
 }
 
+/** What happened to one reference in a save to disk ("Save image as…", "Save N references…"). */
+export interface ReferenceSaveItem {
+  id: string;
+  /** The reference's name (empty when it is no longer in the project). */
+  name: string;
+  /** `saved`: a file was written. `already`: the same file was there, nothing was written. `failed`: see `reason`. */
+  status: "saved" | "already" | "failed";
+  /** The file's name where it was saved (the reference's name, numbered when another file had it). */
+  file?: string;
+  /** Why it could not be saved, in words that follow "<name>: ". */
+  reason?: string;
+}
+
+export interface ReferenceSaveResult {
+  /** The folder the files went to. Null: the person closed the dialog, and nothing was saved. */
+  folder: string | null;
+  /** One entry per reference asked for, in the order asked. */
+  items: ReferenceSaveItem[];
+}
+
+/** "Rename N references…": what changed, and the project after it. */
+export interface ReferenceBulkRenameResult {
+  production: Production;
+  /** Each reference whose name changed, in the order asked: `to` is the name it has now. */
+  renamed: Array<{ id: string; from: string; to: string }>;
+}
+
+/** "Delete N references": what went to the Trash, what could not, and the project after it. */
+export interface ReferenceBulkDeleteResult {
+  production: Production;
+  deleted: Array<{ id: string; name: string }>;
+  /** Still in the project: the file would not move. Named with the reason. */
+  failed: Array<{ id: string; name: string; reason: string }>;
+  trash: ReferenceTrashListing;
+}
+
 export interface ReferenceRestoreResult {
   production: Production;
   /** The restored reference's id and its name now (renamed if the old name was taken). */

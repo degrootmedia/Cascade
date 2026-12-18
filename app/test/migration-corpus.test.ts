@@ -99,7 +99,7 @@ describe("legacy fixture corpus", () => {
     fs.writeFileSync(docFile(f.id), JSON.stringify(f.doc), "utf8");
 
     const first = loadProduction(f.id) as Production;
-    expect(first.schemaVersion).toBe(3);
+    expect(first.schemaVersion).toBe(4);
     const shot = first.scenes[0].shots[0];
     expect(shot.graph?.nodes.length).toBeGreaterThan(0);
 

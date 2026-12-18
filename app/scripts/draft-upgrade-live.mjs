@@ -11,12 +11,13 @@
 //
 //   npx electron-vite build --outDir _verify-build ; put { "main": "main/index.js" } in _verify-build/package.json
 //   node scripts/draft-upgrade-live.mjs --app _verify-build          (add --fresh to start over with a new project)
-import { spawn, execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { spawnCascade } from "./lib/launch.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -74,7 +75,7 @@ delete env.ELECTRON_RUN_AS_NODE; delete env.CASCADE_HIGGSFIELD_BUNDLED;
 let child, page, failed = 0;
 const say = (ok, name, got) => { if (!ok) failed++; console.log(`${ok ? "PASS" : "FAIL"}  ${name}${got !== undefined ? `  ${JSON.stringify(got).slice(0, 900)}` : ""}`); };
 const launch = async () => {
-  child = spawn(require("electron"), ["--force-device-scale-factor=1", launchDir], { cwd: base, env, stdio: "ignore" });
+  child = spawnCascade(require("electron"), ["--force-device-scale-factor=1", launchDir], { cwd: base, env, stdio: "ignore" });
   let browser;
   for (let i = 0; i < 80 && !browser; i++) { try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`); } catch { await sleep(500); } }
   if (!browser) throw new Error("Could not attach to the app over CDP");

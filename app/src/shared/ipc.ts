@@ -54,6 +54,8 @@ import type { SessionSearchHit } from "./ipc/search.js";
 import type { LedgerView, ExpensePriceRule } from "./ipc/ledger.js";
 import type {
   SuiteSession,
+  SuiteSessionState,
+  SuiteChanged,
   SuiteGenerateRequest,
   SuiteEntry,
   SuiteExportTarget,
@@ -88,6 +90,9 @@ import type {
   ReferencePurgePreview,
   ReferencePurgeResult,
   ReferenceRestoreResult,
+  ReferenceBulkDeleteResult,
+  ReferenceBulkRenameResult,
+  ReferenceSaveResult,
   ReferenceTrashEmptied,
   ReferenceTrashListing,
   SuggestedReference,
@@ -790,6 +795,32 @@ export interface CascadeApi {
    *  document, the suites, the job queue): what a delete should name before
    *  it asks. Empty = nothing uses it. Changes nothing. */
   referenceDeleteReasons(productionId: string, refId: string): Promise<string[]>;
+  /**
+   * Save references to disk under their own names. One reference and no
+   * `folder`: the save dialog, offering `<reference name>.<type>` ("Save image
+   * as…" / "Save video as…"). Several: a folder dialog, then one file each,
+   * named after the reference. `folder` given: no dialog, straight into it
+   * (the retry of the ones that failed). Never overwrites in a folder: the
+   * same file already there is reported as `already`, a different one leaves
+   * this copy a numbered name. Every reference is tried; each is reported.
+   * Changes nothing in the project.
+   */
+  saveReferencesAs(productionId: string, refIds: string[], folder?: string): Promise<ReferenceSaveResult>;
+  /** `referenceDeleteReasons` for a selection: one answer per id. Changes nothing. */
+  referencesDeleteReasons(productionId: string, refIds: string[]): Promise<Record<string, string[]>>;
+  /**
+   * Delete several references with one save (one undo step). Each goes to
+   * the Trash exactly as `deleteReference` sends it; one whose file can't be
+   * moved stays, and is named in `failed` with the reason.
+   */
+  deleteReferences(productionId: string, refIds: string[]): Promise<ReferenceBulkDeleteResult>;
+  /**
+   * Rename several references with one save (one undo step), in the order
+   * given. A name another reference has is numbered (`Name.001`), as every
+   * rename does; every `@[name]` tag follows its reference. All or nothing:
+   * an unusable name or an unknown id rejects, with nothing changed.
+   */
+  renameReferences(productionId: string, renames: Array<{ id: string; name: string }>): Promise<ReferenceBulkRenameResult>;
   /** What "Purge unused references" would move to the Trash right now. Changes nothing. */
   referencePurgePreview(productionId: string): Promise<ReferencePurgePreview>;
   /** Purge the previewed references that are still unused (checked again in
@@ -1119,8 +1150,8 @@ export interface CascadeApi {
   deleteGeneration(productionId: string, shotId: string, rel: string): Promise<Production>;
   /**
    * Step 3/4: save any stored generated image or clip as a new reference —
-   * copy the file into referencesDir and add a `CustomRef` named "Saved Ref_001"
-   * (then _01, _02, …), without tagging any prompt. Returns the updated
+   * copy the file into referencesDir and add a `CustomRef` named "Saved Ref"
+   * (then "Saved Ref.001", ".002", …), without tagging any prompt. Returns the updated
    * production.
    */
   saveGenerationAsReference(productionId: string, shotId: string, rel: string, sequenceId?: string, opts?: ReferenceSaveOptions): Promise<Production>;
@@ -1136,7 +1167,7 @@ export interface CascadeApi {
   /**
    * Any video lightbox: save the frame the video is paused on as a new image
    * reference — main extracts the exact `timeSec` frame via ffmpeg and stores
-   * it as `Video still_001` (then _002, _003, …), without tagging any prompt.
+   * it as `Video still` (then `Video still.001`, …), without tagging any prompt.
    * `videoRel` is the clip's workspace-relative path. Returns the updated
    * production.
    */
@@ -1456,8 +1487,12 @@ export interface CascadeApi {
   /* Image Generation & Editing Suite (Spec 01) */
   /** Load the persisted suite session for one production (empty when none). */
   loadSuiteSession(productionId: string): Promise<SuiteSession>;
-  /** Persist one production's suite session (draft + timeline). */
-  saveSuiteSession(productionId: string, session: SuiteSession): Promise<void>;
+  /** Persist the page's part of one production's suite session: the draft and the selection. History is main's
+   *  and is not written from a page (`SuiteSessionState`). */
+  saveSuiteSession(productionId: string, state: SuiteSessionState): Promise<void>;
+  /** A production's History as main has it, sent whenever main changes it: a job was accepted, landed or failed
+   *  (whichever page sent it, open or not), a late result was fetched, an entry was deleted. */
+  onSuiteChanged(cb: (e: SuiteChanged) => void): () => void;
   /** Delete one suite entry (and its output file). Returns the session. */
   deleteSuiteEntry(productionId: string, entryId: string): Promise<SuiteSession>;
   /** Copy one entry's output into the production as a reference. */

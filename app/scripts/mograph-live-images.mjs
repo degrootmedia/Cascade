@@ -18,11 +18,11 @@
  * tasks/live-productions/ when they have none of that name) and stay there. Output:
  * tasks/screenshots/<timestamp>-mograph-live/.
  */
-import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 import { composerBox, liveProduction, openInProduction, typeIn, waitTitle } from "./mograph-verify-objects.mjs";
 import { approveInUi } from "./mograph-verify-storyboard.mjs";
 
@@ -69,7 +69,7 @@ fs.mkdirSync(outDir, { recursive: true });
 const env = { ...process.env, CASCADE_DEBUG_PORT: port };
 delete env.ELECTRON_RUN_AS_NODE;
 delete env.CASCADE_USER_DATA;
-const child = spawn(require("electron"), [appDir], { env, stdio: "ignore" });
+const child = spawnCascade(require("electron"), [appDir], { env, stdio: "ignore", realProfile: true });
 const exited = new Promise((r) => child.once("exit", r));
 let failed = 0;
 let page;

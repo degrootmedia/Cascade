@@ -22,6 +22,7 @@ import { DEFAULT_ASPECT_RATIO, isImageModel, offeredAspectRatios } from "../../.
 import { ModelOptionsForm, type ModelOptionValues } from "../ModelOptionsForm.js";
 import { ImageResolutionSelect } from "./ImageResolutionSelect.js";
 import { ReferencePromptEditor } from "./prompt-panel.js";
+import type { RefTagSurface } from "./ref-tag-menu.js";
 import type { PromptReference } from "./references.js";
 
 export interface ImageGenFormProps {
@@ -50,6 +51,8 @@ export interface ImageGenFormProps {
   onPromptChange: (p: string) => void;
   /** Artwork-bearing references for @ autocomplete + tag previews. */
   promptRefs: PromptReference[];
+  /** Which box this is, for the @ menu (a picture prompt: `REF_TAG_SURFACES.imageSuite` or `.referenceImage`). */
+  tagSurface: RefTagSurface;
   promptLabel?: string;
   promptPlaceholder?: string;
   onPromptKeyDown?: (e: KeyboardEvent<HTMLDivElement>) => void;
@@ -90,6 +93,7 @@ export function ImageGenForm({
   prompt,
   onPromptChange,
   promptRefs,
+  tagSurface,
   promptLabel,
   promptPlaceholder,
   onPromptKeyDown,
@@ -189,6 +193,7 @@ export function ImageGenForm({
             value={prompt}
             includeBrand={false}
             references={promptRefs}
+            tagSurface={tagSurface}
             placeholder={promptPlaceholder ?? ""}
             styleControl={styleControl}
             styleReadOnly={styleReadOnly}

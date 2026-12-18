@@ -25,7 +25,7 @@ vi.mock("../src/main/scripting.js", () => ({
   isGoogleDocUrl: vi.fn(() => false),
 }));
 
-import { applyRendererState, applyMagicPromptDelta, assertFreshRevision, importProduction, loadProduction, saveProduction, unclaimedReferenceFiles, referenceThumbnailPaths, generationVideoThumbnailPaths, generationImageThumbnailPaths, resetProductionLoadCacheForTests } from "../src/main/productions.js";
+import { applyRendererState, applyMagicPromptDelta, assertFreshRevision, importProduction, loadProduction, saveProduction, unclaimedReferenceFiles, referenceThumbnailPaths, generationVideoThumbnailPaths, generationImageThumbnailPaths, resetProductionLoadCacheForTests, PRODUCTION_SCHEMA_VERSION } from "../src/main/productions.js";
 import type { ProductionFile } from "../src/main/productions.js";
 import { recordBoardEdit, recordGraphEditGen, scriptMarkdown, selectBoardFrame, syncBoardOutputToPipe } from "../src/main/pipeline.js";
 import { renameScene } from "../src/main/shotter.js";
@@ -1254,7 +1254,7 @@ describe("video layout migration", () => {
     expect(fs.existsSync(path.join(folder, "boards", "0100", "video", "shot-0100-clip.mp4"))).toBe(true);
     expect(fs.existsSync(path.join(folder, "videos", "shot-0100-clip.mp4"))).toBe(false);
     expect((loaded.assets as { videosDir?: string }).videosDir).toBeUndefined();
-    expect(loaded.schemaVersion).toBe(3);
+    expect(loaded.schemaVersion).toBe(PRODUCTION_SCHEMA_VERSION);
   });
 });
 
@@ -1505,11 +1505,11 @@ describe("too-old production guard (step 10 T5)", () => {
   it("v1 and unversioned legacy documents still migrate", () => {
     const v1 = baseProduction({ schemaVersion: 1 });
     saveProduction(v1);
-    expect(loadProduction(v1.meta.id)?.schemaVersion).toBe(3);
+    expect(loadProduction(v1.meta.id)?.schemaVersion).toBe(PRODUCTION_SCHEMA_VERSION);
     const legacy = baseProduction();
     delete (legacy as { schemaVersion?: number }).schemaVersion;
     saveProduction(legacy);
-    expect(loadProduction(legacy.meta.id)?.schemaVersion).toBe(3);
+    expect(loadProduction(legacy.meta.id)?.schemaVersion).toBe(PRODUCTION_SCHEMA_VERSION);
   });
 });
 
@@ -1638,7 +1638,7 @@ describe("media registry (architecture hardening)", () => {
     fs.writeFileSync(path.join(folder, "boards", "0100", "shot-0100-a.jpg"), "bytes");
     const doc = baseProduction({
       meta: { ...baseProduction().meta, id: "media-bootstrap", folder },
-      schemaVersion: 3,
+      schemaVersion: PRODUCTION_SCHEMA_VERSION,
       scenes: [{ number: 1, title: "S1", shots: [{
         id: "s1", number: "0100", audio: "", visual: "v",
         artwork: "boards/0100/shot-0100-a.jpg",
@@ -1658,7 +1658,7 @@ describe("media registry (architecture hardening)", () => {
     fs.writeFileSync(file, "bytes");
     const doc = baseProduction({
       meta: { ...baseProduction().meta, id: "media-bootstrap-cache", folder },
-      schemaVersion: 3,
+      schemaVersion: PRODUCTION_SCHEMA_VERSION,
       scenes: [{ number: 1, title: "S1", shots: [{ id: "s1", number: "0100", audio: "", visual: "v", artwork: "boards/0100/shot-0100-a.jpg" }] }],
     });
     resetProductionLoadCacheForTests();

@@ -14,6 +14,7 @@
  */
 import type { CameraGridPanel, CustomRef } from "../shared/ipc.js";
 import { clampGridRect, panelLabelFor } from "../shared/ipc.js";
+import { collisionFreeRefName } from "../shared/ref-names.js";
 
 /** The slice of Electron's `NativeImage` the cutout needs. */
 export interface CropImage {
@@ -103,8 +104,7 @@ export function cutoutCameraGrid(opts: CutoutOptions, deps: CameraGridDeps): Cut
       n++;
     }
     deps.writeFile(rel, bytes);
-    let name = panelLabelFor(opts.labels, i);
-    while (taken.has(name.trim().toLowerCase())) name = `${name}_dup`;
+    const name = collisionFreeRefName(taken, panelLabelFor(opts.labels, i));
     taken.add(name.trim().toLowerCase());
     const ref: CustomRef = {
       id: deps.newRefId(),

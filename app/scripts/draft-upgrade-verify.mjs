@@ -5,13 +5,14 @@
 //   npx electron-vite build --outDir _verify-build     (leaves a running app's build alone)
 //   put { "main": "main/index.js" } in _verify-build/package.json
 //   node scripts/draft-upgrade-verify.mjs --app _verify-build --scale 1      and again with   --scale 1.5
-import { spawn, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
+import { spawnCascade } from "./lib/launch.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -204,7 +205,7 @@ const until = async (fn, ms = 10000) => { for (const t = Date.now(); Date.now() 
 
 let child, page;
 const launch = async () => {
-  child = spawn(require("electron"), [...(scale ? [`--force-device-scale-factor=${scale}`] : []), launchDir], { cwd, env, stdio: "ignore" });
+  child = spawnCascade(require("electron"), [...(scale ? [`--force-device-scale-factor=${scale}`] : []), launchDir], { cwd, env, stdio: "ignore" });
   let browser;
   for (let i = 0; i < 80 && !browser; i++) { try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`); } catch { await sleep(500); } }
   if (!browser) throw new Error("Could not attach to the app over CDP");

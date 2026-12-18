@@ -9,6 +9,7 @@ import { createElement, useState, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { act } from "react-dom/test-utils";
 import { ReferencePromptEditor } from "../src/renderer/src/components/production/prompt-panel.js";
+import { REF_TAG_SURFACES } from "../src/renderer/src/components/production/ref-tag-menu.js";
 import type { PromptReference } from "../src/renderer/src/components/production/references.js";
 
 // jsdom lays nothing out: the menu anchors at the caret's rectangle, which it does not measure.
@@ -42,7 +43,7 @@ function renderEditor(refs: PromptReference[] = REFS): H {
   function Wrapper(): ReactElement {
     const [v, setV] = useState("");
     latest = v;
-    return createElement(ReferencePromptEditor, { value: v, includeBrand: false, onChange: setV, references: refs, className: "prod-prompt-drawer-text", placeholder: "type @" });
+    return createElement(ReferencePromptEditor, { value: v, includeBrand: false, onChange: setV, references: refs, tagSurface: REF_TAG_SURFACES.videoDialog, className: "prod-prompt-drawer-text", placeholder: "type @" });
   }
   act(() => root.render(createElement(Wrapper)));
   const h = { root, host, box: host.querySelector(".prompt-content-editor") as HTMLElement, value: () => latest };
@@ -155,19 +156,19 @@ describe("the @ menu's picture size", () => {
     const h = renderEditor();
     type(h, "@Lo");
     expect(menu().className).toBe("prod-ref-autocomplete");
-    expect([...menu().querySelectorAll("button")].map((b) => [b.textContent, b.title])).toEqual([["@[Logo]", ""], ["@[Lobby]", ""]]);
+    expect([...items().querySelectorAll("button")].map((b) => [b.textContent, b.title])).toEqual([["@[Logo]", ""], ["@[Lobby]", ""]]);
     wheel(-100);
     expect(menu().className).toBe("prod-ref-autocomplete wide");
     expect(menu().classList.contains("grid")).toBe(false);
     wheel(-100);
     expect(menu().className).toBe("prod-ref-autocomplete grid");
-    expect([...menu().querySelectorAll("button")].map((b) => [b.textContent, b.title])).toEqual([["Logo", "@[Logo]"], ["Lobby", "@[Lobby]"]]);
+    expect([...items().querySelectorAll("button")].map((b) => [b.textContent, b.title])).toEqual([["Logo", "@[Logo]"], ["Lobby", "@[Lobby]"]]);
     // The menu is told how many tiles it has, so a few do not make a wide empty grid.
     expect(menu().style.getPropertyValue("--ref-n")).toBe("2");
     expect(menu().querySelector("img")!.getAttribute("src")).toBe("cascade-media://p/references/logo.png");
     // A press on a tile still picks it.
     act(() => {
-      menu().querySelectorAll("button")[1].dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      items().querySelectorAll("button")[1].dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
     });
     expect(h.value()).toBe("@[Lobby]");
     expect(document.querySelector(".prod-ref-autocomplete")).toBeNull();
@@ -177,7 +178,7 @@ describe("the @ menu's picture size", () => {
     const h = renderEditor();
     type(h, "@Lo");
     const hint = menu().querySelector(".prod-ref-autocomplete-hint") as HTMLElement;
-    expect(hint.textContent).toBe("Wheel: picture size · Shift+wheel: scroll");
+    expect(hint.textContent).toBe("Alt+←→: type · Alt+↑↓: categoryWheel: picture size · Shift+wheel: scroll");
     expect(hint.closest("button")).toBeNull();
     expect(menu().lastElementChild).toBe(hint);
     key(h, "ArrowDown");
@@ -270,7 +271,7 @@ describe("the arrows in the @ menu", () => {
     const h = renderEditor();
     type(h, "@");
     expect(menu().classList.contains("grid")).toBe(true);
-    const at = (): number => [...menu().querySelectorAll("button")].findIndex((b) => b.classList.contains("selected"));
+    const at = (): number => [...items().querySelectorAll("button")].findIndex((b) => b.classList.contains("selected"));
     const path: number[] = [];
     for (const k of ["ArrowRight", "ArrowLeft", "ArrowLeft", "ArrowRight", "ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp", "ArrowRight", "ArrowUp", "ArrowUp"]) {
       expect(key(h, k).defaultPrevented).toBe(true);

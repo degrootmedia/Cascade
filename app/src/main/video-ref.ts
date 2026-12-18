@@ -23,10 +23,9 @@ export interface VideoRef720Deps {
   probe: (bin: string, absPath: string) => Promise<{ width: number; height: number } | null>;
 }
 
-/** The duplicate reference's display name for a source reference name. */
-export function ref720pName(sourceName: string): string {
-  return `${sourceName.trim() || "Reference"}_720p`;
-}
+/** The duplicate reference's display name for a source reference name (one
+ *  definition, shared with the rename that keeps a copy with its source). */
+export { ref720pName } from "../shared/ref-names.js";
 
 /**
  * Transcode `absSrc` to `absDest` (an .mp4 path) capped at 720p height

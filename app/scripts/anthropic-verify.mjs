@@ -19,13 +19,13 @@
  * any check fails or a renderer/main error was logged. The test key is random,
  * accepted only by the stand-in, and never written to the output.
  */
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -152,7 +152,7 @@ async function launch() {
   // ELECTRON_RUN_AS_NODE (set by some shells/IDEs) makes Electron run as plain Node.
   const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port), CASCADE_ANTHROPIC_BASE_URL: stub.url };
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(electronPath, [launchDir], { cwd: appDir, env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawnCascade(electronPath, [launchDir], { cwd: appDir, env, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", (d) => processOutput.push(d));
   child.stderr.on("data", (d) => processOutput.push(d));
   let browser;

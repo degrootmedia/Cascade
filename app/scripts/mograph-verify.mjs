@@ -44,7 +44,7 @@
  * pipeline; what a real model writes for a prompt needs a real key, so that is
  * checked by hand in the app (Settings -> Providers, then a prompt in Mograph).
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
@@ -52,6 +52,7 @@ import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 import { answerKites, startArt, verifyImages } from "./mograph-verify-images.mjs";
 import { verifyBlocks } from "./mograph-verify-blocks.mjs";
 import { verifyCurves } from "./mograph-verify-curves.mjs";
@@ -331,7 +332,7 @@ async function launch() {
   // No page of the app can look up a name on the internet (this machine's own stand-in servers are reached by number):
   // whatever the renderer shows, it shows from the app's own files.
   const offline = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost";
-  const child = spawn(electronPath, [offline, ...(displayScale ? [`--force-device-scale-factor=${displayScale}`] : []), launchDir], { cwd: art.cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawnCascade(electronPath, [offline, ...(displayScale ? [`--force-device-scale-factor=${displayScale}`] : []), launchDir], { cwd: art.cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", (d) => processOutput.push(d));
   child.stderr.on("data", (d) => processOutput.push(d));
   let browser;

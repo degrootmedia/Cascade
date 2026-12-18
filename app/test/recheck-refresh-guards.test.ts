@@ -156,11 +156,19 @@ describe("a recheck drops a receipt only when the vendor says the job failed", (
     });
   }
 
-  it("suite:recheckEntry rethrows any other error before it drops the receipt", () => {
-    const block = handlerBlock(mainSrc, 'handle("suite:recheckEntry"');
-    const catchAt = block.indexOf("catch (e)", block.indexOf("recheckPendingImage(pending)"));
+  // Since 2026-12-17 an Image Suite picture is fetched by its own service (src/main/suite-generations.ts; its
+  // behaviour is tested in suite-generations.test.ts): the handler is pinned to go through it, and the service's
+  // order (any other error rethrown, then the receipt dropped) is pinned here beside the others.
+  it("suite:recheckEntry goes through the suite's one fetch, which rethrows any other error before it drops the receipt", () => {
+    expect(mainSrc).toContain('handle("suite:recheckEntry", (_e, id: string, entryId: string): Promise<SuiteEntry> => suiteGenerations.recheck(id, entryId));');
+    const suiteSrc = read("../src/main/suite-generations.ts");
+    const start = suiteSrc.indexOf("async function recheckOnce(");
+    expect(start, "recheckOnce").toBeGreaterThanOrEqual(0);
+    const block = suiteSrc.slice(start, suiteSrc.indexOf("const service: SuiteGenerations", start));
+    const catchAt = block.indexOf("catch (e)", block.indexOf("recheckPendingImage(receipt)"));
     const keepAt = block.indexOf("if (!(e instanceof GenerationFailedError)) throw e;", catchAt);
-    const dropAt = block.indexOf("delete dead.pending;", catchAt);
+    const dropAt = block.indexOf("const { pending: _spent, paid: _paid, ...rest } = still;", catchAt);
+    expect(catchAt, "the fetch is in a try").toBeGreaterThan(0);
     expect(keepAt, "other errors rethrown first").toBeGreaterThan(catchAt);
     expect(dropAt, "receipt dropped after").toBeGreaterThan(keepAt);
   });

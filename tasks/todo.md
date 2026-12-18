@@ -1,5 +1,344 @@
 <!-- Active work only. Finished items (with a Review section and no open checkboxes) live in tasks/archive/todo-2026.md. -->
 
+# The @ menu gets filters: media type and category; the Image Suite never offers a video (2026-12-18)
+
+Asked (Chuck, 2026-12-17): "When tagging references in the image suite, lets make sure videos are filtered out. And as a matter of fact, whenever the tagging window pops up after typing @, lets add a filter to the top so we can choose categories and filter by reference type - Image/Video/Audio/All"
+
+**Found before any change.**
+- One menu already: `useRefTagMenu` (`ref-tag-menu.tsx`), used by `ReferencePromptEditor` (storyboard prompt drawer, Generate video dialog, Image Suite and Generate reference via `ImageGenForm`, character description, every node-graph prompt node), `AssistantComposer` (Mograph and 3D chats) and `RefineSetup`. It lists every reference of every type everywhere.
+- Every list it gets comes from `allPromptRefs(prod)`; a `PromptReference` carries no category.
+- An image job reads tags with `resolvePromptRefs(p, prompt, n)` (no media): a video or audio chip finds nothing to send and is left in the prompt as `@[Name]`, with no message. So every image prompt (Image Suite, Generate reference, frame prompt, the node view's frame and edit-image prompts, character description) must not offer video or audio.
+- Video prompts (node video, sequence, edit-video and Genjutsu prompts, Generate video dialog) send image, video and audio (`includeVideo`). The assistants (Mograph, 3D, Refine) take every kind (3D and Refine use a video's still; audio stays a name and is said so).
+- Tests and built-app scripts select `.prod-ref-autocomplete button` to mean the references; filter buttons in the menu would be picked first. Moved to `.prod-ref-autocomplete-items button`.
+
+## Plan
+- [x] `PromptReference.category` (id, name, Design-page order) from `allPromptRefs`; a character or product takes its mirrored reference's category
+- [x] One menu, per-surface rules: `RefTagSurface` (id, accepted media, why the rest are off) and `REF_TAG_SURFACES`; each host names its surface
+- [x] Filter bar at the top: All / Image / Video / Audio (a type the surface can't send is greyed with the reason; "All" hidden where only one type is taken) and a category picker; both apply with the typed text; the box keeps focus and the `@query`
+- [x] Keyboard: Alt+Left/Right type, Alt+Up/Down category, arrows + Enter/Tab pick, Esc closes; nothing in the bar takes focus
+- [x] Empty state naming the filters ("No video references in Characters.") with Clear filters (also Enter)
+- [x] Remembered per surface (localStorage + this session); a type the surface does not take is never restored
+- [x] Tests (jsdom: filters, keyboard, empty state, memory, Image Suite, node view), seen red with the picture-only rule taken out; selectors updated; theme-css; full suite
+- [x] Built-app check hidden (Image Suite, Generate video dialog, node view) at two scales, screenshots, focus audit; the two existing scripts that read the menu rerun
+- [x] Independent review (subagent), findings handled: six fixed, each with a test seen failing first; one left as found
+
+## Review (2026-12-18)
+
+**What each prompt offers (one menu, `REF_TAG_SURFACES` in `ref-tag-menu.tsx`).**
+
+| Prompt | Image | Video | Audio | Opens on |
+|---|---|---|---|---|
+| Image Suite, Generate reference, character description, storyboard frame prompt, node view frame and edit-image prompts | yes | greyed | greyed | Image (no All) |
+| Node view video, sequence and edit-video prompts; Generate video dialog; Mograph chat and storyboard | yes | yes | yes | All, or the type last picked there |
+| Node view Genjutsu prompts | yes | greyed ("Genjutsu takes one video, its source clip") | yes | All, or last |
+| 3D Suite chat, Refine brief | yes | yes (its still) | greyed | All, or last |
+
+- Category: All categories, then the production's categories in Design-page order, with counts. A character or product goes under its mirrored reference's category (Characters, Products). Only categories with a reference the prompt can take are listed.
+- Type, category and typed text all apply together. Nothing in the bar takes the focus, so the box keeps its `@query`.
+- Keys: Alt+Left/Right type, Alt+Up/Down category, arrows and Enter/Tab pick, Esc closes the category list first, then the menu.
+- Empty: "No video references in Characters." with Clear filters (also Enter). When only kinds the box can't send match, the menu also says why.
+- Remembered per prompt kind in `localStorage` (`cascade.refTagMenu.filters`), and for this session only when storage won't keep it. A type the prompt can't take is never restored: the Image Suite opens on Image even with a video filter stored for it.
+
+**Review findings (independent subagent), fixed, tests seen failing first** (`tasks/screenshots/2026-12-18-ref-tag-filters/review-findings-red.log`, 7 red; `review-findings-green.log`):
+1. Node view: the menu's Esc reached the graph's own Escape listener, which blurs the box. Closing the category list dropped the `@`, and a second Esc closed the whole node view. The menu now stops every key it takes. Also seen red in the built app with that one line removed (`verify-mutation-no-stopPropagation.log`: the box lost the `@`, then the node view closed).
+2. A press on the menu's padding, gaps or scrollbar blurred the box. Now the whole menu keeps the focus.
+3. Surfaces that would have dropped a reference silently: 3D Suite and Refine offered audio (a name only to them); Genjutsu offered videos main refuses. Each now greys that type with its reason.
+4. Storage that reads but won't write lost the session's choice. Now the session copy holds what storage didn't keep and wins.
+5. With filters on, an empty result didn't say a matching reference was of a type the box can't send. Now it does.
+6. A right press worked the filter buttons. Now left only. Also `pa-suites-verify.mjs` read the filter buttons as references.
+
+**Left as found.** Alt+Left/Right in a single-type box (Image Suite) is taken and does nothing, rather than moving the caret by word as it would with the menu shut.
+
+**Evidence.**
+
+| Check | Result |
+|---|---|
+| `npm test` (typecheck + vitest) | 424 files passed, 2 skipped; 5860 tests passed (`npm-test-after-review.log`) |
+| New `test/ref-tag-menu-filters.test.ts` | 26 passed; 5 red with the picture-only rule taken out (`mutation-red.log`) |
+| `theme-css.test.ts` | 8 passed |
+| `ref-tag-filter-verify.mjs` (new, hidden) | 28 of 28 at `--scale 1` and `--scale 1.5`, focus audit clean (0 windows, 0 foreground changes, 0 processes left) |
+| `pa-suites-verify.mjs`, `ref-blender-names-verify.mjs` | 51 of 51, 36 of 36, focus audit clean |
+
+Logs: `tasks/screenshots/2026-12-18-ref-tag-filters/`. Screenshots: `tasks/screenshots/2026-12-18T14-50-58-671Z-ref-tag-filter-1.5/` (s-01, s-02 Image Suite; d-03 to d-05 Generate video dialog; n-06, n-07 node view).
+
+# Reference names: Blender's .001 everywhere, and the rename that makes room (2026-12-18)
+
+Asked (Chuck): "Reference names that are the same get renamed with _dup at the end. Lets replace this with Blenders .001, .002 way of doing it. Lets also use Blenders functionality, when removing .001 from a duplicate, it should be applied to the other version so that the names stay different."
+
+**Found before any change.**
+- `Name.001` is already the rule for a taken name since 2026-12-17 (`collisionFreeRefName`, not committed): every save popup, a single and a bulk rename, the camera grid, a restore from the Trash. Lowest free number.
+- Still not on it: the automatic names (`Saved Ref_001`, `Video still_001`, `Ref_001`, `Image Suite Gen_001`), Mograph's "Use in storyboard" (`Name_001`), a deleted sequence's clip (`Name (2)`), and six paths that check nothing (a frame or clip dropped on a shot, Generate reference, Rescan folder, an imported production, an approved suggestion, a job's reference merged back).
+- A rename onto a taken name numbers the renamed one, also when it only drops its own number: "Hero.001" to "Hero" comes back as "Hero.001".
+- The old rule wrote `Hero_dup`, then `Hero_dup_dup` (never `_dup2`); the camera grid too.
+- Blender 5.3, run headless (`ID.rename(..., mode="SAME_ROOT")`, the UI's mode): a name in use is taken from its holder only when both names have the same root; the holder is then numbered by the ordinary rule (the lowest number free), which is a swap whenever no lower number is free. Any other taken name numbers the renamed one and leaves the holder alone.
+
+## Plan
+- [x] `shared/ref-names.ts`: split a name into root and number, same-root test, a name order that keeps a family together; `planReferenceRenames` makes room the way Blender does and lists the reference that moved
+- [x] Main: the single rename runs on the same plan and the same rewrite as the bulk one (tags, Story Bible, character and style text follow in the one step)
+- [x] Every automatic name and every unchecked path on the one rule; `nextNumberedRefName` and its copies removed
+- [x] A document read or saved never holds two references with one name (`normalize`)
+- [x] One-time migration of `_dup` names (schema 4), through the rename's own rewrite, backup kept; a `_dup` name coming back from the Trash is migrated too
+- [x] Bulk rename preview shows the reference that made room
+- [x] Name sorts (moodboard shelf, Magic cast picker) keep Hero, Hero.001, Hero.002 together
+- [x] Tests first (seen failing), then built-app check hidden at two scales, focus audit, full suites
+- [x] Independent review of the main-process changes (subagent; no API key for `npm run review`); seven findings fixed, three left as found and listed below
+
+## Review (2026-12-18)
+
+**Migration decision: migrated, once, when a project is opened.** Schema 3 to 4 (`migrateReferenceDupNames`). Each `Hero_dup`, `Hero_dup_dup` (and `Hero_dup.001`, an old project that held the name twice) becomes what today's rule gives it: `Hero.001`, `Hero.002`, or plain `Hero` when nothing is called that any more. It is a rename like any other (`applyReferenceRenames`), so id, card, category, file, place in the list and every wire are untouched and every prompt that said `@[Hero_dup]` says the new name. The old name stays as an alias. A new name is never one a reference, character or product already answers to (name or alias). The project as it was is kept in `productions/pre-migration/<id>-v3.json`; a migration that would leave two references with one name is refused and the file left alone. A second open changes nothing (byte-identical). A reference that was in the Trash at the time is migrated when it is restored. A name ending in `_dup` typed after the upgrade is the person's and is kept, also through the Trash.
+
+**Swap or number, as implemented (Blender 5.3's rule, measured).**
+- The name asked for is held by a reference of the same family (same root, any number): the renamed one gets the name exactly, the holder gets the lowest free number. `Hero` + `Hero.001`, rename `.001` to `Hero`: a swap. Where a lower number is free it is not a strict swap: `Hero` + `Hero.003`, rename `.003` to `Hero`: the old `Hero` becomes `Hero.001`. It also works the other way: `Hero` renamed to `Hero.001` sends the old `.001` to `Hero.002`.
+- The name is held by a reference of another family (`Villain` to `Hero`): the renamed one gets the next free number, the holder is untouched.
+- Not Blender: matching ignores letter case and spacing, as tags do; only a dot and three or more digits is a number (`Take 2.5` is all name); a name a character or product goes by is never taken from the reference that has it (a tag finds the character first, so the taker's tags would go to the character). That rename leaves the reference as it was and the Activity log says why.
+- One step: both names change in one save, one Undo puts both back. In a bulk rename a member of the selection is never moved; a holder outside it is, and the preview lists it ("not selected: its name goes to …").
+
+**Changed.**
+- `shared/ref-names.ts`: `splitRefNameNumber`, `sameRefNameRoot`, `compareRefNames`, `distinctRefNames`, `legacyDupBase`, `copiesThatFollow`, `planReferenceRenames` (makes room; `fixed` names). Names are matched the way a tag finds them. `nextNumberedRefName` is gone.
+- Main: single and bulk rename share one plan and one rewrite (`applyReferenceRenames`): tags in shots, sequences, outdated shots, stashed prompts, the style text, character and style text, the Story Bible; a video's 720p copy is renamed with it. Every path that names a reference uses the one rule (automatic names are now `Saved Ref`, `Saved Ref.001`; `Video still`; `Ref`; `Image Suite Gen`; a sequence's clip `Name.001`, was `Name (2)`), including six that checked nothing. `normalize` numbers a repeat on every read and save. A job's result merged back keeps a rename made while it ran (`applyReferenceDelta`).
+- Page: bulk preview shows the reference that makes room and a 720p copy that follows; the moodboard shelf and Magic's cast picker sort a family together; a tile or node name field shows the name the reference has when a rename leaves it unchanged.
+- Existing names with `_001` (`Saved Ref_001`) are not touched: they are not collisions.
+- There is no "duplicate a reference" action in the app.
+
+**Review findings (independent subagent), fixed, each with a test seen failing first** (`tasks/screenshots/2026-12-18-ref-blender-names/review-findings-red.log`, 13 red):
+1. A swap could take a character's name from its sheet reference and send the taker's tags to the character. Now refused (`fixed`).
+2. Outdated shots, stashed prompts and the style text were not rewritten; after a swap their tags meant the other reference. Now rewritten.
+3. A job landing after a swap brought the old names back while the prompts said the new ones. Now the on-disk name stands unless the job renamed.
+4. Names a tag cannot tell apart (`Hero  A`, `Hero: A`) counted as different. Now one name; loosely written tags follow a swap.
+5. A picture called `Logo_720p` was renamed with `Logo`. Now only a video's copy follows a video.
+6. A `_dup` name typed after the upgrade lost its ending on restore from the Trash. Trash items now carry a mark.
+7. `Hero_dup.001` and a record with a non-string name in the migration.
+
+**Left as found (not made worse, not in what was asked).**
+- Regenerating a character sheet finds its reference by name (`upsertCharacterSheetRef`): a reference renamed to a character's name after the sheet's own was renamed away would get the new sheet's picture. Reachable before this work in the same way.
+- A rename does not reach text outside the project document: Image Suite, 3D Suite and Mograph sessions, queued jobs. After a swap a tag there means the other reference. (The moodboard holds references by id; its free-text notes are left as written.)
+- A file called `Hero_dup.png` imported or found by Rescan is named after its file, `Hero_dup`: the person's file name, not a collision.
+
+**Evidence.**
+
+| What | Result |
+|---|---|
+| Blender probe (5.3, headless) | create x3: Hero, Hero.001, Hero.002; delete .001, create: Hero.001; same-root rename takes the name, holder to lowest free; other root: renamed is numbered |
+| `ref-blender-names.test.ts` before the code (protections out, one line each) | 15 of 36 red, then 2 more red for Trash restore and dialog confirm (`protections-out-unit.log`) |
+| The same after the review fixes | `ref-blender-names.test.ts` 46 of 46, `reference-purge-trash.test.ts` 150 of 150 |
+| `npm test` in `app/` (typecheck, then vitest) | 423 files, 5833 passed, 15 skipped. The run before it had 5 files fail to load with `EPERM … realpath` on icon files (Windows, no assertion failed); the 5 passed alone (112 tests) and the full run was repeated clean |
+| `npm test` in `core/` | 31 files, 330 passed |
+| Built app, hidden, `ref-blender-names-verify.mjs --scale 1` and `--scale 1.5` | 36 of 36 each; focus audit: 0 windows, 0 foreground changes, 0 processes left, verdict clean |
+| Built app regression, `--scale 1` | `ref-save-name` 28 of 28, `ref-category-nav` 43 of 43, `ref-bulk` 37 of 37, `ref-trash` 64 of 64, `ref-reorder` 44 of 44, `ref-chip` 43 of 43 |
+| Screenshots | `tasks/screenshots/2026-12-18T13-29-04-920Z-ref-blender-names-1/` (n-01 migration, n-03 swap, n-04 node view after swap, n-07 bulk preview, n-08 @ menu, n-09 after restart) |
+
+# References: custom names on save, then bulk actions on the Design page (2026-12-17)
+
+Asked (Chuck): "when right click and saving references, the new custom names weren't always respected" and "bulk actions for references - like selecting multiple and right click and saving saves them all. Maybe also bulk renaming and bulk deleting."
+
+**Which save.** Asked Chuck; answer: both. (1) Design page, right-click a reference, "Save image as…": the file offered is the stored file's name, not the reference's name. (2) Every "Save as reference" popup: the typed name is kept, but a name already in use becomes `Name_dup` from main's paths and `Name_001` from the page's paths.
+
+## Plan
+### A. Custom names
+- [x] Reproduce on the unfixed build (built app, hidden): which name each save offers or stores
+- [x] One collision rule for every reference name (`Name.001`, `.002`, …) in `shared/ref-names.ts`; main and page both use it
+- [x] The save popup says, before Save, what name a taken name will be saved under
+- [x] "Save image as…" / "Save video as…" on a reference offers `<reference name>.<ext>`
+- [x] A reference saved or renamed in one window reaches the other (no stale list written back)
+- [x] Tests (unit + built app: ten saves across image and video, collision, restart, untouched default); seen failing first
+### B. Bulk actions
+- [x] Selection: Shift range in display order across categories, Ctrl+A (visible only), click on empty space, Delete key; hidden references leave the selection and the bar says so
+- [x] Right-click menu on a tile, for the whole selection, with the count
+- [x] Bulk save to a folder (one folder choice, per-item result, retry failed, nothing written twice)
+- [x] Bulk rename (pattern + numbers, live preview, collisions flagged), one undo step
+- [x] Bulk delete to the Trash (one confirmation with the count and what uses them), one undo step
+- [x] Move to category for the selection, with New category
+- [x] Tests (unit, UI, built app at two scales); focus audit; full suites
+- [x] Independent review of the main-process changes (no API key for `npm run review`); four findings fixed
+
+## Review (2026-12-17)
+
+**A. The intermittent condition.** Typing straight over the popup's suggested name and pressing Enter. On the unfixed build that saved "Saved Ref_001Clip take 6". `NamePromptHost` put the suggestion in the field in one step and selected it a frame later: the selection was lost (typing appended to the suggestion) or came late (it replaced what had been typed), depending on which frame the first key landed in. Two more causes of "not respected": main numbered a taken name `Name_dup` and the page `Name_001`, with nothing saying so; and "Save image as…" on a reference offered the stored file's name, not the reference's.
+
+**A. Changed.** The popup's form is keyed and selects in a layout effect (no frame between value and selection). One collision rule, `collisionFreeRefName` (`Hero.001`, `.002`), used by main and the page; the popup says "already exists, saved as …" before Save. References have their own right-click menu; "Save image as…" / "Save video as…" go through `production:saveReferencesAs` and offer `<reference name>.<ext>`. Save and rename handlers announce the change, so a second window cannot write a stale list back.
+
+**B. Choices.**
+- Hidden by a filter or a folded category: those references leave the selection, and the bar says how many. Every action takes its ids from what is on the page.
+- Dragging one of several selected tiles moves the whole selection (as before). Dragging an unselected tile moves just it.
+- Plain click selects one; the magnifier enlarges (unchanged). Esc, Clear, or a click on empty space in the references section clears.
+- The Delete key always asks, also for one. The menu's "Delete reference" for one keeps the single delete (asks only when in use).
+- Bulk save copies files to a folder: not a project change, so no undo step. Bulk rename and bulk delete are one save each: one Undo.
+- "Feature #81" is not in the repo; `.001` was built as the one collision rule.
+
+**Evidence** (final code).
+
+| Run | Result |
+| --- | --- |
+| `npm test` (app) | typecheck clean; 422 files, 5783 passed, 15 skipped |
+| `ref-save-name-verify.mjs` unfixed build | name wrong: `tasks/screenshots/2026-12-18-ref-names-and-bulk/unfixed-build-ref-save-name-report.json`; `unfixed-name-prompt-select.log` (6 of 7 unit tests fail) |
+| `ref-save-name-verify.mjs --scale 1` | 28 of 28 (`tasks/screenshots/2026-12-18T02-10-03-847Z-ref-save-name-1/`); 1.5 earlier: 28 of 28 under the audit, clean |
+| `ref-bulk-verify.mjs --scale 1` | 37 of 37 (`tasks/screenshots/2026-12-18T02-08-42-230Z-ref-bulk-1/`, b-01 to b-12) |
+| `ref-bulk-verify.mjs --scale 1.5` under `focus-audit.mjs` | 37 of 37; 0 windows, 0 foreground, 0 left running, verdict clean (`...02-09-25-342Z-ref-bulk-1.5/`) |
+| `ref-reorder-verify` (#50), `ref-category-nav-verify` (#76, #77), `ref-trash-verify` (#24) | 44 of 44, 43 of 43, 64 of 64 |
+
+**Review findings fixed** (independent subagent read of the main changes): a bulk rename where names trade places left Story Bible bindings, character text and style prompts on the old name, which now meant another reference (test seen failing with the fix out); the retry's `folder` argument is now only accepted for a folder chosen in the dialog during this run, and an inline picture is only written as a known picture type; the bulk delete question falls back to the page's own in-use verdict when main's check fails; a save uses the project as it is when the dialog is answered.
+
+**Left as found.** A folder that already holds an unrelated `Hero.png` gets "Hero" as `Hero.001.png`, which reads like the reference "Hero.001" (nothing is overwritten). A delete or rename dialog acts on the references it named when it opened, also if a filter change behind it hides one meanwhile. Stores outside the project document (Image Suite, 3D, Mograph, queued jobs) are not rewritten by a rename, single or bulk.
+
+# Tests and checks open Cascade windows in front of what Chuck is doing: hidden test mode (2026-12-17)
+
+Asked (Chuck): "the agent does run full test suites a lot ... the problem is it pops up new versions of cascade in front of whatever app I'm using, I assume this would happen in front of a game as well". A test instance never needs to be visible. Wanted: a hidden mode on by default for tests and agent checks, a profile of its own, a standing rule, clean exit, and proof.
+
+**Found before any change.**
+- `npm test` (app and core) starts no Electron at all: 418 vitest files, none spawns the app. The windows come from the built-app checks in `app/scripts`: 38 scripts each ran `spawn(electron, ...)` with a normal, visible window.
+- Profile: all 38 already used a profile of their own (`CASCADE_USER_DATA`), except three paid live checks that use the real one on purpose. Cascade has no single-instance lock, so a test instance could not reach an open Cascade; nothing to fix there, only to keep.
+- A window that is never shown (probe, Electron 33.4.11, this machine): DOM, Playwright mouse, typing, HTML5 drag and drop, GPU WebGL (RTX 4090 through ANGLE), `page.screenshot` and `capturePage` all work, at the same window size as on screen. One thing does not: Chromium gives such a window about 2 animation frames a second. A frame subscription brings it to 56 to 59, on the same compositor path as a shown window. (Offscreen rendering also gives 59 but changes the window's inner size, 1100 x 780 against 1086 x 717, so it was not used.)
+
+## Plan
+- [x] Probe what a never-shown window can do, before choosing the design
+- [x] Main process: `test-hidden.ts` (the mode, with Electron handed in) and `test-hidden-boot.ts` (first import of `index.ts`): windows never shown, dialogs, menus, shell, notifications and sound kept off the desktop and logged, profile never the real one, leave when the starting script is gone
+- [x] `scripts/lib/launch.mjs`: the one way a script starts Cascade (hidden by default, `--visible` to watch, profile required, process tree ended with the script); `hidden-preload.cjs` for a build that cannot start
+- [x] All 38 scripts through the launcher (three live checks: `realProfile: true`)
+- [x] `npm test` runs with the flag (`vitest.config.ts`)
+- [x] Tests: `test-hidden.test.ts`, `test-launch.test.ts`, `test-hidden-guards.test.ts`
+- [x] Standing rule 4 and "Hidden test mode" in `CASCADE.md`
+- [x] `scripts/focus-audit.mjs`: records the foreground window and every window that appears while a command runs
+- [x] `npm test` (app, core) under the audit
+- [x] Every built-app check hidden, under the audit; name any that cannot run hidden
+- [x] Found by that run, fixed: a script that asks for a maximized window got a smaller one (`maximize()` was only stopped); now it gets a maximized window's size, not shown
+- [x] Found by that run, fixed: the page got no animation frame for about 300 ms now and then (reversed playback froze); a one-pixel copy every 50 ms keeps the frames coming
+- [x] Found while cleaning up, fixed: a build folder from before hidden mode (an old `_verify-build`) would ignore the flag and open a window; the launcher refuses to start it hidden
+- [x] Guards seen failing with each protection taken out
+- [x] Visible opt-in confirmed on screen (asked first; Chuck said yes, once)
+
+## Review (2026-12-17)
+
+**How it is switched on.** `CASCADE_TEST_HIDDEN=1` or `--test-hidden`. Nobody sets either by hand: every script in `app/scripts` starts Cascade through `spawnCascade` (`scripts/lib/launch.mjs`), which sets the flag, and `npm test` runs with it (`vitest.config.ts`). `--visible` (or `CASCADE_TEST_VISIBLE=1`) on any script opens the window as before.
+
+**Evidence** (final code; each run under `scripts/focus-audit.mjs`, which records the foreground window and every window that appears).
+
+| Run | Result | Desktop |
+| --- | --- | --- |
+| `npm test` (app) | 418 files, 5696 passed, exit 0 | 0 windows, 0 foreground changes, 0 left running (`tasks/screenshots/2026-12-17T23-46-51-349Z-focus-audit-npm-test-app-final/`) |
+| `npm test` (core) | 31 files, 330 passed, exit 0 | the same (`...23-50-14-619Z-focus-audit-npm-test-core-final/`) |
+| all 33 built-app checks, two at a time, 1133 s | 29 exit 0 | the same (`...23-11-53-569Z-focus-audit-all-built-app-checks-final/`) |
+| `hidden-mode-verify.mjs` | every check passes | the same (`...23-46-17-570Z-focus-audit-hidden-mode-verify/`) |
+| after the last launcher change: `ui-verify`, `frame-video-verify`, `animatic-verify`, `sequence-magic-verify` | 4 of 4 | the same (`...23-50-30-587Z-focus-audit-recheck-after-launcher-guard/`) |
+
+The first full run (before the two fixes above) saw 4 foreground changes in 1167 s, all Chuck's own (Explorer, FPilot twice, T3 Code), none from Cascade: the recorder does see them.
+
+- The real profile (`%APPDATA%\cascade-app`): newest file written 2026-12-17 15:48:08, before the first run of this work and unchanged after the last.
+- Reproduction first: the unit tests for the maximized size, the steady draw and the stale build each failed before their fix. On screen (report of 2026-12-09) reversed clips held a frame 32 to 33 ms at most; hidden with the subscription alone 283 to 350 ms; hidden now 34 to 75 ms.
+- Protections out: a script that spawns Electron itself, a window made without `testWindowOptions`, `show: false` removed (5 tests fail); the launcher not setting the flag (4 tests fail).
+
+**No check has to be shown to run.** Four of the 33 still exit 1, none because of hidden mode:
+- `sequence-magic-verify`: fixed here. Its check 13 read the saved prompt between two saves (it waited for the chip and then compared the whole sentence). 4 of 4 after.
+- `ref-import-verify` (34 of 35): expects a replaced picture in `boards/undo-trash`; since `1c47340` the app puts it in the project Trash (`trashReplacedPicture`). The script is behind the app.
+- `assets-menu-verify` (29 of 32): expects the native picture menu on a 3D gallery card; since `0ec8296` the card has the in-page menu (with "Refresh picture"). The script is behind the app.
+- `mograph-verify` (276 of 278): check 22 expects 5 side tabs and there are 6 since the Refine tab (2026-12-08). Check 14: the dropped picture's tile ends 1 px below the Assets panel (tile 528 to 716, panel 182 to 715); it passed on screen on 2026-12-08, the page is the same size hidden as on screen (1084 x 715), so this reads as the layout having moved since, but it was not seen failing on screen.
+
+**The visible opt-in, and the recorder against a real window.** With Chuck's yes, once: `node scripts/focus-audit.mjs -- node scripts/ui-verify.mjs --visible`. The window opened ("Cascade" at 730,306, 1100 x 780), came to the front once, the script passed, nothing was left running, and the audit said so: 1 window shown, 1 time in the foreground, verdict TOUCHED THE DESKTOP, exit 3 (`tasks/screenshots/2026-12-17T23-59-19-021Z-focus-audit-visible-opt-in/`). The same script without the flag: 0 and 0.
+
+**Left.**
+- The three scripts behind the app (above) want their expectations brought up to date; not part of this work.
+- A hidden window draws at the rate of the faster display (120 a second here); a window on the 60 Hz monitor draws 60. A check that depends on that pace would differ; `sequence-magic` check 13 was one.
+- `frame-video-verify.mjs` starts `app/_verify-build`, which it asks to be built first (its header); the copy made for these runs is deleted again.
+- Not committed.
+
+# Design page: dragging a reference to reorder it stopped working (2026-12-17)
+
+Asked (Chuck): priority regression. Dragging to reorder references on the Design page no longer works. Find how it fails and what changed, fix it, keep clicks and the arrow keys (#77) as they are, add a test.
+
+**Reproduced before any change** (built app, real mouse, `scripts/ref-reorder-verify.mjs`, 37 of 44; log in `tasks/screenshots/2026-12-17T18-56-53-146Z-ref-reorder-1/unfixed-build-run.log`).
+- How it fails: **the drag never starts.** Nothing is wrong after that point: a drag that does start shows the insert marker, drops, reorders, saves and survives a restart.
+- Where: a press that lands on a hover button or on the in-use chip. Those are not part of the picture and were not draggable, so the press starts nothing (and, with a move, selects text on the page; the next press on that text then drags the text, which drops nowhere).
+- Pattern by tile size (20 press points across one picture): default size, 6 of 20 start nothing; size 100, 6 of 20; smallest size (80), 14 of 20. At the smallest size the five buttons cover the picture.
+- Not a factor: category or usage filter, image or video, selected or not, first drag after a restart. All of those reorder when the press lands on bare picture.
+- Also found: an empty card ("No picture yet") could never be picked up (no draggable part at all), nor a video whose preview failed.
+
+**What changed.** Commit `1c47340` (2026-12-17, "References Trash, …"), two things in it:
+- `styles.css`: the button rail on a Design tile went from one 26 px column at the left edge to a box over the whole picture that wraps into two or three columns (so no button lands on the name).
+- `references.tsx`: a fifth button, "Replace this reference image", on every picture.
+Before it, the buttons took a 26 px strip. After it they take up to the whole picture. The existing test (`test/reference-order.test.ts`) sends a `drop` event to a tile, so it never saw that a press could not start the drag.
+
+## Plan
+- [x] Reproduce with the real mouse in the built app; write the check so it fails today
+- [x] Fix: everything that lies over the picture picks the tile up (`dragProps` in `RefFigure`): the button rail, the in-use chip, and the picture in every state (image, video, its placeholder and failed-preview poster, audio, the empty card). The name field and the purpose row stay out, so text can still be selected there
+- [x] A drag begun on a button shows the picture under the pointer (`setDragImage`), as a drag begun on the picture does
+- [x] Unit tests in `test/reference-order.test.ts`; seen failing with the fix taken out
+- [x] Built app at `--scale 1` and `--scale 1.5`; `npm test`; the #76/#77 built-app check still green
+
+## Review
+- **Changed:** `app/src/renderer/src/components/production/references.tsx` (`dragProps`, `handleDragStart`, `RefInUseBadge` takes `drag`), a comment in `styles.css`. No change to the saved data, the reorder rule, the filters or the lightbox.
+- **Order and identity:** unchanged rule. The order is the saved `references` array; a move changes a reference's place and, when dropped into another category, its category. Checked on disk after every move: same eleven ids once each, every other field byte for byte.
+- **Filters:** reordering works with a filter on. The dragged reference lands beside its target; hidden references keep their places.
+- **Clicks:** a press with no move is still the button's click or the tile's selection (one-pixel wobble included). A drag begun on Delete deletes nothing.
+- **Left:** the hover buttons still cover a small tile's picture, so on the smallest size there is little bare picture to click for selecting; the name strip below selects. That is the layout from `1c47340`, not changed here. The drag itself was driven through Chromium's own drag start (Playwright's mouse), not by a hand on the OS pointer.
+
+# Image Suite: queued generations missing from History; the button hides the cost of queueing another (2026-12-17)
+
+Asked (Chuck): queued Image Suite generations do not download to History; while one runs the button only says "Generating…" and hides what queueing another costs. Fix both in one go. Check whether it shares Bug #47's cause (a result that finishes while Cascade is closed or the laptop sleeps).
+
+**Found before any change (real data, read only).** Production `mvzku671-kpq0mz`: `out/suite/Angle 12.png` was written 2026-12-17 15:09:51Z and no History entry names it (60 files, 59 entries). So the picture was made, downloaded and saved, and its entry was then lost.
+
+**Root cause.** The suite session file (`userData/suites/<id>.json`) has two writers that each write the whole document:
+- main adds entries (the receipt when the provider accepts, the finished picture, a fetched one);
+- the Image Suite page saves its own copy of the whole session 400 ms after any change to the draft, and once more when it closes.
+
+The page only learns of a new entry from the answer to its own `suite:generate` call. The page is unmounted when another page or tool is opened, so a job queued before leaving answers to a page that is gone. The page that is open now never hears of the entry, and its next save writes its older list over main's: the entry is gone, the file stays in `out/suite`. The same save removes every receipt main wrote while a job runs, so after a restart there is nothing to fetch.
+
+**Shared with Bug #47: yes.** Same shape: a result reaches History only through the one call the page is waiting on. Also: a suite job never gave its provider id to the queue (so after a restart it read "closed before the provider accepted this job"), the restart resume cannot resume a suite job (it needs a shot), nothing fetches a suite picture without a click, and a job the provider called failed is dropped from History by the validator (an entry without a file is discarded on save).
+
+## Plan
+
+Part 1, main owns History:
+- [x] T1 Tests that fail on today's code: a page save with an older list drops main's entry; a page opened mid-queue never shows the job that finishes after; a failed entry does not survive a save
+- [x] M1 `suite.ts`: one write path for entries (main only). A page save keeps main's entries and takes only the draft and the selection. A session file that exists but cannot be read refuses the write (never "empty, then written back")
+- [x] M2 `suite-generations.ts` (new, testable): one job's life. The receipt is kept and the provider id goes on the queue job the moment the provider accepts; the finished picture is saved and entered; a wait that ran out keeps the receipt; a job that failed stays in History as failed, with the reason. Each change is told to every window (`suite:changed`)
+- [x] M3 Fetching: one `recheck` used by "Fetch result", "Fetch generations", the restart resume and a collector that asks without a click. A job whose own call is still waiting is never fetched a second time (no double file, no double bill)
+- [x] M4 Queue: Retry refuses a job the provider still has; a landed result clears its failed/interrupted queue row
+- [x] R1 Page: entries come from main (load, `suite:changed`, its own calls); the save sends draft and selection. A finished job selects itself only when the draft was not touched since it was sent (typing the next prompt is not overwritten)
+- [x] R2 History shows each job's state: queued, sending, generating, still rendering at the provider (Fetch), failed (reason, Try again, Delete); the counts are in the header
+Part 2, the button:
+- [x] B1 While a job runs: "Generating… (N queued) · Queue another · <cost>", the same live quote as when idle; one quote request shared by the button and the recorded `quotedCredits`
+- [x] B2 Same treatment wherever a button stays clickable while running and drops its cost (list from a sweep of the other surfaces)
+Proof:
+- [x] V1 Unit and UI tests; `npm test`; `check:fast`
+- [x] V2 Built app with a stand-in provider CLI (no credits): queue 3; leave and return mid-queue; close and reopen mid-queue; a forced failure; the button's cost while running, changing with model and resolution. Both scales
+- [x] V3 Independent review of the diff (shared, stateful code)
+
+## Review (2026-12-17)
+
+**Root cause (Part 1).** Two writers of one file. Main added each finished picture to `suites/<id>.json`; the Image Suite page saved its own whole copy of the session 400 ms after any draft change and when it closed, and only learned of an entry from the answer to its own call. A page opened after a job was sent wrote its older list over main's. The picture stayed in `out/suite`, the entry was gone. Shown on the unfixed build: jobs four and five vanish after leaving the suite and returning (B1, B2), and the running job's receipt is wiped by the page's save (A5).
+
+**Shared with Bug #47: yes.** The same save wiped receipts, and beyond that nothing fetched a suite picture without a click, a suite job never gave the queue its provider id, the restart resume skipped suite jobs (it needed a shot), and a failed job was dropped from History by the validator.
+
+**Built**
+- History is main's. The page saves only its draft and selection (`saveSuitePageState`), and is told every change (`suite:changed`). A session file that cannot be read is never written over.
+- One job's life in `main/suite-generations.ts`: the entry id is chosen before sending; the receipt and the provider id are recorded the moment the provider accepts; the picture is saved and entered; a wait that runs out keeps the receipt; a failure stays in History with its reason. One `recheck` serves Fetch result, Fetch generations, the restart resume and a collector that asks every 10 s without a click. Fetched pictures are billed once.
+- Nothing the provider accepted is sent again: a replayed request answers with its entry; Retry on the queue fetches instead; after a restart the queue's job re-makes a receipt that never reached History.
+- History shows queued, generating, still rendering, failed (reason, Try again) and not sent (Retry), with counts in the header.
+- Part 2: `GenButtonLabel` keeps the live price on every generate button that queues while running: "Generating… (2 queued) · Queue another ⛁4". Applied to Image Suite, the storyboard's Submit frame, the style frame, the character builder, the reference generator and the node view's image, edit, camera-grid and upscale nodes. The video buttons disable while running, so there is nothing to queue there. The price uses the same request as the recorded estimate (`suiteCostRequest`), and the same "About N credits" wording as idle.
+
+**Found by two independent reviews and fixed (each has a test seen failing without its fix)**
+- A picture made but not writable here became a "failed" entry whose Try again would pay twice. Now it keeps its receipt, marked paid, and is fetched later.
+- A call that broke off after the provider accepted did the same. Now the receipt stays.
+- History unwritable when a picture lands, or for a whole job: the entry or receipt is held in memory and written at the next ask; a fetched picture is not kept or billed until History takes it; the job ends as an error that keeps its queue row as the receipt's copy on disk.
+- An old failure on an entry no longer hides a newer job the provider accepted.
+- A finished job no longer overwrites an "Edit this image" setup; Try again pressed twice sends once; the receipt keeps the job's options (a fetch was priced with the model's defaults); a deleted entry is not put back.
+
+**Left**
+- `out/suite/Angle 12.png` in production `mvzku671-kpq0mz` is the picture already lost to this bug. It is on disk and not in History. Not restored: asked first.
+- If History cannot be written while a job's own picture lands and Cascade is restarted before it can, the picture is fetched once more: a second file and a second Expenses line, no second charge at the provider.
+- `jobs.json` (the queue) is written best-effort beside History; if neither can be written and Cascade restarts, an accepted job reads as not sent. Not changed (shared queue code).
+- The Generations panel says "Done" for a suite job whose wait ran out; History says "Still rendering". History is right.
+- Pending suite entries newer than 7 days are fetched, and billed once, at the first start of this build.
+
+**Checks**
+- Unfixed build, `node scripts/suite-queue-verify.mjs --app _verify-prefix --scale 1`: 4 pass, 15 fail, then the run stops (`tasks/screenshots/2026-12-17T15-38-50-317Z-suite-queue-1/unfixed-build-run.log`).
+- Fixed build, same script: 26 of 26 at `--scale 1` and `--scale 1.5`. Screenshots in `tasks/screenshots/2026-12-17T16-53-40-132Z-suite-queue-1` and `…T16-54-16-335Z-suite-queue-1.5`.
+- `image-resolution-verify.mjs` 10 of 10, `generation-log-verify.mjs` all pass, `pa-suites-verify.mjs` 51 of 51 (run on the build before the second review's fixes).
+- `npm test` (app): 415 files passed, 2 skipped; 5642 tests passed, 15 skipped; exit 0. One earlier full run had a 30 s timeout in `test/model3d.test.ts` (untouched; passes alone 3 of 3).
+- `core`: `npm run check:fast` exit 0 (8 old warnings), `npm test` 330 passed.
+- With the protections out: 20 tests fail for the first set, 4 for the second review's.
+- The project reviewer (`npm run review`) needs GAB_API_KEY/CASCADE_API_KEY, not set here; two subagent reviews were run instead.
+- Not committed.
+
 # Undo of a replaced reference picture: piped storyboard frames follow (2026-12-17)
 
 Asked: fix the leftover from the follow-ups. Replacing a reference's picture re-makes the board copy of every shot piped from it; undo (and redo) changed the card but left that copy showing the other picture.

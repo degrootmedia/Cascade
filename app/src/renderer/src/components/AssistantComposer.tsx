@@ -8,7 +8,7 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { PromptContentEditor, type PromptContentHandle } from "./PromptContentEditor.js";
-import { RefTagPreviews, useRefTagMenu } from "./production/ref-tag-menu.js";
+import { RefTagPreviews, useRefTagMenu, type RefTagSurface } from "./production/ref-tag-menu.js";
 import type { PromptReference } from "./production/references.js";
 import { AttachFileIcon } from "./icons.js";
 
@@ -23,6 +23,7 @@ export function AssistantComposer({
   value,
   onChange,
   references,
+  tagSurface,
   placeholder,
   ariaLabel,
   busy,
@@ -46,6 +47,8 @@ export function AssistantComposer({
   onChange(value: string): void;
   /** The production's references the @ menu offers. */
   references: PromptReference[];
+  /** Which assistant this is, for the @ menu (`REF_TAG_SURFACES.mographChat`, `.model3dChat`, …). */
+  tagSurface: RefTagSurface;
   placeholder: string;
   ariaLabel: string;
   /** The assistant is working: Stop instead of Send, and Enter sends nothing. */
@@ -80,7 +83,7 @@ export function AssistantComposer({
 }) {
   const internalRef = useRef<PromptContentHandle>(null);
   const boxRef = externalRef ?? internalRef;
-  const tagMenu = useRefTagMenu(references, boxRef);
+  const tagMenu = useRefTagMenu(references, boxRef, tagSurface);
   const valueRef = useRef(value);
   useEffect(() => {
     valueRef.current = value;

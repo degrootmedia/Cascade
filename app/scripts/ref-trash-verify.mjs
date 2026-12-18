@@ -35,12 +35,13 @@
  *
  * Output: <out>/<timestamp>-ref-trash-<scale>/*.png and report.json. Exit 1 if a check fails.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -253,7 +254,7 @@ delete env.ELECTRON_RUN_AS_NODE;
 let page;
 async function launch() {
   const offline = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost";
-  const child = spawn(electronPath, [`--inspect=${inspectPort}`, offline, ...(scale ? [`--force-device-scale-factor=${scale}`] : []), launchDir], { cwd: scratch, env, stdio: "ignore" });
+  const child = spawnCascade(electronPath, [`--inspect=${inspectPort}`, offline, ...(scale ? [`--force-device-scale-factor=${scale}`] : []), launchDir], { cwd: scratch, env, stdio: "ignore" });
   let browser;
   for (let i = 0; i < 80 && !browser; i++) {
     try {
@@ -623,8 +624,9 @@ try {
     // Restore: the card has a picture, so the earlier one comes back as a reference of its own.
     await openTrash();
     await restoreFromTrash("Hero");
-    const dup = await waitBack("Hero_dup");
-    const dupRef = refNamed("Hero_dup");
+    // A taken name is numbered: Hero.001 (the one rule since 2026-12-17; it was Hero_dup).
+    const dup = await waitBack("Hero.001");
+    const dupRef = refNamed("Hero.001");
     check("5", "Restore brings the earlier picture back as a reference of its own; the card keeps its new picture", dup && dupRef?.imagePath === "references/hero.png" && fs.readFileSync(inFolder("references/hero.png")).equals(heroBefore) && refNamed("Hero")?.imagePath === nowAt && fs.readFileSync(inFolder(nowAt)).equals(newBytes) && trashItems().length === itemsBefore, { dupRef, hero: refNamed("Hero")?.imagePath });
     await closeTrash();
     check("5", "no error was shown along the way", (await panel()).errors.length === 0, (await panel()).errors);

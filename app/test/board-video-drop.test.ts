@@ -158,7 +158,8 @@ describe("pipeVideoFileToShot", () => {
     const t = setup();
     try {
       t.p.references = [{ id: "r-old", name: "intro", imagePath: "references/intro.png", shotIds: [] }];
-      expect(pipeVideoFileToShot(t.p, t.a.id, t.export1, "Intro", noop).refName).toBe("Intro_001");
+      // The one rule for a taken name since 2026-12-18 (it was "Intro_001").
+      expect(pipeVideoFileToShot(t.p, t.a.id, t.export1, "Intro", noop).refName).toBe("Intro.001");
       const export2 = path.join(t.root, "out", "mograph", "Logo 20261207-101600.mp4");
       fs.writeFileSync(export2, "logo");
       expect(pipeVideoFileToShot(t.p, t.b.id, export2, "Logo @[Brand]", noop).refName).toBe("Logo Brand");

@@ -639,7 +639,7 @@ describe("Design page: a pasted image saved into a category made from the popup"
     await waitFor("popup closed", () => !form());
     // The reference's own save is a whole-document save: it must carry the new category, not drop it.
     expect(diskCategories().map((c) => c.name)).toEqual(["Props", "Vehicles"]);
-    expect(diskRefs()).toEqual([expect.objectContaining({ name: "Ref_001", categoryId: made!.id })]);
+    expect(diskRefs()).toEqual([expect.objectContaining({ name: "Ref",categoryId: made!.id })]);
     // The Design page lists the category like any other, with the reference in it.
     const panel = Array.from(host.querySelectorAll(".prod-category")).find((el) => (el.querySelector(".prod-category-name") as HTMLInputElement | null)?.value === "Vehicles");
     expect(panel, "the new category's panel").toBeTruthy();
@@ -668,7 +668,7 @@ describe("Design page: a pasted image saved into a category made from the popup"
     await type(props, "Props!");
     await waitFor("the rename is saved", () => diskCategories().some((c) => c.name === "Props!"));
     expect(diskCategories().map((c) => c.name)).toEqual(["Props!", "Vehicles"]);
-    expect(diskRefs()).toEqual([expect.objectContaining({ name: "Ref_001", categoryId: diskCategories()[1].id })]);
+    expect(diskRefs()).toEqual([expect.objectContaining({ name: "Ref",categoryId: diskCategories()[1].id })]);
   });
 
   it("a duplicate name selects the existing category and the project keeps one", async () => {
@@ -684,7 +684,7 @@ describe("Design page: a pasted image saved into a category made from the popup"
     await submit();
     await waitFor("popup closed", () => !form());
     expect(diskCategories()).toEqual([{ id: "c1", name: "Props" }]);
-    expect(diskRefs()).toEqual([expect.objectContaining({ name: "Ref_001", categoryId: "c1" })]);
+    expect(diskRefs()).toEqual([expect.objectContaining({ name: "Ref",categoryId: "c1" })]);
   });
 
   it("a failed create is shown, loses nothing, and the image can still be saved into an existing category", async () => {
@@ -704,6 +704,6 @@ describe("Design page: a pasted image saved into a category made from the popup"
     await pick("c1");
     await submit();
     await waitFor("popup closed", () => !form());
-    expect(diskRefs()).toEqual([expect.objectContaining({ name: "Ref_001", categoryId: "c1" })]);
+    expect(diskRefs()).toEqual([expect.objectContaining({ name: "Ref",categoryId: "c1" })]);
   });
 });

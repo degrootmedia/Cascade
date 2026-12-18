@@ -336,7 +336,7 @@ describe("Save as reference", () => {
     await mount({ references: [{ id: "r1", name: "chest" } as unknown as PromptReference] });
     await click(card("chest"));
     await click(testId("model3d-save-reference"));
-    expect(dialogs.refs[0].initialName).toBe("chest_001");
+    expect(dialogs.refs[0].initialName).toBe("chest.001");
     expect(dialogs.refError).toBe("Production not found.");
     expect(testId("model3d-note")).toBeNull();
   });
@@ -406,7 +406,7 @@ describe("the attach menu", () => {
     await click(items()[1]);
     const box = $<HTMLElement>('[role="textbox"][aria-label="Message to 3D Suite"]')!;
     expect(box.textContent).toBe("@");
-    await vi.waitFor(() => expect([...document.querySelectorAll(".prod-ref-autocomplete button")].map((b) => b.textContent)).toEqual(["@[Logo]"]));
+    await vi.waitFor(() => expect([...document.querySelectorAll(".prod-ref-autocomplete-items button")].map((b) => b.textContent)).toEqual(["@[Logo]"]));
   });
 
   it("is off, saying why, when the production has no references; Escape closes the menu", async () => {

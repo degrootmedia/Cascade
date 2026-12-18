@@ -249,7 +249,7 @@ describe("paste -> Save commit reliability (Design page)", () => {
 
     releaseWrites();
     await waitFor("dialog closes after verified commit", () => !saveForm());
-    expect(diskRefNames()).toEqual(["Ref_001"]);
+    expect(diskRefNames()).toEqual(["Ref"]);
     expect(addReferenceImage).toHaveBeenCalledTimes(1);
     await teardown(host, root);
   });
@@ -267,7 +267,7 @@ describe("paste -> Save commit reliability (Design page)", () => {
 
     releaseReads();
     await waitFor("dialog closes after verified commit", () => !saveForm());
-    expect(diskRefNames()).toEqual(["Ref_001"]);
+    expect(diskRefNames()).toEqual(["Ref"]);
     expect(addReferenceImage).toHaveBeenCalledTimes(1);
     await teardown(host, root);
   });
@@ -288,7 +288,7 @@ describe("paste -> Save commit reliability (Design page)", () => {
 
     await submitSave();
     await waitFor("dialog closes after successful retry", () => !saveForm());
-    expect(diskRefNames()).toEqual(["Ref_001"]);
+    expect(diskRefNames()).toEqual(["Ref"]);
     expect(addReferenceImage).toHaveBeenCalledTimes(2); // failed attempt + retry
     errSpy.mockRestore();
     await teardown(host, root);
@@ -306,7 +306,7 @@ describe("paste -> Save commit reliability (Design page)", () => {
 
     await submitSave();
     await waitFor("dialog closes after successful retry", () => !saveForm());
-    expect(diskRefNames()).toEqual(["Ref_001"]);
+    expect(diskRefNames()).toEqual(["Ref"]);
     expect(addReferenceImage, "file write not repeated on record-retry").toHaveBeenCalledTimes(1);
     expect(errSpy.mock.calls.some((c) => String(c[0]).includes("[paste-reference]"))).toBe(true);
     errSpy.mockRestore();
@@ -327,7 +327,7 @@ describe("paste -> Save commit reliability (Design page)", () => {
     await flush(30);
     releaseWrites();
     await waitFor("dialog closes after commit", () => !saveForm());
-    expect(diskRefNames()).toEqual(["Ref_001"]);
+    expect(diskRefNames()).toEqual(["Ref"]);
     expect(addReferenceImage).toHaveBeenCalledTimes(1);
     await teardown(host, root);
   });
@@ -355,7 +355,8 @@ describe("paste -> Save commit reliability (Design page)", () => {
       expect(diskRefNames().length, `cycle ${i} created its reference`).toBe(i);
       await waitFor(`cycle ${i} dialog closed`, () => !saveForm());
     }
-    expect(diskRefNames()).toEqual(Array.from({ length: 20 }, (_, k) => `Ref_${String(k + 1).padStart(3, "0")}`));
+    // "Ref", then "Ref.001" to "Ref.019": the one rule for a taken name.
+    expect(diskRefNames()).toEqual(Array.from({ length: 20 }, (_, k) => (k === 0 ? "Ref" : `Ref.${String(k).padStart(3, "0")}`)));
     expect(downsampleImage, "the very large image went through the downsample").toHaveBeenCalledTimes(1);
     await teardown(host, root);
   }, 60000);

@@ -16,7 +16,7 @@ export { mergeGraphLayoutPatch };
 import { sanitizeGenParams, normalizeShotSequences, normalizeTimeline, validateTimeline, isVideoEditFamilyMode, SEQUENCE_ACCENT_COLORS, seedTimelineFromProduction, syncTimelineBeds } from "../shared/ipc.js";
 import { migrateBoardArtworkToJpeg, migrateEditNodes, migrateVideoNodes, migrateEditVideoNodes, migrateGraphGenerations,
 relocateBoardLayout, relocateVideoLayout, migrateReferenceArtwork, syncBoardOutputToPipe, syncTweenBlocks, assetPath, mediaFiles, productionMediaRefs,
-parseScriptMarkdown, parseBoardPromptsMarkdown, adoptBoardFrames, refreshShotVideos, scanBoardImportFolder, importBoards, markBoardsStatus, newRefId, STYLES_DIR, syncShotGraphOutput }
+parseScriptMarkdown, parseBoardPromptsMarkdown, adoptBoardFrames, refreshShotVideos, scanBoardImportFolder, importBoards, markBoardsStatus, newRefId, STYLES_DIR, syncShotGraphOutput, upgradeLegacyDupNames }
 from "./pipeline.js";
 import * as shotter from "./shotter.js";
 import { mediaPathForId, normalizeMediaRegistry } from "../shared/media-registry.js";
@@ -31,7 +31,7 @@ import { createStore } from "./store.js";
 import type { HistoryCommitMeta } from "../shared/production-history.js";
 import { SHOT_INDEX_FIELDS, SHOT_MERGE_DENIED_FIELDS, SHOT_SPECIAL_FIELDS } from "./shot-ownership.js";
 import { archiveSuiteSession, removeSuiteSession } from "./suite.js";
-import { sanitizeAliases } from "../shared/ref-names.js";
+import { collisionFreeRefName, distinctRefNames, sanitizeAliases } from "../shared/ref-names.js";
 
 export interface ProductionFile extends Production {}
 
@@ -62,6 +62,14 @@ function normalize(p: ProductionFile): ProductionFile {
       if (clean) r.visualSummary = clean; else delete r.visualSummary;
     }
     if (r.waveformColor !== undefined && !SEQUENCE_ACCENT_COLORS.some((c) => c.id === r.waveformColor)) delete r.waveformColor;
+  }
+  // No two references share a name, whatever wrote the list (a job's result
+  // merged back, a window's own copy, an older build): the first keeps the
+  // name, a later one is numbered ".001". A tag cited the first all along (a
+  // name finds its first holder), so numbering the later one moves nothing.
+  if (p.references.every((r) => typeof r.name === "string")) {
+    const distinct = distinctRefNames(p.references.map((r) => r.name));
+    p.references.forEach((r, i) => { if (distinct[i] !== r.name) r.name = distinct[i]; });
   }
   // Reference aliases are read-repaired: sanitized/deduped, canonical dropped.
   for (const pool of [p.characters, p.products, p.references]) {
@@ -272,8 +280,10 @@ export function getProductionMeta(id: string): ProductionMeta | null {
 }
 
 /** Current production schema version. Bump when adding a one-time migration
- *  to migrateBoardArtwork; loads with >= this value skip the board walk. */
-export const PRODUCTION_SCHEMA_VERSION = 3;
+ *  to migrateBoardArtwork; loads with >= this value skip the board walk.
+ *  4 (2026-12-18): reference names the old rule made ("Hero_dup") become
+ *  "Hero.001" (`migrateReferenceDupNames`). */
+export const PRODUCTION_SCHEMA_VERSION = 4;
 
 /** Oldest production schema the loader can migrate. Data below this cannot be
  *  brought forward safely, so it fails loudly with the version named instead
@@ -363,6 +373,11 @@ export function loadProduction(id: string): ProductionFile | null {
   } catch (e) {
     throw new Error(`Migration failed during board/graph migration from schema ${fromVersion}: ${e instanceof Error ? e.message : String(e)}`);
   }
+  try {
+    migrateReferenceDupNames(working, fromVersion);
+  } catch (e) {
+    throw new Error(`Migration failed during reference-name migration from schema ${fromVersion}: ${e instanceof Error ? e.message : String(e)}`);
+  }
   working.schemaVersion = PRODUCTION_SCHEMA_VERSION;
   mediaFiles.bootstrap(working, productionMediaRefs(working));
   backfillGenerationMediaIds(working);
@@ -416,6 +431,14 @@ export function validateMigratedProduction(p: Production): void {
     if (timelineErrs.length) {
       throw new Error(`Migration validation failed for timeline: ${timelineErrs[0]}`);
     }
+  }
+  // A migration that renames references must leave every name different.
+  const refNames = new Set<string>();
+  for (const r of p.references ?? []) {
+    const key = typeof r.name === "string" ? r.name.trim().toLowerCase() : "";
+    if (!key) continue;
+    if (refNames.has(key)) throw new Error(`Migration validation failed for references: two are named "${r.name}"`);
+    refNames.add(key);
   }
   const seenShots = new Set<string>();
   const allShots = [...(p.scenes ?? []).flatMap((s) => s.shots ?? []), ...(p.outdatedShots ?? [])];
@@ -1055,7 +1078,11 @@ export function applyMagicPromptDelta(
  * are left with no record).
  *  - a reference the job added is appended;
  *  - one the job changed takes the job's version (it returns if it was
- *    deleted meanwhile: the job's result is not silently lost);
+ *    deleted meanwhile: the job's result is not silently lost), under the name
+ *    and aliases it has on disk unless the job itself renamed it: a rename
+ *    made meanwhile has already rewritten the prompts, and two references that
+ *    traded names would otherwise get the old names back while every tag says
+ *    the new ones;
  *  - one the job removed is removed;
  *  - everything else, and the order, stay as they are on disk.
  * A list holding an entry with no id can't be matched up and is copied whole,
@@ -1067,11 +1094,23 @@ export function applyReferenceDelta<T extends { id: string }>(fresh: readonly T[
   const was = new Map((before ?? []).map((r) => [r.id, r]));
   const now = new Map((after ?? []).map((r) => [r.id, r]));
   const changed = (id: string): boolean => JSON.stringify(was.get(id)) !== JSON.stringify(now.get(id));
+  type Named = { name?: unknown; aliases?: unknown };
+  const calls = (r: T | undefined): string => JSON.stringify([(r as Named | undefined)?.name, (r as Named | undefined)?.aliases ?? null]);
+  /** The job's version of a reference that is on disk, called what it is called on disk unless the job renamed it. */
+  const landed = (onDisk: T): T => {
+    const job = now.get(onDisk.id)!;
+    if (!was.has(onDisk.id) || calls(was.get(onDisk.id)) !== calls(job) || calls(onDisk) === calls(job)) return job;
+    const { name, aliases } = onDisk as Named;
+    const merged = { ...job, name } as T & Named;
+    if (aliases === undefined) delete merged.aliases;
+    else merged.aliases = aliases;
+    return merged;
+  };
   const out: T[] = [];
   const placed = new Set<string>();
   for (const r of fresh ?? []) {
     if (was.has(r.id) && !now.has(r.id)) continue; // the job removed it
-    out.push(now.has(r.id) && changed(r.id) ? now.get(r.id)! : r);
+    out.push(now.has(r.id) && changed(r.id) ? landed(r) : r);
     placed.add(r.id);
   }
   for (const r of after ?? []) {
@@ -1094,6 +1133,16 @@ export function unclaimedReferenceFiles(files: string[], p: Production): string[
     if (r.mediaPath) claimed.add(r.mediaPath);
   }
   return files.filter((f) => !claimed.has(f));
+}
+
+/** Schema 4: a reference the old rule named "Hero_dup" (or "Hero_dup_dup")
+ *  gets the name today's rule gives a second "Hero": "Hero.001". Only for a
+ *  document from before schema 4, so a name a person types later that happens
+ *  to end in "_dup" is theirs to keep. The rename itself, and why nothing
+ *  attached to the reference is lost, is `upgradeLegacyDupNames` (pipeline). */
+function migrateReferenceDupNames(p: Production, fromVersion: number): boolean {
+  if (fromVersion >= 4) return false;
+  return upgradeLegacyDupNames(p).length > 0;
 }
 
 /** Walk every shot's artwork + history and convert any legacy PNG paths to
@@ -1423,16 +1472,18 @@ function hydrateImportedProduction(p: ProductionFile): void {
   // 5. Reference images — the same adoption as the references-folder rescan
   //    (name from the filename; character/product identity is JSON-only).
   try {
+    // Two files that differ only in type ("Hero.png", "Hero.mp4") would both
+    // be "Hero": the second is numbered, as any taken name is.
+    const nameFor = (rel: string): string =>
+      collisionFreeRefName((p.references ?? []).map((r) => r.name), path.basename(rel).replace(/\.[^.]+$/, "").replace(/\s+/g, " ").trim() || "Reference");
     const rels = listAssetFiles(p, p.assets.referencesDir, IMPORT_IMAGE_FILE);
     for (const rel of unclaimedReferenceFiles(rels, p)) {
-      const name = path.basename(rel).replace(/\.[^.]+$/, "").replace(/\s+/g, " ").trim() || "Reference";
-      p.references = [...(p.references ?? []), { id: newRefId(), name, imagePath: rel, shotIds: [] }];
+      p.references = [...(p.references ?? []), { id: newRefId(), name: nameFor(rel), imagePath: rel, shotIds: [] }];
     }
     // Dropped video/audio files recover as media references, like the rescan.
     for (const [rx, kind] of [[IMPORT_VIDEO_FILE, "video"], [IMPORT_AUDIO_FILE, "audio"]] as const) {
       for (const rel of unclaimedReferenceFiles(listAssetFiles(p, p.assets.referencesDir, rx), p)) {
-        const name = path.basename(rel).replace(/\.[^.]+$/, "").replace(/\s+/g, " ").trim() || "Reference";
-        p.references = [...(p.references ?? []), { id: newRefId(), name, media: kind, mediaPath: rel, shotIds: [] }];
+        p.references = [...(p.references ?? []), { id: newRefId(), name: nameFor(rel), media: kind, mediaPath: rel, shotIds: [] }];
       }
     }
   } catch { /* references can be rescanned later from Step 2 */ }

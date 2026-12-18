@@ -15,12 +15,13 @@
  * Output: tasks/screenshots/<stamp>-model3d-live/ (report.json, summary.md, screenshots, copies of the models).
  * Exit 1 on a run that broke off or on any console error; 2 when the preflight refuses.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 import { liveProduction, openInProduction, typeIn } from "./mograph-verify-objects.mjs";
 
 const require = createRequire(import.meta.url);
@@ -79,7 +80,7 @@ const shot = async (page, name) => page.screenshot({ path: path.join(outDir, `${
 // ---- launch ----------------------------------------------------------------------
 const env = { ...process.env, CASCADE_DEBUG_PORT: port };
 for (const k of ["ELECTRON_RUN_AS_NODE", "CASCADE_USER_DATA", "CASCADE_ANTHROPIC_BASE_URL"]) delete env[k];
-const child = spawn(require("electron"), [launchDir], { env, stdio: "ignore" });
+const child = spawnCascade(require("electron"), [launchDir], { env, stdio: "ignore", realProfile: true });
 let browser;
 for (let i = 0; i < 60 && !browser; i++) {
   try {

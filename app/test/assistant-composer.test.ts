@@ -9,6 +9,7 @@ import { createElement, useState, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { act } from "react-dom/test-utils";
 import { AssistantComposer, type ComposerCost } from "../src/renderer/src/components/AssistantComposer.js";
+import { REF_TAG_SURFACES } from "../src/renderer/src/components/production/ref-tag-menu.js";
 import { Transcript } from "../src/renderer/src/components/Transcript.js";
 import type { PromptReference } from "../src/renderer/src/components/production/references.js";
 
@@ -57,6 +58,7 @@ function render(initial = "", props: Partial<Props> = {}): H {
       value: v,
       onChange: setV,
       references: REFS,
+      tagSurface: REF_TAG_SURFACES.mographChat,
       placeholder: "Describe a video",
       ariaLabel: "Message to Mograph Suite",
       busy: current.busy,
@@ -112,7 +114,7 @@ describe("the suites' message box", () => {
     const h = render();
     expect(h.box.getAttribute("aria-label")).toBe("Message to Mograph Suite");
     type(h, "Animate @Lo");
-    expect([...menu()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["@[Logo]", "@[Lobby]"]);
+    expect([...menu()!.querySelectorAll(".prod-ref-autocomplete-items button")].map((b) => b.textContent)).toEqual(["@[Logo]", "@[Lobby]"]);
     key(h, "ArrowDown");
     key(h, "Enter");
     expect(h.value()).toBe("Animate @[Lobby]");

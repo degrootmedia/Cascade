@@ -10,12 +10,12 @@
  * Output: <out>/<timestamp>/<view>.png plus report.json. Exit 1 if any
  * [renderer:error], page error, or main-process crash was logged.
  */
-import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnCascade } from "./lib/launch.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -46,7 +46,7 @@ if (!fs.existsSync(mainEntry) || !fs.statSync(mainEntry).isFile()) {
 // ELECTRON_RUN_AS_NODE (set by some shells/IDEs) makes Electron run as plain Node.
 const env = { ...process.env, CASCADE_USER_DATA: userData, CASCADE_DEBUG_PORT: String(port) };
 delete env.ELECTRON_RUN_AS_NODE;
-const child = spawn(electronPath, [launchDir], {
+const child = spawnCascade(electronPath, [launchDir], {
   cwd: appDir,
   env,
   stdio: "ignore",
